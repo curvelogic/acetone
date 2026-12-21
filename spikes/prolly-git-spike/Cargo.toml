@@ -23,7 +23,7 @@ license = "MIT OR Apache-2.0"
 # plumbing only — no network transports, no attributes/filters, no `command`
 # support — so this lockfile no longer resolves MPL-2.0 uluru via gix-pack's
 # default extras.
-gix = { version = "0.85", default-features = false, features = ["sha1"] }
+gix = { version = "0.90", default-features = false, features = ["sha1"] }
 # thiserror: standard error-derive used across acetone library crates.
 thiserror = "2"
 # flate2 with the zlib-rs backend: zlib streams for hand-written pack
