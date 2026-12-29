@@ -132,6 +132,11 @@ completes the merge. Refused when the branch has moved off the commit the
 workspace started from, because the commit would overwrite what others changed (see
 [Several worktrees](../working/history-branch-merge.md#several-worktrees)).
 
+A message must not be empty, and its text may not set an `Acetone-…` trailer:
+acetone records where imported data came from under those names. Use
+`--trailer` to set one. The rule holds for every command that takes `-m` for
+a commit, and a refused message changes nothing.
+
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone
 uses `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` when both are set (one alone is
 refused), and otherwise the neutral `acetone <acetone@acetone.invalid>`. Git
@@ -388,13 +393,19 @@ atomically, with the violations listed.
 - `--author 'Name <email>'` authors the import commit (the same rule as
   `commit`'s).
 
-### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>]`
+### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>] [--spreadsheet]`
 
 Export node tables per label and edge tables per type — the inverse of
 `import`: exporting then importing into a fresh repository with the same
 schema reproduces identical map roots. With `--label` or `--edge`, export a
 single table (to stdout, or to `-o <file>`); with neither, `-o` names the
 directory to write one table per label and type into.
+
+CSV cells hold the exact text by default. `--spreadsheet` makes a CSV for a
+spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or
+`@`) gets a leading apostrophe, so such a file does not import back exactly.
+Open it with the comma as the only separator: a spreadsheet that splits at
+another, such as `;`, can still make a formula out of part of a text.
 
 ### `acetone query <CYPHER> [--at <REF>] [-f table|json|csv] [--param KEY=VALUE]... [--timeout <SECONDS>] [--autodeclare]`
 

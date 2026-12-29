@@ -27,6 +27,28 @@ fine.)
 
 ### Changed
 
+- **The markdown change report puts everything from the graph in code
+  spans** (ADR-0091): names, keys, values and commit subjects, with
+  invisible characters in names escaped. **What to do:** a script that
+  reads the markdown should read `report --json` instead, which has not
+  changed.
+
+- **CSV for a spreadsheet marks formulas as text.** `query --format csv` gives
+  text that starts with `=`, `+`, `-` or `@` a leading apostrophe, unless it
+  is a number. `export --format csv` still writes the exact text; its new
+  `--spreadsheet` option does the same as `query`. Open either with the comma
+  as the only separator. JSON exports write
+  direction-changing characters as `\uXXXX`, which reads back the same.
+
+- **The text of a commit message may not set an `Acetone-…` trailer.** Those
+  record where imported data came from; give one with `commit --trailer`.
+  Other trailers, such as `Signed-off-by:`, work as before. `commit`, `merge`,
+  `import`, `rekey` and `rename-rel-type` now check the message before they
+  change anything, so a refused one, an empty one included, leaves the
+  workspace as it was.
+
+- **`schema apply` reads at most 16 MiB**, as the daemon already did.
+
 - **`CALL` works in a query that writes** (acetone-i8z), as in
   `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
   fail with a message about a provider. A procedure reads what is saved, not

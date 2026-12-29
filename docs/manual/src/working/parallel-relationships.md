@@ -192,10 +192,10 @@ The markdown change report prints it after the type, and the JSON report
 ```console
 $ acetone report HEAD~1 HEAD
 …
-+ `Service` ["api"] DEPENDS_ON ["manifest"] → `Service` ["db"]
-    - `seen`: "2026-10-30"
-+ `Service` ["api"] DEPENDS_ON ["scanner"] → `Service` ["db"]
-    - `seen`: "2026-11-01"
++ `Service` `["api"]` `DEPENDS_ON` [`"manifest"`] → `Service` `["db"]`
+    - `seen`: `"2026-10-30"`
++ `Service` `["api"]` `DEPENDS_ON` [`"scanner"`] → `Service` `["db"]`
+    - `seen`: `"2026-11-01"`
 ```
 
 An edge export of a discriminated type has a `disc` column, so the export

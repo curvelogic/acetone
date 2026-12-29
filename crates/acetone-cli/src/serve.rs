@@ -1342,10 +1342,9 @@ fn run_fsck(stream: &mut dyn Transport, repo_path: &Path, id: &Json) -> Result<(
 /// `params.from` and `params.to`, streamed as chunk frames — the JSON
 /// document (`params.json: true`, byte-identical to the CLI's `--json`
 /// output) or its markdown rendering (the default). Both come from the one
-/// builder the CLI uses, so the surfaces cannot drift; free text in the
-/// markdown is raw data the displaying peer sanitises at its own boundary
-/// (the fsck-findings precedent). The terminal `ok` carries the summary
-/// counts.
+/// builder the CLI uses, so the surfaces cannot drift; the
+/// markdown holds everything from the graph in code spans (ADR-0091). The
+/// terminal `ok` carries the summary counts.
 fn run_report(
     stream: &mut dyn Transport,
     repo: &Repository,
@@ -1416,7 +1415,7 @@ fn run_report(
 /// streams to its own bound in a later unit. Overridable via
 /// `ACETONE_SERVE_PAYLOAD_MAX_BYTES` so a test can exercise the cap without a
 /// 16 MiB payload (the production default otherwise stands).
-const SCHEMA_APPLY_MAX_BYTES: usize = 16 * 1024 * 1024;
+const SCHEMA_APPLY_MAX_BYTES: usize = crate::commands::SCHEMA_DOCUMENT_MAX_BYTES;
 
 /// Total-size cap on a streamed `import` source. Imports can be large, so
 /// this is generous (1 GiB) — the honest ceiling is the daemon's own disk,

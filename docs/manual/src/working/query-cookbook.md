@@ -1018,6 +1018,11 @@ postgres,db2
 storefront,edge1
 ```
 
+Text that a spreadsheet would run as a formula, because it starts with `=`,
+`+`, `-` or `@`, gets a leading apostrophe, which marks it as text. Open
+the file with the comma as the only separator. For the exact values, use
+`--format json`.
+
 ## Where next
 
 That is the working vocabulary: match, filter, shape, aggregate, pipeline,
