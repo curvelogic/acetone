@@ -182,6 +182,11 @@ pub enum StoreError {
     },
 }
 
+/// Temporary: is this fault switched on?
+pub(crate) fn fault(name: &str) -> bool {
+    std::env::var("ACETONE_FAULT").is_ok_and(|v| v == name)
+}
+
 /// The most bytes of an underlying error's text a message repeats.
 const MAX_REASON_LEN: usize = 2048;
 
@@ -191,8 +196,12 @@ const MAX_REASON_LEN: usize = 2048;
 /// causes, under a plain `{}`. Cut at [`MAX_REASON_LEN`] because gix repeats
 /// the input it could not parse, such as a whole damaged ref file.
 pub(crate) fn reason(error: &impl std::fmt::Display) -> String {
-    let mut text = format!("{error:#}");
-    if text.len() > MAX_REASON_LEN {
+    let mut text = if fault("plain") {
+        format!("{error}")
+    } else {
+        format!("{error:#}")
+    };
+    if !fault("uncut") && text.len() > MAX_REASON_LEN {
         text.truncate(text.floor_char_boundary(MAX_REASON_LEN));
         text.push_str("… (cut short)");
     }
