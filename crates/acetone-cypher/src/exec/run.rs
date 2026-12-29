@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ast::{AtRef, Direction};
 use crate::bind::bound::*;
 use crate::exec::eval::ResourceLimit;
-use crate::exec::eval::{EvalCtx, ExecError, Row, eval, truth};
+use crate::exec::eval::{EvalCtx, ExecError, Row, eval, eval_held, truth};
 use crate::exec::governor::{Governor, QueryLimits};
 use crate::exec::source::{
     GraphSource, NoProcedures, ProcedureProvider, SeekProbe, SingleVersion, VersionResolver,
@@ -203,6 +203,10 @@ fn run_versioned(
     let mut identifier_vars: HashSet<VarId> = HashSet::new();
 
     for (index, clause) in query.clauses.iter().enumerate() {
+        // Between clauses only the rows are alive. Starting each clause from
+        // their size also means a slip in one clause's counting ends with it.
+        governor.settle(0, rows.iter().map(Row::held_bytes).sum())?;
+        governor.poll_clock()?;
         match clause {
             BoundClause::Match {
                 optional,
@@ -251,7 +255,10 @@ fn run_versioned(
                 let cap = unwind_row_cap(query.clauses.get(index + 1), &ctx)?;
                 let mut out = Vec::new();
                 'rows: for row in rows {
-                    let list = eval(expr, &row, &ctx)?;
+                    // The list counts until its last item has a row.
+                    let mark = governor.held();
+                    let list = eval_held(expr, &row, &ctx)?;
+                    let list_bytes = governor.held() - mark;
                     match list {
                         Value::Null => {} // UNWIND null produces no rows
                         Value::List(items) => {
@@ -264,6 +271,7 @@ fn run_versioned(
                                 governor.row(out.len())?;
                                 let mut next = row.clone();
                                 next.set(*alias, item);
+                                governor.hold(next.held_bytes())?;
                                 out.push(next);
                             }
                         }
@@ -274,6 +282,7 @@ fn run_versioned(
                             });
                         }
                     }
+                    governor.release(list_bytes + row.held_bytes());
                 }
                 rows = out;
             }
@@ -324,7 +333,7 @@ fn run_versioned(
                 rows = set_clause(rows, items, &mut graph, parameters, governor)?;
             }
             BoundClause::Remove { items, .. } => {
-                rows = remove_clause(rows, items, &mut graph)?;
+                rows = remove_clause(rows, items, &mut graph, governor)?;
             }
             BoundClause::Delete {
                 detach, targets, ..
@@ -387,6 +396,7 @@ fn run_versioned(
                                 message,
                                 span: *span,
                             })?;
+                    governor.poll_clock()?;
                     for tuple in result_rows {
                         // The provider contract is one value per declared
                         // yield column; a mis-sized tuple binds nulls or leaks
@@ -403,9 +413,13 @@ fn run_versioned(
                         for (index, var) in &positions {
                             next.set(*var, tuple.get(*index).cloned().unwrap_or(Value::Null));
                         }
+                        let tuple_bytes: u64 = tuple.iter().map(Value::held_bytes).sum();
+                        let bytes = next.held_bytes().saturating_add(tuple_bytes);
+                        governor.hold(bytes)?;
                         if let Some(pred) = where_clause {
                             let pred_ctx = EvalCtx::new(&graph, parameters, governor);
                             if truth(&eval(pred, &next, &pred_ctx)?, pred.span())? != Some(true) {
+                                governor.release(bytes);
                                 continue;
                             }
                         }
@@ -434,16 +448,32 @@ fn run_versioned(
             }
         }
     }
+    // The last clause has no next one to read the clock for it.
+    governor.poll_clock()?;
     // A trailing `CALL p YIELD cols` with no RETURN projects its yielded
-    // columns as the result (openCypher's implicit projection).
+    // columns as the result (openCypher's implicit projection), after those of
+    // the CALLs before it. A WITH ends what the clauses before it named.
     if result.is_none()
-        && let Some(BoundClause::Call { yields, .. }) = query.clauses.last()
-        && !yields.is_empty()
+        && let Some(BoundClause::Call { yields: last, .. }) = query.clauses.last()
+        && !last.is_empty()
     {
+        let since = query
+            .clauses
+            .iter()
+            .rposition(|clause| matches!(clause, BoundClause::With(_)))
+            .map_or(0, |with| with + 1);
+        let yields: Vec<_> = query.clauses[since..]
+            .iter()
+            .filter_map(|clause| match clause {
+                BoundClause::Call { yields, .. } => Some(yields),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         result = Some(QueryResult {
             columns: yields.iter().map(|y| y.name.clone()).collect(),
-            rows: rows
-                .iter()
+            rows: std::mem::take(&mut rows)
+                .into_iter()
                 .map(|row| yields.iter().map(|y| row.get(y.var)).collect())
                 .collect(),
             // The Call clause registered identifier yield variables above.
@@ -464,7 +494,9 @@ fn run_versioned(
         advisories: Vec::new(),
     });
     result.stats = stats;
-    let changes = graph.changes();
+    // Nothing reads the rows again, and the changes are about to be copied.
+    drop(rows);
+    let changes = graph.into_changes();
     Ok((result, changes))
 }
 
@@ -499,8 +531,13 @@ fn create_clause(
 ) -> Result<Vec<Row>, ExecError> {
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
+        // `mark` leaves this row out: it is counted again, grown, below.
+        governor.release(row.held_bytes());
+        let mark = governor.held();
+        governor.hold(row.held_bytes())?;
         for pattern in patterns {
             create_path(pattern, &mut row, graph, parameters, governor)?;
+            governor.settle(mark, row.held_bytes())?;
         }
         governor.row(out.len())?;
         out.push(row);
@@ -516,6 +553,7 @@ fn create_path(
     governor: &Governor,
 ) -> Result<(), ExecError> {
     let start = resolve_or_create_node(&pattern.start, row, graph, parameters, governor)?;
+    governor.hold(start.held_bytes())?;
     let mut path_nodes = vec![start.clone()];
     let mut path_rels = Vec::new();
     let mut prev = start;
@@ -539,22 +577,25 @@ fn create_path(
             }
         };
         let rel = graph.create_rel(start_id, rel_type, end_id, props);
+        governor.set_pending(graph.held_bytes())?;
         if let Some(var) = rel_pattern.var {
             row.set(var, Value::Relationship(rel.clone()));
         }
+        // Copies in the row, the path and `prev`, until the row is counted.
+        governor.hold(rel.held_bytes().saturating_mul(2))?;
+        governor.hold(target.held_bytes().saturating_mul(2))?;
         path_rels.push(rel);
         path_nodes.push(target.clone());
         prev = target;
     }
 
     if let Some(var) = pattern.path_var {
-        row.set(
-            var,
-            Value::Path(PathValue {
-                nodes: path_nodes,
-                rels: path_rels,
-            }),
-        );
+        let path = Value::Path(PathValue {
+            nodes: path_nodes,
+            rels: path_rels,
+        });
+        governor.hold(path.held_bytes())?;
+        row.set(var, path);
     }
     Ok(())
 }
@@ -597,7 +638,9 @@ fn resolve_or_create_node(
             .or_insert_with(|| Value::String(acetone_model::schema::mint_surrogate_id()));
     }
     let created = graph.create_node(node.labels.clone(), props);
+    governor.set_pending(graph.held_bytes())?;
     if let Some(var) = node.var {
+        governor.hold(created.held_bytes())?;
         row.set(var, Value::Node(created.clone()));
     }
     Ok(created)
@@ -626,6 +669,9 @@ fn merge_clause(
 ) -> Result<Vec<Row>, ExecError> {
     let mut out = Vec::new();
     for row in rows {
+        governor.release(row.held_bytes());
+        let mut mark = governor.held();
+        governor.hold(row.held_bytes())?;
         // Try to match the whole pattern against the current graph.
         let matched: Vec<Row> = {
             let ctx = EvalCtx::new(&*graph, parameters, governor);
@@ -633,6 +679,7 @@ fn merge_clause(
                 row: row.clone(),
                 used_rels: HashSet::new(),
             };
+            governor.hold(state.held_bytes())?;
             match_path(pattern, state, &ctx)?
                 .into_iter()
                 .map(|state| state.row)
@@ -647,15 +694,22 @@ fn merge_clause(
             }
             refresh_entities(&mut created, graph);
             governor.row(out.len())?;
+            governor.settle(mark, created.held_bytes())?;
             out.push(created);
         } else {
-            // Apply ON MATCH SET to every match.
+            // Apply ON MATCH SET to every match. `kept` is what the matches
+            // still to come hold.
+            let mut kept: u64 = matched.iter().map(Row::held_bytes).sum();
+            governor.settle(mark, kept)?;
             for mut matched_row in matched {
+                kept -= matched_row.held_bytes();
                 for item in on_match {
                     apply_set_item(item, &mut matched_row, graph, parameters, governor)?;
                 }
                 refresh_entities(&mut matched_row, graph);
                 governor.row(out.len())?;
+                mark += matched_row.held_bytes();
+                governor.settle(mark, kept)?;
                 out.push(matched_row);
             }
         }
@@ -681,13 +735,16 @@ fn set_clause(
         for item in items {
             apply_set_item(item, &mut row, graph, parameters, governor)?;
         }
+        let before = row.held_bytes();
         refresh_entities(&mut row, graph);
         governor.row(out.len())?;
+        governor.recount(before, row.held_bytes())?;
         out.push(row);
     }
     Ok(out)
 }
 
+/// Apply one assignment, and count what it changed in `row` and `graph`.
 fn apply_set_item(
     item: &BoundSetItem,
     row: &mut Row,
@@ -695,6 +752,8 @@ fn apply_set_item(
     parameters: &BTreeMap<String, Value>,
     governor: &Governor,
 ) -> Result<(), ExecError> {
+    let before = row.held_bytes();
+    copies_an_entity(row, governor)?;
     match item {
         BoundSetItem::Property {
             target,
@@ -712,7 +771,7 @@ fn apply_set_item(
             } else {
                 Some(new_value)
             };
-            match row.get(*target) {
+            match row.get_ref(*target) {
                 Value::Null => {} // SET on a null entity is a no-op
                 Value::Node(node) => {
                     if let Some(updated) = graph.set_node_property(&node.id, key.clone(), value) {
@@ -720,10 +779,10 @@ fn apply_set_item(
                     }
                 }
                 Value::Relationship(rel) => {
-                    let updated = graph.set_rel_property(&rel, key.clone(), value);
+                    let updated = graph.set_rel_property(rel, key.clone(), value);
                     row.set(*target, Value::Relationship(updated));
                 }
-                other => return Err(not_an_entity(&other, *span)),
+                other => return Err(not_an_entity(other, *span)),
             }
         }
         BoundSetItem::Replace {
@@ -744,10 +803,10 @@ fn apply_set_item(
             target,
             labels,
             span,
-        } => match row.get(*target) {
+        } => match row.get_ref(*target) {
             Value::Null => {}
             Value::Node(node) => {
-                let mut current = node;
+                let mut current = node.clone();
                 for label in labels {
                     if let Some(updated) = graph.add_node_label(&current.id, label.clone()) {
                         current = updated;
@@ -763,7 +822,15 @@ fn apply_set_item(
             }
         },
     }
-    Ok(())
+    governor.recount(before, row.held_bytes())?;
+    governor.set_pending(graph.held_bytes())
+}
+
+/// Changing an entity copies it while its old value is still in the row and
+/// in the pending changes. The clock is read too, as a copy takes time.
+fn copies_an_entity(row: &Row, governor: &Governor) -> Result<(), ExecError> {
+    governor.poll_clock()?;
+    governor.check_memory(row.held_bytes())
 }
 
 /// `SET x = {..}` (replace) or `SET x += {..}` (merge).
@@ -803,7 +870,7 @@ fn apply_set_map(
             }
         }
     };
-    match row.get(target) {
+    match row.get_ref(target) {
         Value::Null => {}
         Value::Node(node) => {
             if let Some(updated) = graph.set_node_properties(&node.id, map, merge) {
@@ -811,10 +878,10 @@ fn apply_set_map(
             }
         }
         Value::Relationship(rel) => {
-            let updated = graph.set_rel_properties(&rel, map, merge);
+            let updated = graph.set_rel_properties(rel, map, merge);
             row.set(target, Value::Relationship(updated));
         }
-        other => return Err(not_an_entity(&other, span)),
+        other => return Err(not_an_entity(other, span)),
     }
     Ok(())
 }
@@ -824,12 +891,15 @@ fn remove_clause(
     rows: Vec<Row>,
     items: &[BoundRemoveItem],
     graph: &mut MutableGraph,
+    governor: &Governor,
 ) -> Result<Vec<Row>, ExecError> {
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
         for item in items {
+            let before = row.held_bytes();
+            copies_an_entity(&row, governor)?;
             match item {
-                BoundRemoveItem::Property { target, key, span } => match row.get(*target) {
+                BoundRemoveItem::Property { target, key, span } => match row.get_ref(*target) {
                     Value::Null => {}
                     Value::Node(node) => {
                         if let Some(updated) = graph.set_node_property(&node.id, key.clone(), None)
@@ -838,19 +908,19 @@ fn remove_clause(
                         }
                     }
                     Value::Relationship(rel) => {
-                        let updated = graph.set_rel_property(&rel, key.clone(), None);
+                        let updated = graph.set_rel_property(rel, key.clone(), None);
                         row.set(*target, Value::Relationship(updated));
                     }
-                    other => return Err(not_an_entity(&other, *span)),
+                    other => return Err(not_an_entity(other, *span)),
                 },
                 BoundRemoveItem::Labels {
                     target,
                     labels,
                     span,
-                } => match row.get(*target) {
+                } => match row.get_ref(*target) {
                     Value::Null => {}
                     Value::Node(node) => {
-                        let mut current = node;
+                        let mut current = node.clone();
                         for label in labels {
                             if let Some(updated) = graph.remove_node_label(&current.id, label) {
                                 current = updated;
@@ -866,8 +936,12 @@ fn remove_clause(
                     }
                 },
             }
+            governor.recount(before, row.held_bytes())?;
+            governor.set_pending(graph.held_bytes())?;
         }
+        let before = row.held_bytes();
         refresh_entities(&mut row, graph);
+        governor.recount(before, row.held_bytes())?;
         out.push(row);
     }
     Ok(out)
@@ -899,8 +973,9 @@ fn delete_clause(
         let ctx = EvalCtx::new(&*graph, parameters, governor);
         for row in &rows {
             for target in targets {
+                // Counted until the clause ends: the relationships are kept.
                 collect_delete_target(
-                    eval(target, row, &ctx)?,
+                    eval_held(target, row, &ctx)?,
                     target.span(),
                     &mut node_ids,
                     &mut rels,
@@ -910,12 +985,15 @@ fn delete_clause(
     }
     // Phase 2: relationships first, across the whole clause...
     for rel in &rels {
+        governor.poll_clock()?;
         graph.delete_rel(rel);
+        governor.set_pending(graph.held_bytes())?;
     }
     // ...then nodes. DETACH removes remaining incident edges; a plain
     // DELETE of a still-connected node is an error (checked only now that
     // all the clause's edge deletions have been applied).
     for id in &node_ids {
+        governor.poll_clock()?;
         if detach {
             graph.detach_delete_node(id);
         } else {
@@ -927,6 +1005,7 @@ fn delete_clause(
             }
             graph.delete_node(id);
         }
+        governor.set_pending(graph.held_bytes())?;
     }
     Ok(rows)
 }
@@ -1058,6 +1137,16 @@ pub(crate) struct MatchState {
     pub(crate) used_rels: HashSet<EntityId>,
 }
 
+impl MatchState {
+    /// Estimated bytes (ADR-0087). Constant time. An entry of `used_rels` is
+    /// a shared pointer in a hash table with room to spare.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        self.row
+            .held_bytes()
+            .saturating_add(40 * self.used_rels.len() as u64)
+    }
+}
+
 fn match_clause(
     rows: Vec<Row>,
     optional: bool,
@@ -1065,6 +1154,7 @@ fn match_clause(
     where_clause: Option<&BoundExpr>,
     ctx: &EvalCtx,
 ) -> Result<Vec<Row>, ExecError> {
+    let governor = ctx.governor;
     // Variables this clause mentions; on an empty optional match, those
     // not already bound in the incoming row get nulls.
     let mut mentioned: Vec<VarId> = Vec::new();
@@ -1081,19 +1171,27 @@ fn match_clause(
 
     let mut out = Vec::new();
     for row in rows {
+        governor.release(row.held_bytes());
+        let mark = governor.held();
+        governor.hold(row.held_bytes())?;
         let mut states = vec![MatchState {
             row: row.clone(),
             used_rels: HashSet::new(),
         }];
+        // The first pattern starts from a copy of `row`, counted here; each
+        // later one from states counted as they matched.
+        governor.hold(states[0].held_bytes())?;
         for pattern in patterns {
             let mut next = Vec::new();
             for state in states {
+                let state_bytes = state.held_bytes();
                 // Bound the cross-pattern (cartesian) intermediate set too, not
                 // just each pattern's own matches and the final output.
                 for matched in match_path(pattern, state, ctx)? {
                     ctx.governor.row(next.len())?;
                     next.push(matched);
                 }
+                governor.release(state_bytes);
             }
             states = next;
         }
@@ -1107,6 +1205,7 @@ fn match_clause(
             }
             matched.push(state.row);
         }
+        let before = out.len();
         if matched.is_empty() && optional {
             let mut nulled = row;
             for var in &mentioned {
@@ -1124,6 +1223,7 @@ fn match_clause(
                 out.push(state_row);
             }
         }
+        governor.settle(mark, out[before..].iter().map(Row::held_bytes).sum())?;
     }
     Ok(out)
 }
@@ -1140,10 +1240,10 @@ pub(crate) fn match_path(
     let shared: std::rc::Rc<Vec<NodeValue>>;
     let anchors: &[NodeValue] = match pattern.start.var {
         // Bound variable: pinned (bound null or non-node matches nothing).
-        Some(var) if state.row.contains(var) => match state.row.get(var) {
+        Some(var) if state.row.contains(var) => match state.row.get_ref(var) {
             Value::Node(node) => {
                 pinned = true;
-                owned = vec![node];
+                owned = vec![node.clone()];
                 &owned
             }
             _ => return Ok(Vec::new()),
@@ -1164,7 +1264,9 @@ pub(crate) fn match_path(
                 &owned
             }
             None => {
-                shared = ctx.scans.nodes_by_labels(ctx.graph, &pattern.start.labels);
+                shared = ctx
+                    .scans
+                    .nodes_by_labels(ctx.graph, &pattern.start.labels, ctx.governor);
                 &shared
             }
         },
@@ -1195,6 +1297,7 @@ pub(crate) fn match_path(
         let path_state = PathBuild {
             nodes: vec![anchor.clone()],
             rels: Vec::new(),
+            bytes: anchor.held_bytes(),
         };
         walk_steps(
             pattern,
@@ -1475,6 +1578,19 @@ fn literal_value(literal: &crate::ast::Literal) -> Value {
 struct PathBuild {
     nodes: Vec<NodeValue>,
     rels: Vec<RelValue>,
+    /// Estimated bytes of both.
+    bytes: u64,
+}
+
+impl PathBuild {
+    fn push(&mut self, rel: &RelValue, node: &NodeValue) {
+        self.bytes = self
+            .bytes
+            .saturating_add(rel.held_bytes())
+            .saturating_add(node.held_bytes());
+        self.rels.push(rel.clone());
+        self.nodes.push(node.clone());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1499,12 +1615,16 @@ fn walk_steps(
             );
         }
         ctx.governor.row(results.len())?;
+        ctx.governor.hold(done.held_bytes())?;
         results.push(done);
         return Ok(());
     };
 
     match rel_pattern.var_length {
         None => {
+            // An expansion is a store read, or a walk over a write's pending
+            // relationships: slow beside the one unit an edge is charged.
+            ctx.governor.poll_clock()?;
             for (rel, neighbour) in ctx
                 .scans
                 .expand(
@@ -1512,6 +1632,7 @@ fn walk_steps(
                     &from.id,
                     rel_pattern.direction,
                     &rel_pattern.types,
+                    ctx.governor,
                 )
                 .iter()
             {
@@ -1528,36 +1649,32 @@ fn walk_steps(
                 if !node_satisfies(neighbour, node_pattern, &state.row, ctx)? {
                     continue;
                 }
+                // Before the row is copied, so that an edge that does not
+                // match costs no more than the unit it is charged.
+                if !rel_is_the_bound_one(rel, rel_pattern.var, &state.row) {
+                    continue;
+                }
                 let mut next = MatchState {
                     row: state.row.clone(),
                     used_rels: state.used_rels.clone(),
                 };
                 next.used_rels.insert(rel.id.clone());
-                if let Some(var) = rel_pattern.var {
-                    if next.row.contains(var) {
-                        // Bound: an equality constraint (bound null or a
-                        // non-relationship matches nothing).
-                        match next.row.get(var) {
-                            Value::Relationship(bound) if bound.id == rel.id => {}
-                            _ => continue,
-                        }
-                    } else {
-                        next.row.set(var, Value::Relationship(rel.clone()));
-                    }
+                if let Some(var) = rel_pattern.var
+                    && !next.row.contains(var)
+                {
+                    next.row.set(var, Value::Relationship(rel.clone()));
                 }
-                if let Some(var) = node_pattern.var {
-                    if next.row.contains(var) {
-                        match next.row.get(var) {
-                            Value::Node(bound) if bound.id == neighbour.id => {}
-                            _ => continue,
-                        }
-                    } else {
-                        next.row.set(var, Value::Node(neighbour.clone()));
-                    }
+                // One already bound is this neighbour: `node_satisfies`.
+                if let Some(var) = node_pattern.var
+                    && !next.row.contains(var)
+                {
+                    next.row.set(var, Value::Node(neighbour.clone()));
                 }
                 let mut next_path = path.clone();
-                next_path.rels.push(rel.clone());
-                next_path.nodes.push(neighbour.clone());
+                next_path.push(rel, neighbour);
+                // Counted while the rest of the pattern is walked from here.
+                let step_bytes = next.held_bytes().saturating_add(next_path.bytes);
+                ctx.governor.hold(step_bytes)?;
                 walk_steps(
                     pattern,
                     at + 1,
@@ -1567,6 +1684,7 @@ fn walk_steps(
                     ctx,
                     results,
                 )?;
+                ctx.governor.release(step_bytes);
             }
         }
         Some(bounds) => {
@@ -1597,6 +1715,19 @@ struct VarHopFrame {
     state: MatchState,
     path: PathBuild,
     hops: Vec<RelValue>,
+    /// Estimated bytes of `hops`.
+    hops_bytes: u64,
+}
+
+impl VarHopFrame {
+    /// Estimated bytes (ADR-0087). Constant time in the path's length.
+    fn held_bytes(&self) -> u64 {
+        self.from
+            .held_bytes()
+            .saturating_add(self.state.held_bytes())
+            .saturating_add(self.path.bytes)
+            .saturating_add(self.hops_bytes)
+    }
 }
 
 /// Explore a variable-length relationship pattern by an explicit-stack DFS
@@ -1626,10 +1757,10 @@ fn expand_var_length(
     // hop sequence (openCypher bound relationships, TCK Match4 [8]): the
     // pattern matches only the path traversing that list, in order.
     let pinned: Option<Vec<EntityId>> = match rel_pattern.var {
-        Some(var) if state.row.contains(var) => match state.row.get(var) {
+        Some(var) if state.row.contains(var) => match state.row.get_ref(var) {
             Value::List(items) => {
                 let mut ids = Vec::with_capacity(items.len());
-                for item in &items {
+                for item in items {
                     match item {
                         Value::Relationship(rel) => ids.push(rel.id.clone()),
                         // A non-relationship element matches nothing.
@@ -1643,19 +1774,25 @@ fn expand_var_length(
         },
         _ => None,
     };
-    let mut stack = vec![VarHopFrame {
+    let first = VarHopFrame {
         from,
         state,
         path,
         hops,
-    }];
-    while let Some(VarHopFrame {
-        from,
-        state,
-        path,
-        hops,
-    }) = stack.pop()
-    {
+        hops_bytes: 0,
+    };
+    ctx.governor.hold(first.held_bytes())?;
+    let mut stack = vec![first];
+    while let Some(frame) = stack.pop() {
+        ctx.governor.poll_clock()?;
+        let frame_bytes = frame.held_bytes();
+        let VarHopFrame {
+            from,
+            state,
+            path,
+            hops,
+            hops_bytes,
+        } = frame;
         let pinned_complete = pinned.as_ref().is_none_or(|ids| {
             ids.len() == hops.len() && ids.iter().zip(&hops).all(|(id, hop)| *id == hop.id)
         });
@@ -1677,7 +1814,7 @@ fn expand_var_length(
             }
             let target_ok = match node_pattern.var {
                 Some(var) if next.row.contains(var) => {
-                    matches!(next.row.get(var), Value::Node(bound) if bound.id == from.id)
+                    matches!(next.row.get_ref(var), Value::Node(bound) if bound.id == from.id)
                 }
                 Some(var) => {
                     next.row.set(var, Value::Node(from.clone()));
@@ -1698,6 +1835,7 @@ fn expand_var_length(
             }
         }
         if hops.len() >= max {
+            ctx.governor.release(frame_bytes);
             continue;
         }
         // Collect this node's expansions, then push them in reverse so the DFS
@@ -1710,6 +1848,7 @@ fn expand_var_length(
                 &from.id,
                 rel_pattern.direction,
                 &rel_pattern.types,
+                ctx.governor,
             )
             .iter()
         {
@@ -1737,17 +1876,20 @@ fn expand_var_length(
             };
             next_state.used_rels.insert(rel.id.clone());
             let mut next_path = path.clone();
-            next_path.rels.push(rel.clone());
-            next_path.nodes.push(neighbour.clone());
+            next_path.push(rel, neighbour);
             let mut next_hops = hops.clone();
             next_hops.push(rel.clone());
-            children.push(VarHopFrame {
+            let child = VarHopFrame {
                 from: neighbour.clone(),
                 state: next_state,
                 path: next_path,
                 hops: next_hops,
-            });
+                hops_bytes: hops_bytes.saturating_add(rel.held_bytes()),
+            };
+            ctx.governor.hold(child.held_bytes())?;
+            children.push(child);
         }
+        ctx.governor.release(frame_bytes);
         for child in children.into_iter().rev() {
             stack.push(child);
         }
@@ -1768,12 +1910,23 @@ fn node_satisfies(
     if let Some(var) = pattern.var
         && row.contains(var)
     {
-        match row.get(var) {
+        match row.get_ref(var) {
             Value::Node(bound) if bound.id == node.id => {}
             _ => return Ok(false),
         }
     }
     properties_satisfy(&pattern.properties, &node.properties, row, ctx)
+}
+
+/// Does `rel` agree with `var`, if the row already binds it? Null, or a value
+/// that is not a relationship, matches nothing.
+fn rel_is_the_bound_one(rel: &RelValue, var: Option<VarId>, row: &Row) -> bool {
+    match var {
+        Some(var) if row.contains(var) => {
+            matches!(row.get_ref(var), Value::Relationship(bound) if bound.id == rel.id)
+        }
+        _ => true,
+    }
 }
 
 fn rel_satisfies(
@@ -1869,8 +2022,11 @@ fn project(
                 let value = eval(&projection.items[index].expr, &row, ctx)?;
                 key.extend(value.distinct_key());
             }
+            let key_bytes = key.len() as u64;
+            ctx.governor.hold(key_bytes)?;
             match group_index.entry(key) {
                 std::collections::hash_map::Entry::Occupied(entry) => {
+                    ctx.governor.release(key_bytes);
                     groups[*entry.get()].push(row);
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -1886,23 +2042,32 @@ fn project(
             groups.push(Vec::new());
         }
         for group in groups {
+            let mark = ctx.governor.held();
+            let group_bytes: u64 = group.iter().map(Row::held_bytes).sum();
             let representative = group.first().cloned().unwrap_or_default();
             let mut out = representative.clone();
+            ctx.governor.hold(out.held_bytes().saturating_mul(2))?;
             for item in &projection.items {
                 let value = eval_with_group(&item.expr, &group, &representative, ctx)?;
                 out.set(item.var, value);
             }
             ctx.governor.row(merged.len())?;
+            ctx.governor.settle(mark, out.held_bytes())?;
+            ctx.governor.release(group_bytes);
             merged.push(out);
         }
     } else {
         for row in rows {
+            let mark = ctx.governor.held();
             let mut out = row.clone();
+            ctx.governor.hold(out.held_bytes())?;
             for item in &projection.items {
-                let value = eval(&item.expr, &row, ctx)?;
+                let value = eval_held(&item.expr, &row, ctx)?;
                 out.set(item.var, value);
             }
             ctx.governor.row(merged.len())?;
+            ctx.governor.settle(mark, out.held_bytes())?;
+            ctx.governor.release(row.held_bytes());
             merged.push(out);
         }
     }
@@ -1919,11 +2084,16 @@ fn project(
         for row in merged {
             let mut key = Vec::new();
             for item in &projection.items {
-                key.extend(row.get(item.var).distinct_key());
+                key.extend(row.get_ref(item.var).distinct_key());
             }
+            let key_bytes = key.len() as u64;
+            ctx.governor.hold(key_bytes)?;
             if seen.insert(key) {
                 ctx.governor.row(kept.len())?;
                 kept.push(row);
+            } else {
+                ctx.governor.release(key_bytes);
+                ctx.governor.release(row.held_bytes());
             }
         }
         merged = kept;
@@ -1935,7 +2105,7 @@ fn project(
         for row in merged {
             let mut key = Vec::new();
             for (expr, descending) in &projection.order_by {
-                key.push((OrdValue(eval(expr, &row, ctx)?), *descending));
+                key.push((OrdValue(eval_held(expr, &row, ctx)?), *descending));
             }
             keyed.push((key, row));
         }
@@ -2039,6 +2209,7 @@ fn eval_with_group(
     representative: &Row,
     ctx: &EvalCtx,
 ) -> Result<Value, ExecError> {
+    let mark = ctx.governor.held();
     let mut aggregates = Vec::new();
     collect_aggregates(expr, &mut aggregates);
     let mut slots = std::collections::HashMap::with_capacity(aggregates.len());
@@ -2060,7 +2231,9 @@ fn eval_with_group(
         // the ownership-invalidation argument is unchanged.
         scans: std::rc::Rc::clone(&ctx.scans),
     };
-    eval(expr, representative, &inner)
+    let value = eval(expr, representative, &inner)?;
+    ctx.governor.settle(mark, value.held_bytes())?;
+    Ok(value)
 }
 
 /// Enumerate every Aggregate node in the expression for accumulation.
@@ -2180,11 +2353,24 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
     let mut values = Vec::new();
     for row in group {
         match arg {
-            None => values.push(Value::Int(1)), // count(*)
+            // count(*)
+            None => {
+                ctx.governor.hold(0)?;
+                values.push(Value::Int(1));
+            }
             Some(expr) => {
-                let value = eval(expr, row, ctx)?;
+                let mark = ctx.governor.held();
+                let value = eval_held(expr, row, ctx)?;
+                if value.is_null() || (def.name == "count" && !*distinct) {
+                    // Nothing to keep: count() needs only how many there are.
+                    ctx.governor.settle(mark, 0)?;
+                }
                 if !value.is_null() {
-                    values.push(value);
+                    values.push(if def.name == "count" && !*distinct {
+                        Value::Int(1)
+                    } else {
+                        value
+                    });
                 }
             }
         }
@@ -2196,9 +2382,15 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let mut unique: Vec<Value> = Vec::new();
         for value in values {
-            if seen.insert(value.distinct_key()) {
+            let key = value.distinct_key();
+            let key_bytes = key.len() as u64;
+            ctx.governor.hold(key_bytes)?;
+            if seen.insert(key) {
                 ctx.governor.collection_push(unique.len())?;
                 unique.push(value);
+            } else {
+                ctx.governor.release(key_bytes);
+                ctx.governor.release(value.held_bytes());
             }
         }
         values = unique;
@@ -2218,16 +2410,14 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
             Ok(Value::List(values))
         }
         "sum" => {
-            let mut int_sum = 0i64;
+            // Wide enough for any number of rows, so whether the sum fits is
+            // judged once, at the end, whatever order the rows come in.
+            let mut int_sum = 0i128;
             let mut float_sum = 0.0f64;
             let mut is_float = false;
             for value in &values {
                 match value {
-                    Value::Int(n) => {
-                        int_sum = int_sum
-                            .checked_add(*n)
-                            .ok_or(ExecError::Overflow { span: *span })?;
-                    }
+                    Value::Int(n) => int_sum += i128::from(*n),
                     Value::Float(x) => {
                         is_float = true;
                         float_sum += x;
@@ -2243,7 +2433,9 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
             if is_float {
                 Ok(Value::Float(float_sum + int_sum as f64))
             } else {
-                Ok(Value::Int(int_sum))
+                i64::try_from(int_sum)
+                    .map(Value::Int)
+                    .map_err(|_| ExecError::Overflow { span: *span })
             }
         }
         "avg" => {
@@ -2280,5 +2472,117 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
         .inspect_err(|_e| {
             let _ = other;
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Direction;
+    use crate::exec::eval::row_copies::COUNT as COPIES;
+    use crate::exec::source::{EmptyGraph, MemoryGraph};
+    use std::time::Duration;
+
+    fn run(
+        cypher: &str,
+        graph: &dyn GraphSource,
+        limits: QueryLimits,
+    ) -> Result<QueryResult, ExecError> {
+        let ast = crate::parser::parse(cypher).expect("parses");
+        let catalogue = crate::bind::Catalogue::empty();
+        let mode = crate::bind::BindMode::Lenient;
+        let query = crate::bind::bind(cypher, &ast, &catalogue, mode).expect("binds");
+        execute_with_limits(&query, graph, &BTreeMap::new(), &limits)
+    }
+
+    /// An edge that does not match is charged one unit, so it must not cost a
+    /// copy of the row, whatever the row holds.
+    #[test]
+    fn an_edge_that_does_not_match_copies_no_row() {
+        let mut graph = MemoryGraph::new();
+        let hub = graph.add_node(["H"], BTreeMap::new());
+        let n = 500;
+        for i in 0..n {
+            let leaf = graph.add_node(["L"], BTreeMap::from([("i".to_owned(), Value::Int(i))]));
+            graph.add_rel(&hub, "R", &leaf, BTreeMap::new());
+        }
+        for (first, second) in [
+            ("MATCH (:H)-[r]->(:L {i: 0}) WITH r", "(:H)-[r]->(x)"),
+            ("MATCH (l:L {i: 0}) WITH l", "(:H)-->(l)"),
+        ] {
+            let before = COPIES.with(|count| count.get());
+            let cypher = format!("{first} MATCH {second} RETURN count(*)");
+            let result = run(&cypher, &graph, QueryLimits::default()).expect("runs");
+            assert!(matches!(result.rows[0][..], [Value::Int(1)]), "{cypher}");
+            let copies = COPIES.with(|count| count.get()) - before;
+            // The first pattern of the second case starts from every leaf.
+            assert!(copies < 40, "{cypher}: {copies} copies");
+        }
+    }
+
+    /// A graph whose reads take a while and find nothing.
+    struct Slow(Duration);
+
+    impl GraphSource for Slow {
+        fn all_nodes(&self) -> Vec<NodeValue> {
+            std::thread::sleep(self.0);
+            Vec::new()
+        }
+
+        fn expand(&self, _: &EntityId, _: Direction, _: &[String]) -> Vec<(RelValue, NodeValue)> {
+            Vec::new()
+        }
+
+        fn node(&self, _: &EntityId) -> Option<NodeValue> {
+            None
+        }
+    }
+
+    /// Nothing follows the last clause to read the clock for it.
+    #[test]
+    fn the_end_of_a_query_reads_the_clock() {
+        let limits = |ms| QueryLimits::default().with_wall_clock(Some(Duration::from_millis(ms)));
+        let graph = Slow(Duration::from_millis(400));
+        let cypher = "RETURN size([(a)-->() | 1])";
+        assert!(matches!(
+            run(cypher, &graph, limits(200)),
+            Err(ExecError::ResourceExceeded {
+                limit: ResourceLimit::WallClock,
+                ..
+            })
+        ));
+        assert!(run(cypher, &graph, limits(600_000)).is_ok());
+    }
+
+    /// Each assignment copies the entity, so each one reads the clock.
+    #[test]
+    fn every_assignment_reads_the_clock() {
+        let span = crate::span::Span::default();
+        let empty = EmptyGraph;
+        let mut graph = MutableGraph::new(&empty);
+        let mut row = Row::default();
+        row.set(
+            VarId(0),
+            Value::Node(graph.create_node(vec!["N".into()], BTreeMap::new())),
+        );
+        let limits = QueryLimits::default().with_wall_clock(Some(Duration::ZERO));
+        let governor = Governor::new(limits);
+        let set = BoundSetItem::Property {
+            target: VarId(0),
+            key: "a".into(),
+            value: BoundExpr::Variable { id: VarId(0), span },
+            span,
+        };
+        let remove = BoundRemoveItem::Property {
+            target: VarId(0),
+            key: "a".into(),
+            span,
+        };
+        let rows = || vec![row.clone()];
+        let stopped = set_clause(rows(), &[set], &mut graph, &BTreeMap::new(), &governor);
+        assert!(stopped.is_err());
+        let stopped = remove_clause(rows(), &[remove], &mut graph, &governor);
+        assert!(stopped.is_err());
+        assert_eq!(graph.summary().properties_set, 0);
     }
 }

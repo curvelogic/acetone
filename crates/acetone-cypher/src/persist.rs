@@ -30,16 +30,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use acetone_graph::GraphError;
+use acetone_graph::index::{LabelKeys, changed_entries};
 use acetone_graph::repo::{Snapshot, Transaction};
 use acetone_model::Value as ModelValue;
 use acetone_model::display::{format_key_tuple, format_label, format_labels, format_node_identity};
 use acetone_model::graph_keys::{EdgeKey, GraphKeyError, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::PropertyType;
+use acetone_model::schema::{IndexDef, PropertyType};
 
 use crate::bind::Catalogue;
-use crate::exec::WriteChanges;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
+use crate::exec::{ExecError, Governor, QueryLimits, WriteChanges};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PersistError {
@@ -150,6 +151,10 @@ pub enum PersistError {
     Key(#[from] GraphKeyError),
     #[error(transparent)]
     Graph(#[from] GraphError),
+    /// The statement met a limit on time or memory while its changes were
+    /// being worked out.
+    #[error(transparent)]
+    Limit(#[from] ExecError),
 }
 
 /// Replay `changes` into `txn`, deriving storage identities against
@@ -162,6 +167,19 @@ pub fn persist_changes(
     txn: &mut Transaction<'_>,
     catalogue: &Catalogue,
     base: &Snapshot<'_>,
+) -> Result<(), PersistError> {
+    let governor = Governor::new(QueryLimits::unbounded());
+    persist_changes_within(changes, txn, catalogue, base, &governor)
+}
+
+/// As [`persist_changes`], stopping at `governor`'s limits on time and memory. Nothing
+/// is saved then: the caller drops the transaction.
+pub(crate) fn persist_changes_within(
+    changes: &WriteChanges,
+    txn: &mut Transaction<'_>,
+    catalogue: &Catalogue,
+    base: &Snapshot<'_>,
+    governor: &Governor,
 ) -> Result<(), PersistError> {
     // Derive every upserted node's key first (so relationship endpoints
     // that reference a freshly-created node resolve), checking identity
@@ -176,19 +194,29 @@ pub fn persist_changes(
     // deleted must not count as a live collision, so a single-statement
     // delete-plus-create (the sanctioned rekey path) is not falsely
     // rejected. A base node's id is exactly its encoded key.
+    for id in &changes.deleted_nodes {
+        // Kept in `deleted_keys` and the staged delete.
+        governor.hold(key_bytes(&id.0).saturating_mul(2))?;
+    }
     let deleted_keys: HashSet<Vec<u8>> = changes
         .deleted_nodes
         .iter()
         .map(|id| id.0.to_vec())
         .collect();
 
+    let mut index_entries = IndexEntries::new(catalogue);
+    let mut records_held = 0u64;
     for node in &changes.upserted_nodes {
+        governor.poll_clock()?;
         // A created node carries an overlay id (its key does not decode); a
         // modified base node carries its storage id (which decodes back to its
         // original, immutable key). Unchanged deferred-typed properties survive
         // write-back because the read adapter carries them as `Value::Stored`
         // (ADR-0038), so no base-record re-read is needed.
         let decoded_id = NodeKey::decode(node.id.0.as_ref());
+        // The record, and then its encoding, which replaces it.
+        governor.hold(node.held_bytes())?;
+        records_held = records_held.saturating_add(node.held_bytes());
         let (key, record) = node_key_and_record(node, catalogue)?;
 
         match &decoded_id {
@@ -216,7 +244,11 @@ pub fn persist_changes(
                 }
             }
         }
-        if !written_keys.insert(key.encode()?) {
+        let encoded = key.encode()?;
+        // Kept in `node_records`, `entity_to_key`, `written_keys` and the
+        // staged put.
+        governor.hold(key_bytes(&encoded).saturating_mul(4))?;
+        if !written_keys.insert(encoded) {
             return Err(PersistError::DuplicateKeyInStatement {
                 label: key.label().to_string(),
                 key: format_key_tuple(key.key()),
@@ -231,7 +263,7 @@ pub fn persist_changes(
     // unique value freed by a SET is claimable in the same statement)
     // and the in-statement claims can catch two NEW nodes colliding
     // (acetone-ryg).
-    let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys);
+    let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys, governor);
     for (node, (key, _)) in changes.upserted_nodes.iter().zip(&node_records) {
         checker.check(node, key)?;
     }
@@ -240,18 +272,27 @@ pub fn persist_changes(
     // key (the rekey path) nets to the create rather than the delete
     // clobbering it: staged ops apply in order per map.
     for rel in &changes.deleted_rels {
+        governor.poll_clock()?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
+        // Kept in both staged deletes and `deleted_edge_keys`.
+        governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(3))?;
         txn.delete_edge(&edge)?;
     }
     for id in &changes.deleted_nodes {
+        governor.poll_clock()?;
         // A deleted base node's id is the memcomparable node-key encoding.
         let key = NodeKey::decode(id.0.as_ref())?;
+        index_entries.add(base, &key, None)?;
         txn.delete_node(&key)?;
     }
-    for (node, (key, record)) in changes.upserted_nodes.iter().zip(&node_records) {
-        txn.put_node(key, record)?;
+    for (node, (key, record)) in changes.upserted_nodes.iter().zip(node_records) {
+        governor.poll_clock()?;
+        index_entries.add(base, &key, Some(&record))?;
+        txn.put_node(&key, &record)?;
         if let Some(named) = changes.named_node_properties.get(&node.id) {
-            txn.resolve_node(key, named.clone())?;
+            // Kept by the transaction, and then by the save.
+            governor.hold(key_bytes(&key.encode()?).saturating_mul(2))?;
+            txn.resolve_node(&key, named.clone())?;
         }
     }
     // A CREATE cannot make a duplicate/parallel edge: acetone v0.1 has no
@@ -265,24 +306,17 @@ pub fn persist_changes(
         for rel in &changes.deleted_rels {
             deleted_edge_keys.insert(bound_edge_key(rel, &entity_to_key)?.encode_fwd()?);
         }
-        // `existing` starts as the base edge keys (minus those freed by a delete
-        // this statement) and grows with each created edge, so a collision with
-        // either base or an earlier create fails the insert.
-        let mut existing: HashSet<Vec<u8>> = HashSet::new();
-        for (key, _) in base.edges()? {
-            let enc = key.encode_fwd()?;
-            if !deleted_edge_keys.contains(&enc) {
-                existing.insert(enc);
-            }
-        }
+        let mut created_edge_keys: HashSet<Vec<u8>> = HashSet::new();
         for rel in &changes.created_rels {
+            governor.poll_clock()?;
+            governor.hold(rel.held_bytes())?;
             let edge = created_edge_key(rel, &entity_to_key, catalogue)?;
-            if !existing.insert(edge.encode_fwd()?) {
-                return Err(PersistError::DuplicateEdge {
-                    rtype: edge.rtype().to_string(),
-                    src: format_node_identity(edge.src().label(), edge.src().key()),
-                    dst: format_node_identity(edge.dst().label(), edge.dst().key()),
-                });
+            let encoded = edge.encode_fwd()?;
+            // Kept in `created_edge_keys` and both staged puts, and then by the
+            // save.
+            governor.hold(key_bytes(&encoded).saturating_mul(3 + SAVED_KEY_COPIES))?;
+            if !created_edge_keys.insert(encoded) {
+                return Err(duplicate_edge(&edge));
             }
             let record = EdgeRecord::new(record_without_disc(
                 convert_map(&rel.properties)?,
@@ -292,9 +326,21 @@ pub fn persist_changes(
             check_rel_types(catalogue, &edge, &record)?;
             txn.put_edge(&edge, &record)?;
         }
+        // Looked up among the created keys, so that the base's are not copied.
+        for (key, _) in base.edges()? {
+            governor.poll_clock()?;
+            let encoded = key.encode_fwd()?;
+            if created_edge_keys.contains(&encoded) && !deleted_edge_keys.contains(&encoded) {
+                return Err(duplicate_edge(&key));
+            }
+        }
     }
     for rel in &changes.modified_rels {
+        governor.poll_clock()?;
+        governor.hold(rel.held_bytes())?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
+        // Kept in both staged puts, and then by the save.
+        governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2 + SAVED_KEY_COPIES))?;
         let mut properties = convert_map(&rel.properties)?;
         // The discriminator is identity (spec §2): a SET that changes it
         // is refused exactly as a node-key SET is, compared against the
@@ -327,10 +373,96 @@ pub fn persist_changes(
         check_rel_types(catalogue, &edge, &record)?;
         txn.put_edge(&edge, &record)?;
         if let Some(named) = changes.named_rel_properties.get(&rel.id) {
+            governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2))?;
             txn.resolve_edge(&edge, named.clone())?;
         }
     }
+    // The save makes index entries last, once the staged node records are gone.
+    if let Some(entries) = index_entries.held_bytes() {
+        governor.recount(records_held, entries)?;
+    }
     Ok(())
+}
+
+/// The size of the entries a save adds to and removes from the indexes. They
+/// hold a copy of each indexed value, however long, and of the node's key.
+struct IndexEntries<'a> {
+    label_keys: LabelKeys,
+    /// Each index, with the bytes of the entries it loses and gains.
+    indexes: Vec<(&'a IndexDef, u64, u64)>,
+}
+
+impl<'a> IndexEntries<'a> {
+    fn new(catalogue: &'a Catalogue) -> Self {
+        let indexes: Vec<_> = catalogue.indexes().map(|def| (def, 0, 0)).collect();
+        IndexEntries {
+            label_keys: if indexes.is_empty() {
+                LabelKeys::new()
+            } else {
+                catalogue.label_keys()
+            },
+            indexes,
+        }
+    }
+
+    /// Count the entries that change when the node at `key` becomes `after`. A
+    /// node deleted and made again in one statement is counted for both, which
+    /// is more than the save holds.
+    fn add(
+        &mut self,
+        base: &Snapshot<'_>,
+        key: &NodeKey,
+        after: Option<&NodeRecord>,
+    ) -> Result<(), PersistError> {
+        if self.indexes.is_empty() {
+            return Ok(());
+        }
+        let before = base.get_node(key)?;
+        for (def, removed, added) in &mut self.indexes {
+            let change = changed_entries(key, before.as_ref(), after, def, &self.label_keys)?;
+            let size = |entry: Option<Vec<u8>>| entry.map_or(0, |entry| key_bytes(&entry));
+            *removed = removed.saturating_add(size(change.removed));
+            *added = added.saturating_add(size(change.added));
+        }
+        Ok(())
+    }
+
+    /// The most the save holds of them at one moment: every index's changes
+    /// are worked out first, then applied one index at a time, which reads
+    /// back what is removed and copies what is added. `None` when no index is
+    /// declared.
+    fn held_bytes(&self) -> Option<u64> {
+        let changed = self
+            .indexes
+            .iter()
+            .map(|(_, removed, added)| removed.saturating_add(*added))
+            .fold(0, u64::saturating_add);
+        let applying = self.indexes.iter().map(|(_, removed, added)| {
+            removed.saturating_add(added.saturating_mul(SAVED_KEY_COPIES))
+        });
+        Some(changed.saturating_add(applying.max()?))
+    }
+}
+
+/// How many more copies of a relationship's key, or of an index entry, the save
+/// makes, at most, while it holds the staged ones: the entry it writes to a
+/// leaf, and where keys are long enough to fill a chunk each, one at every
+/// level above. A node's key needs none of its own, as the copies this module
+/// makes of it are gone by then.
+const SAVED_KEY_COPIES: u64 = 3;
+
+/// Estimated bytes of one copy of a key, encoded or not (ADR-0087): its
+/// encoding, which is at least as long as the text in it, and what holds it.
+fn key_bytes(encoded: &[u8]) -> u64 {
+    128u64.saturating_add(encoded.len() as u64)
+}
+
+fn duplicate_edge(edge: &EdgeKey) -> PersistError {
+    PersistError::DuplicateEdge {
+        rtype: edge.rtype().to_string(),
+        src: format_node_identity(edge.src().label(), edge.src().key()),
+        dst: format_node_identity(edge.dst().label(), edge.dst().key()),
+    }
 }
 
 /// The relationship counterpart of the node declared-type check above
@@ -489,6 +621,7 @@ struct UniqueChecker<'a> {
     base: &'a Snapshot<'a>,
     written_keys: &'a HashSet<Vec<u8>>,
     deleted_keys: &'a HashSet<Vec<u8>>,
+    governor: &'a Governor,
     /// `(label, property, canonical value encoding)` claimed so far this
     /// statement.
     statement_claims: HashSet<(String, String, Vec<u8>)>,
@@ -500,12 +633,14 @@ impl<'a> UniqueChecker<'a> {
         base: &'a Snapshot<'a>,
         written_keys: &'a HashSet<Vec<u8>>,
         deleted_keys: &'a HashSet<Vec<u8>>,
+        governor: &'a Governor,
     ) -> Self {
         UniqueChecker {
             catalogue,
             base,
             written_keys,
             deleted_keys,
+            governor,
             statement_claims: HashSet::new(),
         }
     }
@@ -581,6 +716,7 @@ impl<'a> UniqueChecker<'a> {
             // nothing). Using CBOR here admitted a signed-zero breach
             // and falsely rejected NaN pairs (PR #208 review).
             if let Ok(value_enc) = acetone_model::keys::encode_key(std::slice::from_ref(value)) {
+                self.governor.hold(key_bytes(&value_enc))?;
                 let claim = (key.label().to_owned(), (*property).to_owned(), value_enc);
                 if !self.statement_claims.insert(claim) {
                     return Err(PersistError::UniqueViolation {
@@ -653,6 +789,7 @@ impl<'a> UniqueChecker<'a> {
     ) -> Result<Vec<NodeKey>, PersistError> {
         let mut out = Vec::new();
         for (other_key, other_record) in self.base.nodes()? {
+            self.governor.poll_clock()?;
             if other_key.label() == label && other_record.properties().get(property) == Some(value)
             {
                 out.push(other_key);
@@ -1188,5 +1325,259 @@ mod tests {
                 stack.extend(items);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod time_limit_tests {
+    use super::*;
+    use crate::exec::catalogue_from_schema;
+    use acetone_graph::repo::{InitOptions, Repository};
+    use acetone_model::schema::{LabelDef, SchemaEntry};
+
+    /// Working out what to save is held to the time limit by itself, not only
+    /// by the checks before and after it.
+    #[test]
+    fn persisting_stops_when_time_runs_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+        let schema = [SchemaEntry::Label {
+            name: "N".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        }];
+        let changes = WriteChanges {
+            upserted_nodes: vec![NodeValue {
+                id: EntityId::from_bytes([crate::exec::write::OVERLAY_ID_TAG, 1]),
+                labels: vec!["N".into()],
+                properties: BTreeMap::from([("id".to_owned(), Value::Int(1))]),
+            }],
+            deleted_nodes: Vec::new(),
+            created_rels: Vec::new(),
+            modified_rels: Vec::new(),
+            deleted_rels: Vec::new(),
+            named_node_properties: HashMap::new(),
+            named_rel_properties: HashMap::new(),
+        };
+        let catalogue = catalogue_from_schema(schema.to_vec());
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        for (clock, in_time) in [
+            (std::time::Duration::ZERO, false),
+            (std::time::Duration::MAX, true),
+        ] {
+            let mut txn = repo.begin_write().expect("begin");
+            let governor = Governor::new(QueryLimits::default().with_wall_clock(Some(clock)));
+            let result =
+                persist_changes_within(&changes, &mut txn, &catalogue, &snapshot, &governor);
+            assert_eq!(result.is_ok(), in_time, "{result:?}");
+            assert!(in_time || matches!(result, Err(PersistError::Limit(_))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod held_bytes_tests {
+    use super::*;
+    use crate::exec::catalogue_from_schema;
+    use acetone_graph::repo::{InitOptions, Repository};
+    use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+
+    const LONG: usize = 160_000;
+
+    fn node(id: &str, properties: &[(&str, &str)]) -> (NodeKey, NodeValue) {
+        let key = NodeKey::new("N", vec![ModelValue::String(id.into())]).expect("key");
+        let value = NodeValue {
+            id: EntityId::from_bytes(key.encode().expect("encode")),
+            labels: vec!["N".into()],
+            properties: [("id", id)]
+                .iter()
+                .chain(properties)
+                .map(|(name, text)| ((*name).to_owned(), Value::String((*text).to_owned())))
+                .collect(),
+        };
+        (key, value)
+    }
+
+    /// The bytes counted at the end of working out the save of `changes`,
+    /// over a graph that holds node `stored`, with that text, and node `long`,
+    /// whose key is that long, with a relationship from it to `stored`.
+    fn held_after(indexes: &[&[&str]], change: impl FnOnce(&mut WriteChanges)) -> u64 {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+        let mut schema = vec![
+            SchemaEntry::Label {
+                name: "N".into(),
+                def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            },
+            SchemaEntry::RelType {
+                name: "R".into(),
+                def: RelTypeDef::new(None, BTreeMap::new(), []).expect("type"),
+            },
+        ];
+        for (i, properties) in indexes.iter().enumerate() {
+            let properties = properties.iter().map(|p| (*p).to_owned()).collect();
+            schema.push(SchemaEntry::Index {
+                name: format!("i{i}"),
+                def: IndexDef::new("N", properties).expect("index"),
+            });
+        }
+        let mut txn = repo.begin_write().expect("begin");
+        for entry in &schema {
+            txn.put_schema(entry).expect("schema");
+        }
+        let text = |c: &str| ModelValue::String(c.repeat(LONG));
+        let stored = NodeRecord::new(vec![], BTreeMap::from([("text".to_owned(), text("x"))]));
+        txn.put_node(&node("stored", &[]).0, &stored).expect("put");
+        let long = NodeRecord::new(vec![], BTreeMap::new());
+        txn.put_node(&node(&"k".repeat(LONG), &[]).0, &long)
+            .expect("put");
+        txn.put_edge(&edge(), &EdgeRecord::new(BTreeMap::new()))
+            .expect("put");
+        txn.save().expect("save");
+
+        let mut changes = WriteChanges {
+            upserted_nodes: Vec::new(),
+            deleted_nodes: Vec::new(),
+            created_rels: Vec::new(),
+            modified_rels: Vec::new(),
+            deleted_rels: Vec::new(),
+            named_node_properties: HashMap::new(),
+            named_rel_properties: HashMap::new(),
+        };
+        change(&mut changes);
+        let catalogue = catalogue_from_schema(schema);
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let governor = Governor::new(QueryLimits::unbounded());
+        let mut txn = repo.begin_write().expect("begin");
+        persist_changes_within(&changes, &mut txn, &catalogue, &snapshot, &governor)
+            .expect("persist");
+        txn.save().expect("save");
+        governor.held()
+    }
+
+    /// Whether `held` is that many copies of the long text in records and in
+    /// encoded keys and entries, which take nine bytes for eight.
+    #[track_caller]
+    fn assert_copies(held: u64, records: u64, encoded: u64) {
+        let expected = LONG as u64 * records + LONG as u64 * 9 / 8 * encoded;
+        assert!(
+            held.abs_diff(expected) < 5_000,
+            "{held} held, {expected} expected"
+        );
+    }
+
+    fn edge() -> EdgeKey {
+        let (long, _) = node(&"k".repeat(LONG), &[]);
+        EdgeKey::new(long, "R", node("stored", &[]).0, ModelValue::Null).expect("edge")
+    }
+
+    #[test]
+    fn index_entries_are_counted_as_the_save_holds_them() {
+        let long = "y".repeat(LONG);
+        let same = "x".repeat(LONG);
+        let one: &[&[&str]] = &[&["text"]];
+        let two: &[&[&str]] = &[&["text"], &["text", "id"]];
+        let upsert = |indexes: &[&[&str]], id: &str, properties: &[(&str, &str)]| {
+            let (_, mut value) = node(id, properties);
+            if id == "new" {
+                value.id = EntityId::from_bytes([crate::exec::write::OVERLAY_ID_TAG, 1]);
+            }
+            held_after(indexes, |changes| changes.upserted_nodes.push(value))
+        };
+        // Without an index on it, only the record.
+        assert_copies(upsert(&[], "new", &[("text", &long)]), 1, 0);
+        // An index the node gives no entry to: the record is gone by then.
+        assert_copies(upsert(&[&["other"]], "new", &[("text", &long)]), 0, 0);
+        // An entry added is held once, and three times more while its index is
+        // written, which happens to one index at a time.
+        assert_copies(upsert(one, "new", &[("text", &long)]), 0, 4);
+        assert_copies(upsert(two, "new", &[("text", &long)]), 0, 5);
+        // One removed is held, and read back.
+        assert_copies(upsert(one, "stored", &[]), 0, 2);
+        assert_copies(upsert(two, "stored", &[]), 0, 3);
+        assert_copies(upsert(one, "stored", &[("text", &long)]), 0, 6);
+        // One that stays as it is is not held.
+        assert_copies(upsert(one, "stored", &[("text", &same), ("a", "b")]), 0, 0);
+        // A node deleted takes its entries with it.
+        let deleted = |indexes| {
+            held_after(indexes, |changes| {
+                changes.deleted_rels.push(rel());
+                changes.deleted_nodes.push(node("stored", &[]).1.id);
+            })
+        };
+        assert_copies(deleted(one) - deleted(&[]), 0, 2);
+    }
+
+    fn rel() -> RelValue {
+        RelValue {
+            id: EntityId::from_bytes(edge().encode_fwd().expect("encode")),
+            rel_type: "R".into(),
+            start: node(&"k".repeat(LONG), &[]).1.id,
+            end: node("stored", &[]).1.id,
+            properties: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn long_keys_are_counted_for_each_copy_kept() {
+        // Changed: both staged puts, and three copies while saving.
+        assert_copies(held_after(&[], |c| c.modified_rels.push(rel())), 0, 5);
+        // Deleted: both staged deletes and the set of deleted keys.
+        assert_copies(held_after(&[], |c| c.deleted_rels.push(rel())), 0, 3);
+        // A deleted node adds its staged delete and its own set.
+        let both = held_after(&[], |c| {
+            c.deleted_rels.push(rel());
+            c.deleted_nodes.push(rel().start);
+        });
+        assert_copies(both, 0, 5);
+    }
+
+    /// A list too deep for an index entry, which nests it one level further.
+    fn deep() -> ModelValue {
+        (0..acetone_model::keys::MAX_DEPTH).fold(ModelValue::List(Vec::new()), |v, _| {
+            ModelValue::List(vec![v])
+        })
+    }
+
+    /// Earlier versions stored such a value and left its node out of the
+    /// index. Counting the entries must not stop the write that corrects it.
+    #[test]
+    fn a_stored_value_no_index_entry_can_hold_can_be_corrected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+        let label = SchemaEntry::Label {
+            name: "N".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        };
+        let mut txn = repo.begin_write().expect("begin");
+        txn.put_schema(&label).expect("schema");
+        let (key, corrected) = node("a", &[("text", "short")]);
+        let stored = NodeRecord::new(vec![], BTreeMap::from([("text".to_owned(), deep())]));
+        txn.put_node(&key, &stored).expect("put");
+        txn.save().expect("save");
+
+        // The repository would refuse to declare this index over that value.
+        let index = SchemaEntry::Index {
+            name: "by_text".into(),
+            def: IndexDef::new("N", vec!["text".into()]).expect("index"),
+        };
+        let catalogue = catalogue_from_schema(vec![label, index]);
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let mut entries = IndexEntries::new(&catalogue);
+        let (_, record) = node_key_and_record(&corrected, &catalogue).expect("record");
+        entries
+            .add(&snapshot, &key, Some(&record))
+            .expect("corrected");
+        entries.add(&snapshot, &key, None).expect("deleted");
+        let error = entries.add(&snapshot, &key, Some(&stored));
+        assert!(
+            matches!(
+                error,
+                Err(PersistError::Graph(GraphError::Unindexable { .. }))
+            ),
+            "{error:?}"
+        );
     }
 }

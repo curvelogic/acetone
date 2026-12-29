@@ -2291,6 +2291,10 @@ pub mod acetone_cypher::bind::error
 pub enum acetone_cypher::bind::error::BindError
 pub acetone_cypher::bind::error::BindError::AmbiguousAggregation
 pub acetone_cypher::bind::error::BindError::AmbiguousAggregation::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::CallNeedsYield
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::columns: alloc::string::String
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::procedure: &'static str
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict::name: alloc::string::String
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict::span: acetone_cypher::span::Span
@@ -2466,6 +2470,10 @@ pub type acetone_cypher::bind::error::Suggestion::Output = T
 pub enum acetone_cypher::bind::BindError
 pub acetone_cypher::bind::BindError::AmbiguousAggregation
 pub acetone_cypher::bind::BindError::AmbiguousAggregation::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::CallNeedsYield
+pub acetone_cypher::bind::BindError::CallNeedsYield::columns: alloc::string::String
+pub acetone_cypher::bind::BindError::CallNeedsYield::procedure: &'static str
+pub acetone_cypher::bind::BindError::CallNeedsYield::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::ColumnNameConflict
 pub acetone_cypher::bind::BindError::ColumnNameConflict::name: alloc::string::String
 pub acetone_cypher::bind::BindError::ColumnNameConflict::span: acetone_cypher::span::Span
@@ -3210,6 +3218,8 @@ pub fn acetone_cypher::exec::eval::ExecError::clone(&self) -> acetone_cypher::ex
 impl core::cmp::Eq for acetone_cypher::exec::eval::ExecError
 impl core::cmp::PartialEq for acetone_cypher::exec::eval::ExecError
 pub fn acetone_cypher::exec::eval::ExecError::eq(&self, &acetone_cypher::exec::eval::ExecError) -> bool
+impl core::convert::From<acetone_cypher::exec::eval::ExecError> for acetone_cypher::persist::PersistError
+pub fn acetone_cypher::persist::PersistError::from(acetone_cypher::exec::eval::ExecError) -> Self
 impl core::convert::From<acetone_cypher::exec::eval::ExecError> for acetone_cypher::session::QueryError
 pub fn acetone_cypher::session::QueryError::from(acetone_cypher::exec::eval::ExecError) -> Self
 impl core::error::Error for acetone_cypher::exec::eval::ExecError
@@ -3259,6 +3269,7 @@ pub type acetone_cypher::exec::eval::ExecError::Output = T
 #[non_exhaustive] pub enum acetone_cypher::exec::eval::ResourceLimit
 pub acetone_cypher::exec::eval::ResourceLimit::CollectionLen
 pub acetone_cypher::exec::eval::ResourceLimit::ExpansionSteps
+pub acetone_cypher::exec::eval::ResourceLimit::MemoryBytes
 pub acetone_cypher::exec::eval::ResourceLimit::ResultRows
 pub acetone_cypher::exec::eval::ResourceLimit::ScannedCandidates
 pub acetone_cypher::exec::eval::ResourceLimit::ValueDepth
@@ -3430,6 +3441,7 @@ pub type acetone_cypher::exec::governor::Governor::Output = T
 #[non_exhaustive] pub struct acetone_cypher::exec::governor::QueryLimits
 pub acetone_cypher::exec::governor::QueryLimits::max_collection_len: u64
 pub acetone_cypher::exec::governor::QueryLimits::max_expansion_steps: u64
+pub acetone_cypher::exec::governor::QueryLimits::max_memory_bytes: u64
 pub acetone_cypher::exec::governor::QueryLimits::max_result_rows: u64
 pub acetone_cypher::exec::governor::QueryLimits::max_scanned_candidates: u64
 pub acetone_cypher::exec::governor::QueryLimits::max_work_units: u64
@@ -3438,6 +3450,7 @@ impl acetone_cypher::exec::governor::QueryLimits
 pub fn acetone_cypher::exec::governor::QueryLimits::unbounded() -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_collection_len(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_expansion_steps(self, u64) -> Self
+pub fn acetone_cypher::exec::governor::QueryLimits::with_max_memory_bytes(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_result_rows(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_scanned_candidates(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_work_units(self, u64) -> Self
@@ -4064,72 +4077,9 @@ pub type acetone_cypher::exec::value::RelValue::Output = T
 pub fn acetone_cypher::exec::value::render_stored(&acetone_model::Value) -> alloc::string::String
 pub type acetone_cypher::exec::value::Ternary = core::option::Option<bool>
 pub mod acetone_cypher::exec::write
-pub enum acetone_cypher::exec::write::Mutation
-pub acetone_cypher::exec::write::Mutation::AddNodeLabel
-pub acetone_cypher::exec::write::Mutation::AddNodeLabel::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::AddNodeLabel::label: alloc::string::String
-pub acetone_cypher::exec::write::Mutation::CreateNode(acetone_cypher::exec::value::NodeValue)
-pub acetone_cypher::exec::write::Mutation::CreateRel(acetone_cypher::exec::value::RelValue)
-pub acetone_cypher::exec::write::Mutation::DeleteNode
-pub acetone_cypher::exec::write::Mutation::DeleteNode::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::DeleteRel
-pub acetone_cypher::exec::write::Mutation::DeleteRel::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::RemoveNodeLabel
-pub acetone_cypher::exec::write::Mutation::RemoveNodeLabel::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::RemoveNodeLabel::label: alloc::string::String
-pub acetone_cypher::exec::write::Mutation::ReplaceNodeProperties
-pub acetone_cypher::exec::write::Mutation::ReplaceNodeProperties::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::ReplaceNodeProperties::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>
-pub acetone_cypher::exec::write::Mutation::ReplaceRelProperties
-pub acetone_cypher::exec::write::Mutation::ReplaceRelProperties::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::ReplaceRelProperties::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>
-pub acetone_cypher::exec::write::Mutation::SetNodeProperty
-pub acetone_cypher::exec::write::Mutation::SetNodeProperty::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::SetNodeProperty::key: alloc::string::String
-pub acetone_cypher::exec::write::Mutation::SetNodeProperty::value: core::option::Option<acetone_cypher::exec::value::Value>
-pub acetone_cypher::exec::write::Mutation::SetRelProperty
-pub acetone_cypher::exec::write::Mutation::SetRelProperty::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::write::Mutation::SetRelProperty::key: alloc::string::String
-pub acetone_cypher::exec::write::Mutation::SetRelProperty::value: core::option::Option<acetone_cypher::exec::value::Value>
-impl core::clone::Clone for acetone_cypher::exec::write::Mutation
-pub fn acetone_cypher::exec::write::Mutation::clone(&self) -> acetone_cypher::exec::write::Mutation
-impl core::fmt::Debug for acetone_cypher::exec::write::Mutation
-pub fn acetone_cypher::exec::write::Mutation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for acetone_cypher::exec::write::Mutation
-impl core::marker::Send for acetone_cypher::exec::write::Mutation
-impl core::marker::Sync for acetone_cypher::exec::write::Mutation
-impl core::marker::Unpin for acetone_cypher::exec::write::Mutation
-impl core::marker::UnsafeUnpin for acetone_cypher::exec::write::Mutation
-impl core::panic::unwind_safe::RefUnwindSafe for acetone_cypher::exec::write::Mutation
-impl core::panic::unwind_safe::UnwindSafe for acetone_cypher::exec::write::Mutation
-impl<T, U> core::convert::Into<U> for acetone_cypher::exec::write::Mutation where U: core::convert::From<T>
-pub fn acetone_cypher::exec::write::Mutation::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for acetone_cypher::exec::write::Mutation where U: core::convert::Into<T>
-pub type acetone_cypher::exec::write::Mutation::Error = core::convert::Infallible
-pub fn acetone_cypher::exec::write::Mutation::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for acetone_cypher::exec::write::Mutation where U: core::convert::TryFrom<T>
-pub type acetone_cypher::exec::write::Mutation::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn acetone_cypher::exec::write::Mutation::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for acetone_cypher::exec::write::Mutation where T: core::clone::Clone
-pub type acetone_cypher::exec::write::Mutation::Owned = T
-pub fn acetone_cypher::exec::write::Mutation::clone_into(&self, &mut T)
-pub fn acetone_cypher::exec::write::Mutation::to_owned(&self) -> T
-impl<T> core::any::Any for acetone_cypher::exec::write::Mutation where T: 'static + ?core::marker::Sized
-pub fn acetone_cypher::exec::write::Mutation::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for acetone_cypher::exec::write::Mutation where T: ?core::marker::Sized
-pub fn acetone_cypher::exec::write::Mutation::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for acetone_cypher::exec::write::Mutation where T: ?core::marker::Sized
-pub fn acetone_cypher::exec::write::Mutation::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for acetone_cypher::exec::write::Mutation where T: core::clone::Clone
-pub unsafe fn acetone_cypher::exec::write::Mutation::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for acetone_cypher::exec::write::Mutation
-pub fn acetone_cypher::exec::write::Mutation::from(T) -> T
-impl<T> typenum::type_operators::Same for acetone_cypher::exec::write::Mutation
-pub type acetone_cypher::exec::write::Mutation::Output = T
 pub struct acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> acetone_cypher::exec::write::MutableGraph<'a>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::add_node_label(&mut self, &acetone_cypher::exec::value::EntityId, alloc::string::String) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
-pub fn acetone_cypher::exec::write::MutableGraph<'a>::changes(&self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_node(&mut self, alloc::vec::Vec<alloc::string::String>, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::NodeValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_rel(&mut self, acetone_cypher::exec::value::EntityId, alloc::string::String, acetone_cypher::exec::value::EntityId, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::RelValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::current_node(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
@@ -4138,7 +4088,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_node(&mut self, &ac
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_rel(&mut self, &acetone_cypher::exec::value::RelValue)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::detach_delete_node(&mut self, &acetone_cypher::exec::value::EntityId)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::has_incident_rels(&self, &acetone_cypher::exec::value::EntityId) -> bool
-pub fn acetone_cypher::exec::write::MutableGraph<'a>::into_log(self) -> (alloc::vec::Vec<acetone_cypher::exec::write::Mutation>, acetone_cypher::exec::write::WriteSummary)
+pub fn acetone_cypher::exec::write::MutableGraph<'a>::into_changes(self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::new(&'a dyn acetone_cypher::exec::source::GraphSource) -> Self
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::node_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::rel_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::RelValue>
@@ -4302,6 +4252,8 @@ pub fn acetone_cypher::exec::eval::ExecError::clone(&self) -> acetone_cypher::ex
 impl core::cmp::Eq for acetone_cypher::exec::eval::ExecError
 impl core::cmp::PartialEq for acetone_cypher::exec::eval::ExecError
 pub fn acetone_cypher::exec::eval::ExecError::eq(&self, &acetone_cypher::exec::eval::ExecError) -> bool
+impl core::convert::From<acetone_cypher::exec::eval::ExecError> for acetone_cypher::persist::PersistError
+pub fn acetone_cypher::persist::PersistError::from(acetone_cypher::exec::eval::ExecError) -> Self
 impl core::convert::From<acetone_cypher::exec::eval::ExecError> for acetone_cypher::session::QueryError
 pub fn acetone_cypher::session::QueryError::from(acetone_cypher::exec::eval::ExecError) -> Self
 impl core::error::Error for acetone_cypher::exec::eval::ExecError
@@ -4348,68 +4300,6 @@ pub fn acetone_cypher::exec::eval::ExecError::from(T) -> T
 impl<T> gix_error::exn::ext::ErrorExt for acetone_cypher::exec::eval::ExecError where T: core::error::Error + core::marker::Send + core::marker::Sync + 'static
 impl<T> typenum::type_operators::Same for acetone_cypher::exec::eval::ExecError
 pub type acetone_cypher::exec::eval::ExecError::Output = T
-pub enum acetone_cypher::exec::Mutation
-pub acetone_cypher::exec::Mutation::AddNodeLabel
-pub acetone_cypher::exec::Mutation::AddNodeLabel::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::AddNodeLabel::label: alloc::string::String
-pub acetone_cypher::exec::Mutation::CreateNode(acetone_cypher::exec::value::NodeValue)
-pub acetone_cypher::exec::Mutation::CreateRel(acetone_cypher::exec::value::RelValue)
-pub acetone_cypher::exec::Mutation::DeleteNode
-pub acetone_cypher::exec::Mutation::DeleteNode::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::DeleteRel
-pub acetone_cypher::exec::Mutation::DeleteRel::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::RemoveNodeLabel
-pub acetone_cypher::exec::Mutation::RemoveNodeLabel::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::RemoveNodeLabel::label: alloc::string::String
-pub acetone_cypher::exec::Mutation::ReplaceNodeProperties
-pub acetone_cypher::exec::Mutation::ReplaceNodeProperties::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::ReplaceNodeProperties::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>
-pub acetone_cypher::exec::Mutation::ReplaceRelProperties
-pub acetone_cypher::exec::Mutation::ReplaceRelProperties::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::ReplaceRelProperties::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>
-pub acetone_cypher::exec::Mutation::SetNodeProperty
-pub acetone_cypher::exec::Mutation::SetNodeProperty::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::SetNodeProperty::key: alloc::string::String
-pub acetone_cypher::exec::Mutation::SetNodeProperty::value: core::option::Option<acetone_cypher::exec::value::Value>
-pub acetone_cypher::exec::Mutation::SetRelProperty
-pub acetone_cypher::exec::Mutation::SetRelProperty::id: acetone_cypher::exec::value::EntityId
-pub acetone_cypher::exec::Mutation::SetRelProperty::key: alloc::string::String
-pub acetone_cypher::exec::Mutation::SetRelProperty::value: core::option::Option<acetone_cypher::exec::value::Value>
-impl core::clone::Clone for acetone_cypher::exec::write::Mutation
-pub fn acetone_cypher::exec::write::Mutation::clone(&self) -> acetone_cypher::exec::write::Mutation
-impl core::fmt::Debug for acetone_cypher::exec::write::Mutation
-pub fn acetone_cypher::exec::write::Mutation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for acetone_cypher::exec::write::Mutation
-impl core::marker::Send for acetone_cypher::exec::write::Mutation
-impl core::marker::Sync for acetone_cypher::exec::write::Mutation
-impl core::marker::Unpin for acetone_cypher::exec::write::Mutation
-impl core::marker::UnsafeUnpin for acetone_cypher::exec::write::Mutation
-impl core::panic::unwind_safe::RefUnwindSafe for acetone_cypher::exec::write::Mutation
-impl core::panic::unwind_safe::UnwindSafe for acetone_cypher::exec::write::Mutation
-impl<T, U> core::convert::Into<U> for acetone_cypher::exec::write::Mutation where U: core::convert::From<T>
-pub fn acetone_cypher::exec::write::Mutation::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for acetone_cypher::exec::write::Mutation where U: core::convert::Into<T>
-pub type acetone_cypher::exec::write::Mutation::Error = core::convert::Infallible
-pub fn acetone_cypher::exec::write::Mutation::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for acetone_cypher::exec::write::Mutation where U: core::convert::TryFrom<T>
-pub type acetone_cypher::exec::write::Mutation::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn acetone_cypher::exec::write::Mutation::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for acetone_cypher::exec::write::Mutation where T: core::clone::Clone
-pub type acetone_cypher::exec::write::Mutation::Owned = T
-pub fn acetone_cypher::exec::write::Mutation::clone_into(&self, &mut T)
-pub fn acetone_cypher::exec::write::Mutation::to_owned(&self) -> T
-impl<T> core::any::Any for acetone_cypher::exec::write::Mutation where T: 'static + ?core::marker::Sized
-pub fn acetone_cypher::exec::write::Mutation::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for acetone_cypher::exec::write::Mutation where T: ?core::marker::Sized
-pub fn acetone_cypher::exec::write::Mutation::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for acetone_cypher::exec::write::Mutation where T: ?core::marker::Sized
-pub fn acetone_cypher::exec::write::Mutation::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for acetone_cypher::exec::write::Mutation where T: core::clone::Clone
-pub unsafe fn acetone_cypher::exec::write::Mutation::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for acetone_cypher::exec::write::Mutation
-pub fn acetone_cypher::exec::write::Mutation::from(T) -> T
-impl<T> typenum::type_operators::Same for acetone_cypher::exec::write::Mutation
-pub type acetone_cypher::exec::write::Mutation::Output = T
 pub enum acetone_cypher::exec::QueryError
 pub acetone_cypher::exec::QueryError::Bind(acetone_cypher::bind::error::BindError)
 pub acetone_cypher::exec::QueryError::Exec(acetone_cypher::exec::eval::ExecError)
@@ -4453,6 +4343,7 @@ pub type acetone_cypher::exec::QueryError::Output = T
 #[non_exhaustive] pub enum acetone_cypher::exec::ResourceLimit
 pub acetone_cypher::exec::ResourceLimit::CollectionLen
 pub acetone_cypher::exec::ResourceLimit::ExpansionSteps
+pub acetone_cypher::exec::ResourceLimit::MemoryBytes
 pub acetone_cypher::exec::ResourceLimit::ResultRows
 pub acetone_cypher::exec::ResourceLimit::ScannedCandidates
 pub acetone_cypher::exec::ResourceLimit::ValueDepth
@@ -4772,7 +4663,6 @@ pub type acetone_cypher::exec::source::MemoryGraph::Output = T
 pub struct acetone_cypher::exec::MutableGraph<'a>
 impl<'a> acetone_cypher::exec::write::MutableGraph<'a>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::add_node_label(&mut self, &acetone_cypher::exec::value::EntityId, alloc::string::String) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
-pub fn acetone_cypher::exec::write::MutableGraph<'a>::changes(&self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_node(&mut self, alloc::vec::Vec<alloc::string::String>, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::NodeValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_rel(&mut self, acetone_cypher::exec::value::EntityId, alloc::string::String, acetone_cypher::exec::value::EntityId, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::RelValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::current_node(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
@@ -4781,7 +4671,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_node(&mut self, &ac
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_rel(&mut self, &acetone_cypher::exec::value::RelValue)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::detach_delete_node(&mut self, &acetone_cypher::exec::value::EntityId)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::has_incident_rels(&self, &acetone_cypher::exec::value::EntityId) -> bool
-pub fn acetone_cypher::exec::write::MutableGraph<'a>::into_log(self) -> (alloc::vec::Vec<acetone_cypher::exec::write::Mutation>, acetone_cypher::exec::write::WriteSummary)
+pub fn acetone_cypher::exec::write::MutableGraph<'a>::into_changes(self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::new(&'a dyn acetone_cypher::exec::source::GraphSource) -> Self
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::node_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::rel_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::RelValue>
@@ -4856,6 +4746,7 @@ pub type acetone_cypher::exec::source::NoProcedures::Output = T
 #[non_exhaustive] pub struct acetone_cypher::exec::QueryLimits
 pub acetone_cypher::exec::QueryLimits::max_collection_len: u64
 pub acetone_cypher::exec::QueryLimits::max_expansion_steps: u64
+pub acetone_cypher::exec::QueryLimits::max_memory_bytes: u64
 pub acetone_cypher::exec::QueryLimits::max_result_rows: u64
 pub acetone_cypher::exec::QueryLimits::max_scanned_candidates: u64
 pub acetone_cypher::exec::QueryLimits::max_work_units: u64
@@ -4864,6 +4755,7 @@ impl acetone_cypher::exec::governor::QueryLimits
 pub fn acetone_cypher::exec::governor::QueryLimits::unbounded() -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_collection_len(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_expansion_steps(self, u64) -> Self
+pub fn acetone_cypher::exec::governor::QueryLimits::with_max_memory_bytes(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_result_rows(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_scanned_candidates(self, u64) -> Self
 pub fn acetone_cypher::exec::governor::QueryLimits::with_max_work_units(self, u64) -> Self
@@ -5357,6 +5249,7 @@ pub mod acetone_cypher::parser
 pub const acetone_cypher::parser::MAX_AST_DEPTH: usize
 pub const acetone_cypher::parser::MAX_CHAIN_EXPANSION: usize
 pub const acetone_cypher::parser::MAX_DEPTH: usize
+pub const acetone_cypher::parser::MAX_QUERY_BYTES: usize
 pub fn acetone_cypher::parser::parse(&str) -> core::result::Result<acetone_cypher::ast::Query, acetone_cypher::error::ParseError>
 pub fn acetone_cypher::parser::parse_literal(&str) -> core::result::Result<acetone_cypher::exec::value::Value, acetone_cypher::error::ParseError>
 pub mod acetone_cypher::persist
@@ -5384,6 +5277,7 @@ pub acetone_cypher::persist::PersistError::KeyValueType
 pub acetone_cypher::persist::PersistError::KeyValueType::label: alloc::string::String
 pub acetone_cypher::persist::PersistError::KeyValueType::property: alloc::string::String
 pub acetone_cypher::persist::PersistError::KeyValueType::type_name: &'static str
+pub acetone_cypher::persist::PersistError::Limit(acetone_cypher::exec::eval::ExecError)
 pub acetone_cypher::persist::PersistError::MissingRequired
 pub acetone_cypher::persist::PersistError::MissingRequired::key: alloc::string::String
 pub acetone_cypher::persist::PersistError::MissingRequired::label: alloc::string::String
@@ -5403,6 +5297,8 @@ pub acetone_cypher::persist::PersistError::WrongType::declared: &'static str
 pub acetone_cypher::persist::PersistError::WrongType::key: alloc::string::String
 pub acetone_cypher::persist::PersistError::WrongType::label: alloc::string::String
 pub acetone_cypher::persist::PersistError::WrongType::property: alloc::string::String
+impl core::convert::From<acetone_cypher::exec::eval::ExecError> for acetone_cypher::persist::PersistError
+pub fn acetone_cypher::persist::PersistError::from(acetone_cypher::exec::eval::ExecError) -> Self
 impl core::convert::From<acetone_cypher::persist::PersistError> for acetone_cypher::session::QueryError
 pub fn acetone_cypher::session::QueryError::from(acetone_cypher::persist::PersistError) -> Self
 impl core::convert::From<acetone_graph::error::GraphError> for acetone_cypher::persist::PersistError

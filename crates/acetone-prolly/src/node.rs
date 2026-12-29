@@ -25,11 +25,12 @@
 //!   non-empty, and no trailing bytes may follow the declared entries.
 //!
 //! A parent's claim about a child (`last_key`) is verified against the
-//! child's actual content on every read ([`read_node`]), so a
+//! child's actual content on every read ([`Located::read`]), so a
 //! wrong-but-well-formed node yields `Corrupt`, not a wrong answer.
 
 use acetone_store::{Bytes, ChunkStore, Hash};
 
+use crate::Root;
 use crate::error::ProllyError;
 use crate::{MAX_KEY_LEN, MAX_VALUE_LEN};
 
@@ -164,48 +165,101 @@ pub(crate) fn decode_node_self(data: &Bytes) -> Result<(u8, Node), ProllyError> 
     Ok((level, node))
 }
 
-/// Fetch and decode the node at `hash`, validating:
+/// A reference to a node together with everything its place in the tree says
+/// about it. Reads, scans, diffs, rebuilds and `verify_reachable` all follow
+/// references through this type, so one function decides whether a node lies
+/// where the tree says ([`Located::position_fault`]).
 ///
-/// - the chunk exists ([`ProllyError::MissingChunk`] otherwise — dangling
-///   references are detected, never followed silently);
-/// - its level tag equals `expect_level` (bounds every descent by the
-///   declared height: levels strictly decrease, so no reference cycle can
-///   trap a walk);
-/// - when the parent declared this child's boundary, the child's actual
-///   last key equals it (`expect_last_key`);
-/// - when a lower bound is known from the preceding sibling, the child's
-///   first key lies strictly above it (`min_key_exclusive`), so a node
-///   cannot smuggle keys into a range it does not own.
-pub(crate) fn read_node<S: ChunkStore>(
-    store: &S,
-    hash: &Hash,
-    expect_level: u8,
-    expect_last_key: Option<&[u8]>,
-    min_key_exclusive: Option<&[u8]>,
-) -> Result<Node, ProllyError> {
-    let data = store
-        .get(hash)?
-        .ok_or(ProllyError::MissingChunk { hash: *hash })?;
-    let node = decode_node(&data, expect_level)?;
-    if let Some(want) = expect_last_key {
-        match node.last_key() {
-            Some(got) if got == want => {}
-            _ => {
-                return Err(corrupt(format!(
-                    "chunk {hash} does not end at the key its parent declares"
-                )));
-            }
+/// The bounds hold for the whole subtree: a node ends exactly at the key its
+/// parent declares, and starts above the end of whatever precedes it at any
+/// level. So keys met in tree order are strictly ascending without a further
+/// check.
+#[derive(Debug, Clone)]
+pub(crate) struct Located {
+    pub hash: Hash,
+    /// The level the parent, or the root descriptor, says the node is at.
+    pub level: u8,
+    /// The parent's claim about the node's largest key; `None` for a root.
+    pub last_key: Option<Bytes>,
+    /// The largest key before the node, which its smallest must exceed;
+    /// `None` on the left spine.
+    pub min_key: Option<Bytes>,
+}
+
+impl Located {
+    /// The root of a tree, about which nothing but the level is claimed.
+    pub(crate) fn root(root: &Root) -> Self {
+        Located {
+            hash: root.hash,
+            level: root.top_level(),
+            last_key: None,
+            min_key: None,
         }
     }
-    if let Some(min) = min_key_exclusive
-        && let Some(first) = node.first_key()
-        && first <= min
-    {
-        return Err(corrupt(format!(
-            "chunk {hash} contains keys below its position in the tree"
-        )));
+
+    /// The child at `index` of this node, whose references are `refs`. A
+    /// first child inherits this node's own lower bound; losing it would let
+    /// a leaf on the left edge of a subtree hold keys below its position.
+    /// Only for an inner node, whose level is above 0.
+    pub(crate) fn child(&self, refs: &[NodeRef], index: usize) -> Self {
+        Located {
+            hash: refs[index].hash,
+            level: self.level - 1,
+            last_key: Some(refs[index].last_key.clone()),
+            min_key: match index.checked_sub(1) {
+                Some(before) => Some(refs[before].last_key.clone()),
+                None => self.min_key.clone(),
+            },
+        }
     }
-    Ok(node)
+
+    /// Fetch and decode the node, validating that:
+    ///
+    /// - the chunk exists ([`ProllyError::MissingChunk`] otherwise: a
+    ///   dangling reference is detected, never followed silently);
+    /// - it lies where the tree says ([`Located::position_fault`]).
+    pub(crate) fn read<S: ChunkStore>(&self, store: &S) -> Result<Node, ProllyError> {
+        let hash = self.hash;
+        let data = store
+            .get(&hash)?
+            .ok_or(ProllyError::MissingChunk { hash })?;
+        let node = decode_node(&data, self.level)?;
+        match self.position_fault(self.level, node.first_key(), node.last_key()) {
+            None => Ok(node),
+            Some(fault) => Err(corrupt(format!("chunk {hash} {fault}"))),
+        }
+    }
+
+    /// Why a node with this level tag, first key and last key does not belong
+    /// here, or `None` when it does:
+    ///
+    /// - its level must be the one the tree requires (levels strictly
+    ///   decrease, so no reference cycle can trap a walk);
+    /// - its last key must be the one its parent declares;
+    /// - its first key must lie above its lower bound, so a node cannot
+    ///   smuggle keys into a range it does not own.
+    pub(crate) fn position_fault(
+        &self,
+        level: u8,
+        first_key: Option<&[u8]>,
+        last_key: Option<&[u8]>,
+    ) -> Option<String> {
+        if level != self.level {
+            return Some(format!(
+                "has level tag {level} where the tree requires level {}",
+                self.level
+            ));
+        }
+        if self.last_key.is_some() && self.last_key.as_deref() != last_key {
+            return Some("does not end at the key its parent declares".to_owned());
+        }
+        if let (Some(min), Some(first)) = (self.min_key.as_deref(), first_key)
+            && first <= min
+        {
+            return Some("contains keys below its position in the tree".to_owned());
+        }
+        None
+    }
 }
 
 /// Append the deterministic serialisation of one leaf entry, rejecting

@@ -9,7 +9,7 @@ use crate::ast::QuantifierKind;
 use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::bind::bound::{BoundExpr, BoundPathPattern, VarId};
 use crate::exec::source::GraphSource;
-use crate::exec::value::{MAX_VALUE_DEPTH, NodeValue, Ternary, Value};
+use crate::exec::value::{self, MAX_VALUE_DEPTH, NodeValue, Ternary, Value};
 use crate::span::Span;
 
 use thiserror::Error;
@@ -61,6 +61,8 @@ pub enum ResourceLimit {
     ScannedCandidates,
     /// The length of a single list/collection.
     CollectionLen,
+    /// The estimated memory the query's rows and values hold (ADR-0087).
+    MemoryBytes,
     /// The optional wall-clock backstop.
     WallClock,
     /// The container nesting depth of a single constructed value
@@ -78,6 +80,7 @@ impl std::fmt::Display for ResourceLimit {
             ResourceLimit::ExpansionSteps => "expansion-step",
             ResourceLimit::ScannedCandidates => "scanned-candidate",
             ResourceLimit::CollectionLen => "collection-size",
+            ResourceLimit::MemoryBytes => "memory",
             ResourceLimit::WallClock => "wall-clock",
             ResourceLimit::ValueDepth => "value-nesting-depth",
         };
@@ -112,14 +115,45 @@ impl ExecError {
 }
 
 /// One result row: values indexed by VarId.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Row {
     slots: BTreeMap<u32, Value>,
+    /// Estimated heap bytes of the values, kept as they change.
+    values_bytes: u64,
+}
+
+/// How many rows this thread has copied, for tests that a loop copies none.
+#[cfg(test)]
+pub(crate) mod row_copies {
+    thread_local! {
+        pub(crate) static COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+}
+
+impl Clone for Row {
+    fn clone(&self) -> Row {
+        #[cfg(test)]
+        row_copies::COUNT.with(|count| count.set(count.get() + 1));
+        Row {
+            slots: self.slots.clone(),
+            values_bytes: self.values_bytes,
+        }
+    }
 }
 
 impl Row {
     pub fn get(&self, var: VarId) -> Value {
         self.slots.get(&var.0).cloned().unwrap_or(Value::Null)
+    }
+
+    /// As [`Self::get`], without copying the value.
+    pub(crate) fn get_ref(&self, var: VarId) -> &Value {
+        self.slots.get(&var.0).unwrap_or(&Value::Null)
+    }
+
+    /// Estimated bytes this row holds (ADR-0087). Constant time.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        value::map_bytes(self.slots.len(), 8).saturating_add(self.values_bytes)
     }
 
     /// Distinguishes a variable bound to null (matches nothing in a
@@ -129,7 +163,10 @@ impl Row {
     }
 
     pub fn set(&mut self, var: VarId, value: Value) {
-        self.slots.insert(var.0, value);
+        self.values_bytes = self.values_bytes.saturating_add(value.heap_bytes());
+        if let Some(old) = self.slots.insert(var.0, value) {
+            self.values_bytes = self.values_bytes.saturating_sub(old.heap_bytes());
+        }
     }
 
     /// Apply `f` to every bound value in place — used after a write clause
@@ -139,6 +176,7 @@ impl Row {
         for value in self.slots.values_mut() {
             f(value);
         }
+        self.values_bytes = self.slots.values().map(Value::heap_bytes).sum();
     }
 }
 
@@ -168,6 +206,10 @@ const EXPAND_MEMO_TUPLE_CAP: usize = 1_000_000;
 /// [`EXPAND_MEMO_TUPLE_CAP`]: past the cap, scans still run and charge;
 /// their results just stop being retained.
 const SCAN_MEMO_NODE_CAP: usize = 1_000_000;
+
+/// The most estimated bytes the two memos of one context may keep between
+/// them. Entities vary in size, so the counts above do not bound memory.
+const MEMO_BYTE_CAP: u64 = 512 << 20;
 
 /// Whether a probe result of `len` tuples may be retained when `retained`
 /// tuples are already held. Extracted so the boundary is unit-testable —
@@ -222,15 +264,28 @@ pub(crate) struct ScanCache {
     expands: std::cell::RefCell<HashMap<ExpandKey, ExpandEntry>>,
     /// Total tuples retained in `expands`, against [`EXPAND_MEMO_TUPLE_CAP`].
     expand_tuples: std::cell::Cell<usize>,
+    /// Estimated bytes kept in both memos, against [`MEMO_BYTE_CAP`].
+    bytes: std::cell::Cell<u64>,
 }
 
 impl ScanCache {
+    /// Whether an entry of `bytes` fits the byte cap; counts it if it does.
+    fn admit(&self, bytes: u64, governor: &super::governor::Governor) -> bool {
+        let total = self.bytes.get().saturating_add(bytes);
+        let fits = total <= governor.memo_cap(MEMO_BYTE_CAP);
+        if fits {
+            self.bytes.set(total);
+        }
+        fits
+    }
+
     /// The nodes carrying `labels`, materialised from `graph` on first use
     /// and shared thereafter.
     pub(crate) fn nodes_by_labels(
         &self,
         graph: &dyn GraphSource,
         labels: &[String],
+        governor: &super::governor::Governor,
     ) -> std::rc::Rc<Vec<NodeValue>> {
         // Normalised key: `:L:L` and `:L` denote the same candidate set,
         // and the raw vector let repeated tokens mint distinct keys each
@@ -243,7 +298,9 @@ impl ScanCache {
             return std::rc::Rc::clone(hit);
         }
         let nodes = std::rc::Rc::new(graph.nodes_by_labels(labels));
-        if retention_fits_scan(self.label_nodes.get(), nodes.len()) {
+        if retention_fits_scan(self.label_nodes.get(), nodes.len())
+            && self.admit(nodes.iter().map(NodeValue::held_bytes).sum(), governor)
+        {
             self.label_nodes.set(self.label_nodes.get() + nodes.len());
             self.by_labels
                 .borrow_mut()
@@ -260,6 +317,7 @@ impl ScanCache {
         node: &crate::exec::value::EntityId,
         direction: crate::ast::Direction,
         types: &[String],
+        governor: &super::governor::Governor,
     ) -> ExpandEntry {
         let key = (node.clone(), direction, types.to_vec());
         if let Some(hit) = self.expands.borrow().get(&key) {
@@ -269,7 +327,15 @@ impl ScanCache {
         // Retention is capped (never the probe itself, and never its
         // charges): past the cap the result is returned uncached.
         let retained = self.expand_tuples.get();
-        if retention_fits(retained, result.len()) {
+        if retention_fits(retained, result.len())
+            && self.admit(
+                result
+                    .iter()
+                    .map(|(rel, node)| rel.held_bytes() + node.held_bytes())
+                    .sum(),
+                governor,
+            )
+        {
             self.expand_tuples.set(retained + result.len());
             self.expands
                 .borrow_mut()
@@ -332,7 +398,28 @@ impl<'a> EvalCtx<'a> {
 pub(crate) fn expr_identity(expr: &BoundExpr) -> usize {
     expr as *const BoundExpr as usize
 }
+
+/// Evaluate `expr`. Everything built on the way, the result included, counts
+/// towards the memory limit until this returns; a caller that keeps the
+/// result counts it where it puts it (ADR-0087).
 pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecError> {
+    let mark = ctx.governor.held();
+    let value = eval_held(expr, row, ctx)?;
+    ctx.governor.settle(mark, 0)?;
+    Ok(value)
+}
+
+/// As [`eval`], but the result still counts when this returns. An expression
+/// evaluates its operands with this, so all that are alive together count
+/// together; its own call then replaces them with its result.
+pub(crate) fn eval_held(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecError> {
+    let mark = ctx.governor.held();
+    let value = eval_node(expr, row, ctx)?;
+    ctx.governor.settle(mark, value.held_bytes())?;
+    Ok(value)
+}
+
+fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecError> {
     match expr {
         BoundExpr::Literal { value, span: _ } => Ok(match value {
             Literal::Null => Value::Null,
@@ -352,30 +439,44 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
         }
         BoundExpr::Variable { id, .. } => Ok(row.get(*id)),
         BoundExpr::Property { base, key, span } => {
-            let base = eval(base, row, ctx)?;
+            // Reading one property of a variable need not copy the whole value.
+            if let BoundExpr::Variable { id, .. } = &**base {
+                return property_access(row.get_ref(*id), key, *span);
+            }
+            let base = eval_held(base, row, ctx)?;
             property_access(&base, key, *span)
         }
         BoundExpr::Unary { op, operand, span } => {
             // A read carrier decays to its string rendering the moment an
             // operator consumes it (ADR-0038): from here on it is a string.
-            let value = eval(operand, row, ctx)?.decayed();
+            let value = eval_held(operand, row, ctx)?.decayed();
             unary(*op, value, *span)
         }
         BoundExpr::Binary { op, lhs, rhs, span } => {
-            // AND/OR/XOR need ternary short-circuit handling over both
-            // sides; everything else evaluates strictly.
+            // AND/OR/XOR work on ternary truth values, and AND and OR stop
+            // at a left side that decides them; everything else evaluates
+            // strictly.
             match op {
                 BinaryOp::And | BinaryOp::Or | BinaryOp::Xor => {
-                    let a = truth(&eval(lhs, row, ctx)?, *span)?;
-                    let b = truth(&eval(rhs, row, ctx)?, *span)?;
+                    let a = truth(&eval_held(lhs, row, ctx)?, *span)?;
+                    let decided = matches!(
+                        (op, a),
+                        (BinaryOp::And, Some(false)) | (BinaryOp::Or, Some(true))
+                    );
+                    // A right side that can never be a boolean is a mistake
+                    // in the query, so it is still reported.
+                    if decided && !is_never_boolean(rhs) {
+                        return Ok(ternary_to_value(a));
+                    }
+                    let b = truth(&eval_held(rhs, row, ctx)?, *span)?;
                     Ok(ternary_to_value(logic(*op, a, b)))
                 }
                 _ => {
                     // Both operands decay a read carrier to its string
                     // rendering before any comparison, arithmetic, `+`, `IN`
                     // or `STARTS WITH`/`CONTAINS` (ADR-0038).
-                    let a = eval(lhs, row, ctx)?.decayed();
-                    let b = eval(rhs, row, ctx)?.decayed();
+                    let a = eval_held(lhs, row, ctx)?.decayed();
+                    let b = eval_held(rhs, row, ctx)?.decayed();
                     binary(*op, a, b, *span, ctx.governor)
                 }
             }
@@ -385,14 +486,14 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
             negated,
             span: _,
         } => {
-            let value = eval(operand, row, ctx)?;
+            let value = eval_held(operand, row, ctx)?;
             Ok(Value::Bool(value.is_null() != *negated))
         }
         BoundExpr::HasLabels {
             subject,
             labels,
             span,
-        } => match eval(subject, row, ctx)?.decayed() {
+        } => match eval_held(subject, row, ctx)?.decayed() {
             Value::Null => Ok(Value::Null),
             Value::Node(node) => Ok(Value::Bool(
                 labels.iter().all(|label| node.labels.contains(label)),
@@ -415,7 +516,7 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
                 // A carrier passed to a function decays to its string rendering
                 // (ADR-0038), so `toUpper`/`substring`/`toString`/… see the same
                 // string the runtime saw before the carrier existed.
-                values.push(eval(arg, row, ctx)?.decayed());
+                values.push(eval_held(arg, row, ctx)?.decayed());
             }
             crate::exec::functions::call(def.name, values, *span, ctx.graph, ctx.governor)
         }
@@ -442,32 +543,32 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
         } => {
             match operand {
                 Some(operand) => {
-                    let subject = eval(operand, row, ctx)?;
+                    let subject = eval_held(operand, row, ctx)?;
                     for (candidate, result) in whens {
-                        let candidate = eval(candidate, row, ctx)?;
+                        let candidate = eval_held(candidate, row, ctx)?;
                         if subject.eq3(&candidate) == Some(true) {
-                            return eval(result, row, ctx);
+                            return eval_held(result, row, ctx);
                         }
                     }
                 }
                 None => {
                     for (condition, result) in whens {
-                        let condition = eval(condition, row, ctx)?;
+                        let condition = eval_held(condition, row, ctx)?;
                         if truth(&condition, result.span())? == Some(true) {
-                            return eval(result, row, ctx);
+                            return eval_held(result, row, ctx);
                         }
                     }
                 }
             }
             match else_expr {
-                Some(expr) => eval(expr, row, ctx),
+                Some(expr) => eval_held(expr, row, ctx),
                 None => Ok(Value::Null),
             }
         }
         BoundExpr::ListLiteral { items, span } => {
             let mut values = Vec::with_capacity(items.len());
             for item in items {
-                let value = eval(item, row, ctx)?;
+                let value = eval_held(item, row, ctx)?;
                 // The construction-time depth cap (acetone-19x): a list
                 // literal inside a reduce is exactly how a shallow AST builds
                 // an arbitrarily deep value.
@@ -483,7 +584,7 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
             map,
             span,
         } => {
-            let list = eval(list, row, ctx)?;
+            let list = eval_held(list, row, ctx)?;
             let items = match list {
                 Value::Null => return Ok(Value::Null),
                 Value::List(items) => items,
@@ -495,12 +596,17 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
                 }
             };
             let mut out = Vec::new();
+            // The copy of the row the body sees, and in it a copy of the item.
             let mut inner = row.clone();
+            ctx.governor.hold(inner.held_bytes())?;
             for item in items {
+                let item_bytes = item.held_bytes();
+                ctx.governor.hold(item_bytes)?;
                 inner.set(*variable, item.clone());
                 if let Some(predicate) = where_clause
                     && truth(&eval(predicate, &inner, ctx)?, *span)? != Some(true)
                 {
+                    ctx.governor.release(item_bytes);
                     continue;
                 }
                 // Charge each produced element (linear work) against the
@@ -508,7 +614,12 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
                 // bounded without over-charging quadratically.
                 ctx.governor.collection_push(out.len())?;
                 let value = match map {
-                    Some(map) => eval(map, &inner, ctx)?,
+                    Some(map) => {
+                        let value = eval_held(map, &inner, ctx)?;
+                        ctx.governor.release(item_bytes);
+                        value
+                    }
+                    // Kept, so it stays counted.
                     None => item,
                 };
                 // Construction-time depth cap (acetone-19x).
@@ -524,7 +635,7 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
             predicate,
             span,
         } => {
-            let list = eval(list, row, ctx)?;
+            let list = eval_held(list, row, ctx)?;
             let items = match list {
                 Value::Null => return Ok(Value::Null),
                 Value::List(items) => items,
@@ -545,7 +656,7 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
             expr,
             span,
         } => {
-            let list = eval(list, row, ctx)?;
+            let list = eval_held(list, row, ctx)?;
             let items = match list {
                 Value::Null => return Ok(Value::Null),
                 Value::List(items) => items,
@@ -556,22 +667,27 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
                     });
                 }
             };
-            let mut acc = eval(init, row, ctx)?;
             let mut inner = row.clone();
+            ctx.governor.hold(inner.held_bytes())?;
+            // `mark` leaves out the accumulator, which each step replaces.
+            let mark = ctx.governor.held();
+            let mut acc = eval_held(init, row, ctx)?;
             for (index, item) in items.into_iter().enumerate() {
                 // Charge each fold step so a reduce over a large list is
                 // CPU-accounted, not just bounded by the source list's size.
                 ctx.governor.collection_push(index)?;
                 inner.set(*accumulator, acc);
                 inner.set(*variable, item);
-                acc = eval(expr, &inner, ctx)?;
+                let before = ctx.governor.held();
+                acc = eval_held(expr, &inner, ctx)?;
+                ctx.governor.settle(mark, ctx.governor.held() - before)?;
             }
             Ok(acc)
         }
         BoundExpr::MapLiteral { entries, span } => {
             let mut map = BTreeMap::new();
             for (key, value) in entries {
-                let value = eval(value, row, ctx)?;
+                let value = eval_held(value, row, ctx)?;
                 // Construction-time depth cap (acetone-19x).
                 ensure_nestable(&value, *span)?;
                 map.insert(key.clone(), value);
@@ -582,8 +698,8 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
             // Decay a carrier used as a container or a map/list key (ADR-0038);
             // a carrier is a scalar, so as a base it errors exactly as its
             // string rendering would, and as a key it matches by that string.
-            let base = eval(base, row, ctx)?.decayed();
-            let index = eval(index, row, ctx)?.decayed();
+            let base = eval_held(base, row, ctx)?.decayed();
+            let index = eval_held(index, row, ctx)?.decayed();
             index_access(base, index, *span)
         }
         BoundExpr::Slice {
@@ -594,13 +710,13 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
         } => {
             // A carrier decays before slicing (ADR-0038): as a scalar base it
             // errors as its string rendering would; the bounds are integers.
-            let base = eval(base, row, ctx)?.decayed();
+            let base = eval_held(base, row, ctx)?.decayed();
             let from = match from {
-                Some(expr) => Some(eval(expr, row, ctx)?.decayed()),
+                Some(expr) => Some(eval_held(expr, row, ctx)?.decayed()),
                 None => None,
             };
             let to = match to {
-                Some(expr) => Some(eval(expr, row, ctx)?.decayed()),
+                Some(expr) => Some(eval_held(expr, row, ctx)?.decayed()),
                 None => None,
             };
             slice_access(base, from, to, *span)
@@ -621,6 +737,7 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
                 row: row.clone(),
                 used_rels: std::collections::HashSet::new(),
             };
+            ctx.governor.hold(state.held_bytes())?;
             let mut items = Vec::new();
             for matched in crate::exec::run::match_path(pattern, state, ctx)? {
                 if let Some(pred) = where_clause
@@ -628,7 +745,7 @@ pub fn eval(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecErr
                 {
                     continue;
                 }
-                let value = eval(map, &matched.row, ctx)?;
+                let value = eval_held(map, &matched.row, ctx)?;
                 ensure_nestable(&value, *span)?;
                 // Charge each collected element like other comprehensions.
                 ctx.governor.collection_push(items.len())?;
@@ -669,6 +786,16 @@ pub fn truth(value: &Value, span: Span) -> Result<Ternary, ExecError> {
             message: format!("expected a boolean, got {}", other.type_name()),
             span,
         }),
+    }
+}
+
+/// Whether an expression is written as a value of another type.
+fn is_never_boolean(expr: &BoundExpr) -> bool {
+    use crate::ast::Literal;
+    match expr {
+        BoundExpr::Literal { value, .. } => !matches!(value, Literal::Boolean(_) | Literal::Null),
+        BoundExpr::ListLiteral { .. } | BoundExpr::MapLiteral { .. } => true,
+        _ => false,
     }
 }
 
@@ -1052,9 +1179,9 @@ fn pattern_exists(pattern: &BoundPathPattern, row: &Row, ctx: &EvalCtx) -> Resul
     let pinned: Vec<NodeValue>;
     let scanned: std::rc::Rc<Vec<NodeValue>>;
     let starts: &[NodeValue] = match &pattern.start.var {
-        Some(var) => match row.get(*var) {
+        Some(var) => match row.get_ref(*var) {
             Value::Node(node) => {
-                pinned = vec![node];
+                pinned = vec![node.clone()];
                 &pinned
             }
             Value::Null => return Ok(false),
@@ -1067,7 +1194,9 @@ fn pattern_exists(pattern: &BoundPathPattern, row: &Row, ctx: &EvalCtx) -> Resul
         // (PR #219 review blocker 2 — the sibling path the match_path fix
         // missed; charges are deliberately cache-oblivious, ADR-0069).
         None => {
-            let candidates = ctx.scans.nodes_by_labels(ctx.graph, &pattern.start.labels);
+            let candidates =
+                ctx.scans
+                    .nodes_by_labels(ctx.graph, &pattern.start.labels, ctx.governor);
             ctx.governor.scan(candidates.len())?;
             scanned = candidates;
             &scanned
@@ -1108,9 +1237,10 @@ fn probe_steps(
             span: rel.span,
         });
     }
+    ctx.governor.poll_clock()?;
     for (rel_value, neighbour) in ctx
         .scans
-        .expand(ctx.graph, &from.id, rel.direction, &rel.types)
+        .expand(ctx.graph, &from.id, rel.direction, &rel.types, ctx.governor)
         .iter()
     {
         // Every edge considered is an expansion step, here as in
@@ -1119,7 +1249,7 @@ fn probe_steps(
         ctx.governor.hop()?;
         // A bound relationship variable pins the exact relationship.
         if let Some(var) = rel.var {
-            match row.get(var) {
+            match row.get_ref(var) {
                 Value::Relationship(bound) if bound.id == rel_value.id => {}
                 Value::Relationship(_) => continue,
                 _ => continue,
@@ -1127,7 +1257,7 @@ fn probe_steps(
         }
         // A bound node variable pins the neighbour.
         if let Some(var) = node.var {
-            match row.get(var) {
+            match row.get_ref(var) {
                 Value::Node(bound) if bound.id == neighbour.id => {}
                 _ => continue,
             }
@@ -1162,16 +1292,20 @@ fn quantify(
     let mut t = 0usize;
     let mut n = 0usize;
     let mut inner = row.clone();
+    ctx.governor.hold(inner.held_bytes())?;
     for (index, item) in items.iter().enumerate() {
         // Charge each predicate evaluation so a quantifier over a large list
         // is CPU-accounted.
         ctx.governor.collection_push(index)?;
+        let item_bytes = item.held_bytes();
+        ctx.governor.hold(item_bytes)?;
         inner.set(variable, item.clone());
         match truth(&eval(predicate, &inner, ctx)?, span)? {
             Some(true) => t += 1,
             Some(false) => {}
             None => n += 1,
         }
+        ctx.governor.release(item_bytes);
     }
     let f = items.len() - t - n;
     let value = match kind {
@@ -1308,11 +1442,12 @@ mod scan_cache_tests {
         let cache = ScanCache::default();
         let a = EntityId::from_bytes(b"a".to_vec());
         let b = EntityId::from_bytes(b"b".to_vec());
-        cache.expand(&TwoEdges, &a, Direction::Out, &[]);
+        let governor = crate::exec::Governor::new(crate::exec::QueryLimits::default());
+        cache.expand(&TwoEdges, &a, Direction::Out, &[], &governor);
         assert_eq!(cache.expand_tuples.get(), 2, "first probe retains 2 tuples");
-        cache.expand(&TwoEdges, &a, Direction::Out, &[]);
+        cache.expand(&TwoEdges, &a, Direction::Out, &[], &governor);
         assert_eq!(cache.expand_tuples.get(), 2, "a hit retains nothing new");
-        cache.expand(&TwoEdges, &b, Direction::Out, &[]);
+        cache.expand(&TwoEdges, &b, Direction::Out, &[], &governor);
         assert_eq!(
             cache.expand_tuples.get(),
             4,

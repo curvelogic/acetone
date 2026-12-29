@@ -16,6 +16,15 @@ fine.)
 
 ## [Unreleased]
 
+### Added
+
+- **A limit on the memory a query holds** (ADR-0087):
+  `QueryLimits::max_memory_bytes`, 4 GiB by default, with
+  `with_max_memory_bytes` to change it. It counts what the query's rows,
+  values and pending changes hold at one moment, the index entries a write
+  adds and removes included, by a fixed estimate, so a query meets it at the
+  same point on every machine.
+
 ### Changed
 
 - **The markdown change report puts everything from the graph in code
@@ -39,6 +48,11 @@ fine.)
   workspace as it was.
 
 - **`schema apply` reads at most 16 MiB**, as the daemon already did.
+
+- **`CALL` works in a query that writes** (acetone-i8z), as in
+  `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
+  fail with a message about a provider. A procedure reads what is saved, not
+  what the same query has changed so far.
 
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
   error and exits non-zero** (acetone-i0at.3). Queries answer from these
@@ -69,6 +83,23 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
+  which the limit does not count.
+
+- **The time limit covers the whole statement.** `--timeout` and
+  `QueryLimits::wall_clock` now start before parsing, and also bound working
+  out what a write will save. A write that runs out of time changes nothing.
+
+- **Creating many nodes in one statement takes time in proportion to their
+  number**, where it grew with the square of it (acetone-yljb.1).
+
+- **Breaking (library, `acetone-cypher`):** `Mutation` and
+  `MutableGraph::into_log` are gone, as nothing read the log they exposed.
+  `MutableGraph::changes` is now `into_changes` and takes the graph; its
+  lists come in id order. `PersistError` has a new variant, `Limit`, for a
+  write that meets a limit while its changes are checked. **What to do:** add
+  a match arm for it, and call `into_changes` last.
+
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
   verb) is now `report_version` 2: each `conflicts.items[]` entry names
@@ -81,6 +112,27 @@ fine.)
   tagged `{"$type": …}` objects. The markdown report renders from those fields and no longer
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
+
+- **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
+  NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
+  used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to
+  do:** where a query appends the answer of a null test to a list, as in
+  `xs + b IS NULL`, write `xs + (b IS NULL)`.
+
+- **Breaking: some numeric functions answer differently at the edges**
+  (acetone-ujss.2). `toInteger` of a number no integer can hold, or of
+  not-a-number, is an error instead of the nearest integer or 0. `round`
+  takes a tie towards positive infinity, so `round(-2.5)` is -2, not -3.
+  `sum` no longer reports an overflow that a later row or a float would have
+  avoided. `'\u+041'` is no longer accepted as an escape. **What to do:**
+  test a value's range before `toInteger` if it may be out of it, as in
+  `CASE WHEN abs(x) < 9e18 THEN toInteger(x) END`; to round a negative tie
+  away from zero, write `-round(-x)`.
+
+- **`AND` and `OR` stop at a left side that decides the answer**
+  (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
+  right side written as a number, string, list or map is still an error, as
+  in `false AND 1`.
 
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).
@@ -117,6 +169,17 @@ fine.)
   `exec::WriteChanges` has two new fields. **What to do with an old merge:**
   if a merge commit settled a conflict by hand, check the other properties
   that merge listed for the same node.
+
+- **Breaking: a `CALL` beside other clauses needs `YIELD`** (acetone-i8z), as
+  in openCypher. `CALL acetone.log() MATCH (n) RETURN n` gave no rows, and
+  `MATCH (n) CALL acetone.log()` dropped `n`. **What to do:** name the columns,
+  as in `CALL acetone.log() YIELD commit, subject`; the error lists them. A
+  `CALL` that is the whole query still needs none. Library: new
+  `BindError::CallNeedsYield`.
+
+- **A query that ends in `CALL … YIELD …` gives the columns of every `CALL`
+  in it**, not only the last (acetone-i8z). A `WITH` between them still ends
+  what came before it.
 
 - **Breaking: two worktrees can no longer undo each other's commits**
   (ADR-0089). `checkout` refuses a branch another worktree has checked out,
@@ -183,6 +246,36 @@ fine.)
   writer holds the lock, during a merge, an abort and `gc`.
 
 ### Fixed
+
+- **Three integrity checks run in every build, not only in debug builds**
+  (acetone-i0at.8). A write that gives an indexed property a value no index can
+  hold (a list nested about 128 deep) is refused; the node used to be left out
+  of the index without a word, so a query could miss it. A repository that holds
+  such a value may now fail `fsck`, and `reindex` stops at it. Storing a
+  shallower value mends the workspace and later commits. A commit that already
+  holds the value cannot be mended: `fsck` keeps reporting it, `migrate` refuses
+  that history, and the runbook says what is still possible (ADR-0027). Merging
+  versions with different chunk parameters is an error. Reads, scans, diffs
+  and `fsck` now share one check that a chunk lies where the tree says, so a
+  scan or diff refuses some damaged trees it used to read. Format impact:
+  none. Library: new `GraphError::Unindexable`.
+
+- **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
+  well-formed object with the wrong contents, left by bit rot or a disk fault,
+  used to be rewritten under a new, valid hash, after which `fsck` said clean.
+  `migrate` now compares every object it reads with its hash, names one that
+  does not match and stops before it moves any branch or tag. If it does, see
+  "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
+- **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
+  ADR-0093). An earlier pack used to stay whenever it held one unreachable
+  object, and it nearly always did, so every run added a pack. Now `gc` writes
+  any unreachable objects out as loose objects and deletes the pack. The first
+  run on an existing repository clears the packs that have built up. A pack
+  stays if another graph or a code branch needs it, if an object in it cannot
+  be read back intact, or if its index is damaged, or is missing along with
+  objects the graph needs; the output says so. Format impact: none.
+  Library: `ConsolidateStats` gains `unpacked` and `kept_packs`.
 
 - **`acetone fsck` reports every record that does not decode**
   (acetone-i0at.2). Garbage in the nodes, schema or conflicts map used to pass

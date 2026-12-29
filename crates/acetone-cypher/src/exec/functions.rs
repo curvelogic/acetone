@@ -4,7 +4,7 @@
 use crate::exec::eval::ExecError;
 use crate::exec::governor::Governor;
 use crate::exec::source::GraphSource;
-use crate::exec::value::Value;
+use crate::exec::value::{VALUE_BYTES, Value};
 use crate::span::Span;
 
 /// Wrap `items` as a list value after charging its length against the query's
@@ -41,7 +41,13 @@ pub fn call(
         return Ok(Value::Null);
     }
 
-    let arg = |index: usize| -> Value { args.get(index).cloned().unwrap_or(Value::Null) };
+    // Each argument is taken once, not copied.
+    let args = std::cell::RefCell::new(args);
+    let arg = |index: usize| -> Value {
+        args.borrow_mut()
+            .get_mut(index)
+            .map_or(Value::Null, |value| std::mem::replace(value, Value::Null))
+    };
 
     match () {
         _ if name.eq_ignore_ascii_case("abs") => match arg(0) {
@@ -62,7 +68,13 @@ pub fn call(
             numeric_to_float(arg(0), span).map(|x| Value::Float(x.floor()))
         }
         _ if name.eq_ignore_ascii_case("round") => {
-            numeric_to_float(arg(0), span).map(|x| Value::Float(x.round()))
+            // Ties go towards positive infinity, as openCypher has them:
+            // round(-2.5) is -2.0. Adding 0.5 and flooring would be wrong
+            // just below a tie, where the sum rounds up.
+            numeric_to_float(arg(0), span).map(|x| {
+                let floor = x.floor();
+                Value::Float(if x - floor >= 0.5 { floor + 1.0 } else { floor })
+            })
         }
         _ if name.eq_ignore_ascii_case("sqrt") => {
             numeric_to_float(arg(0), span).map(|x| Value::Float(x.sqrt()))
@@ -213,7 +225,7 @@ pub fn call(
         _ if name.eq_ignore_ascii_case("range") => {
             let bounds: Vec<i64> = {
                 let mut out = Vec::new();
-                for value in &args {
+                for value in args.borrow().iter() {
                     match value {
                         Value::Int(n) => out.push(*n),
                         other => {
@@ -258,7 +270,9 @@ pub fn call(
             // rejected up front by the governor rather than exhausting memory
             // (acetone-iq6). `count` is non-negative here; clamp for the u64
             // cast so a value beyond u64::MAX still trips the cap.
-            governor.collection(count.min(i128::from(u64::MAX)) as u64)?;
+            let charged = count.min(i128::from(u64::MAX)) as u64;
+            governor.collection(charged)?;
+            governor.check_memory(charged.saturating_mul(VALUE_BYTES))?;
             let count = count as usize;
             let mut items = Vec::with_capacity(count);
             let mut at = start;
@@ -286,7 +300,9 @@ pub fn call(
                 // Charge *before* allocating the parts: a large input string can
                 // split into a large list, so count the parts (lazily, no
                 // allocation) and charge first — mirroring `range()`.
-                governor.collection(s.split(sep.as_str()).count() as u64)?;
+                let parts = s.split(sep.as_str()).count() as u64;
+                governor.collection(parts)?;
+                governor.check_memory(parts.saturating_mul(VALUE_BYTES))?;
                 Ok(Value::List(
                     s.split(&sep)
                         .map(|part| Value::String(part.to_string()))
@@ -315,6 +331,7 @@ pub fn call(
                     .saturating_sub(matches.saturating_mul(from.len() as u64))
                     .saturating_add(matches.saturating_mul(to.len() as u64));
                 governor.collection(out_len)?;
+                governor.check_memory(out_len)?;
                 Ok(Value::String(s.replace(&from, &to)))
             }
             _ => Err(type_error("replace() needs three strings".into())),
@@ -345,7 +362,7 @@ pub fn call(
             (Value::String(s), Value::Int(start)) if start >= 0 => {
                 let chars: Vec<char> = s.chars().collect();
                 let start = (start as usize).min(chars.len());
-                let taken: String = match args.get(2) {
+                let taken: String = match args.borrow().get(2) {
                     Some(Value::Int(len)) if *len >= 0 => {
                         chars[start..].iter().take(*len as usize).collect()
                     }
@@ -385,17 +402,27 @@ pub fn call(
         },
         _ if name.eq_ignore_ascii_case("toInteger") => match arg(0) {
             Value::Int(n) => Ok(Value::Int(n)),
-            Value::Float(x) => Ok(Value::Int(x.trunc() as i64)),
-            Value::String(s) => Ok(s
-                .trim()
-                .parse::<i64>()
-                .map(Value::Int)
-                .or_else(|_| {
-                    s.trim()
-                        .parse::<f64>()
-                        .map(|x| Value::Int(x.trunc() as i64))
-                })
-                .unwrap_or(Value::Null)),
+            Value::Float(x) => {
+                float_to_integer(x).ok_or_else(|| no_integer_holds(&Value::Float(x).format(), span))
+            }
+            Value::String(s) => {
+                let text = s.trim();
+                if let Ok(n) = text.parse::<i64>() {
+                    return Ok(Value::Int(n));
+                }
+                // A whole number that did not fit must not go through a
+                // float, which could round it back into range.
+                let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+                let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+                match text.parse::<f64>() {
+                    // Rust also reads words such as "inf" and "nan" here.
+                    Ok(x) if digits.contains(|c: char| c.is_ascii_digit()) => {
+                        let n = if whole { None } else { float_to_integer(x) };
+                        n.ok_or_else(|| no_integer_holds(&Value::String(s).format(), span))
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }
             other => Err(type_error(format!(
                 "toInteger() cannot convert {}",
                 other.type_name()
@@ -430,6 +457,28 @@ pub fn call(
             feature: "function",
             span,
         }),
+    }
+}
+
+/// `x` without its fraction, where an integer holds that.
+fn float_to_integer(x: f64) -> Option<Value> {
+    // -2^63 is a float; the largest integer is not, so the upper bound is
+    // the float after it.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let whole = x.trunc();
+    (-LIMIT..LIMIT)
+        .contains(&whole)
+        .then_some(Value::Int(whole as i64))
+}
+
+fn no_integer_holds(value: &str, span: Span) -> ExecError {
+    ExecError::InvalidArgument {
+        message: format!(
+            "toInteger() cannot convert {value}: integers span {} to {}",
+            i64::MIN,
+            i64::MAX
+        ),
+        span,
     }
 }
 

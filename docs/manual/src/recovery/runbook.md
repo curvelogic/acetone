@@ -172,7 +172,8 @@ are not the ones its name is the hash of. Queries do not check for this, so
 they answer from it without an error. `fsck` hashes every object it reads and
 reports `object <id> is damaged: its stored contents hash to <other id>`.
 `acetone gc` checks too, and stops with the same message before it writes a
-pack or deletes any object.
+pack or deletes any object. `acetone migrate` stops with it before it moves any
+branch or tag.
 
 **Recovery.** Corruption cannot be repaired in place — the bytes are gone.
 But every object is content-addressed, so an intact copy of the same object
@@ -309,6 +310,20 @@ If the message says the entries are right but the tree is not canonical, no
 query is wrong. The cause is the fault described in
 [A map not in canonical form](#a-map-not-in-canonical-form), and the fix below
 still applies.
+
+If the message says an index "is incomplete" and names a node that "cannot be
+indexed", the node holds a value too deeply nested for an index, and 0.7.0 or
+earlier left it out. A query that uses the index misses the node, and `reindex`
+stops at it. Store a shallower value and commit; that also puts the node in the
+index.
+
+A commit made before that keeps the value, so `fsck` goes on reporting it and
+`acetone migrate` refuses to rewrite the history that contains it. Everything
+else in that commit reads as before, and later commits are sound, so you can
+leave it. For a repository that passes `fsck` or that `migrate` accepts,
+declare the same schema in a new repository, then `acetone export` the corrected
+version and `acetone import` it there. The old history stays in the old
+repository.
 
 **Fix.** No data is lost: both maps are rebuilt from the nodes and forward
 edges. For the workspace:

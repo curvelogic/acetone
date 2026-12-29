@@ -855,6 +855,10 @@ $ acetone query 'CALL acetone.log() YIELD commit, subject RETURN subject LIMIT 2
 2 rows
 ```
 
+Beside other clauses a `CALL` must have a `YIELD`, which names the columns
+they can use. That includes clauses that write; the procedure sees what is
+saved, not what the same query has changed so far.
+
 **Time travel.** Two equivalent spellings. The `--at` flag runs the whole
 query against a past version — postgres's version at the seed commit:
 

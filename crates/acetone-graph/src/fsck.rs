@@ -1426,15 +1426,41 @@ fn check_manifest(
             )) && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
             {
                 let def = index_defs.iter().find(|(n, _)| n == name);
+                let mut unindexable = Vec::new();
                 let expected = def.map(|(_, def)| {
                     nodes
                         .iter()
                         .filter_map(|(key, record)| {
                             crate::index::index_entry_key(key, Some(record), def, &label_keys)
+                                .unwrap_or_else(|err| {
+                                    unindexable.push(err);
+                                    None
+                                })
                         })
                         .collect()
                 });
                 let map = at(MapId::Index(name.clone()), index_root);
+                // An earlier version left such a node out of the index without
+                // a word, so a seek misses it. `reindex` cannot mend that.
+                if let Some(first) = unindexable.first() {
+                    let more = match unindexable.len() - 1 {
+                        0 => String::new(),
+                        n => format!(" (and {n} more)"),
+                    };
+                    let remedy = match map.origin {
+                        Origin::Commit { .. } => "a commit cannot be corrected, only a later one",
+                        _ => "change the value",
+                    };
+                    let cause = std::error::Error::source(first)
+                        .map(|cause| format!(" ({cause})"))
+                        .unwrap_or_default();
+                    report.push(
+                        FindingKind::IndexInconsistency,
+                        map.origin,
+                        Some(map.id.clone()),
+                        format!("index {name:?} is incomplete: {first}{cause}{more}; {remedy}"),
+                    );
+                }
                 check_index_consistency(&map, name, expected, report);
             }
         }

@@ -233,8 +233,8 @@ impl GitStore {
     ///
     /// Git's own checks on read cover decompression and the object header,
     /// not the address, so an ordinary handle returns whatever well-formed
-    /// object is stored under the name. `fsck` reads through this one.
-    /// Ordinary handles do not verify, because of the cost of hashing on
+    /// object is stored under the name. `fsck` and `migrate` read through this
+    /// one. Ordinary handles do not verify, because of the cost of hashing on
     /// every read.
     pub fn verifying_reads(&self) -> Self {
         GitStore {

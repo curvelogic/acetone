@@ -536,6 +536,13 @@ fn an_orphan_pack_left_by_an_interrupted_supersede_is_retired_next_run() {
     let (dir, store) = new_store();
     let repo = repo_path(&dir);
     build_history(&store, 8, 2);
+    // A branch with a submodule names a commit this repository never has. That
+    // is not a missing object, and must not keep the orphan.
+    let gitlink = format!("160000,{},sub", "12".repeat(20));
+    git(&repo, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    let tree = git(&repo, &["write-tree"]);
+    let commit = git(&repo, &["commit-tree", tree.trim(), "-m", "submodule"]);
+    git(&repo, &["update-ref", "refs/heads/code", commit.trim()]);
     store
         .consolidate(ConsolidateOptions::default())
         .expect("first consolidate");
@@ -638,4 +645,268 @@ fn a_verifying_handle_rejects_contents_that_do_not_hash_to_the_address() {
         }
         assert_eq!(&store.get(&two).expect("get").expect("present")[..], b"one");
     }
+}
+
+/// Point `name` at a new parentless commit anchoring one new chunk.
+fn start_afresh(store: &GitStore, name: &str, chunk: usize) -> Hash {
+    let hash = store.put(&make_chunk(chunk, 0)).expect("put");
+    let mut new = NewCommit::new(b"afresh\n", "s\n", "afresh");
+    let anchors = [hash];
+    new.anchors = &anchors;
+    let commit = store.create_commit(&new).expect("commit");
+    store.overwrite_ref(name, &commit).expect("ref");
+    hash
+}
+
+/// Retiring a pack never deletes the last copy of an object. Those the graph
+/// no longer reaches come out loose.
+#[test]
+fn unreachable_objects_in_a_retired_pack_are_written_out_loose() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let all = build_history(&store, 8, 4);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let before = all_object_oids(&repo);
+    assert_eq!(loose_object_count(&repo), 0);
+
+    start_afresh(&store, "refs/heads/main", 50);
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("second consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (1, 0));
+    assert_eq!(pack_count(&repo), 1);
+    assert_eq!(stats.unpacked, before.len());
+    assert_eq!(loose_object_count(&repo), before.len());
+    assert!(before.is_subset(&all_object_oids(&repo)));
+
+    let store = GitStore::open(&repo).expect("reopen");
+    for (hash, data) in &all {
+        let got = store.get(hash).expect("get").expect("present");
+        assert_eq!(got.as_ref(), data.as_slice());
+    }
+    git(&repo, &["fsck", "--strict"]);
+}
+
+/// Two graphs share the list of packs. Consolidating one must not break up the
+/// other's pack, however often each runs, and neither piles packs up.
+#[test]
+fn a_pack_another_graph_needs_is_kept() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let names = ["refs/heads/a", "refs/heads/b"];
+    for round in 0..3 {
+        for (i, name) in names.into_iter().enumerate() {
+            let hash = start_afresh(&store, name, 10 * round + i);
+            let stats = store
+                .consolidate_scoped(ConsolidateOptions::default(), &|r| r == name)
+                .expect("consolidate");
+            // The other graph's pack stays from its first run on; this one's
+            // own earlier pack goes.
+            let others = usize::from(round > 0 || i > 0);
+            assert_eq!(stats.kept_packs, others, "round {round}, {name}");
+            assert_eq!(stats.pruned_packs, usize::from(round > 0));
+            assert_eq!(pack_count(&repo), 1 + others);
+            assert!(store.get(&hash).expect("get").is_some());
+        }
+    }
+    git(&repo, &["fsck", "--strict"]);
+}
+
+/// A pack holding an unreachable object that cannot be read back is kept: the
+/// damaged bytes may still be of use, and nothing else has them.
+#[test]
+fn a_pack_with_a_damaged_unreachable_object_is_kept() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let pack = pack_files(&repo).pop().expect("one pack");
+    let mut bytes = std::fs::read(&pack).expect("read");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::remove_file(&pack).expect("remove");
+    std::fs::write(&pack, &bytes).expect("damage");
+
+    let store = GitStore::open(&repo).expect("reopen");
+    start_afresh(&store, "refs/heads/main", 50);
+    for _ in 0..2 {
+        let stats = store
+            .consolidate(ConsolidateOptions::default())
+            .expect("consolidate");
+        assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+        assert!(pack.exists());
+        // The pack has the sound objects still, so none is copied out.
+        assert_eq!(stats.unpacked, 0);
+        assert_eq!(loose_object_count(&repo), 0);
+    }
+}
+
+/// An index that does not match its checksum cannot say what its pack holds,
+/// so the pack stays. One whose object count reads zero used to look empty, and
+/// its pack was deleted with everything in it.
+#[test]
+fn a_pack_with_a_damaged_index_is_kept() {
+    let zero_count: fn(&mut Vec<u8>) = |idx| idx[8 + 1020..8 + 1024].fill(0);
+    let cut_short: fn(&mut Vec<u8>) = |idx| idx.truncate(100);
+    let empty: fn(&mut Vec<u8>) = Vec::clear;
+    for damage in [zero_count, cut_short, empty] {
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        build_history(&store, 8, 1);
+        store
+            .consolidate(ConsolidateOptions::default())
+            .expect("first consolidate");
+        let pack = pack_files(&repo).pop().expect("one pack");
+        let idx = pack.with_extension("idx");
+        let mut bytes = std::fs::read(&idx).expect("read");
+        damage(&mut bytes);
+        std::fs::remove_file(&idx).expect("remove");
+        std::fs::write(&idx, &bytes).expect("damage");
+
+        let store = GitStore::open(&repo).expect("reopen");
+        start_afresh(&store, "refs/heads/main", 50);
+        let stats = store
+            .consolidate(ConsolidateOptions::default())
+            .expect("consolidate");
+        assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+        assert!(pack.exists());
+    }
+}
+
+/// An object in several earlier packs is written out, and counted, once.
+#[test]
+fn an_object_in_several_retired_packs_is_unpacked_once() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let mut keep_packs = ConsolidateOptions::default();
+    keep_packs.prune_superseded_packs = false;
+    build_history(&store, 8, 2);
+    for (i, name) in ["refs/heads/a", "refs/heads/b", "refs/heads/c"]
+        .into_iter()
+        .enumerate()
+    {
+        start_afresh(&store, name, 20 + i);
+        store
+            .consolidate(keep_packs.clone())
+            .expect("consolidate, keeping packs");
+    }
+    assert_eq!(pack_count(&repo), 3);
+
+    for name in ["main", "a", "b", "c"] {
+        start_afresh(&store, &format!("refs/heads/{name}"), 50);
+    }
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (3, 0));
+    assert_eq!(stats.unpacked, loose_object_count(&repo));
+}
+
+/// A pack whose index is lost looks like one half removed by an interrupted
+/// run. If reachable objects are missing, it may be the only copy of them.
+#[test]
+fn a_pack_without_an_index_is_kept_while_reachable_objects_are_missing() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let all = build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let pack = pack_files(&repo).pop().expect("one pack");
+    std::fs::remove_file(pack.with_extension("idx")).expect("remove index");
+
+    let store = GitStore::open(&repo).expect("reopen");
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+
+    // git can rebuild the index, and everything is back.
+    git(&repo, &["index-pack", pack.to_str().expect("utf-8")]);
+    let store = GitStore::open(&repo).expect("reopen");
+    for (hash, data) in &all {
+        let got = store.get(hash).expect("get").expect("present");
+        assert_eq!(got.as_ref(), data.as_slice());
+    }
+}
+
+/// An unreachable object whose contents do not match its address is as good as
+/// unreadable: writing it out would lose the evidence, so its pack stays.
+#[test]
+fn a_pack_holding_an_object_under_the_wrong_address_is_kept() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let pack = pack_files(&repo).pop().expect("one pack");
+    let idx = pack.with_extension("idx");
+    let mut bytes = std::fs::read(&idx).expect("read");
+    // The first address follows the 8-byte header and the 1,024-byte fan-out
+    // table. Change its last byte, which leaves the table sorted.
+    // The index's own checksum is made to match, so only hashing the object
+    // can tell.
+    bytes[8 + 1024 + 19] ^= 0x01;
+    let body = bytes.len() - 20;
+    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+    hasher.update(&bytes[..body]);
+    let sum = hasher.try_finalize().expect("hash");
+    bytes[body..].copy_from_slice(sum.as_slice());
+    std::fs::remove_file(&idx).expect("remove");
+    std::fs::write(&idx, &bytes).expect("damage");
+
+    let store = GitStore::open(&repo).expect("reopen");
+    start_afresh(&store, "refs/heads/main", 50);
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+    assert!(pack.exists());
+}
+
+/// A run that fails while it unpacks (a full disk, say) leaves nothing behind
+/// that a later run cannot retire: its own new pack is tracked already.
+#[test]
+fn a_run_that_fails_while_unpacking_leaves_its_new_pack_tracked() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let old = all_object_oids(&repo);
+    start_afresh(&store, "refs/heads/main", 50);
+
+    // Files where the loose objects' directories should be.
+    let new = all_object_oids(&repo);
+    let mut blocked = Vec::new();
+    for oid in &old {
+        let shard = store.git_dir().join("objects").join(&oid[..2]);
+        if !new.difference(&old).any(|o| o[..2] == oid[..2]) && !shard.is_file() {
+            let _ = std::fs::remove_dir(&shard);
+            std::fs::write(&shard, b"").expect("block");
+            blocked.push(shard);
+        }
+    }
+    assert!(!blocked.is_empty());
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect_err("cannot unpack");
+    assert_eq!(pack_count(&repo), 2, "the old pack must stay");
+    for shard in blocked {
+        std::fs::remove_file(shard).expect("unblock");
+    }
+
+    start_afresh(&store, "refs/heads/main", 51);
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (2, 0));
+    assert_eq!(pack_count(&repo), 1);
+    assert!(old.is_subset(&all_object_oids(&repo)));
 }

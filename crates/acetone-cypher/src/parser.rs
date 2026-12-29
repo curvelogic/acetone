@@ -21,6 +21,10 @@ use crate::span::Span;
 /// debug builds, where frames are at their fattest.
 pub const MAX_DEPTH: usize = 64;
 
+/// The longest query text [`parse`] accepts: 1 MiB (ADR-0087). Bulk data
+/// belongs in parameters, which this does not count.
+pub const MAX_QUERY_BYTES: usize = 1 << 20;
+
 /// Maximum total AST depth [`parse`] will return, enforced by an
 /// iterative post-parse measurement ([`Query::depth`]). Loop-folded
 /// operator chains (`a + b + ...`, `NOT NOT ...`, `x.a.b...`) nest the
@@ -101,9 +105,22 @@ fn is_reserved(word: &str) -> bool {
 /// Parse a single openCypher query into a spanned AST.
 ///
 /// Guarantees, whatever the input: no panics, bounded parse-time
-/// recursion ([`MAX_DEPTH`]), and any returned `Query` has expression
-/// nesting no deeper than [`MAX_AST_DEPTH`].
+/// recursion ([`MAX_DEPTH`]), nothing longer than [`MAX_QUERY_BYTES`]
+/// accepted, and any returned `Query` has expression nesting no deeper than
+/// [`MAX_AST_DEPTH`].
 pub fn parse(input: &str) -> Result<Query, ParseError> {
+    // Before lexing, because tokens and the tree take many times the size of
+    // the text.
+    if input.len() > MAX_QUERY_BYTES {
+        return Err(ParseError::QueryStructure {
+            message: format!(
+                "the query text is {} bytes, over the limit of {MAX_QUERY_BYTES}; \
+                 pass large values as parameters",
+                input.len()
+            ),
+            span: Span::new(0, 0),
+        });
+    }
     let tokens = lex(input)?;
     let mut parser = Parser {
         source: input,
@@ -1094,8 +1111,9 @@ impl Parser<'_> {
     /// and `<>` included — participating in the chain. Desugared here
     /// into a conjunction of adjacent pairs. Interior operands are
     /// duplicated: they are side-effect-free, but they evaluate (and
-    /// charge the governor) once per conjunct that mentions them, so an
-    /// expensive interior operand pays twice.
+    /// charge the governor) once per conjunct reached that mentions them,
+    /// so an expensive interior operand can pay twice. `AND` stops at the
+    /// first false conjunct.
     fn expr_comparison(&mut self) -> Result<Expr, ParseError> {
         let mut operands = vec![self.expr_string_list()?];
         let mut ops = Vec::new();
@@ -1185,10 +1203,26 @@ impl Parser<'_> {
     /// String/list operators (`IN`, `STARTS WITH`, `ENDS WITH`,
     /// `CONTAINS`, `=~`) bind tighter than comparison, per openCypher
     /// (TCK Precedence1 [11], Precedence3 [6]: `false = true IN [...]`
-    /// is `false = (true IN [...])`).
+    /// is `false = (true IN [...])`). `IS [NOT] NULL` stands at the same
+    /// level (grammar rule `StringListNullPredicateExpression`), so it covers
+    /// a whole sum and chains with the others left to right.
     fn expr_string_list(&mut self) -> Result<Expr, ParseError> {
         let mut lhs = self.expr_additive()?;
         loop {
+            let negated = self.at_kw2("IS", "NOT") && self.at_kw_at(2, "NULL");
+            if negated || self.at_kw2("IS", "NULL") {
+                self.bump();
+                if negated {
+                    self.bump();
+                }
+                let span = lhs.span().to(self.bump().span);
+                lhs = Expr::IsNull {
+                    operand: Box::new(lhs),
+                    negated,
+                    span,
+                };
+                continue;
+            }
             let op = if self.eat(&TokenKind::RegexEq) {
                 BinaryOp::RegexMatch
             } else if self.at_kw("IN") {
@@ -1333,8 +1367,8 @@ impl Parser<'_> {
         self.expr_postfix_from(atom)
     }
 
-    /// The postfix loop (property access, indexing/slicing, `IS [NOT]
-    /// NULL`) applied to an already-parsed head expression.
+    /// The postfix loop (property access, indexing/slicing, label
+    /// predicates) applied to an already-parsed head expression.
     fn expr_postfix_from(&mut self, expr: Expr) -> Result<Expr, ParseError> {
         let mut expr = expr;
         loop {
@@ -1382,27 +1416,6 @@ impl Parser<'_> {
                         .into(),
                     span: self.peek().span,
                 });
-            } else if self.at_kw2("IS", "NULL") {
-                let end = self.peek_at(1).span;
-                self.bump();
-                self.bump();
-                let span = expr.span().to(end);
-                expr = Expr::IsNull {
-                    operand: Box::new(expr),
-                    negated: false,
-                    span,
-                };
-            } else if self.at_kw2("IS", "NOT") && self.at_kw_at(2, "NULL") {
-                let end = self.peek_at(2).span;
-                self.bump();
-                self.bump();
-                self.bump();
-                let span = expr.span().to(end);
-                expr = Expr::IsNull {
-                    operand: Box::new(expr),
-                    negated: true,
-                    span,
-                };
             } else {
                 break;
             }
@@ -3005,6 +3018,107 @@ mod tests {
             panic!()
         };
         assert!(matches!(expr, Expr::IsNull { negated: true, .. }));
+    }
+
+    /// An expression with every operation in brackets, spans left out.
+    fn bracketed(expr: &Expr) -> String {
+        match expr {
+            Expr::Variable { name, .. } => name.clone(),
+            Expr::Literal { value, .. } => format!("{value:?}"),
+            Expr::ListLiteral { items, .. } => {
+                let items: Vec<String> = items.iter().map(bracketed).collect();
+                format!("[{}]", items.join(", "))
+            }
+            Expr::Unary { op, operand, .. } => format!("({op:?} {})", bracketed(operand)),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                format!("({} {op:?} {})", bracketed(lhs), bracketed(rhs))
+            }
+            Expr::IsNull {
+                operand, negated, ..
+            } => format!("({} null {negated})", bracketed(operand)),
+            Expr::Property { base, key, .. } => format!("({}.{key})", bracketed(base)),
+            Expr::Index { base, index, .. } => {
+                format!("({}[{}])", bracketed(base), bracketed(index))
+            }
+            Expr::HasLabels {
+                subject, labels, ..
+            } => format!("({}:{})", bracketed(subject), labels.join(":")),
+            other => panic!("not in the table: {other:?}"),
+        }
+    }
+
+    /// Every pair of neighbouring levels, loosest first, both ways round,
+    /// against the same source with its brackets written out.
+    #[test]
+    fn operator_precedence_table() {
+        for (source, explicit) in [
+            // OR, XOR, AND, NOT, comparison.
+            ("a OR b XOR c", "a OR (b XOR c)"),
+            ("a XOR b OR c", "(a XOR b) OR c"),
+            ("a XOR b AND c", "a XOR (b AND c)"),
+            ("a AND b XOR c", "(a AND b) XOR c"),
+            ("NOT a AND b", "(NOT a) AND b"),
+            ("a AND NOT b", "a AND (NOT b)"),
+            ("NOT a = b", "NOT (a = b)"),
+            // Comparison and the string, list and null predicates.
+            ("a = b IN c", "a = (b IN c)"),
+            ("a IN b = c", "(a IN b) = c"),
+            ("a = b STARTS WITH c", "a = (b STARTS WITH c)"),
+            ("a < b ENDS WITH c", "a < (b ENDS WITH c)"),
+            ("a CONTAINS b <> c", "(a CONTAINS b) <> c"),
+            ("a =~ b = c", "(a =~ b) = c"),
+            ("a = b IS NULL", "a = (b IS NULL)"),
+            ("a IS NULL = b", "(a IS NULL) = b"),
+            ("a IS NOT NULL = b IS NULL", "(a IS NOT NULL) = (b IS NULL)"),
+            ("NOT a IS NULL", "NOT (a IS NULL)"),
+            (
+                "a IS NULL AND b IS NOT NULL",
+                "(a IS NULL) AND (b IS NOT NULL)",
+            ),
+            // Those predicates with each other, left to right.
+            ("a IN b IS NULL", "(a IN b) IS NULL"),
+            ("a IS NULL IN b", "(a IS NULL) IN b"),
+            (
+                "a STARTS WITH b IS NOT NULL",
+                "(a STARTS WITH b) IS NOT NULL",
+            ),
+            ("a IS NULL IS NOT NULL", "(a IS NULL) IS NOT NULL"),
+            // Those predicates and + -.
+            ("a + b IS NOT NULL", "(a + b) IS NOT NULL"),
+            ("a - b IS NULL", "(a - b) IS NULL"),
+            ("a + b IN c", "(a + b) IN c"),
+            ("a IN b + c", "a IN (b + c)"),
+            ("a + b STARTS WITH c + d", "(a + b) STARTS WITH (c + d)"),
+            // + -, * / %, ^, unary, postfix.
+            ("a + b * c", "a + (b * c)"),
+            ("a * b - c", "(a * b) - c"),
+            ("a - b - c", "(a - b) - c"),
+            ("a / b * c % d", "((a / b) * c) % d"),
+            ("a * b ^ c", "a * (b ^ c)"),
+            ("a ^ b / c", "(a ^ b) / c"),
+            ("a ^ b ^ c", "(a ^ b) ^ c"),
+            ("-a ^ b", "(-a) ^ b"),
+            ("a ^ -b", "a ^ (-b)"),
+            ("-a.b", "-(a.b)"),
+            ("-a[0]", "-(a[0])"),
+            // The tighter levels under the null predicate.
+            ("a * b IS NULL", "(a * b) IS NULL"),
+            ("a ^ b IS NULL", "(a ^ b) IS NULL"),
+            ("-a IS NULL", "(-a) IS NULL"),
+            ("a.b IS NULL", "(a.b) IS NULL"),
+            ("a[0] IS NOT NULL", "(a[0]) IS NOT NULL"),
+            ("a:L IS NULL", "(a:L) IS NULL"),
+        ] {
+            let shape = |text: &str| {
+                let query = parse_ok(&format!("RETURN {text}"));
+                bracketed(only_return_expr(&query))
+            };
+            assert_eq!(shape(source), shape(explicit), "{source}");
+        }
+        // The span runs from the start of the sum to NULL.
+        let query = parse_ok("RETURN 1 + a IS NOT NULL");
+        let span = only_return_expr(&query).span();
+        assert_eq!((span.start, span.end), (7, 24));
     }
 
     #[test]

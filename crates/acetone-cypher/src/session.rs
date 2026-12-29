@@ -30,9 +30,9 @@ use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
 use crate::exec::value::Value;
 use crate::exec::{
-    GraphSnapshot, GraphSource, ProcedureProvider, QueryLimits, QueryResult, StoreBackedSource,
-    VersionResolver, catalogue_from_schema, execute_versioned_with_limits,
-    execute_write_with_limits, key_names_from_schema, virtual_diff_node,
+    Governor, GraphSnapshot, GraphSource, ProcedureProvider, QueryLimits, QueryResult,
+    StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
+    key_names_from_schema, virtual_diff_node,
 };
 
 /// The result of a [`Session::run`], carrying which kind of query ran so a
@@ -69,11 +69,21 @@ pub enum QueryError {
     #[error(transparent)]
     Exec(#[from] crate::exec::ExecError),
     #[error(transparent)]
-    Persist(#[from] crate::persist::PersistError),
+    Persist(crate::persist::PersistError),
     #[error(transparent)]
     Graph(#[from] acetone_graph::GraphError),
     #[error("cannot write with a version pin: writes target the workspace, not a past version")]
     WriteAtVersion,
+}
+
+/// A limit met while saving is the same error as one met while running.
+impl From<crate::persist::PersistError> for QueryError {
+    fn from(error: crate::persist::PersistError) -> Self {
+        match error {
+            crate::persist::PersistError::Limit(limit) => QueryError::Exec(limit),
+            other => QueryError::Persist(other),
+        }
+    }
 }
 
 impl QueryError {
@@ -144,13 +154,15 @@ impl<'r> Session<'r> {
         parameters: &BTreeMap<String, Value>,
         limits: &QueryLimits,
     ) -> Result<Outcome, QueryError> {
+        // Made first, so the time limit covers the whole statement.
+        let governor = Governor::new(*limits);
         let parsed = crate::parse(cypher)?;
         if is_write(&parsed) {
-            self.run_write(&parsed, cypher, parameters, limits)
+            self.run_write(&parsed, cypher, parameters, &governor)
                 .map(Outcome::Write)
         } else {
             let snapshot = self.repo.workspace_snapshot()?;
-            self.run_read(&parsed, cypher, &snapshot, parameters, limits)
+            self.run_read(&parsed, cypher, &snapshot, parameters, &governor)
                 .map(Outcome::Read)
         }
     }
@@ -171,12 +183,13 @@ impl<'r> Session<'r> {
         parameters: &BTreeMap<String, Value>,
         limits: &QueryLimits,
     ) -> Result<QueryResult, QueryError> {
+        let governor = Governor::new(*limits);
         let parsed = crate::parse(cypher)?;
         if is_write(&parsed) {
             return Err(QueryError::WriteAtVersion);
         }
         let snapshot = self.repo.snapshot(refspec)?;
-        self.run_read(&parsed, cypher, &snapshot, parameters, limits)
+        self.run_read(&parsed, cypher, &snapshot, parameters, &governor)
     }
 
     /// Bind and execute a read against `snapshot`, resolving clause-group
@@ -194,7 +207,7 @@ impl<'r> Session<'r> {
         cypher: &str,
         snapshot: &Snapshot<'_>,
         parameters: &BTreeMap<String, Value>,
-        limits: &QueryLimits,
+        governor: &Governor,
     ) -> Result<QueryResult, QueryError> {
         let schema = snapshot.schema_entries()?;
         let catalogue = catalogue_from_schema(schema.clone());
@@ -211,7 +224,7 @@ impl<'r> Session<'r> {
         };
         let procedures = RepoProcedures { repo: self.repo };
         let mut result =
-            execute_versioned_with_limits(&bound, &resolver, &procedures, parameters, limits)?;
+            execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?.0;
         // A lazy read error cannot travel through the infallible source trait;
         // surface it now rather than return a silently-incomplete result.
         if let Some(error) = base.take_error() {
@@ -233,7 +246,7 @@ impl<'r> Session<'r> {
         parsed: &Query,
         cypher: &str,
         parameters: &BTreeMap<String, Value>,
-        limits: &QueryLimits,
+        governor: &Governor,
     ) -> Result<QueryResult, QueryError> {
         let mut txn = self.repo.begin_write()?;
         // Read the workspace the transaction locked, and run the query over it.
@@ -263,9 +276,15 @@ impl<'r> Session<'r> {
             repo: self.repo,
             base,
         };
+        let procedures = RepoProcedures { repo: self.repo };
         let (mut result, changes) =
-            execute_write_with_limits(&bound, &resolver, parameters, limits)?;
-        crate::persist::persist_changes(&changes, &mut txn, &catalogue, &snapshot)?;
+            execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?;
+        crate::persist::persist_changes_within(
+            &changes, &mut txn, &catalogue, &snapshot, governor,
+        )?;
+        drop(changes);
+        // The last check: saving is one step that either happens or does not.
+        governor.poll_clock()?;
         txn.save()?;
         // A typo'd label guard on a write silently no-ops (or, negated,
         // hits everything) — the advisory matters at least as much here

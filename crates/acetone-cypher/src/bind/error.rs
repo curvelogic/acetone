@@ -142,6 +142,16 @@ pub enum BindError {
     #[error("unknown procedure '{name}'")]
     ProcedureNotFound { name: String, span: Span },
 
+    #[error(
+        "a CALL beside other clauses must name the columns it gives: write `CALL {procedure}(…) \
+         YIELD {columns}`, or those you need"
+    )]
+    CallNeedsYield {
+        procedure: &'static str,
+        columns: String,
+        span: Span,
+    },
+
     #[error("procedure '{procedure}' does not yield '{column}'")]
     UnknownYieldColumn {
         procedure: String,
@@ -196,6 +206,7 @@ impl BindError {
             | BindError::UnknownLabel { span, .. }
             | BindError::UnknownRelType { span, .. }
             | BindError::ProcedureNotFound { span, .. }
+            | BindError::CallNeedsYield { span, .. }
             | BindError::UnknownYieldColumn { span, .. }
             | BindError::NewVariableInPatternPredicate { span, .. }
             | BindError::CreateRequiresDirectedRelationship { span }
@@ -240,6 +251,7 @@ impl BindError {
             BindError::SetKeyProperty { .. } => None,
             BindError::UnknownLabel { .. }
             | BindError::UnknownRelType { .. }
+            | BindError::CallNeedsYield { .. }
             | BindError::UnknownYieldColumn { .. } => None,
         }
     }

@@ -64,7 +64,25 @@ pub fn bind_with(
     };
     let mut clauses = Vec::new();
     for clause in &query.clauses {
-        clauses.push(binder.clause(clause)?);
+        let bound = binder.clause(clause)?;
+        // Without YIELD the procedure's columns are the query's whole result,
+        // with nothing to name them for another clause to use.
+        if let BoundClause::Call {
+            procedure,
+            yields,
+            span,
+            ..
+        } = &bound
+            && yields.is_empty()
+            && query.clauses.len() > 1
+        {
+            return Err(BindError::CallNeedsYield {
+                procedure: procedure.name,
+                columns: procedure.yields.join(", "),
+                span: *span,
+            });
+        }
+        clauses.push(bound);
     }
     let mut undeclared_expr_labels = binder.undeclared_expr_labels;
     undeclared_expr_labels.sort();
@@ -695,11 +713,9 @@ impl<'a> Binder<'a> {
             }
         }
         // Column names must be unique.
-        for (index, (_, name, span)) in bound_items.iter().enumerate() {
-            if bound_items[..index]
-                .iter()
-                .any(|(_, other, _)| other == name)
-            {
+        let mut names = std::collections::HashSet::with_capacity(bound_items.len());
+        for (_, name, span) in &bound_items {
+            if !names.insert(name.as_str()) {
                 return Err(BindError::ColumnNameConflict {
                     name: name.clone(),
                     span: *span,
