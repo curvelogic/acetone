@@ -187,6 +187,19 @@ fine.)
 
 ### Fixed
 
+- **Three integrity checks run in every build, not only in debug builds**
+  (acetone-i0at.8). A write that gives an indexed property a value no index can
+  hold (a list nested about 128 deep) is refused; the node used to be left out
+  of the index without a word, so a query could miss it. A repository that holds
+  such a value may now fail `fsck`, and `reindex` stops at it. Storing a
+  shallower value mends the workspace and later commits. A commit that already
+  holds the value cannot be mended: `fsck` keeps reporting it, `migrate` refuses
+  that history, and the runbook says what is still possible (ADR-0027). Merging
+  versions with different chunk parameters is an error. Reads, scans, diffs
+  and `fsck` now share one check that a chunk lies where the tree says, so a
+  scan or diff refuses some damaged trees it used to read. Format impact:
+  none. Library: new `GraphError::Unindexable`.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.
