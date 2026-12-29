@@ -622,7 +622,7 @@ pub enum Command {
     // ---- Plumbing ----
     /// Insert or replace a node (plumbing; single-column keys only).
     PutNode {
-        /// Primary label.
+        /// Primary label; it must be declared.
         label: String,
         /// Key value (parsed as an integer if it looks like one, else a
         /// string — see the CLI-level docs).

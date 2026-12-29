@@ -77,7 +77,7 @@ normally:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-error: git backend error while locking refs for compare-and-swap: The lock for resource '/srv/registry/acetone-refs' could not be obtained after 5.00s after 26 attempt(s). The lockfile at '/srv/registry/acetone-refs.lock' might need manual deletion.
+error: git backend error while locking refs for compare-and-swap: The lock for resource "/srv/registry/acetone-refs" could not be obtained after 5.00s after 26 attempt(s). The lockfile at "/srv/registry/acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
 ```
 
 **What happened.** All acetone writers on a repository are serialised
@@ -139,7 +139,7 @@ error:
 
 ```console
 $ acetone query 'MATCH (s:Service) RETURN s.name, s.version ORDER BY s.name'
-error: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
+error: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 ```
 
 This is what disk-level damage looks like: a graph chunk is stored as a git
@@ -151,8 +151,8 @@ depends on it:
 
 ```console
 $ acetone fsck
-[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
-[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
+[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 fsck: 2 error(s), 0 advisory(ies)
 error: repository has integrity errors
 ```

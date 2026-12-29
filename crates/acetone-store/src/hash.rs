@@ -1,6 +1,6 @@
 //! The opaque content address used throughout acetone.
 
-use crate::error::StoreError;
+use crate::error::{StoreError, reason};
 
 /// The content address of an object in the chunk store.
 ///
@@ -31,9 +31,7 @@ impl Hash {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, StoreError> {
         gix::ObjectId::try_from(bytes)
             .map(Hash)
-            .map_err(|e| StoreError::InvalidHash {
-                reason: e.to_string(),
-            })
+            .map_err(|e| StoreError::InvalidHash { reason: reason(&e) })
     }
 
     /// Lower-case hex representation (same as `Display`).
@@ -48,9 +46,7 @@ impl Hash {
     pub fn from_hex(hex: &str) -> Result<Self, StoreError> {
         gix::ObjectId::from_hex(hex.as_bytes())
             .map(Hash)
-            .map_err(|e| StoreError::InvalidHash {
-                reason: e.to_string(),
-            })
+            .map_err(|e| StoreError::InvalidHash { reason: reason(&e) })
     }
 
     /// The underlying git object ID — crate-internal so the git substrate
