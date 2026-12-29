@@ -65,7 +65,7 @@ use acetone_store::{
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::ops::Bound;
 use std::path::Path;
 
@@ -3894,13 +3894,22 @@ impl<'r> Transaction<'r> {
         };
         // For the referential-integrity check (ADR-0028), captured before the
         // staged ops are consumed below: forward-edge keys added, and node keys
-        // deleted, this transaction.
+        // deleted, this transaction. An edge deleted again after it was added
+        // is not in the result, so only a key whose last op is a put counts.
+        let last_op: HashMap<&[u8], bool> = self
+            .edges_fwd
+            .iter()
+            .map(|op| match op {
+                BatchOp::Put(k, _) => (k.as_slice(), true),
+                BatchOp::Delete(k) => (k.as_slice(), false),
+            })
+            .collect();
         let put_edge_keys: Vec<Vec<u8>> = self
             .edges_fwd
             .iter()
             .filter_map(|op| match op {
-                BatchOp::Put(k, _) => Some(k.clone()),
-                BatchOp::Delete(_) => None,
+                BatchOp::Put(k, _) if last_op[k.as_slice()] => Some(k.clone()),
+                _ => None,
             })
             .collect();
         let deleted_node_keys: Vec<Vec<u8>> = self
