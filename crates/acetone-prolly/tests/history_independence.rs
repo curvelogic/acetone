@@ -40,7 +40,10 @@ use proptest::option;
 use proptest::prelude::*;
 
 use acetone_prolly::{BatchOp, ChunkParams, Root, apply_batch, bulk_load, empty, scan};
-use common::{Map, MemStore, Rng, bulk_entries, fill_bytes};
+use common::{
+    Map, MemStore, Rng, any_params, bulk_entries, fill_bytes, leaf_ends, params_and_size,
+    shipped_params,
+};
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -484,18 +487,6 @@ proptest! {
 // Property 6 (new) — convergence under non-default chunk parameters
 // ---------------------------------------------------------------------------
 
-/// A small set of valid, deliberately awkward parameter profiles: tiny
-/// chunks (high boundary churn, exercising the splice constantly), large
-/// min relative to max (min-dominated cuts), and a mask so coarse that
-/// max_bytes does all the cutting.
-fn param_profiles() -> Vec<ChunkParams> {
-    vec![
-        ChunkParams::new(64, 6, 512).expect("tiny chunks"),
-        ChunkParams::new(900, 4, 1024).expect("min-dominated"),
-        ChunkParams::new(256, 20, 2048).expect("max-dominated"),
-    ]
-}
-
 proptest! {
     #![proptest_config(cases(24))]
 
@@ -508,10 +499,9 @@ proptest! {
     fn histories_converge_under_non_default_params(
         target in small_target_map(),
         seed in any::<u64>(),
-        profile_idx in 0usize..3,
+        params in any_params(),
     ) {
         let store = MemStore::new();
-        let params = param_profiles()[profile_idx];
         let reference = bulk_load(&store, params, target.clone()).expect("bulk_load");
         prop_assert_eq!(
             scan_all(&store, &reference),
@@ -640,4 +630,91 @@ fn long_keys_converge_under_tiny_chunks() {
         let via_history = apply_history(&store, params, random_history(&map, 0xf1f0));
         assert_eq!(via_history, root);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Property 8 — deleting a contiguous range equals building what is left
+// ---------------------------------------------------------------------------
+
+/// Where a range starts or ends.
+#[derive(Debug, Clone)]
+enum Cut {
+    /// This many entries from an end of the map.
+    Entries(usize),
+    /// On a leaf boundary, this many leaves from an end of the map.
+    Leaves(usize),
+}
+
+fn cut() -> impl Strategy<Value = Cut> {
+    prop_oneof![
+        2 => Just(Cut::Entries(0)),
+        2 => (0usize..20_000).prop_map(Cut::Entries),
+        4 => (0usize..8).prop_map(Cut::Leaves),
+        2 => (0usize..400).prop_map(Cut::Leaves),
+    ]
+}
+
+/// Bulk-load `map`, delete every key outside the first `head` and the last
+/// `tail` in one batch, and return (the incremental root, a fresh build of
+/// what is left).
+fn delete_range(params: ChunkParams, map: &Map, head: &Cut, tail: &Cut) -> (Root, Root) {
+    let store = MemStore::new();
+    let full = bulk_load(&store, params, map.clone()).expect("bulk_load");
+    let keys: Vec<&Vec<u8>> = map.keys().collect();
+    let ends = leaf_ends(&store, &full);
+    // Entries up to and including the end of leaf `i`.
+    let through = |i: usize| keys.partition_point(|k| **k <= ends[i]);
+    let from = match *head {
+        Cut::Entries(n) => n.min(keys.len()),
+        Cut::Leaves(0) => 0,
+        Cut::Leaves(n) => through(n.min(ends.len()) - 1),
+    };
+    let to = match *tail {
+        Cut::Entries(n) => keys.len().saturating_sub(n),
+        Cut::Leaves(n) if n >= ends.len() => 0,
+        Cut::Leaves(n) => through(ends.len() - 1 - n),
+    }
+    .max(from);
+
+    let doomed = keys[from..to].iter().map(|k| BatchOp::Delete(k.to_vec()));
+    let incremental = apply_batch(&store, &full, doomed).expect("range delete");
+    let left = keys[..from].iter().chain(&keys[to..]);
+    let left = left.map(|k| (k.to_vec(), map[*k].clone()));
+    let fresh = bulk_load(&store, params, left).expect("bulk_load of the rest");
+    (incremental, fresh)
+}
+
+proptest! {
+    #![proptest_config(cases(128))]
+
+    /// One batch that deletes a contiguous run of keys, including a leading
+    /// or trailing run, leaves the tree a fresh build of the rest gives.
+    #[test]
+    fn deleting_a_range_matches_a_fresh_build(
+        (params, n) in params_and_size(),
+        seed in any::<u64>(),
+        head in cut(),
+        tail in cut(),
+    ) {
+        let map = bulk_entries(n, seed);
+        let (incremental, fresh) = delete_range(params, &map, &head, &tail);
+        prop_assert_eq!(incremental, fresh);
+    }
+}
+
+/// The same with the shipped parameters, pinned: the last leaf of this map
+/// is the only child of its parent, so deleting everything before it leaves
+/// one untouched subtree whose top node has a single child. That node used
+/// to become the root, one level above where a fresh build stops.
+#[test]
+fn deleting_all_but_an_only_child_leaf_gives_a_leaf_root() {
+    let map = bulk_entries(15_000, 167);
+    let store = MemStore::new();
+    let full = bulk_load(&store, shipped_params(), map.clone()).expect("bulk_load");
+    assert_eq!(full.height(), 3);
+
+    let (incremental, fresh) =
+        delete_range(shipped_params(), &map, &Cut::Entries(0), &Cut::Leaves(1));
+    assert_eq!(fresh.height(), 1);
+    assert_eq!(incremental, fresh);
 }

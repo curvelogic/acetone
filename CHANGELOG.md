@@ -118,6 +118,15 @@ fine.)
 
 ### Fixed
 
+- **Deleting nearly everything at the start of a large map no longer gives
+  it a different hash from a fresh build** (acetone-i0at.7). One batch that
+  deleted every key before the last subtree could leave the tree a level too
+  tall, so two graphs with equal contents hashed differently and `commit`,
+  `merge` and `diff` could see a change where there was none. No data was
+  lost. `acetone fsck` reports such a tree as an error; the next write to
+  that map puts it right, and a no-flag `acetone migrate` repairs committed
+  history. Format impact: none.
+
 - Creating a branch `a/b` beside a branch `a`, or a tag likewise, says which
   existing name is in the way instead of reporting a git backend error.
 

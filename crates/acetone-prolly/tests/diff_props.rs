@@ -19,7 +19,7 @@ use proptest::option;
 use proptest::prelude::*;
 
 use acetone_prolly::{BatchOp, ChunkParams, DiffEntry, Root, apply_batch, bulk_load, diff, empty};
-use common::{Map, MemStore, bulk_entries, fill_bytes};
+use common::{Map, MemStore, bulk_entries, fill_bytes, params_and_size};
 
 fn cases(default: u32) -> ProptestConfig {
     let cases = std::env::var("PROPTEST_CASES")
@@ -36,7 +36,11 @@ fn cases(default: u32) -> ProptestConfig {
 }
 
 fn build(store: &MemStore, map: &Map) -> Root {
-    bulk_load(store, ChunkParams::default(), map.clone()).expect("bulk_load")
+    build_with(store, ChunkParams::default(), map)
+}
+
+fn build_with(store: &MemStore, params: ChunkParams, map: &Map) -> Root {
+    bulk_load(store, params, map.clone()).expect("bulk_load")
 }
 
 fn diff_all(store: &MemStore, a: &Root, b: &Root) -> Vec<DiffEntry> {
@@ -97,18 +101,19 @@ fn value() -> impl Strategy<Value = Vec<u8>> {
     (any::<u64>(), 0usize..600).prop_map(|(seed, len)| fill_bytes(seed, len))
 }
 
-/// A base map plus an edit script deriving a related map: hit existing
-/// keys by index (update or delete) and add fresh keys.
+/// Chunk parameters and a base map, plus an edit script deriving a related
+/// map: hit existing keys by index (update or delete) and add fresh keys.
 #[allow(clippy::type_complexity)]
 fn base_and_edits() -> impl Strategy<
     Value = (
-        Map,
+        (ChunkParams, Map),
         Vec<(prop::sample::Index, Option<Vec<u8>>)>,
         Vec<(Vec<u8>, Vec<u8>)>,
     ),
 > {
     (
-        (0usize..600, any::<u64>()).prop_map(|(n, seed)| bulk_entries(n, seed)),
+        (params_and_size(), any::<u64>())
+            .prop_map(|((params, n), seed)| (params, bulk_entries(n, seed))),
         vec((any::<prop::sample::Index>(), option::of(value())), 0..24),
         vec((key(), value()), 0..16),
     )
@@ -149,12 +154,12 @@ proptest! {
 
     #[test]
     fn diff_matches_reference_and_is_ordered(
-        (base, hits, adds) in base_and_edits(),
+        ((params, base), hits, adds) in base_and_edits(),
     ) {
         let store = MemStore::new();
         let derived = apply_edits(&base, &hits, &adds);
-        let ra = build(&store, &base);
-        let rb = build(&store, &derived);
+        let ra = build_with(&store, params, &base);
+        let rb = build_with(&store, params, &derived);
 
         let got = diff_all(&store, &ra, &rb);
         prop_assert_eq!(as_triples(&got), reference_diff(&base, &derived));
@@ -176,12 +181,12 @@ proptest! {
 
     #[test]
     fn diff_applied_reproduces_target(
-        (base, hits, adds) in base_and_edits(),
+        ((params, base), hits, adds) in base_and_edits(),
     ) {
         let store = MemStore::new();
         let derived = apply_edits(&base, &hits, &adds);
-        let ra = build(&store, &base);
-        let rb = build(&store, &derived);
+        let ra = build_with(&store, params, &base);
+        let rb = build_with(&store, params, &derived);
 
         let ops: Vec<BatchOp> = diff_all(&store, &ra, &rb)
             .into_iter()
@@ -204,12 +209,12 @@ proptest! {
 
     #[test]
     fn diff_is_symmetric_inverse(
-        (base, hits, adds) in base_and_edits(),
+        ((params, base), hits, adds) in base_and_edits(),
     ) {
         let store = MemStore::new();
         let derived = apply_edits(&base, &hits, &adds);
-        let ra = build(&store, &base);
-        let rb = build(&store, &derived);
+        let ra = build_with(&store, params, &base);
+        let rb = build_with(&store, params, &derived);
 
         let forward = diff_all(&store, &ra, &rb);
         let backward = diff_all(&store, &rb, &ra);

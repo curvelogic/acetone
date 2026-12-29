@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use acetone_graph::fsck::{self, FindingKind, MapId, Severity};
 use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::{Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::MapRoot;
@@ -1473,4 +1474,70 @@ fn pre_huo_worktree_workspace_is_an_anchor_incomplete_error() {
         "names the class and the working remedy: {}",
         incomplete[0].detail
     );
+}
+
+#[test]
+fn a_root_one_level_too_tall_is_reported_and_repaired() {
+    // Before acetone-i0at.7 a batch delete could store a root that is a
+    // parent of one child. It reads back correctly, but a fresh build of the
+    // same contents stops at the child, so the hashes differ. Forge that
+    // shape and check both repairs the runbook gives: the next write to the
+    // map, and a no-flag `migrate` for versions already committed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let store = repo.store();
+    let base = repo.workspace_manifest().expect("manifest");
+
+    let key = node("N", "only").encode().expect("encode");
+    let record = NodeRecord::new([], Default::default())
+        .encode()
+        .expect("rec");
+    let put = BatchOp::Put(key.clone(), record);
+    let canonical = apply_batch(
+        store,
+        &empty(store, base.chunk_params).expect("empty"),
+        vec![put.clone()],
+    )
+    .expect("canonical tree");
+    assert_eq!(canonical.height(), 1);
+
+    let digest = canonical.hash();
+    let mut parent = vec![1u8];
+    parent.extend_from_slice(&1u32.to_be_bytes());
+    parent.extend_from_slice(&u32::try_from(key.len()).expect("short key").to_be_bytes());
+    parent.extend_from_slice(&key);
+    parent.push(u8::try_from(digest.as_bytes().len()).expect("short digest"));
+    parent.extend_from_slice(digest.as_bytes());
+    let tall = acetone_prolly::Root::new(
+        store.put(&parent).expect("put"),
+        canonical.height() + 1,
+        base.chunk_params,
+    )
+    .expect("root");
+
+    let mut manifest = base.clone();
+    manifest.nodes = MapRoot::from_root(&tall);
+    write_anchored_workspace(&repo, &manifest, "refs/acetone/workspaces/tall");
+    let report = fsck::check(&repo).expect("fsck");
+    let kinds: Vec<_> = report.findings.iter().map(|f| &f.kind).collect();
+    assert_eq!(kinds, [&FindingKind::HistoryIndependence]);
+    assert!(report.has_errors());
+
+    let rewritten = apply_batch(store, &tall, vec![put]).expect("write");
+    assert_eq!(rewritten, canonical, "any write to the map repairs it");
+
+    store
+        .delete_ref("refs/acetone/workspaces/tall")
+        .expect("drop the extra workspace");
+    write_anchored_workspace(&repo, &manifest, WORKTREE_WORKSPACE_REF_NAME);
+    repo.begin_write()
+        .expect("begin")
+        .commit("a tall tree", &[], None)
+        .expect("commit");
+    assert!(fsck::check(&repo).expect("fsck").has_errors());
+    rewrite_history(&repo, &Rechunk::new(base.chunk_params)).expect("migrate");
+    let migrated = repo.workspace_manifest().expect("manifest");
+    assert_eq!(migrated.nodes, MapRoot::from_root(&canonical));
+    let report = fsck::check(&repo).expect("fsck");
+    assert!(!report.has_errors(), "{:?}", report.findings);
 }

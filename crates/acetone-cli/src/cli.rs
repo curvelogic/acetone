@@ -590,8 +590,9 @@ pub enum Command {
     /// bump plugs into the same command. Requires a clean, non-merging
     /// workspace, which it resets to the rewritten head. Each chunk-parameter
     /// flag defaults to the repo's current value, so a no-flag `migrate`
-    /// re-chunks under the same parameters (a repair that leaves hashes
-    /// unchanged by history-independence); override a subset to re-chunk.
+    /// re-chunks under the same parameters (a repair: hashes come out
+    /// unchanged by history-independence, except where a map was not stored
+    /// in canonical form); override a subset to re-chunk.
     Migrate {
         /// Target minimum chunk size in bytes (default: the repo's current value).
         #[arg(long)]
