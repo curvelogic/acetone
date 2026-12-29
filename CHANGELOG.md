@@ -25,6 +25,13 @@ fine.)
   adds and removes included, by a fixed estimate, so a query meets it at the
   same point on every machine.
 
+- **`MERGE` takes a relationship with no direction** (acetone-ujss.5).
+  `MERGE (a)-[:R]-(b)` matches one either way round, and creates one from left
+  to right if there is none, as openCypher defines.
+
+- **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
+  `SET (n).name = 'x'`.
+
 ### Changed
 
 - **The markdown change report puts everything from the graph in code
@@ -233,6 +240,16 @@ fine.)
   (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
   right side written as a number, string, list or map is still an error, as
   in `false AND 1`.
+
+- **Errors name the Cypher that acetone does not support** (acetone-ujss.5).
+  `UNION`, `FOREACH`, `LOAD CSV`, `shortestPath()`, `exists()` and the `CALL`,
+  `EXISTS`, `COUNT` and `COLLECT` subqueries each say so where they stand, with
+  what to write instead. So does a misplaced `ORDER BY`, `SKIP`, `LIMIT` or
+  `WHERE`. A chain of too many operators is refused for its length, and an
+  error about a `CALL` points at the procedure or the yielded column.
+  Library: new `ParseError::Unsupported` and `ExpressionTooLong` (a long chain
+  used to give `RecursionLimit`) and `BindError::UnsupportedFunction`;
+  `CallClause` has a `name_span` and `YieldItem` a `span`.
 
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).

@@ -107,7 +107,7 @@ fn a_call_beside_other_clauses_needs_yield() {
         else {
             panic!("{query}: not refused");
         };
-        let bare = query.rfind("CALL").expect("a CALL");
+        let bare = query.rfind("CALL ").expect("a CALL") + "CALL ".len();
         assert_eq!(err.span().start, bare, "{query}");
         assert!(err.to_string().contains("YIELD"), "{err}");
     }
