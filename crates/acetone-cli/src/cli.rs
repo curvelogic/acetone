@@ -506,8 +506,9 @@ pub enum Command {
         #[arg(long)]
         edge: Option<String>,
         /// Output file (single table) or, with neither `--label` nor `--edge`,
-        /// the directory to write one table per label and type into. A single
-        /// table with no `--out` goes to stdout.
+        /// the directory to write one table per label and type into, as
+        /// `nodes/<label>` and `relationships/<type>`. A single table with no
+        /// `--out` goes to stdout.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
         /// With `--format csv`, write a file for a spreadsheet: text that

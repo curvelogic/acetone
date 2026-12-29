@@ -481,18 +481,25 @@ edge2,,freebsd,eu-central
 exported 8 Host node(s)
 ```
 
+The last line is on stderr, so `> hosts.csv` keeps the table and nothing else.
+
 With no `--label` or `--edge`, `-o` names a directory and the whole graph is
-written, one file per table (edge tables carry `src` and `dst` key columns):
+written, one file per table, node tables under `nodes/` and edge tables (which
+carry `src` and `dst` key columns) under `relationships/`:
 
 ```console
 $ acetone export --format json -o ../tables
-exported 8 node(s) → ../tables/Host.json
-exported 4 node(s) → ../tables/Service.json
-exported 3 node(s) → ../tables/Team.json
-exported 5 edge(s) → ../tables/rel-DEPENDS_ON.json
-exported 4 edge(s) → ../tables/rel-OWNS.json
-exported 8 edge(s) → ../tables/rel-RUNS_ON.json
+exported 8 node(s) → ../tables/nodes/Host.json
+exported 4 node(s) → ../tables/nodes/Service.json
+exported 3 node(s) → ../tables/nodes/Team.json
+exported 5 edge(s) → ../tables/relationships/DEPENDS_ON.json
+exported 4 edge(s) → ../tables/relationships/OWNS.json
+exported 8 edge(s) → ../tables/relationships/RUNS_ON.json
 ```
+
+The export is all or nothing: if any table cannot be written, none is. It
+replaces the files it writes and leaves the rest of the directory alone, so
+use an empty directory for a set with nothing old in it.
 
 **JSON round-trips faithfully.** Export a label and import the file straight
 back, and import recognises there is nothing to do:
@@ -540,17 +547,17 @@ declared label "Team" key ["name"]
 ...remaining schema declarations as in asset-registry.sh...
 $ acetone commit -m "schema"
 committed 11e18c8ca4b501c4e935fa11abef22f5b965b3bc
-$ acetone import --format json ../tables/Team.json --label Team
+$ acetone import --format json ../tables/nodes/Team.json --label Team
 imported 3 node(s) and 0 edge(s) onto the current branch; commit 6a205f02ae3e87ec6462483d26a4b5e00f59ab4d
-$ acetone import --format json ../tables/Host.json --label Host
+$ acetone import --format json ../tables/nodes/Host.json --label Host
 imported 8 node(s) and 0 edge(s) onto the current branch; commit 2eff3daf900246b3d415293f1fb0b56e9eaebe22
-$ acetone import --format json ../tables/Service.json --label Service
+$ acetone import --format json ../tables/nodes/Service.json --label Service
 imported 4 node(s) and 0 edge(s) onto the current branch; commit a49844045ba753b085da065ed03fb24b975837a4
-$ acetone import --format json ../tables/rel-OWNS.json --edge OWNS --from Team=src --to Service=dst
+$ acetone import --format json ../tables/relationships/OWNS.json --edge OWNS --from Team=src --to Service=dst
 imported 0 node(s) and 4 edge(s) onto the current branch; commit fc850ddabb7a5c07d24bc9799b4b99ecf66812ef
-$ acetone import --format json ../tables/rel-RUNS_ON.json --edge RUNS_ON --from Service=src --to Host=dst
+$ acetone import --format json ../tables/relationships/RUNS_ON.json --edge RUNS_ON --from Service=src --to Host=dst
 imported 0 node(s) and 8 edge(s) onto the current branch; commit 0a42ff5bd91f04a8426a7723f5c82c6eae9bbfab
-$ acetone import --format json ../tables/rel-DEPENDS_ON.json --edge DEPENDS_ON --from Service=src --to Service=dst
+$ acetone import --format json ../tables/relationships/DEPENDS_ON.json --edge DEPENDS_ON --from Service=src --to Service=dst
 imported 0 node(s) and 5 edge(s) onto the current branch; commit affcc45fef49177eaff3d074e686784c7553be30
 $ acetone status
 On branch main

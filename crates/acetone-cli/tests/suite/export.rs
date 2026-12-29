@@ -8,7 +8,7 @@ use std::process::Output;
 
 use acetone_core::graph::repo::Repository;
 
-use crate::common::{acetone, init, stderr};
+use crate::common::{acetone, init, stderr, stdout};
 
 fn ok(o: Output, what: &str) {
     assert!(o.status.success(), "{what}: {}", stderr(&o));
@@ -109,7 +109,7 @@ fn populate(repo: &Path, dir: &Path) {
 
 /// Import the exported tables from `exp` into a repo with the schema declared.
 fn import_exported(repo: &Path, exp: &Path, ext: &str) {
-    let node = |label: &str| exp.join(format!("{label}.{ext}"));
+    let node = |label: &str| exp.join(format!("nodes/{label}.{ext}"));
     let fmt = ext;
     ok(
         acetone(
@@ -146,7 +146,9 @@ fn import_exported(repo: &Path, exp: &Path, ext: &str) {
                 "import",
                 "--format",
                 fmt,
-                exp.join(format!("rel-RUNS.{ext}")).to_str().unwrap(),
+                exp.join(format!("relationships/RUNS.{ext}"))
+                    .to_str()
+                    .unwrap(),
                 "--edge",
                 "RUNS",
                 "--from",
@@ -293,4 +295,213 @@ fn csv_round_trip_reproduces_identical_map_roots_for_string_properties() {
     import_exported(&dst_repo, &exp, "csv");
 
     assert_same_roots(src.path(), dst.path());
+}
+
+/// Every file under `dir`, as a sorted list of paths relative to it.
+fn files(dir: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let path = path.strip_prefix(root).expect("under root");
+                out.push(path.display().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// A repository with `schema` run as plumbing commands, and a place to export.
+fn repo_with(schema: &[&[&str]]) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = dir.path().join("repo");
+    init(&repo);
+    for args in schema {
+        ok(acetone(&repo, args), &args.join(" "));
+    }
+    let out = dir.path().join("out");
+    (dir, repo, out)
+}
+
+fn export_to(repo: &Path, out: &Path) -> Output {
+    acetone(
+        repo,
+        &["export", "-f", "csv", "-o", out.to_str().expect("path")],
+    )
+}
+
+#[test]
+fn a_label_and_a_relationship_type_never_share_a_file() {
+    let (_dir, repo, out) = repo_with(&[
+        &["declare-label", "rel-K", "--key", "id"],
+        &["declare-label", "K", "--key", "id"],
+        &["declare-rel-type", "K"],
+        &["put-node", "rel-K", "1"],
+        &["put-node", "K", "2"],
+        &["put-edge", "K", "2", "K", "rel-K", "1"],
+    ]);
+    ok(export_to(&repo, &out), "export");
+    assert_eq!(
+        files(&out),
+        ["nodes/K.csv", "nodes/rel-K.csv", "relationships/K.csv"]
+    );
+    let read = |name: &str| fs::read_to_string(out.join(name)).expect("read");
+    assert_eq!(read("nodes/rel-K.csv"), "id\n1\n");
+    assert_eq!(read("nodes/K.csv"), "id\n2\n");
+    assert_eq!(read("relationships/K.csv"), "src,dst\n2,1\n");
+}
+
+#[test]
+fn names_that_differ_only_in_case_stop_the_export_before_it_writes() {
+    for (one, other) in [("Host", "host"), ("STRASSE", "straße")] {
+        for declare in [
+            &["declare-label", "--key", "id"][..],
+            &["declare-rel-type"][..],
+        ] {
+            let with = |name: &'static str| -> Vec<&str> {
+                [&declare[..1], &[name], &declare[1..]].concat()
+            };
+            let (_dir, repo, out) = repo_with(&[&with(one), &with(other)]);
+            let run = export_to(&repo, &out);
+            assert!(!run.status.success(), "{one} {other}: {}", stdout(&run));
+            assert!(
+                stderr(&run).contains("would share a file where file names ignore case"),
+                "{}",
+                stderr(&run)
+            );
+            assert!(!out.exists());
+        }
+    }
+    // A label and a type may: they are in different directories.
+    let (_dir, repo, out) = repo_with(&[
+        &["declare-label", "Host", "--key", "id"],
+        &["declare-rel-type", "HOST"],
+    ]);
+    ok(export_to(&repo, &out), "export");
+}
+
+#[test]
+fn a_composite_key_endpoint_stops_the_export_before_it_writes() {
+    let (_dir, repo, out) = repo_with(&[
+        &["declare-label", "A", "--key", "id"],
+        &["declare-label", "P", "--key", "a", "--key", "b"],
+        &["declare-rel-type", "R"],
+        &["query", "CREATE (:A {id: 1})-[:R]->(:P {a: 1, b: 2})"],
+    ]);
+    let run = export_to(&repo, &out);
+    assert!(!run.status.success());
+    assert!(!out.exists(), "nothing written: {}", stdout(&run));
+}
+
+#[test]
+fn an_export_that_cannot_be_placed_leaves_what_was_there() {
+    let (_dir, repo, out) = repo_with(&[
+        &["declare-label", "A", "--key", "id"],
+        &["declare-label", "AA", "--key", "id"],
+        &["declare-label", "B", "--key", "id"],
+        &["declare-rel-type", "R"],
+        &["put-node", "A", "1"],
+    ]);
+    // `B`, moved into place after `A`, which replaces a file, and `AA`,
+    // which does not, meets a directory.
+    fs::create_dir_all(out.join("nodes/B.csv")).expect("mkdir");
+    fs::write(out.join("nodes/A.csv"), "mine").expect("write");
+    let run = export_to(&repo, &out);
+    assert!(!run.status.success(), "{}", stdout(&run));
+    assert_eq!(stdout(&run), "", "no table is reported as written");
+    assert_eq!(files(&out), ["nodes/A.csv"]);
+    assert_eq!(
+        fs::read_to_string(out.join("nodes/A.csv")).expect("read"),
+        "mine"
+    );
+    assert!(!out.join("relationships").exists());
+
+    // Out of the way, the export replaces the file and leaves others alone.
+    fs::remove_dir(out.join("nodes/B.csv")).expect("rmdir");
+    fs::write(out.join("nodes/notes.txt"), "mine").expect("write");
+    ok(export_to(&repo, &out), "export");
+    assert_eq!(
+        files(&out),
+        [
+            "nodes/A.csv",
+            "nodes/AA.csv",
+            "nodes/B.csv",
+            "nodes/notes.txt",
+            "relationships/R.csv"
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("nodes/A.csv")).expect("read"),
+        "id\n1\n"
+    );
+}
+
+#[test]
+fn stdout_holds_the_exported_table_alone() {
+    let (_dir, repo, out) = repo_with(&[
+        &["declare-label", "A", "--key", "id"],
+        &["declare-rel-type", "R"],
+        &["query", "CREATE (a:A {id: ' x '})-[:R {note: 'end '}]->(a)"],
+    ]);
+    for (table, line, csv) in [
+        (["--label", "A"], "exported 1 A node(s)\n", "id\n x \n"),
+        (
+            ["--edge", "R"],
+            "exported 1 R edge(s)\n",
+            "src,dst,note\n x , x ,end \n",
+        ),
+    ] {
+        for format in ["csv", "json", "ndjson"] {
+            let mut args = vec!["export", "-f", format];
+            args.extend(table);
+            let run = acetone(&repo, &args);
+            assert_eq!(stderr(&run), line, "{format}");
+            if format == "csv" {
+                assert_eq!(stdout(&run), csv);
+            } else {
+                let value: serde_json::Value =
+                    serde_json::from_str(&stdout(&run)).expect("stdout is one JSON value");
+                assert!(!value.is_null());
+            }
+            // With the table in a file, stdout is free to say so.
+            args.extend(["-o", out.to_str().expect("path")]);
+            let run = acetone(&repo, &args);
+            assert_eq!(stdout(&run), line);
+        }
+    }
+}
+
+#[test]
+fn a_write_keeps_its_summary_out_of_json_and_csv() {
+    let (_dir, repo, _out) = repo_with(&[&["declare-label", "A", "--key", "id"]]);
+    let run = |id: u8, tail: &str, format: &str| {
+        let query = format!("CREATE (a:A {{id: {id}}}) {tail}");
+        let out = acetone(&repo, &["query", "-f", format, &query]);
+        ok(out.clone(), &query);
+        (stdout(&out), stderr(&out))
+    };
+    let summary = "1 node created\n".to_owned();
+    assert_eq!(
+        run(1, "RETURN a.id", "csv"),
+        ("a.id\n1\n".to_owned(), summary.clone())
+    );
+    let (json, err) = run(2, "RETURN a.id", "json");
+    let json: serde_json::Value = serde_json::from_str(&json).expect("stdout is one JSON value");
+    assert_eq!((json[0]["a.id"].as_i64(), err), (Some(2), summary.clone()));
+    let (table, err) = run(3, "RETURN a.id", "table");
+    assert!(table.ends_with("1 row\n1 node created\n"), "{table}");
+    assert_eq!(err, "");
+    // No rows: JSON still gives a document, and the table format only the summary.
+    let (json, err) = run(4, "", "json");
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&json).is_ok(),
+        "{json}"
+    );
+    assert_eq!(err, summary);
+    assert_eq!(run(5, "", "table"), (summary, String::new()));
 }

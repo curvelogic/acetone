@@ -36,7 +36,7 @@ use acetone_core::model::records::NodeRecord;
 use acetone_core::model::schema::SchemaEntry;
 use anyhow::{Context, Result, bail};
 
-use crate::output::outln;
+use crate::output::{errln, outln};
 use crate::value::sanitise_identifier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,38 +84,42 @@ pub fn run(
     let repo = crate::commands::open(repo_path, graph)?;
     let snapshot = repo.workspace_snapshot()?;
     let schema = snapshot.schema_entries()?;
-    let key_names = key_names(&schema);
     let nodes = snapshot.nodes()?;
     let edges = snapshot.edges()?;
 
     match (label, edge) {
         (Some(_), Some(_)) => bail!("--label and --edge are mutually exclusive"),
         (Some(label), None) => {
-            let table = node_table(&nodes, &key_names, label);
+            let table = node_table(&nodes, &key_names(&schema), label);
             write_table(&table, format, out)?;
-            outln!(
-                "exported {} {} node(s)",
-                table.rows.len(),
-                sanitise_identifier(label)
-            );
+            report_one(&table, label, TableKind::Nodes, out);
         }
         (None, Some(rtype)) => {
             let table = edge_table(&edges, rtype)?;
             write_table(&table, format, out)?;
-            outln!(
-                "exported {} {} edge(s)",
-                table.rows.len(),
-                sanitise_identifier(rtype)
-            );
+            report_one(&table, rtype, TableKind::Edges, out);
         }
         (None, None) => {
             let dir = out.context("exporting the whole graph needs --out <dir>")?;
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating export directory {}", dir.display()))?;
-            export_all(&nodes, &edges, &schema, &key_names, format, dir)?;
+            export_all(&whole_graph(&nodes, &edges, &schema, format)?, format, dir)?;
         }
     }
     Ok(())
+}
+
+/// Say what a one-table export wrote: on stderr if the table itself went to
+/// stdout, so that stdout holds the table and nothing else.
+fn report_one(table: &Table, name: &str, kind: TableKind, out: Option<&Path>) {
+    let line = format!(
+        "exported {} {} {}",
+        table.rows.len(),
+        sanitise_identifier(name),
+        kind.unit()
+    );
+    match out {
+        Some(_) => outln!("{line}"),
+        None => errln!("{line}"),
+    }
 }
 
 /// Map each label to its declared key property names.
@@ -249,7 +253,7 @@ pub(crate) fn edge_table(
 /// The label and relationship-type table names a whole-graph export covers:
 /// everything declared in the schema plus anything present in the data but
 /// not declared.
-pub(crate) fn table_names(
+fn table_names(
     schema: &[SchemaEntry],
     nodes: &[(NodeKey, NodeRecord)],
     edges: &[(EdgeKey, acetone_core::model::records::EdgeRecord)],
@@ -272,46 +276,169 @@ pub(crate) fn table_names(
     (labels, rtypes)
 }
 
-/// Export every keyed label and relationship type into `dir`.
-fn export_all(
+/// What a table of a whole-graph export holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TableKind {
+    Nodes,
+    Edges,
+}
+
+impl TableKind {
+    /// The directory its tables go in. Two, so that a label and a
+    /// relationship type of one name do not meet.
+    fn dir(self) -> &'static str {
+        match self {
+            TableKind::Nodes => "nodes",
+            TableKind::Edges => "relationships",
+        }
+    }
+    fn unit(self) -> &'static str {
+        match self {
+            TableKind::Nodes => "node(s)",
+            TableKind::Edges => "edge(s)",
+        }
+    }
+}
+
+/// One table of a whole-graph export.
+pub(crate) struct NamedTable {
+    pub(crate) kind: TableKind,
+    /// The label or relationship type.
+    pub(crate) name: String,
+    /// Its file name within the directory of its kind.
+    file: String,
+    pub(crate) table: Table,
+}
+
+/// Every table of a whole-graph export, node tables first, for the CLI and
+/// the daemon alike. Whatever would stop the export stops it here, before
+/// either has written anything.
+pub(crate) fn whole_graph(
     nodes: &[(NodeKey, NodeRecord)],
     edges: &[(EdgeKey, acetone_core::model::records::EdgeRecord)],
     schema: &[SchemaEntry],
-    key_names: &BTreeMap<String, Vec<String>>,
     format: Format,
-    dir: &Path,
-) -> Result<()> {
+) -> Result<Vec<NamedTable>> {
+    let key_names = key_names(schema);
     let (labels, rtypes) = table_names(schema, nodes, edges);
-
-    for label in &labels {
-        let table = node_table(nodes, key_names, label);
-        let path = dir.join(safe_filename(label, "", format)?);
-        write_table(&table, format, Some(&path))?;
-        outln!(
-            "exported {} node(s) → {}",
-            table.rows.len(),
-            sanitise_identifier(&path.display().to_string())
-        );
+    let mut tables = Vec::new();
+    for (kind, names) in [(TableKind::Nodes, labels), (TableKind::Edges, rtypes)] {
+        // Some filesystems take `Host` and `host` for one file.
+        let mut taken: BTreeMap<String, String> = BTreeMap::new();
+        for name in names {
+            let file = safe_filename(&name, format)?;
+            let folded = file.to_uppercase().to_lowercase();
+            if let Some(other) = taken.insert(folded, name.clone()) {
+                bail!(
+                    "cannot export the whole graph: the tables of {other:?} and {name:?} would \
+                     share a file where file names ignore case; export each on its own with \
+                     --label/--edge and --out <file>"
+                );
+            }
+            let table = match kind {
+                TableKind::Nodes => node_table(nodes, &key_names, &name),
+                TableKind::Edges => edge_table(edges, &name)?,
+            };
+            tables.push(NamedTable {
+                kind,
+                name,
+                file,
+                table,
+            });
+        }
     }
-    for rtype in &rtypes {
-        let table = edge_table(edges, rtype)?;
-        let path = dir.join(safe_filename(rtype, "rel-", format)?);
-        write_table(&table, format, Some(&path))?;
+    Ok(tables)
+}
+
+/// Write the tables under `dir`, all of them or none.
+///
+/// They are written to a directory beside their places first, then moved in.
+/// If a move fails, those already made are undone.
+fn export_all(tables: &[NamedTable], format: Format, dir: &Path) -> Result<()> {
+    let created = !dir.exists();
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating export directory {}", dir.display()))?;
+    let written = write_all(tables, format, dir);
+    if written.is_err() && created {
+        // Removes it only if it is empty.
+        let _ = std::fs::remove_dir(dir);
+    }
+    written?;
+    for table in tables {
+        let path = dir.join(table.kind.dir()).join(&table.file);
         outln!(
-            "exported {} edge(s) → {}",
-            table.rows.len(),
+            "exported {} {} → {}",
+            table.table.rows.len(),
+            table.kind.unit(),
             sanitise_identifier(&path.display().to_string())
         );
     }
     Ok(())
 }
 
-/// A filesystem-safe file name `<prefix><name>.<ext>` for a schema-declared
-/// label or relationship type. Label/type names are user-controlled, so one
-/// containing a path separator, `..`, a NUL, or a control character could
-/// escape `--out` or corrupt the write; reject it (export that table on its
-/// own with an explicit `--out <file>` instead).
-pub(crate) fn safe_filename(name: &str, prefix: &str, format: Format) -> Result<String> {
+/// The work of [`export_all`] once `dir` exists.
+fn write_all(tables: &[NamedTable], format: Format, dir: &Path) -> Result<()> {
+    // Within `dir`, so that a move never crosses filesystems. It is deleted,
+    // with what is in it, however this ends.
+    let staging = tempfile::Builder::new()
+        .prefix(".acetone-export-")
+        .tempdir_in(dir)
+        .with_context(|| format!("creating a directory in {}", dir.display()))?;
+    let new_file = |i: usize| staging.path().join(format!("{i}.new"));
+    let old_file = |i: usize| staging.path().join(format!("{i}.old"));
+    for (i, table) in tables.iter().enumerate() {
+        std::fs::write(new_file(i), render_table(&table.table, format))
+            .with_context(|| format!("writing the table of {:?}", table.name))?;
+    }
+
+    // What to undo, oldest first.
+    let mut made_dirs = Vec::new();
+    let mut moved: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = Vec::new();
+    let placed = (|| -> Result<()> {
+        for kind in [TableKind::Nodes, TableKind::Edges] {
+            let sub = dir.join(kind.dir());
+            if tables.iter().any(|t| t.kind == kind) && !sub.is_dir() {
+                std::fs::create_dir(&sub).with_context(|| format!("creating {}", sub.display()))?;
+                made_dirs.push(sub);
+            }
+        }
+        for (i, table) in tables.iter().enumerate() {
+            let path = dir.join(table.kind.dir()).join(&table.file);
+            let context = || format!("writing export to {}", path.display());
+            if path.is_dir() {
+                bail!("{}: it is a directory", context());
+            }
+            let old = if path.symlink_metadata().is_ok() {
+                std::fs::rename(&path, old_file(i)).with_context(context)?;
+                Some(old_file(i))
+            } else {
+                None
+            };
+            moved.push((path.clone(), old));
+            std::fs::rename(new_file(i), &path).with_context(context)?;
+        }
+        Ok(())
+    })();
+    if placed.is_err() {
+        for (path, old) in moved.iter().rev() {
+            let _ = match old {
+                Some(old) => std::fs::rename(old, path),
+                None => std::fs::remove_file(path),
+            };
+        }
+        for sub in made_dirs.iter().rev() {
+            let _ = std::fs::remove_dir(sub);
+        }
+    }
+    placed
+}
+
+/// A filesystem-safe file name `<name>.<ext>` for a schema-declared label or
+/// relationship type. These names are user-controlled, so one containing a
+/// path separator, `..`, a NUL, or a control character could escape `--out`
+/// or corrupt the write; reject it (export that table on its own with an
+/// explicit `--out <file>` instead).
+fn safe_filename(name: &str, format: Format) -> Result<String> {
     let unsafe_component = name.is_empty()
         || name == "."
         || name == ".."
@@ -323,7 +450,7 @@ pub(crate) fn safe_filename(name: &str, prefix: &str, format: Format) -> Result<
              with --label/--edge and --out <file>"
         );
     }
-    Ok(format!("{prefix}{name}.{}", format.ext()))
+    Ok(format!("{name}.{}", format.ext()))
 }
 
 /// Serialise a table to its textual form — the one rendering the CLI
@@ -344,10 +471,18 @@ fn write_table(table: &Table, format: Format, out: Option<&Path>) -> Result<()> 
     match out {
         Some(path) => std::fs::write(path, text)
             .with_context(|| format!("writing export to {}", path.display()))?,
-        // A pipe gets the exact text; a person's terminal gets what is safe
-        // to show.
-        None if std::io::stdout().is_terminal() => outln!("{}", for_terminal(text.trim_end())),
-        None => outln!("{}", text.trim_end()),
+        None => {
+            // `outln!` ends the last line. No more than that is cut: a blank
+            // last line can be a row.
+            let text = text.strip_suffix('\n').unwrap_or(&text);
+            // A pipe gets the exact text; a person's terminal gets what is
+            // safe to show.
+            if std::io::stdout().is_terminal() {
+                outln!("{}", for_terminal(text));
+            } else {
+                outln!("{text}");
+            }
+        }
     }
     Ok(())
 }
@@ -549,15 +684,15 @@ mod tests {
 
     #[test]
     fn safe_filename_rejects_path_traversal_and_absolute_names() {
-        assert!(safe_filename("Host", "", Format::Csv).is_ok());
+        assert!(safe_filename("Host", Format::Csv).is_ok());
         // Absolute path (Path::join would replace the base) and traversal.
-        assert!(safe_filename("/etc/passwd", "", Format::Csv).is_err());
-        assert!(safe_filename("../../etc/x", "", Format::Csv).is_err());
-        assert!(safe_filename("a/b", "", Format::Csv).is_err());
-        assert!(safe_filename("a\\b", "", Format::Csv).is_err());
-        assert!(safe_filename("..", "", Format::Csv).is_err());
-        assert!(safe_filename("", "", Format::Csv).is_err());
-        assert!(safe_filename("a\nb", "", Format::Csv).is_err());
+        assert!(safe_filename("/etc/passwd", Format::Csv).is_err());
+        assert!(safe_filename("../../etc/x", Format::Csv).is_err());
+        assert!(safe_filename("a/b", Format::Csv).is_err());
+        assert!(safe_filename("a\\b", Format::Csv).is_err());
+        assert!(safe_filename("..", Format::Csv).is_err());
+        assert!(safe_filename("", Format::Csv).is_err());
+        assert!(safe_filename("a\nb", Format::Csv).is_err());
     }
 
     #[test]

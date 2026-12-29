@@ -144,6 +144,10 @@ fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize
         render(outcome.result(), format, max_rows);
     }
     if outcome.is_write() {
+        // The table is for a person, and says how many rows it has in the
+        // same way. JSON and CSV are for a program, which must not meet a
+        // line that is not part of the document.
+        let to_stdout = format == Format::Table;
         // A coining write may mutate the schema while writing no data
         // (bind-time coinage, e.g. a CREATE whose MATCH found nothing) —
         // "(no changes)" would be false then. The advisory prefix is the
@@ -155,9 +159,9 @@ fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize
             .iter()
             .any(|a| a.starts_with("autodeclared relationship type"));
         if outcome.result().stats.is_empty() && coined {
-            outln!("(no data changes; schema changed)");
+            status_line("(no data changes; schema changed)", to_stdout);
         } else {
-            render_write_summary(&outcome.result().stats);
+            status_line(&write_summary(&outcome.result().stats), to_stdout);
         }
     }
     // Non-error advisories (e.g. a schema-free MATCH on an undeclared label that
@@ -210,10 +214,9 @@ fn render_query_error(
 }
 
 /// A one-line summary of a write's side effects (openCypher counts).
-fn render_write_summary(stats: &acetone_core::cypher::exec::WriteSummary) {
+fn write_summary(stats: &acetone_core::cypher::exec::WriteSummary) -> String {
     if stats.is_empty() {
-        outln!("(no changes)");
-        return;
+        return "(no changes)".to_owned();
     }
     let mut parts = Vec::new();
     let mut add = |n: u64, singular: &str, plural: &str| {
@@ -236,7 +239,17 @@ fn render_write_summary(stats: &acetone_core::cypher::exec::WriteSummary) {
         "relationship deleted",
         "relationships deleted",
     );
-    outln!("{}", parts.join(", "));
+    parts.join(", ")
+}
+
+/// Print a line about a result, on stdout only where it cannot be taken for
+/// part of one.
+fn status_line(line: &str, to_stdout: bool) {
+    if to_stdout {
+        outln!("{line}");
+    } else {
+        errln!("{line}");
+    }
 }
 
 // --- Rendering ---------------------------------------------------------------
