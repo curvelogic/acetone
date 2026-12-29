@@ -264,6 +264,20 @@ pub enum GraphError {
         /// The other worktree.
         worktree: std::path::PathBuf,
     },
+    /// `migrate` replaces the history under every worktree but moves only its
+    /// own worktree's workspace, so it refuses while another has one
+    /// (ADR-0097).
+    #[error(
+        "cannot rewrite history while another worktree has an acetone workspace, which would be \
+         left on the old history: {}. Commit or discard its changes, remove the worktree with \
+         `git worktree remove`, and add it again afterwards. The main worktree cannot be removed: \
+         if it is listed, run this there",
+        worktrees.iter().map(|w| w.display().to_string()).collect::<Vec<_>>().join(", ")
+    )]
+    OtherWorkspaces {
+        /// The other worktrees.
+        worktrees: Vec<std::path::PathBuf>,
+    },
     /// The branch no longer points at the commit the workspace started from,
     /// so committing would overwrite what others changed (ADR-0089).
     #[error("{}", branch_moved_message(name, started_from.as_ref(), tip.as_ref(), *merging))]

@@ -806,7 +806,7 @@ impl Repository {
     /// condition under which a pre-split shared worktree ref is
     /// unambiguously this graph's (acetone-j6ui). Standalone repositories
     /// have no markers and never take the shared-global fallback anyway.
-    fn is_sole_graph(&self) -> Result<bool, GraphError> {
+    pub(crate) fn is_sole_graph(&self) -> Result<bool, GraphError> {
         Ok(self.store.list_refs(GRAPHS_REF_PREFIX)?.len() <= 1)
     }
 
@@ -2543,7 +2543,7 @@ impl Repository {
     /// worktree's foreign-gc durability. (The narrower "id is not valid UTF-8"
     /// case is caught here; a UTF-8 id that still fails git's ref-name rules is
     /// caught downstream by `overwrite_ref`'s `validated_ref_name`.)
-    fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
+    pub(crate) fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
         let git_dir = self.store.git_dir();
         if git_dir == self.store.common_dir() {
             return Ok(None); // main worktree — no anchor needed

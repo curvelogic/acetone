@@ -2501,6 +2501,7 @@ fn migrate_with_no_flags_preserves_history() {
 
     let migrated = acetone(repo, &["migrate"]);
     assert!(migrated.status.success(), "no-flag migrate should succeed");
+    assert_eq!(stdout(&migrated), "migrate: nothing to change\n");
 
     let log_after = stdout(&acetone(repo, &["log"]));
     assert_eq!(
@@ -2512,6 +2513,80 @@ fn migrate_with_no_flags_preserves_history() {
         acetone(repo, &["fsck"]).status.success(),
         "fsck after no-flag migrate"
     );
+}
+
+/// acetone-dxhx.4 (ADR-0097): `migrate` names the worktree in its way, says
+/// where it kept the old history, and the commands the manual gives read it,
+/// go back to it and delete it.
+#[test]
+fn migrate_keeps_the_old_history_until_told_otherwise() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |at: &Path, args: &[&str]| {
+        let out = acetone(at, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let shell = |command: &str| {
+        let out = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(&repo)
+            .output()
+            .expect("sh");
+        assert!(out.status.success(), "{command}: {}", stderr(&out));
+    };
+    ok(&repo, &["declare-label", "Host", "--key", "name"]);
+    ok(&repo, &["put-node", "Host", "web-01"]);
+    ok(&repo, &["commit", "-m", "seed"]);
+    ok(&repo, &["tag", "v1", "-m", "first"]);
+    ok(&repo, &["branch", "side"]);
+    let old = ok(&repo, &["log"]);
+
+    let other = dir.path().join("other");
+    shell(&format!("git worktree add -q '{}' side", other.display()));
+    ok(&other, &["put-node", "Host", "web-02"]);
+    let refused = acetone(&repo, &["migrate", "--mask-bits", "13"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains(other.to_str().expect("utf-8")),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(ok(&repo, &["log"]), old, "nothing moved");
+    shell(&format!(
+        "git worktree remove --force '{}'",
+        other.display()
+    ));
+
+    assert_eq!(
+        ok(&repo, &["migrate", "--mask-bits", "13"]),
+        "migrate: rewrote 1 commit(s), updated 3 ref(s), rewrote 1 annotated tag(s)\n\
+         the old history is kept under refs/acetone/migrate-backups/1/\n"
+    );
+    let new = ok(&repo, &["log"]);
+    assert_ne!(new, old);
+    let backup = "refs/acetone/migrate-backups/1/heads/main";
+    let count = "MATCH (h:Host) RETURN count(h)";
+    let kept = ok(&repo, &["query", "--format", "csv", "--at", backup, count]);
+    assert_eq!(kept.lines().nth(1), Some("1"), "{kept}");
+
+    let restore = "git for-each-ref \
+                   --format='update refs/%(refname:lstrip=4) %(objectname)' \
+                   refs/acetone/migrate-backups/1 | git update-ref --stdin";
+    shell(restore);
+    ok(&repo, &["discard"]);
+    assert_eq!(ok(&repo, &["log"]), old);
+    ok(&repo, &["put-node", "Host", "web-03"]);
+    ok(&repo, &["commit", "-m", "on the old history again"]);
+    ok(&repo, &["fsck"]);
+
+    shell(
+        "git for-each-ref --format='delete %(refname)' \
+         refs/acetone/migrate-backups/1 | git update-ref --stdin",
+    );
+    let gone = acetone(&repo, &["query", "--at", backup, count]);
+    assert!(!gone.status.success(), "{}", stdout(&gone));
 }
 
 /// `acetone schema` dumps the declared schema grouped into labels,

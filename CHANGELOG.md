@@ -207,6 +207,21 @@ fine.)
   does not match and stops before it moves any branch or tag. If it does, see
   "A corrupt object" in the manual's recovery chapter. Format impact: none.
 
+- **Breaking: `acetone migrate` keeps a way back and strands no worktree**
+  (ADR-0097, acetone-dxhx.4). It moved every branch and tag but only its own
+  worktree's workspace, so work in another worktree could never be committed
+  after a change of chunk parameters. It now refuses while another worktree has a
+  workspace, and names it. The branches and tags it moves are kept under
+  `refs/acetone/migrate-backups/<n>/`, where nothing kept the old history before,
+  and the manual says how to go back and how to delete them. In a repository
+  shared with code, the graph's own workspace was left behind; it now moves. The
+  output counts only what changed. **What to do:** commit or discard the changes
+  in other worktrees and remove them first; delete the backups when you no longer
+  need them, as the repository holds both histories until then. Format impact:
+  none. Library: `FormatTransform` needs a `describe` method, `MigrateReport`
+  gains `backup_prefix` and `recovered`, `MigrateJournal` gains `transform`, and
+  there is a new `GraphError::OtherWorkspaces`.
+
 - **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
   ADR-0093). An earlier pack used to stay whenever it held one unreachable
   object, and it nearly always did, so every run added a pack. Now `gc` writes
