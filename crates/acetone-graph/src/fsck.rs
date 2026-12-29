@@ -594,8 +594,9 @@ fn decode_conflict(key: &[u8], _: &[u8]) -> Result<(), String> {
         // A graph violation's entry is a marker: nothing reads its details.
         _ => return Ok(()),
     };
-    // The entry holds the key of the record in conflict, which whatever lists
-    // or resolves the conflict decodes.
+    // The entry holds the key of the record in conflict. Listing or resolving
+    // the conflict decodes it for a node or relationship; a schema key is used
+    // undecoded, so a bad one would not be noticed there.
     match map {
         ConflictMap::Schema => schema_entry_name(&cell_key).map(drop),
         ConflictMap::Nodes => NodeKey::decode(&cell_key)
