@@ -11,6 +11,7 @@ use crate::ast;
 use crate::bind::bound::*;
 use crate::bind::catalogue::Catalogue;
 use crate::bind::error::{BindError, Suggestion};
+use crate::parser::SHORTEST_PATH_INSTEAD;
 use crate::span::Span;
 use crate::suggest::nearest;
 
@@ -221,8 +222,9 @@ impl<'a> Binder<'a> {
 
     fn merge_clause(&mut self, m: &ast::MergeClause) -> Result<BoundClause, BindError> {
         // The MERGE pattern may be created, so it obeys the CREATE rules
-        // (directed single-typed relationships, fresh relationship
-        // variables); its variables are then in scope for ON CREATE/MATCH.
+        // (single-typed relationships, fresh relationship variables), but a
+        // relationship may leave its direction out. Its variables are then in
+        // scope for ON CREATE/MATCH.
         let pattern = self.create_pattern(&m.pattern)?;
         let mut on_create = Vec::new();
         for item in &m.on_create {
@@ -426,6 +428,14 @@ impl<'a> Binder<'a> {
     fn create_clause(&mut self, c: &ast::CreateClause) -> Result<BoundClause, BindError> {
         let mut patterns = Vec::new();
         for pattern in &c.patterns {
+            // MERGE may leave the direction out; CREATE may not.
+            if let Some((rel, _)) = pattern
+                .steps
+                .iter()
+                .find(|(rel, _)| rel.direction == ast::Direction::Undirected)
+            {
+                return Err(BindError::CreateRequiresDirectedRelationship { span: rel.span });
+            }
             patterns.push(self.create_pattern(pattern)?);
         }
         Ok(BoundClause::Create {
@@ -436,7 +446,7 @@ impl<'a> Binder<'a> {
 
     /// Bind a CREATE path pattern. Node variables follow ordinary
     /// introduce-rules (bound → referenced, fresh → created); relationship
-    /// variables must be fresh and directed, with exactly one type and no
+    /// variables must be fresh, with exactly one type and no
     /// var-length (openCypher CREATE restrictions).
     fn create_pattern(
         &mut self,
@@ -493,9 +503,6 @@ impl<'a> Binder<'a> {
     fn create_rel_pattern(&mut self, rel: &ast::RelPattern) -> Result<BoundRelPattern, BindError> {
         if rel.var_length.is_some() {
             return Err(BindError::CreateVarLengthRelationship { span: rel.span });
-        }
-        if rel.direction == ast::Direction::Undirected {
-            return Err(BindError::CreateRequiresDirectedRelationship { span: rel.span });
         }
         if rel.types.is_empty() {
             return Err(BindError::CreateRequiresRelType { span: rel.span });
@@ -582,7 +589,10 @@ impl<'a> Binder<'a> {
     fn call_clause(&mut self, c: &ast::CallClause) -> Result<BoundClause, BindError> {
         let name = c.procedure.join(".");
         let Some(def) = lookup_procedure(&name) else {
-            return Err(BindError::ProcedureNotFound { name, span: c.span });
+            return Err(BindError::ProcedureNotFound {
+                name,
+                span: c.name_span,
+            });
         };
         if c.args.len() < def.min_args || c.args.len() > def.max_args {
             return Err(BindError::InvalidNumberOfArguments {
@@ -593,7 +603,7 @@ impl<'a> Binder<'a> {
                     format!("{}..{}", def.min_args, def.max_args)
                 },
                 got: c.args.len(),
-                span: c.span,
+                span: c.name_span,
             });
         }
         let mut args = Vec::new();
@@ -607,6 +617,7 @@ impl<'a> Binder<'a> {
                 .map(|column| ast::YieldItem {
                     column: column.to_string(),
                     alias: None,
+                    span: c.name_span,
                 })
                 .collect()
         } else {
@@ -618,7 +629,7 @@ impl<'a> Binder<'a> {
                 return Err(BindError::UnknownYieldColumn {
                     procedure: name.clone(),
                     column: item.column.clone(),
-                    span: c.span,
+                    span: item.span,
                 });
             }
             // A yield binding cannot shadow a bound name (TCK Call1 [15])
@@ -631,7 +642,7 @@ impl<'a> Binder<'a> {
             {
                 return Err(BindError::VariableAlreadyBound {
                     name: bound_name,
-                    span: c.span,
+                    span: item.span,
                 });
             }
             let id = self.declare(&bound_name, EntityKind::Value, vec![]);
@@ -650,7 +661,7 @@ impl<'a> Binder<'a> {
             args,
             yields,
             where_clause,
-            span: c.span,
+            span: c.name_span,
         })
     }
 
@@ -1468,6 +1479,23 @@ impl<'a> Binder<'a> {
         ctx: ExprCtx,
     ) -> Result<BoundExpr, BindError> {
         let name = name_segments.join(".");
+
+        for (unsupported, instead) in [
+            ("shortestPath", SHORTEST_PATH_INSTEAD),
+            ("allShortestPaths", SHORTEST_PATH_INSTEAD),
+            (
+                "exists",
+                "test a property with `IS NOT NULL`, and a pattern by writing it in the WHERE",
+            ),
+        ] {
+            if name.eq_ignore_ascii_case(unsupported) {
+                return Err(BindError::UnsupportedFunction {
+                    name: unsupported,
+                    instead,
+                    span,
+                });
+            }
+        }
 
         if let Some(def) = lookup_aggregate(&name) {
             if !ctx.aggregates_allowed {

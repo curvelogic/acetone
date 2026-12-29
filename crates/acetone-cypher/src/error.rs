@@ -28,6 +28,22 @@ pub enum ParseError {
     #[error("expression nesting exceeds the depth limit ({limit})")]
     RecursionLimit { limit: usize, span: Span },
 
+    /// More operators applied one on another than the limit, as a long flat
+    /// `a AND b AND …` is.
+    #[error(
+        "this expression chains more than {limit} operators: test a list with IN or any(), add \
+         one up with reduce(), or work in steps through WITH"
+    )]
+    ExpressionTooLong { limit: usize, span: Span },
+
+    /// openCypher that acetone does not run, named as such.
+    #[error("{construct} is not supported: {instead}")]
+    Unsupported {
+        construct: &'static str,
+        instead: &'static str,
+        span: Span,
+    },
+
     #[error("{message}")]
     QueryStructure { message: String, span: Span },
 }
@@ -39,6 +55,8 @@ impl ParseError {
             | ParseError::Unexpected { span, .. }
             | ParseError::ReservedWord { span, .. }
             | ParseError::RecursionLimit { span, .. }
+            | ParseError::ExpressionTooLong { span, .. }
+            | ParseError::Unsupported { span, .. }
             | ParseError::QueryStructure { span, .. } => *span,
         }
     }

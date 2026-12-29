@@ -20,7 +20,7 @@ error:  line 1, column 28: 'RETURN' is a reserved word and cannot be used as a v
 
 ### parse/unknown-leading-keyword
 input:  MATCHX (n) RETURN n
-error:  line 1, column 1: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, SET, REMOVE, DELETE or DETACH DELETE), found 'MATCHX'
+error:  line 1, column 1: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, MERGE, SET, REMOVE, DELETE or DETACH DELETE), found 'MATCHX'
 
 ### parse/incomplete-match
 input:  MATCH (n)
@@ -54,6 +54,86 @@ error:  line 1, column 14: a refspec after AT must be a string literal or a para
 input:  MATCH (s:Host) RETURN s{.name, .tier}
 error:  line 1, column 24: map projections (`s{.name, …}`) are not supported — return the properties individually instead
 
+### parse/union
+input:  MATCH (n) RETURN n UNION MATCH (m) RETURN m
+error:  line 1, column 20: UNION is not supported: run each query on its own
+
+### parse/foreach
+input:  FOREACH (x IN [1] | CREATE (:N))
+error:  line 1, column 1: FOREACH is not supported: UNWIND the list and write for each row
+
+### parse/load-csv
+input:  LOAD CSV FROM 'f' AS row RETURN row
+error:  line 1, column 1: LOAD CSV is not supported: use `acetone import`, or pass the rows as a parameter and UNWIND them
+
+### parse/call-subquery
+input:  CALL { RETURN 1 AS x } RETURN x
+error:  line 1, column 1: a CALL subquery (`CALL { … }`) is not supported: write its clauses in the query itself, with WITH between the steps
+
+### parse/exists-subquery
+input:  MATCH (n) WHERE EXISTS { (n)-->() } RETURN n
+error:  line 1, column 17: an EXISTS subquery (`EXISTS { … }`) is not supported: test the pattern itself, as in `WHERE (n)-[:R]->()`
+
+### parse/count-subquery
+input:  MATCH (n) RETURN COUNT { (n)-->() }
+error:  line 1, column 18: a COUNT subquery (`COUNT { … }`) is not supported: take `size([(n)-[:R]->(m) | m])`, or MATCH the pattern and use count()
+
+### parse/collect-subquery
+input:  MATCH (n) RETURN COLLECT { MATCH (n)-->(m) RETURN m }
+error:  line 1, column 18: a COLLECT subquery (`COLLECT { … }`) is not supported: take `[(n)-[:R]->(m) | m]`, or MATCH the pattern and use collect()
+
+### parse/shortest-path
+input:  MATCH p = shortestPath((a)-[*]-(b)) RETURN p
+error:  line 1, column 11: shortestPath() is not supported: match a variable-length path, then `ORDER BY length(p) LIMIT 1`
+
+### parse/limit-before-skip
+input:  MATCH (n) RETURN n LIMIT 1 SKIP 2
+error:  line 1, column 28: SKIP is out of place: after RETURN come ORDER BY, SKIP and LIMIT, in that order and once each
+
+### parse/with-where-before-limit
+input:  MATCH (n) WITH n WHERE n.x = 1 LIMIT 1 RETURN n
+error:  line 1, column 32: LIMIT is out of place: after WITH come ORDER BY, SKIP, LIMIT and WHERE, in that order and once each
+
+### parse/where-after-return
+input:  MATCH (n) RETURN n WHERE n.x = 1
+error:  line 1, column 20: WHERE cannot follow RETURN: put it after MATCH, or filter with `WITH … WHERE …` before the RETURN
+
+### parse/set-an-expression
+input:  MATCH (n) SET (n.m).x = 1
+error:  line 1, column 15: writing to an expression is not supported: name the node or relationship with WITH, then write to that name
+
+### bind/exists-function
+input:  MATCH (n) WHERE exists(n.x) RETURN n
+error:  line 1, column 17: exists() is not supported: test a property with `IS NOT NULL`, and a pattern by writing it in the WHERE
+
+### bind/shortest-path-function
+input:  MATCH (a), (b) RETURN shortestPath((a)-[*]-(b))
+error:  line 1, column 23: shortestPath() is not supported: match a variable-length path, then `ORDER BY length(p) LIMIT 1`
+
+### bind/create-undirected
+input:  CREATE (:A)-[:R]-(:B)
+error:  line 1, column 12: CREATE requires a directed relationship
+
+### bind/merge-variable-length
+input:  MERGE (:A)-[:R*2]->(:B)
+error:  line 1, column 11: CREATE and MERGE cannot take a variable-length relationship
+
+### bind/unknown-procedure
+input:  MATCH (n) CALL nope() YIELD x RETURN x
+error:  line 1, column 16: unknown procedure 'nope'
+
+### bind/procedure-arguments
+input:  MATCH (n) CALL acetone.log(1, 2, 3) YIELD commit RETURN commit
+error:  line 1, column 16: wrong number of arguments for 'acetone.log': got 3, expected 0..1
+
+### bind/unknown-yield-column
+input:  CALL acetone.log() YIELD commit, nope RETURN commit
+error:  line 1, column 34: procedure 'acetone.log' does not yield 'nope'
+
+### bind/yield-already-bound
+input:  MATCH (n) CALL acetone.log() YIELD commit AS n RETURN n
+error:  line 1, column 36: variable 'n' is already bound
+
 ### bind/undefined-variable
 input:  MATCH (n) RETURN m
 error:  line 1, column 18: undefined variable 'm'
@@ -68,11 +148,11 @@ error:  line 1, column 31: undefined variable 'nope'
 
 ### bind/create-rel-missing-type
 input:  CREATE (:A)-[]->(:B)
-error:  line 1, column 12: CREATE requires a relationship type — write it with a colon, e.g. `[:LINK]`; a bare `[LINK]` is a variable, not a type
+error:  line 1, column 12: CREATE and MERGE need a relationship type — write it with a colon, e.g. `[:LINK]`; a bare `[LINK]` is a variable, not a type
 
 ### bind/create-rel-multiple-types
 input:  CREATE (:A)-[:X|Y]->(:B)
-error:  line 1, column 12: CREATE requires exactly one relationship type
+error:  line 1, column 12: CREATE and MERGE need exactly one relationship type
 
 ### bind/unknown-function-typo
 input:  RETURN toUppr('a')

@@ -546,21 +546,17 @@ fn create_path(
 
     for (rel_pattern, node_pattern) in &pattern.steps {
         let target = resolve_or_create_node(node_pattern, row, graph, parameters, governor)?;
-        // The binder guarantees exactly one type and a concrete direction.
+        // The binder guarantees exactly one type.
         let rel_type = rel_pattern.types[0].clone();
         let props = {
             let ctx = EvalCtx::new(&*graph, parameters, governor);
             eval_property_map(rel_pattern.properties.as_ref(), row, &ctx, rel_pattern.span)?
         };
         let (start_id, end_id) = match rel_pattern.direction {
-            Direction::Out => (prev.id.clone(), target.id.clone()),
+            // Undirected only from MERGE, which matched neither way:
+            // openCypher then creates it left to right.
+            Direction::Out | Direction::Undirected => (prev.id.clone(), target.id.clone()),
             Direction::In => (target.id.clone(), prev.id.clone()),
-            Direction::Undirected => {
-                return Err(ExecError::InvalidArgument {
-                    message: "CREATE requires a directed relationship".into(),
-                    span: rel_pattern.span,
-                });
-            }
         };
         let rel = graph.create_rel(start_id, rel_type, end_id, props);
         governor.set_pending(graph.held_bytes())?;

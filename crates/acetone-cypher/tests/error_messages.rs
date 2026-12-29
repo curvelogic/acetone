@@ -13,6 +13,8 @@
 
 use acetone_cypher::bind::{BindMode, Catalogue, bind};
 use acetone_cypher::parse;
+use acetone_cypher::session::Session;
+use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use std::collections::BTreeMap;
 
@@ -93,7 +95,66 @@ const DIAGNOSTICS: &[(&str, &str)] = &[
         "parse/map-projection",
         "MATCH (s:Host) RETURN s{.name, .tier}",
     ),
+    ("parse/union", "MATCH (n) RETURN n UNION MATCH (m) RETURN m"),
+    ("parse/foreach", "FOREACH (x IN [1] | CREATE (:N))"),
+    ("parse/load-csv", "LOAD CSV FROM 'f' AS row RETURN row"),
+    ("parse/call-subquery", "CALL { RETURN 1 AS x } RETURN x"),
+    (
+        "parse/exists-subquery",
+        "MATCH (n) WHERE EXISTS { (n)-->() } RETURN n",
+    ),
+    (
+        "parse/count-subquery",
+        "MATCH (n) RETURN COUNT { (n)-->() }",
+    ),
+    (
+        "parse/collect-subquery",
+        "MATCH (n) RETURN COLLECT { MATCH (n)-->(m) RETURN m }",
+    ),
+    (
+        "parse/shortest-path",
+        "MATCH p = shortestPath((a)-[*]-(b)) RETURN p",
+    ),
+    (
+        "parse/limit-before-skip",
+        "MATCH (n) RETURN n LIMIT 1 SKIP 2",
+    ),
+    (
+        "parse/with-where-before-limit",
+        "MATCH (n) WITH n WHERE n.x = 1 LIMIT 1 RETURN n",
+    ),
+    (
+        "parse/where-after-return",
+        "MATCH (n) RETURN n WHERE n.x = 1",
+    ),
+    ("parse/set-an-expression", "MATCH (n) SET (n.m).x = 1"),
     // --- binder ---
+    (
+        "bind/exists-function",
+        "MATCH (n) WHERE exists(n.x) RETURN n",
+    ),
+    (
+        "bind/shortest-path-function",
+        "MATCH (a), (b) RETURN shortestPath((a)-[*]-(b))",
+    ),
+    ("bind/create-undirected", "CREATE (:A)-[:R]-(:B)"),
+    ("bind/merge-variable-length", "MERGE (:A)-[:R*2]->(:B)"),
+    (
+        "bind/unknown-procedure",
+        "MATCH (n) CALL nope() YIELD x RETURN x",
+    ),
+    (
+        "bind/procedure-arguments",
+        "MATCH (n) CALL acetone.log(1, 2, 3) YIELD commit RETURN commit",
+    ),
+    (
+        "bind/unknown-yield-column",
+        "CALL acetone.log() YIELD commit, nope RETURN commit",
+    ),
+    (
+        "bind/yield-already-bound",
+        "MATCH (n) CALL acetone.log() YIELD commit AS n RETURN n",
+    ),
     ("bind/undefined-variable", "MATCH (n) RETURN m"),
     (
         "bind/undefined-in-where",
@@ -142,6 +203,69 @@ const STRICT_DIAGNOSTICS: &[(&str, &str)] = &[
         "MATCH (h:Host {zzzzzzz: 1}) RETURN h",
     ),
 ];
+
+/// Statements refused while they run or while their changes are saved, against
+/// a graph holding `(:Host {hostname: 'a'})-[:RUNS]->(:Host {hostname: 'b'})`.
+const STORED_DIAGNOSTICS: &[(&str, &str)] = &[
+    // --- run ---
+    ("run/type-error", "MATCH (h:Host) RETURN h.hostname - 1"),
+    ("run/division-by-zero", "RETURN 1 / 0"),
+    ("run/negative-limit", "MATCH (h:Host) RETURN h LIMIT -1"),
+    ("run/delete-connected", "MATCH (h:Host) DELETE h"),
+    (
+        "run/procedure-failure",
+        "MATCH (h:Host) CALL acetone.log('no-such-ref') YIELD commit RETURN commit",
+    ),
+    // --- save ---
+    ("save/duplicate-key", "CREATE (:Host {hostname: 'a'})"),
+    (
+        "save/duplicate-key-in-statement",
+        "CREATE (:Host {hostname: 'c'}) CREATE (:Host {hostname: 'c'})",
+    ),
+    ("save/missing-key", "CREATE (:Host {os: 'x'})"),
+    ("save/no-label", "CREATE (n {hostname: 'c'})"),
+    ("save/key-changed", "MATCH (n) SET n.hostname = 'z'"),
+    ("save/wrong-type", "CREATE (:Host {hostname: 1})"),
+    (
+        "save/duplicate-relationship",
+        "MATCH (a {hostname: 'a'}), (b {hostname: 'b'}) CREATE (a)-[:RUNS]->(b)",
+    ),
+];
+
+#[test]
+fn run_and_save_diagnostics_snapshot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo =
+        Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+    let mut txn = repo.begin_write().expect("begin");
+    let mut types = BTreeMap::new();
+    types.insert("hostname".to_string(), PropertyType::String);
+    txn.put_schema(&SchemaEntry::Label {
+        name: "Host".into(),
+        def: LabelDef::new(vec!["hostname".into()], types, [], []).expect("label"),
+    })
+    .expect("schema");
+    txn.put_schema(&SchemaEntry::RelType {
+        name: "RUNS".into(),
+        def: RelTypeDef::new(None, BTreeMap::new(), []).expect("type"),
+    })
+    .expect("schema");
+    txn.save().expect("save");
+    Session::new(&repo)
+        .run("CREATE (:Host {hostname: 'a'})-[:RUNS]->(:Host {hostname: 'b'})")
+        .expect("create");
+    let mut out = String::new();
+    for (label, query) in STORED_DIAGNOSTICS {
+        let error = match Session::new(&repo).run(query) {
+            Ok(_) => "(*no diagnostic*)".to_string(),
+            Err(e) => e.render(query),
+        };
+        out.push_str(&format!(
+            "### {label}\ninput:  {query}\nerror:  {error}\n\n"
+        ));
+    }
+    insta::assert_snapshot!("run_and_save_diagnostics", out);
+}
 
 #[test]
 fn cypher_diagnostics_snapshot() {

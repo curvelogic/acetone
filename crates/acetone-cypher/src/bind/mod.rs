@@ -724,9 +724,11 @@ mod tests {
             bind_lenient("MERGE (a:N {k: 1}) ON CREATE SET a.x = 1 ON MATCH SET a.y = 2 RETURN a")
                 .is_ok()
         );
-        // MERGE pattern obeys CREATE relationship rules (directed).
-        let err = bind_lenient("MERGE (a)-[:R]-(b)").unwrap_err();
-        assert_eq!(err.tck_detail(), Some("RequiresDirectedRelationship"));
+        // The pattern obeys CREATE's relationship rules, but may leave the
+        // direction out.
+        assert!(bind_lenient("MERGE (a)-[:R]-(b)").is_ok());
+        let err = bind_lenient("MERGE (a)-[:R|S]-(b)").unwrap_err();
+        assert_eq!(err.tck_detail(), Some("NoSingleRelationshipType"));
         // ON CREATE SET of a key property is rejected in Strict mode.
         let err =
             bind_strict("MERGE (h:Host {hostname: 'x'}) ON MATCH SET h.hostname = 'y' RETURN h")

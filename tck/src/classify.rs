@@ -819,11 +819,11 @@ mod tests {
             verdict,
             Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
         );
-        // A write query whose syntax is beyond the v0.1 subset (undirected
-        // MERGE) is Unsupported, not Failed.
+        // A write query whose syntax is beyond the v0.1 subset (a CALL
+        // subquery) is Unsupported, not Failed.
         let verdict = classify(&plan(
-            "MATCH (a), (b) MERGE (a)-[r:R]-(b) RETURN r",
-            rows(&["r"], &[], false),
+            "MATCH (a) CALL { CREATE (b:B) RETURN b } RETURN b",
+            rows(&["b"], &[], false),
         ));
         assert_eq!(
             verdict,

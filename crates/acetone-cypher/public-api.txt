@@ -636,6 +636,7 @@ impl<T> typenum::type_operators::Same for acetone_cypher::ast::UnaryOp
 pub type acetone_cypher::ast::UnaryOp::Output = T
 pub struct acetone_cypher::ast::CallClause
 pub acetone_cypher::ast::CallClause::args: alloc::vec::Vec<acetone_cypher::ast::Expr>
+pub acetone_cypher::ast::CallClause::name_span: acetone_cypher::span::Span
 pub acetone_cypher::ast::CallClause::procedure: alloc::vec::Vec<alloc::string::String>
 pub acetone_cypher::ast::CallClause::span: acetone_cypher::span::Span
 pub acetone_cypher::ast::CallClause::where_clause: core::option::Option<acetone_cypher::ast::Expr>
@@ -1286,6 +1287,7 @@ pub type acetone_cypher::ast::VarLength::Output = T
 pub struct acetone_cypher::ast::YieldItem
 pub acetone_cypher::ast::YieldItem::alias: core::option::Option<alloc::string::String>
 pub acetone_cypher::ast::YieldItem::column: alloc::string::String
+pub acetone_cypher::ast::YieldItem::span: acetone_cypher::span::Span
 impl core::clone::Clone for acetone_cypher::ast::YieldItem
 pub fn acetone_cypher::ast::YieldItem::clone(&self) -> acetone_cypher::ast::YieldItem
 impl core::cmp::PartialEq for acetone_cypher::ast::YieldItem
@@ -2348,6 +2350,10 @@ pub acetone_cypher::bind::error::BindError::UnknownYieldColumn
 pub acetone_cypher::bind::error::BindError::UnknownYieldColumn::column: alloc::string::String
 pub acetone_cypher::bind::error::BindError::UnknownYieldColumn::procedure: alloc::string::String
 pub acetone_cypher::bind::error::BindError::UnknownYieldColumn::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::UnsupportedFunction
+pub acetone_cypher::bind::error::BindError::UnsupportedFunction::instead: &'static str
+pub acetone_cypher::bind::error::BindError::UnsupportedFunction::name: &'static str
+pub acetone_cypher::bind::error::BindError::UnsupportedFunction::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::VariableAlreadyBound
 pub acetone_cypher::bind::error::BindError::VariableAlreadyBound::name: alloc::string::String
 pub acetone_cypher::bind::error::BindError::VariableAlreadyBound::span: acetone_cypher::span::Span
@@ -2523,6 +2529,10 @@ pub acetone_cypher::bind::BindError::UnknownYieldColumn
 pub acetone_cypher::bind::BindError::UnknownYieldColumn::column: alloc::string::String
 pub acetone_cypher::bind::BindError::UnknownYieldColumn::procedure: alloc::string::String
 pub acetone_cypher::bind::BindError::UnknownYieldColumn::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::UnsupportedFunction
+pub acetone_cypher::bind::BindError::UnsupportedFunction::instead: &'static str
+pub acetone_cypher::bind::BindError::UnsupportedFunction::name: &'static str
+pub acetone_cypher::bind::BindError::UnsupportedFunction::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::VariableAlreadyBound
 pub acetone_cypher::bind::BindError::VariableAlreadyBound::name: alloc::string::String
 pub acetone_cypher::bind::BindError::VariableAlreadyBound::span: acetone_cypher::span::Span
@@ -3061,6 +3071,9 @@ pub fn acetone_cypher::bind::bind(&str, &acetone_cypher::ast::Query, &acetone_cy
 pub fn acetone_cypher::bind::bind_with(&str, &acetone_cypher::ast::Query, &acetone_cypher::bind::catalogue::Catalogue, acetone_cypher::bind::binder::BindMode, bool) -> core::result::Result<acetone_cypher::bind::bound::BoundQuery, acetone_cypher::bind::error::BindError>
 pub mod acetone_cypher::error
 pub enum acetone_cypher::error::ParseError
+pub acetone_cypher::error::ParseError::ExpressionTooLong
+pub acetone_cypher::error::ParseError::ExpressionTooLong::limit: usize
+pub acetone_cypher::error::ParseError::ExpressionTooLong::span: acetone_cypher::span::Span
 pub acetone_cypher::error::ParseError::Lex
 pub acetone_cypher::error::ParseError::Lex::message: alloc::string::String
 pub acetone_cypher::error::ParseError::Lex::span: acetone_cypher::span::Span
@@ -3078,6 +3091,10 @@ pub acetone_cypher::error::ParseError::Unexpected
 pub acetone_cypher::error::ParseError::Unexpected::expected: alloc::string::String
 pub acetone_cypher::error::ParseError::Unexpected::found: alloc::string::String
 pub acetone_cypher::error::ParseError::Unexpected::span: acetone_cypher::span::Span
+pub acetone_cypher::error::ParseError::Unsupported
+pub acetone_cypher::error::ParseError::Unsupported::construct: &'static str
+pub acetone_cypher::error::ParseError::Unsupported::instead: &'static str
+pub acetone_cypher::error::ParseError::Unsupported::span: acetone_cypher::span::Span
 impl acetone_cypher::error::ParseError
 pub fn acetone_cypher::error::ParseError::render(&self, &str) -> alloc::string::String
 pub fn acetone_cypher::error::ParseError::span(&self) -> acetone_cypher::span::Span
@@ -5517,6 +5534,9 @@ pub type acetone_cypher::span::Span::Output = T
 pub mod acetone_cypher::suggest
 pub fn acetone_cypher::suggest::nearest<'a>(&str, impl core::iter::traits::iterator::Iterator<Item = &'a str>) -> core::option::Option<alloc::string::String>
 pub enum acetone_cypher::ParseError
+pub acetone_cypher::ParseError::ExpressionTooLong
+pub acetone_cypher::ParseError::ExpressionTooLong::limit: usize
+pub acetone_cypher::ParseError::ExpressionTooLong::span: acetone_cypher::span::Span
 pub acetone_cypher::ParseError::Lex
 pub acetone_cypher::ParseError::Lex::message: alloc::string::String
 pub acetone_cypher::ParseError::Lex::span: acetone_cypher::span::Span
@@ -5534,6 +5554,10 @@ pub acetone_cypher::ParseError::Unexpected
 pub acetone_cypher::ParseError::Unexpected::expected: alloc::string::String
 pub acetone_cypher::ParseError::Unexpected::found: alloc::string::String
 pub acetone_cypher::ParseError::Unexpected::span: acetone_cypher::span::Span
+pub acetone_cypher::ParseError::Unsupported
+pub acetone_cypher::ParseError::Unsupported::construct: &'static str
+pub acetone_cypher::ParseError::Unsupported::instead: &'static str
+pub acetone_cypher::ParseError::Unsupported::span: acetone_cypher::span::Span
 impl acetone_cypher::error::ParseError
 pub fn acetone_cypher::error::ParseError::render(&self, &str) -> alloc::string::String
 pub fn acetone_cypher::error::ParseError::span(&self) -> acetone_cypher::span::Span
