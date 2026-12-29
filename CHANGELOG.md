@@ -18,16 +18,6 @@ fine.)
 
 ### Changed
 
-- **acetone now builds on gix 0.90** (acetone-cnbg), the library it reads and
-  writes git repositories with. Stored data and hashes are unchanged. Three
-  things look different. Errors that come from git storage are worded
-  differently, and give the whole chain of causes. The message of a tag
-  signed with SSH or X.509 no longer includes the signature, as was already
-  so for PGP; a tag message holding a `-----BEGIN PGP MESSAGE-----` block now
-  counts as signed. A search for the repository that starts inside a
-  symlinked directory climbs from the directory the link points to, as git
-  does.
-
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
   full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
   always the current head, and `refs/…` is always that exact path, whatever
@@ -84,6 +74,16 @@ fine.)
   signatures are unchanged, but the curated `acetone-core` surface can
   no longer produce a commit whose committer is the author. Only the
   store-level `NewCommit::committer` field sets a committer directly.
+
+- **acetone now builds on gix 0.90** (acetone-cnbg), the library it reads and
+  writes git repositories with. Stored data and hashes are unchanged. Three
+  things look different. Errors that come from git storage are worded
+  differently, and give the whole chain of causes. The message of a tag
+  signed with SSH or X.509 no longer includes the signature, as was already
+  so for PGP; a tag message holding a `-----BEGIN PGP MESSAGE-----` block now
+  counts as signed. A search for the repository that starts inside a
+  symlinked directory climbs from the directory the link points to, as git
+  does.
 
 ### Added
 

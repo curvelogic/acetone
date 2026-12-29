@@ -182,6 +182,7 @@ impl GitStore {
             self.repo().common_dir().join("acetone-gc"),
             gix::lock::acquire::Fail::AfterDurationWithBackoff(std::time::Duration::from_secs(5)),
             None,
+            0,
         )
         .map_err(|e| StoreError::backend("locking for consolidation", e))?;
 

@@ -1364,9 +1364,10 @@ impl ChunkStore for GitStore {
     }
 }
 
-/// Whether a tag message carries a signature block. gix splits only the last
-/// block off a stored tag's message, so an earlier one stays inside
-/// `message`, and a message supplied by a caller has had nothing split off.
+/// Whether a tag message carries a signature block that gix does **not**
+/// parse out of the message. gix splits only the last block off a stored
+/// tag's message, so an earlier one stays inside `message`, and a message
+/// supplied by a caller has had nothing split off.
 /// Git's armour headers are `-----BEGIN PGP SIGNATURE-----`, `-----BEGIN PGP
 /// MESSAGE-----`, `-----BEGIN SSH SIGNATURE-----` and, for `gpg.format=x509`,
 /// `-----BEGIN SIGNED MESSAGE-----`. Any line that *is* such a header counts:
