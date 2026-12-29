@@ -549,7 +549,8 @@ pub enum Command {
     /// merge, resolve, report, export and fsck. The socket is created mode 0600 and the kernel's
     /// ACL is the authentication; SIGTERM drains gracefully.
     Serve {
-        /// Socket path to create (refused if it already exists).
+        /// Socket path to create. A dead daemon's leftover socket there is
+        /// replaced; anything else is refused.
         #[arg(long, conflicts_with = "stdio")]
         socket: Option<PathBuf>,
         /// Speak the frame protocol over stdin/stdout instead of a socket

@@ -458,8 +458,8 @@ simultaneously executing queries — each already carries the CLI's
 per-query budgets; this bounds their sum. **One daemon per worktree**,
 enforced by a kernel lock released on process death (ADR-0077): a
 second `serve` on the same worktree is refused at startup, naming the
-running holder. A socket daemon refuses a socket path that already
-exists (no silent takeover), prints one readiness line to stdout,
+running holder. A socket daemon replaces a dead daemon's leftover socket
+and refuses a path that holds anything else, prints one readiness line to stdout,
 unlinks its socket on clean exit, and drains gracefully on SIGTERM
 (stop accepting, finish in-flight requests, exit 0; a second SIGTERM
 forces an immediate exit). A stdio daemon's shutdown is the parent
