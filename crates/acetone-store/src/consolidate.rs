@@ -30,11 +30,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gix::ObjectId;
 
 use crate::error::{StoreError, reason};
+use crate::expire::{Expired, files_in, push_children};
 use crate::git::GitStore;
 use crate::hash::Hash;
 use crate::pack::{self, PackEntry};
@@ -67,13 +69,30 @@ pub struct ConsolidateOptions {
     /// reachable in them is in the new pack; anything else is written out as a
     /// loose object first (ADR-0093).
     pub prune_superseded_packs: bool,
+    /// Delete acetone's unreachable objects once this long has passed since a
+    /// run first saw them unreachable and since they were last written
+    /// (ADR-0095). `None` deletes none and forgets nothing.
+    ///
+    /// Zero deletes them at once, and is only safe while nothing else reads or
+    /// writes the repository.
+    pub expire_unreachable: Option<Duration>,
+    /// Whether every object in the repository is the graph's. If not, only
+    /// objects that are recognisably acetone's are ever deleted.
+    /// [`GitStore::consolidate`] sets this itself.
+    pub whole_repository: bool,
 }
+
+/// How long an unreachable object is kept unless the caller says otherwise:
+/// two weeks, as git does.
+pub const DEFAULT_EXPIRY: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 impl Default for ConsolidateOptions {
     fn default() -> Self {
         ConsolidateOptions {
             prune_loose: true,
             prune_superseded_packs: true,
+            expire_unreachable: Some(DEFAULT_EXPIRY),
+            whole_repository: false,
         }
     }
 }
@@ -100,6 +119,16 @@ pub struct ConsolidateStats {
     /// the new pack does not have, an object could not be read back intact, the
     /// index is damaged, or it is lost and reachable objects are missing.
     pub kept_packs: usize,
+    /// Unreachable objects deleted because their grace period was over.
+    pub expired: usize,
+    /// acetone's unreachable objects this run kept: still inside the grace
+    /// period, or past it when something that stays may need them.
+    pub unexpired: usize,
+    /// Why unreachable objects were left alone, if they were to be deleted:
+    /// something a ref needs is missing or a pack's index is damaged, so not
+    /// everything in use could be found, or the repository's configuration
+    /// forbids it.
+    pub expiry_skipped: Option<&'static str>,
 }
 
 /// A topological emission plan: the order to write objects in (every base
@@ -113,7 +142,7 @@ struct Plan {
 #[derive(Default)]
 struct Retired {
     packs: usize,
-    unpacked: usize,
+    unpacked: HashSet<ObjectId>,
     kept: usize,
 }
 
@@ -180,6 +209,10 @@ impl GitStore {
         // Every ref is a graph root: this is the standalone reading — pack the
         // whole reachable set, no guard. Behaviour is identical to before the
         // graph-scoping seam existed.
+        let options = ConsolidateOptions {
+            whole_repository: true,
+            ..options
+        };
         self.consolidate_scoped(options, &|_name| true)
     }
 
@@ -205,6 +238,8 @@ impl GitStore {
             0,
         )
         .map_err(|e| StoreError::backend("locking for consolidation", e))?;
+
+        self.clear_leftovers(options.expire_unreachable.unwrap_or(DEFAULT_EXPIRY))?;
 
         // Split the refs into the graph's roots (what we pack) and the rest
         // (the prune guard — objects we must not disturb).
@@ -253,10 +288,10 @@ impl GitStore {
         }
 
         let stem = format!("pack-{}", pack.trailer);
-        self.install_pack(&stem, &pack.bytes, &idx)?;
-        // Track it at once: if a later step fails (a full disk, say), an
-        // untracked pack with a `.keep` would never be retired.
+        // Track it first: if the run dies at any later point, an untracked pack
+        // with a `.keep` would never be retired.
         self.record_pack_stem(&stem)?;
+        self.install_pack(&stem, &pack.bytes, &idx)?;
 
         let pruned_loose = if options.prune_loose {
             self.prune_loose(&packed, &guard)?
@@ -269,6 +304,32 @@ impl GitStore {
             Retired::default()
         };
 
+        // What a missing object referred to looks unreachable and is not, so
+        // nothing is deleted while a ref needs something that is not there.
+        let complete = graph_complete && guard_complete;
+        let expiry_skipped = if options.expire_unreachable.is_none() {
+            None
+        } else if !complete {
+            Some("an object that a ref needs is missing, so what else is in use is unknown")
+        } else if self.objects_are_precious() {
+            Some("the repository sets extensions.preciousObjects")
+        } else {
+            None
+        };
+        let expired = match options.expire_unreachable {
+            Some(grace) if expiry_skipped.is_none() => {
+                let mut reachable = present;
+                reachable.extend(guard);
+                self.expire_unreachable(
+                    grace,
+                    reachable,
+                    &retired.unpacked,
+                    options.whole_repository,
+                )?
+            }
+            _ => Expired::default(),
+        };
+
         Ok(ConsolidateStats {
             objects: count,
             deltas: pack.deltas,
@@ -276,8 +337,11 @@ impl GitStore {
             pack_bytes: pack.bytes.len() as u64,
             pruned_loose,
             pruned_packs: retired.packs,
-            unpacked: retired.unpacked,
+            unpacked: retired.unpacked.len(),
             kept_packs: retired.kept,
+            expired: expired.deleted,
+            unexpired: expired.waiting,
+            expiry_skipped: expiry_skipped.or(expired.skipped),
         })
     }
 
@@ -287,7 +351,7 @@ impl GitStore {
     /// object (annotated tags are *not* peeled — the tag object is itself
     /// reachable); a dangling ref anchors nothing and is skipped. The predicate
     /// sees each ref's full name (e.g. `refs/heads/main`).
-    fn classify_ref_roots(
+    pub(crate) fn classify_ref_roots(
         &self,
         is_graph_ref: &dyn Fn(&str) -> bool,
     ) -> Result<(Vec<ObjectId>, Vec<ObjectId>), StoreError> {
@@ -423,30 +487,7 @@ impl GitStore {
                 complete = false;
                 continue;
             };
-            match kind {
-                Kind::Commit => {
-                    let commit = gix::objs::CommitRef::from_bytes(&data, oid.kind())
-                        .map_err(|e| StoreError::corrupt("commit for consolidation", reason(&e)))?;
-                    stack.push(commit.tree());
-                    stack.extend(commit.parents());
-                }
-                Kind::Tree => {
-                    let tree = gix::objs::TreeRef::from_bytes(&data, oid.kind())
-                        .map_err(|e| StoreError::corrupt("tree for consolidation", reason(&e)))?;
-                    for entry in tree.entries {
-                        // A submodule's commit lives in another repository.
-                        if !entry.mode.is_commit() {
-                            stack.push(entry.oid.to_owned());
-                        }
-                    }
-                }
-                Kind::Tag => {
-                    let tag = gix::objs::TagRef::from_bytes(&data, oid.kind())
-                        .map_err(|e| StoreError::corrupt("tag for consolidation", reason(&e)))?;
-                    stack.push(tag.target());
-                }
-                Kind::Blob => {}
-            }
+            push_children(oid, kind, &data, &mut stack)?;
             out.push((oid, kind));
         }
         Ok((out, complete))
@@ -602,7 +643,9 @@ impl GitStore {
         // it; forgetting it would leak it permanently.
         let mut survivors: Vec<String> = Vec::new();
         let mut written: HashSet<ObjectId> = HashSet::new();
-        for stem in self.read_pack_stems()? {
+        let mut stems = self.read_pack_stems()?;
+        stems.extend(self.untracked_packs(&dir, &stems)?);
+        for stem in stems {
             if stem == new_stem {
                 continue;
             }
@@ -625,6 +668,7 @@ impl GitStore {
                 Err(e) => return Err(StoreError::backend("reading prior pack index", e)),
             };
             if retire {
+                let was_there = idx_path.exists() || pack_path.exists();
                 // The `.idx` goes first: a reader in another process that
                 // still sees the old index would find the object listed but
                 // its `.pack` gone, and miss. With the index removed first, a
@@ -638,13 +682,13 @@ impl GitStore {
                 // Retire the superseded pack's `.keep` too, so it does not
                 // outlive its pack (ADR-0053).
                 remove_if_present(&dir.join(format!("{stem}.keep")))?;
-                retired.packs += 1;
+                retired.packs += usize::from(was_there);
             } else {
                 retired.kept += 1;
                 survivors.push(stem);
             }
         }
-        retired.unpacked = written.len();
+        retired.unpacked = written;
         survivors.push(new_stem.to_owned());
         self.write_pack_stems(&survivors)?;
         Ok(retired)
@@ -698,6 +742,24 @@ impl GitStore {
         Ok(true)
     }
 
+    /// Packs that carry acetone's `.keep` and are not in `tracked`: an earlier
+    /// version tracked a pack only after installing it, and could be killed in
+    /// between. Git leaves a kept pack alone, so nothing else would retire it.
+    fn untracked_packs(&self, dir: &Path, tracked: &[String]) -> Result<Vec<String>, StoreError> {
+        let mut found = Vec::new();
+        for (name, path) in files_in(dir)? {
+            if let Some(stem) = name.strip_suffix(".keep")
+                && is_valid_pack_stem(stem)
+                && !tracked.iter().any(|t| t == stem)
+                && file_holds(&path, KEEP_REASON.as_bytes())?
+            {
+                found.push(stem.to_owned());
+            }
+        }
+        found.sort_unstable();
+        Ok(found)
+    }
+
     /// Append a pack stem to the sidecar list, so a later run can supersede it.
     fn record_pack_stem(&self, stem: &str) -> Result<(), StoreError> {
         let mut stems = self.read_pack_stems()?;
@@ -731,10 +793,7 @@ impl GitStore {
     }
 
     fn write_pack_stems(&self, stems: &[String]) -> Result<(), StoreError> {
-        let path = self.sidecar_path(PACKS_FILE);
-        let body = stems.join("\n");
-        std::fs::write(&path, body)
-            .map_err(|e| StoreError::backend("writing consolidation-pack list", e))
+        self.replace_side_file(PACKS_FILE, &stems.join("\n"))
     }
 
     fn sidecar_path(&self, name: &str) -> PathBuf {
@@ -953,7 +1012,10 @@ fn cap_chains(base: &mut HashMap<ObjectId, ObjectId>, sorted: &[ObjectId]) {
 /// gate pack pruning on "every object is elsewhere". Returns a typed error on
 /// anything malformed rather than panicking (indices are untrusted on a
 /// hostile clone).
-fn idx_oids(bytes: &[u8], hash_kind: gix::hash::Kind) -> Result<Vec<ObjectId>, StoreError> {
+pub(crate) fn idx_oids(
+    bytes: &[u8],
+    hash_kind: gix::hash::Kind,
+) -> Result<Vec<ObjectId>, StoreError> {
     let corrupt = |why: &str| StoreError::corrupt("pack index", why.to_string());
     let hash_len = hash_kind.len_in_bytes();
     if bytes.len() < 8 || bytes[0..4] != [0xff, b't', b'O', b'c'] || bytes[4..8] != [0, 0, 0, 2] {
@@ -1002,7 +1064,7 @@ fn idx_oids(bytes: &[u8], hash_kind: gix::hash::Kind) -> Result<Vec<ObjectId>, S
 /// this before they are ever joined into an `objects/pack` path, so a
 /// tampered stem (`../escape`, an absolute path, a stray separator) can never
 /// name — let alone delete — a file outside the pack directory (acetone-c2a).
-fn is_valid_pack_stem(stem: &str) -> bool {
+pub(crate) fn is_valid_pack_stem(stem: &str) -> bool {
     let Some(hex) = stem.strip_prefix("pack-") else {
         return false;
     };
@@ -1012,7 +1074,7 @@ fn is_valid_pack_stem(stem: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn remove_if_present(path: &std::path::Path) -> Result<(), StoreError> {
+pub(crate) fn remove_if_present(path: &std::path::Path) -> Result<(), StoreError> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1075,7 +1137,11 @@ fn file_holds(path: &std::path::Path, data: &[u8]) -> Result<bool, StoreError> {
 
 /// Write `data` to `path` and `fsync` it, so the bytes are on stable storage
 /// before the caller relies on them (here, before pruning the loose sources).
-fn write_synced(path: &std::path::Path, data: &[u8], what: &'static str) -> Result<(), StoreError> {
+pub(crate) fn write_synced(
+    path: &std::path::Path,
+    data: &[u8],
+    what: &'static str,
+) -> Result<(), StoreError> {
     let mut file = std::fs::File::create(path).map_err(|e| StoreError::backend(what, e))?;
     file.write_all(data)
         .map_err(|e| StoreError::backend(what, e))?;
@@ -1086,7 +1152,7 @@ fn write_synced(path: &std::path::Path, data: &[u8], what: &'static str) -> Resu
 /// `fsync` a directory so a newly created or renamed entry within it survives
 /// power loss. On the Unix targets acetone supports, opening the directory and
 /// `sync_all`-ing it is the portable way to do this.
-fn fsync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
+pub(crate) fn fsync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
     std::fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| StoreError::backend("fsyncing an object directory", e))

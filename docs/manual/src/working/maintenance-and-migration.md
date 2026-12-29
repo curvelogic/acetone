@@ -32,14 +32,17 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **derived data** — the reverse edge map is exactly the one `edges_fwd`
   implies, and each index exactly the one the nodes map implies;
 - **schema constraints** — nodes breaching a declared `--require` or
-  `--unique` constraint are named, per version.
+  `--unique` constraint are named, per version;
+- **declared keys** — nodes that
+  [contradict their label's key](schema-and-indexes.md#a-node-that-contradicts-its-key)
+  are named, per version.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
 exit status is non-zero. That includes a wrong index or reverse edge map,
 because queries answer from them; [`acetone reindex`](schema-and-indexes.md)
-rebuilds both. **Advisories** cover the constraint checks: a breach (possible
+rebuilds both. **Advisories** cover the constraint and key checks: a breach (possible
 in repositories written before writes, imports and declarations all enforced
-constraints) is a data problem to fix with ordinary writes, not a corruption
+them) is a data problem to fix with ordinary writes, not a corruption
 of record. A healthy repository is one word:
 
 ```console
@@ -83,6 +86,7 @@ in-pack: 0
 packs: 0
 $ acetone gc
 gc: packed 118 object(s) (14 delta, 104 whole) into 14976 bytes; pruned 118 loose object(s), 0 superseded pack(s)
+deleted 0 unreachable object(s); 238 kept for now
 $ git count-objects -v | head -4
 count: 238
 size: 952
@@ -99,10 +103,18 @@ What to know about its behaviour:
   object. Every reachable object is checked against its hash first: if one is
   damaged, gc names it, stops, and deletes
   no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
-- **Unreachable objects are left alone.** The 238 objects remaining above are
-  mostly superseded intermediate workspace states no longer reachable from
-  any ref. gc does not prune what it did not pack — unreferenced loose
-  objects are harmless, and leaving them is part of crash safety.
+- **Unreachable objects go after a grace period.** The 238 objects remaining
+  above are mostly superseded workspace states no longer reachable from any
+  ref. gc notes when it first saw each one, and a later run deletes it once 14
+  days have passed since then and since it was last written. `--grace-days`
+  sets another period, and `--keep-unreachable` deletes nothing. Do not use
+  `--grace-days 0` while anything else reads or writes the repository. Whatever
+  a reflog, a git index, an unfinished rebase or git's commit-graph still names
+  is kept too, and so is whatever an object that stays refers to. The output
+  counts as "kept for now" the objects still in the grace period and those that
+  only an unreachable object that stays refers to. If an object that a ref needs
+  is missing, a pack's index is damaged, or the repository sets
+  `extensions.preciousObjects`, gc deletes nothing and says so.
 - **One pack.** Each run replaces the pack before it. Objects in the old pack
   that nothing reaches any more are written out as loose objects first, and the
   output counts them. An earlier pack stays if another graph or a code branch
@@ -114,11 +126,13 @@ What to know about its behaviour:
   ```console
   $ acetone gc
   gc: packed 118 object(s) (14 delta, 104 whole) into 14976 bytes; pruned 0 loose object(s), 0 superseded pack(s)
+  deleted 0 unreachable object(s); 238 kept for now
   ```
 
 - **Co-tenant safe.** In a repository shared with code (an acetone graph
   living alongside a codebase), objects reachable from non-graph refs form a
-  prune guard — gc never disturbs them.
+  prune guard — gc never disturbs them. Of the unreachable objects, gc deletes
+  only those it can tell are acetone's; your own are left to git.
 - **Stock `git gc` is safe but lossy.** Running git's own gc or repack on an
   acetone repository corrupts nothing, but discards the hand-chosen deltas
   (git's heuristics never pair a content-addressed chunk with its
@@ -235,9 +249,25 @@ commit graph — preserving each commit's message, author and committer
 for every commit**. Sharing the result means a force-push. It exists for the
 standalone repository that *is* the graph — no code co-tenant, no fetched
 clones to diverge — and wants a single-format history, or wants to retune
-storage. It refuses a dirty or mid-merge workspace. It compares every object it
-reads with its hash, and if one does not match it names it and stops before it
-moves any branch or tag
+storage. It refuses a dirty or mid-merge workspace, and it refuses while
+[another worktree](history-branch-merge.md#several-worktrees) has a workspace,
+which it could not move to the new history. The refusal names the worktree and
+the ref that holds the workspace. Commit or discard the changes there, then
+delete that ref, in that worktree:
+
+```console
+$ cd ../review
+$ acetone commit -m "finish the review"
+$ git update-ref -d refs/worktree/acetone/workspace
+```
+
+This drops any change not committed, and nothing else. Until its next write the
+worktree reads the commit it has checked out, so one on a branch follows the
+branch to the new history. One with a detached `HEAD` stays on the old commit:
+check out a branch there after the migration.
+
+`migrate` compares every object it reads with its hash, and if one does not
+match it names it and stops before it moves any branch or tag
 ([recovery](../recovery/runbook.md#a-corrupt-object)). It does not read the old
 indexes or reverse edge maps, which it rebuilds, so to check the old history
 itself, run `fsck` first. Annotated tags come
@@ -272,7 +302,7 @@ repair pass:
 
 ```console
 $ acetone migrate
-migrate: rewrote 11 commit(s), updated 4 ref(s)
+migrate: nothing to change
 $ acetone log | head -1
 9a85a178c76bf71268ece2e6e327ed470f5af9e2 interface inventory: schema and first entries
 ```
@@ -285,7 +315,8 @@ directory is a complete backup):
 $ cp -a registry registry-rechunk
 $ cd registry-rechunk
 $ acetone migrate --mask-bits 13
-migrate: rewrote 11 commit(s), updated 4 ref(s)
+migrate: rewrote 11 commit(s), updated 4 ref(s), rewrote 1 annotated tag(s)
+the old history is kept under refs/acetone/migrate-backups/1/
 $ acetone log
 330a9966b2cf93815da22cd816848e5ab89605e9 interface inventory: schema and first entries
 b09e2d14f1ee52f6583d88a287619508f8b28b56 revert: keep the team name web
@@ -303,10 +334,48 @@ fsck: clean
 Every commit re-encoded, every hash new, messages and topology intact, and
 fsck vouches for the result. The rewrite is deterministic — re-running the
 same migrate produces the same hashes, so an interrupted run is completed by
-running it again. The superseded old commit graph becomes unreachable.
-`acetone gc` leaves it as loose objects, so the store can be larger until
-`git gc` deletes them, by default once they are two weeks old and no reflog
-names them.
+running it again, in the same worktree. Do not write in another worktree until
+then. If you did, the run refuses and says so: discard those changes rather than
+commit them, as a commit would move a branch the migration may still have to
+move, and delete the workspace ref as above.
+
+#### Going back, and letting go
+
+The old history is still there. Each branch and tag that moved has a backup ref
+at its old value, named under the prefix the command printed. Query one by its
+full name:
+
+```console
+$ acetone query --at refs/acetone/migrate-backups/1/heads/main \
+    "MATCH (n) RETURN count(n)"
+```
+
+To go back, commit or discard your changes. If another worktree has a workspace,
+do the same there and delete its workspace ref, as for the migration itself, or
+its next commit is refused. Then put every branch and tag back, and let the
+workspace follow:
+
+```console
+$ git for-each-ref --format='update refs/%(refname:lstrip=4) %(objectname)' \
+    refs/acetone/migrate-backups/1 | git update-ref --stdin
+$ acetone discard
+```
+
+This also drops anything committed since the migration. Once you trust the new
+history, delete the backups:
+
+```console
+$ git for-each-ref --format='delete %(refname)' \
+    refs/acetone/migrate-backups/1 | git update-ref --stdin
+```
+
+Until then neither `acetone gc` nor `git gc` deletes the old history, so the
+repository holds both. Afterwards `acetone gc` deletes it, like anything else
+unreachable, once its grace period is over. In a graph that shares its repository with code, the refs
+are under `refs/acetone/<graph>/migrate-backups/1`. The second command above is
+the same there, and to go back, set each branch and tag from its backup with
+`git update-ref refs/heads/acetone/<graph>/<branch> <backup ref>`, or
+`refs/tags/acetone/<graph>/<tag>` for a tag.
 
 ### Which do you need?
 

@@ -976,7 +976,7 @@ prints each commit as `log` prints it, provenance trailers included.
 **Conflicts.** During a merge that stopped on conflicts, `CALL
 acetone.conflicts()` lists each conflict: the `kind` column classifies it
 (`cell` for a same-key clash with its base/ours/theirs values;
-`dangling-edge`, `missing-required` or `unique` for a graph-level
+`dangling-edge`, `missing-required`, `unique` and others for a graph-level
 violation). With no merge in progress it is simply empty — the
 [history chapter](history-branch-merge.md) drives real conflicts of both
 classes through this procedure:

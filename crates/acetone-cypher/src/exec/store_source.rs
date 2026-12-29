@@ -282,7 +282,8 @@ impl<'s> StoreBackedSource<'s> {
             Value::Float(f) if f.is_nan() => Some(Vec::new()),
             // A list pin needs element-wise equality no byte bucket serves.
             Value::List(_) => None,
-            // A carrier never originates in a query pin; be safe and scan.
+            // A stored date or byte string read from an earlier row equals
+            // both its own encoding and its text: scan.
             Value::Stored(_) => None,
             // A numeric pin is always safe: it can never cross-type match a
             // Bytes/temporal *rendering* (a hex/debug string), so no raw entry
@@ -374,12 +375,7 @@ pub fn candidate_cap(estimated_rows: usize) -> usize {
     (estimated_rows / BREAK_EVEN_ONE_IN).max(CANDIDATE_FLOOR)
 }
 
-/// Candidates a seek may always materialise, whatever the graph's size.
-///
-/// A result this small beats a scan on any graph large enough for the
-/// question to matter, so it is served without sampling the nodes map at
-/// all — which is also what keeps the estimator off the point-lookup path.
-pub const CANDIDATE_FLOOR: usize = 32;
+pub use crate::exec::source::CANDIDATE_FLOOR;
 
 impl GraphSource for StoreBackedSource<'_> {
     fn all_nodes(&self) -> Vec<NodeValue> {
@@ -449,6 +445,10 @@ impl GraphSource for StoreBackedSource<'_> {
             }
         }
         Some(out)
+    }
+
+    fn seek_budget(&self) -> usize {
+        self.candidate_budget().unwrap_or(CANDIDATE_FLOOR)
     }
 
     fn seek_count(&self, probe: &SeekProbe) -> Option<usize> {

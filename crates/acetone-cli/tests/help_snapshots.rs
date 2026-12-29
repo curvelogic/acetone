@@ -123,6 +123,11 @@ fn failure_output_snapshot() {
             .success(),
         "seed node"
     );
+    // Committed, so that the rekey case reaches the missing node.
+    assert!(
+        acetone(repo, &["commit", "-m", "seed"]).status.success(),
+        "commit seed"
+    );
 
     // Each case: a short label and the argv (after the implicit --repo) to run.
     let cases: &[(&str, &[&str])] = &[

@@ -54,7 +54,8 @@ severities:
 - **`[error]`** — the version is damaged: some data cannot be read back
   faithfully. `fsck` exits non-zero.
 - **`[advisory]`** — a consistency property is violated but the data is
-  structurally intact (for example, a node breaching a declared constraint,
+  structurally intact (for example, a node breaching a declared constraint
+  or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
   or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
 Error findings you may meet, and where this chapter handles them: a manifest
@@ -68,7 +69,8 @@ canonical tree for its contents
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
-The advisory kinds are constraint breaches and "nothing to verify" refs.
+The advisory kinds are constraint breaches, nodes that contradict their label's
+key, and "nothing to verify" refs.
 
 ## A stale writer lock
 
@@ -601,23 +603,10 @@ $ acetone query --at e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc 'MATCH (s:Service 
 ```
 
 That is the *discarded* commit, still perfectly readable by hash. How long
-does it stay recoverable? `acetone gc` is **representation-only** — it
-repacks, it never deletes objects — so even after:
-
-```console
-$ acetone gc
-gc: packed 24 object(s) (1 delta, 23 whole) into 3228 bytes; pruned 24 loose object(s), 0 superseded pack(s)
-$ acetone query --at e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc 'MATCH (s:Service {name: "billing"}) RETURN s.version'
-┌───────────┐
-│ s.version │
-├───────────┤
-│ 7.0.3     │
-└───────────┘
-1 row
-```
-
-…the commit is still there. Only stock **git** gc expires unreachable
-objects:
+does it stay recoverable? Until its grace period is over. The first `acetone
+gc` that finds it unreachable notes the date, and a run 14 days or more after
+that deletes it (unless a reflog names it). Stock **git** gc deletes
+unreachable objects too, at once if you ask it to:
 
 ```console
 $ git gc --prune=now
