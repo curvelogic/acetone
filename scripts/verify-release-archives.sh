@@ -39,6 +39,6 @@ for sum in "${sums[@]}"; do
     --source-ref refs/heads/main \
     --source-digest "$commit" \
     --deny-self-hosted-runners \
-    || die "$archive was not built by the Release workflow on main at $commit"
+    || die "could not verify that $archive was built by the Release workflow on main at $commit"
   echo "verified $archive"
 done

@@ -88,8 +88,9 @@ jobs:
       - name: Verify the archives
         # Each archive must match its checksum asset, and must have been built
         # by the Release workflow on main, from the commit the tag names, so
-        # another release's archive does not pass under this one's name. The formula script then requires all
-        # four checksums, so an archive that is missing also fails.
+        # another release's archive does not pass under this one's name. The
+        # formula script then requires all four checksums, so an archive that
+        # is missing also fails.
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
