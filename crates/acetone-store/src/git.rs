@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 
-use crate::error::{StoreError, fault, reason};
+use crate::error::{StoreError, reason};
 use crate::hash::Hash;
 use crate::store::{
     ChunkStore, Commit, CommitStore, NewCommit, RefStore, RefSwing, RewriteCommit, TagObject,
@@ -278,11 +278,7 @@ impl GitStore {
                 // gix does not re-hash what it reads, so `gc` would otherwise
                 // pack the replacement's bytes under the original's id and
                 // then prune the original.
-                if fault("replace") {
-                    "core.useReplaceRefs=true"
-                } else {
-                    "core.useReplaceRefs=false"
-                },
+                "core.useReplaceRefs=false",
             ])
     }
 
@@ -571,8 +567,7 @@ impl GitStore {
             .map(|sig| identity_from_ref(sig, "tag tagger"))
             .transpose()?;
         let message = String::from_utf8_lossy(tag.message).into_owned();
-        let signed =
-            (tag.signature.is_some() && !fault("tagsig")) || message_has_signature_block(&message);
+        let signed = tag.signature.is_some() || message_has_signature_block(&message);
         Ok(Some(TagObject {
             target: Hash::from_oid(tag.target()),
             name: String::from_utf8_lossy(tag.name).into_owned(),
@@ -1395,13 +1390,8 @@ fn message_has_signature_block(message: &str) -> bool {
         "-----BEGIN SIGNED MESSAGE-----",
     ];
     message.lines().any(|line| {
-        HEADERS.iter().any(|header| {
-            if fault("prefix") {
-                line == *header
-            } else {
-                line.starts_with(header)
-            }
-        }) || (line.starts_with("-----BEGIN ") && line.trim_end().ends_with("SIGNATURE-----"))
+        HEADERS.iter().any(|header| line.starts_with(header))
+            || (line.starts_with("-----BEGIN ") && line.trim_end().ends_with("SIGNATURE-----"))
     })
 }
 
@@ -1446,7 +1436,7 @@ fn lost_cas_ref(error: &gix::Error) -> Option<String> {
         .iter_errors()
         .filter_map(|e| e.downcast_ref::<Message>())
         .any(|message| message.class == Some(Class::NotFound));
-    if !ref_is_missing || fault("missing") {
+    if !ref_is_missing {
         return None;
     }
     error
