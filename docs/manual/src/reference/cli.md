@@ -501,16 +501,17 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 ### `acetone fsck`
 
 Verify repository integrity: that every pack file and its index match their
-checksums; that every object read hashes to its name,
-manifest decode, chunk reachability and prolly-tree structure for every
-version reachable from workspaces, branches and tags; that every record
-decodes; that the reverse edge map and every index are exactly what the edges
-and nodes imply; and that the node, edge, reverse edge and index maps are
-stored in canonical form. All of those are errors. Declared-constraint
-breaches are advisories. A check that damage elsewhere keeps from running
-is named, as an advisory; one that fails for another reason is an error. The
-first 20 findings of a kind in a map are listed and the rest counted. Writes
-nothing. Exits non-zero when any error-severity finding exists. See the [recovery runbook](../recovery/runbook.md).
+checksums; that every object read hashes to its name, manifest decode, chunk
+reachability and prolly-tree structure for every version reachable from
+workspaces, branches and tags; that every record decodes; that the reverse edge
+map and every index are exactly what the edges and nodes imply; and that the
+node, edge, reverse edge and index maps are stored in canonical form. All of
+those are errors. Declared-constraint breaches are advisories. A check that
+damage elsewhere keeps from running is named, as an advisory; one that fails
+for another reason is an error. The first 20 findings of a kind in a map are
+listed and the rest counted. Writes nothing. Exits non-zero when any
+error-severity finding exists. See the [recovery
+runbook](../recovery/runbook.md).
 
 ### `acetone gc [--grace-days DAYS] [--keep-unreachable]`
 

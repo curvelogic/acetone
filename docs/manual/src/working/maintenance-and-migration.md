@@ -18,6 +18,9 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   the object is stored under;
 - **manifest decode** — each commit's manifest parses at its recorded format
   version;
+- **pack files** — each pack, pack index and multi-pack index matches its
+  checksum, before anything is read through it. This includes the packs of code
+  that shares the repository;
 - **chunk reachability** — every chunk each prolly tree references is present
   in the object store;
 - **records** — every node, relationship, schema, index and conflict entry
@@ -37,10 +40,15 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 Findings come in two severities. **Errors** mean integrity is broken and the
 exit status is non-zero. That includes a wrong index or reverse edge map,
 because queries answer from them; [`acetone reindex`](schema-and-indexes.md)
-rebuilds both. **Advisories** cover the constraint checks: a breach (possible
-in repositories written before writes, imports and declarations all enforced
-constraints) is a data problem to fix with ordinary writes, not a corruption
-of record. A healthy repository is one word:
+rebuilds both. **Advisories** leave the exit status alone. A constraint breach
+(possible in repositories written before writes, imports and declarations all
+enforced constraints) is a data problem to fix with ordinary writes, not a
+corruption of record. Beside damage, an advisory names the checks that the
+damage kept from running. A check that could not run for any other reason is an
+error. A pack with no index and a symbolic ref that leads nowhere are advisories
+too. The first 20 findings of a kind in a map are listed and the rest counted.
+
+A healthy repository is one word:
 
 ```console
 $ acetone fsck

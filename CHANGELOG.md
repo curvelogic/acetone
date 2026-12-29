@@ -52,8 +52,9 @@ fine.)
   first compared with its checksum, so a truncated index is reported as that
   file, not only as missing objects. The first 20 findings of a kind in a map
   are listed and the rest counted, relationships without an end node included;
-  the totals, in the daemon's reply too, count them all. A long history takes
-  about half the time. Format impact: none.
+  the totals, in the daemon's reply too, count them all. A long history is
+  quicker to check: 11 to 15% with small records, about half the time with
+  larger ones (5,000 nodes, 1,000 commits). Format impact: none.
   **Breaking (library):** `Finding` gains `stands_for`; `FindingKind::PackFile`
   and `Origin::File` are new; a finding of kind `Unverified` can be an error;
   `GitStore::commit_anchors` takes an `AnchorCache` and returns an `AnchorSet`.
