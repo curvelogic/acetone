@@ -1962,7 +1962,7 @@ fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<
     );
     if stats.expired > 0 || stats.unexpired > 0 {
         outln!(
-            "deleted {} unreachable object(s); {} still in the grace period",
+            "deleted {} unreachable object(s); {} kept for now",
             stats.expired,
             stats.unexpired
         );

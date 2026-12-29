@@ -121,7 +121,8 @@ pub struct ConsolidateStats {
     pub kept_packs: usize,
     /// Unreachable objects deleted because their grace period was over.
     pub expired: usize,
-    /// acetone's unreachable objects still inside the grace period.
+    /// acetone's unreachable objects this run kept: still inside the grace
+    /// period, or past it when something that stays may need them.
     pub unexpired: usize,
     /// Why unreachable objects were left alone, if they were to be deleted:
     /// something a ref needs is missing or a pack's index is damaged, so not

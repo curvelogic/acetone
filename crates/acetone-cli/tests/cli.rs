@@ -4419,9 +4419,10 @@ fn gc_deletes_unreachable_objects_when_told_to() {
 
     assert!(!run(&["gc", "--keep-unreachable"]).contains("unreachable"));
     let kept = run(&["gc"]);
-    assert!(kept.contains("deleted 0 unreachable object(s)"), "{kept}");
+    assert!(kept.contains("deleted 0 unreachable object(s); "), "{kept}");
+    assert!(kept.contains(" kept for now"), "{kept}");
     let gone = run(&["gc", "--grace-days", "0"]);
-    assert!(gone.contains("; 0 still in the grace period"), "{gone}");
+    assert!(gone.contains("; 0 kept for now"), "{gone}");
     assert!(!gone.contains("deleted 0 "), "{gone}");
     assert!(run(&["fsck"]).contains("clean"));
     assert!(run(&["query", "MATCH (h:Host) RETURN h.name"]).contains('a'));
