@@ -85,6 +85,22 @@ fine.)
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
 
+- **Breaking: `IS NULL` covers a whole sum, and an integer may not start
+  with a zero** (acetone-ujss.1, acetone-ujss.2). `a + b IS NOT NULL` now
+  means `(a + b) IS NOT NULL`, as in the openCypher grammar; it used to mean
+  `a + (b IS NOT NULL)`, a type error. `017` was read as 17 where openCypher
+  reads octal, so it is refused with both spellings in the message: write
+  `17` or `0o17`.
+
+- **Breaking: some numeric functions answer differently at the edges**
+  (acetone-ujss.2). `toInteger` of a number no integer can hold, or of
+  not-a-number, is an error instead of the nearest integer or 0. `round`
+  takes a tie towards positive infinity, so `round(-2.5)` is -2, not -3.
+  `sum` no longer reports an overflow that a later row or a float would have
+  avoided. `AND` and `OR` do not evaluate a right side that cannot change
+  the answer, so `x = 0 OR 4 / x = 2` no longer divides by zero. `'\u+041'`
+  is no longer accepted as an escape.
+
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).
   Changing a relationship type's discriminator was already refused while

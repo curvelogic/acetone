@@ -2396,16 +2396,14 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
             Ok(Value::List(values))
         }
         "sum" => {
-            let mut int_sum = 0i64;
+            // Wide enough for any number of rows, so whether the sum fits is
+            // judged once, at the end, whatever order the rows come in.
+            let mut int_sum = 0i128;
             let mut float_sum = 0.0f64;
             let mut is_float = false;
             for value in &values {
                 match value {
-                    Value::Int(n) => {
-                        int_sum = int_sum
-                            .checked_add(*n)
-                            .ok_or(ExecError::Overflow { span: *span })?;
-                    }
+                    Value::Int(n) => int_sum += i128::from(*n),
                     Value::Float(x) => {
                         is_float = true;
                         float_sum += x;
@@ -2421,7 +2419,9 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
             if is_float {
                 Ok(Value::Float(float_sum + int_sum as f64))
             } else {
-                Ok(Value::Int(int_sum))
+                i64::try_from(int_sum)
+                    .map(Value::Int)
+                    .map_err(|_| ExecError::Overflow { span: *span })
             }
         }
         "avg" => {

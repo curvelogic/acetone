@@ -68,7 +68,13 @@ pub fn call(
             numeric_to_float(arg(0), span).map(|x| Value::Float(x.floor()))
         }
         _ if name.eq_ignore_ascii_case("round") => {
-            numeric_to_float(arg(0), span).map(|x| Value::Float(x.round()))
+            // Ties go towards positive infinity, as openCypher has them:
+            // round(-2.5) is -2.0. Adding 0.5 and flooring would be wrong
+            // just below a tie, where the sum rounds up.
+            numeric_to_float(arg(0), span).map(|x| {
+                let floor = x.floor();
+                Value::Float(if x - floor >= 0.5 { floor + 1.0 } else { floor })
+            })
         }
         _ if name.eq_ignore_ascii_case("sqrt") => {
             numeric_to_float(arg(0), span).map(|x| Value::Float(x.sqrt()))
@@ -396,17 +402,20 @@ pub fn call(
         },
         _ if name.eq_ignore_ascii_case("toInteger") => match arg(0) {
             Value::Int(n) => Ok(Value::Int(n)),
-            Value::Float(x) => Ok(Value::Int(x.trunc() as i64)),
-            Value::String(s) => Ok(s
-                .trim()
-                .parse::<i64>()
-                .map(Value::Int)
-                .or_else(|_| {
-                    s.trim()
-                        .parse::<f64>()
-                        .map(|x| Value::Int(x.trunc() as i64))
-                })
-                .unwrap_or(Value::Null)),
+            Value::Float(x) => float_to_integer(x, span),
+            Value::String(s) => {
+                let text = s.trim();
+                if let Ok(n) = text.parse::<i64>() {
+                    return Ok(Value::Int(n));
+                }
+                match text.parse::<f64>() {
+                    // Rust also reads words such as "inf" and "nan" here.
+                    Ok(x) if text.contains(|c: char| c.is_ascii_digit()) => {
+                        float_to_integer(x, span)
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }
             other => Err(type_error(format!(
                 "toInteger() cannot convert {}",
                 other.type_name()
@@ -442,6 +451,26 @@ pub fn call(
             span,
         }),
     }
+}
+
+/// `x` without its fraction, or an error where no integer holds it.
+fn float_to_integer(x: f64, span: Span) -> Result<Value, ExecError> {
+    // -2^63 is a float; the largest integer is not, so the upper bound is
+    // the float after it.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let whole = x.trunc();
+    if (-LIMIT..LIMIT).contains(&whole) {
+        return Ok(Value::Int(whole as i64));
+    }
+    Err(ExecError::InvalidArgument {
+        message: format!(
+            "toInteger() cannot convert {}: integers span {} to {}",
+            Value::Float(x).format(),
+            i64::MIN,
+            i64::MAX
+        ),
+        span,
+    })
 }
 
 fn numeric_to_float(value: Value, span: Span) -> Result<f64, ExecError> {
