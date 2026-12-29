@@ -517,7 +517,8 @@ except where a map was
 or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
 head. If an object it reads does not match its hash, it names the object and
-stops, and no branch or tag moves.
+stops, and no branch or tag moves. (If an earlier `migrate` was interrupted, it
+finishes moving that run's branches and tags first.)
 
 ## Plumbing commands
 

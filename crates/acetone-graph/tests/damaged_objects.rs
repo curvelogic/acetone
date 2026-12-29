@@ -12,8 +12,8 @@ use acetone_graph::fsck::{self, FindingKind, FsckReport};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_graph::{GraphError, MigrateReport, Rechunk, rewrite_history};
 use acetone_model::Value;
-use acetone_model::graph_keys::NodeKey;
-use acetone_model::records::NodeRecord;
+use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_store::{Hash, RefStore};
 
 /// A repository with two commits, and the objects each one added.
@@ -100,6 +100,12 @@ impl Fixture {
         bytes.copy_within(from..from + 4, to);
         std::fs::remove_file(&idx).expect("remove index");
         std::fs::write(&idx, bytes).expect("write index");
+    }
+
+    fn workspace_tree(&self) -> Hash {
+        let repo = self.open();
+        let target = repo.store().read_ref("refs/worktree/acetone/workspace");
+        target.expect("read").expect("workspace")
     }
 
     fn fsck(&self) -> FsckReport {
@@ -249,6 +255,89 @@ fn migrate_finds_a_damaged_tag() {
     });
     f.overwrite_loose(&tags[0], &tags[1]);
     f.migrate_refuses(&tags[1]);
+}
+
+/// The dirty check reads both without hashing, so without an earlier check
+/// the damage would be reported as an uncommitted change.
+#[test]
+fn migrate_finds_a_damaged_detached_head_and_workspace() {
+    let f = fixture();
+    let head = f.new.commit.to_hex();
+    std::fs::write(f.git_dir.join("HEAD"), format!("{head}\n")).expect("detach");
+    f.overwrite_loose(&f.old.commit, &f.new.commit);
+    f.migrate_refuses(&f.new.commit);
+
+    let f = fixture();
+    let workspace = f.workspace_tree();
+    commit_node(&f.open(), "c");
+    f.overwrite_loose(&workspace, &f.workspace_tree());
+    f.migrate_refuses(&f.workspace_tree());
+}
+
+/// A ref's own commit whose stored copy is an object of another kind, or does
+/// not inflate, is damage, and not a ref to something else.
+#[test]
+fn migrate_tells_a_damaged_commit_from_a_ref_to_something_else() {
+    let old_branch = || {
+        let f = fixture();
+        let store = f.open();
+        let store = store.store();
+        store
+            .write_ref("refs/heads/old", None, &f.old.commit)
+            .expect("ref");
+        f
+    };
+    let f = old_branch();
+    f.overwrite_loose(&f.old.manifest, &f.old.commit);
+    f.migrate_refuses(&f.old.commit);
+
+    let f = old_branch();
+    f.overwrite_loose(&f.workspace_tree(), &f.old.commit);
+    f.migrate_refuses(&f.old.commit);
+
+    for damaged in [|f: &Fixture| f.old.commit, |f: &Fixture| f.old.manifest] {
+        let f = old_branch();
+        let path = f.loose(&damaged(&f));
+        std::fs::remove_file(&path).expect("remove");
+        std::fs::write(&path, b"not a zlib stream").expect("write");
+        let before = f.refs();
+        let err = migrate(&f.open()).expect_err("migrate must refuse");
+        assert!(matches!(err, GraphError::Store(_)), "{err:?}");
+        assert_eq!(before, f.refs());
+    }
+
+    let f = fixture();
+    for sound in [f.old.manifest, f.workspace_tree()] {
+        let repo = f.open();
+        let store = repo.store();
+        store
+            .write_ref("refs/heads/odd", None, &sound)
+            .expect("ref");
+        let err = migrate(&repo).expect_err("migrate must refuse");
+        assert!(matches!(err, GraphError::NotACommit { .. }), "{err:?}");
+        store.delete_ref("refs/heads/odd").expect("delete");
+    }
+}
+
+/// The old reverse edge map is not read, but the rebuilt one can be the same
+/// object, and writing it again does not replace the damaged copy.
+#[test]
+fn migrate_finds_a_damaged_object_the_new_history_would_use() {
+    let f = fixture();
+    let repo = f.open();
+    let reverse = |from: &str| {
+        let host =
+            |key: &str| NodeKey::new("Host", vec![Value::String(key.to_owned())]).expect("key");
+        let mut tx = repo.begin_write().expect("begin");
+        let edge = EdgeKey::new(host(from), "LINKS", host("a"), Value::Null).expect("edge");
+        tx.put_edge(&edge, &EdgeRecord::new(BTreeMap::new()))
+            .expect("put");
+        tx.commit("link", &[], None).expect("commit");
+        repo.workspace_manifest().expect("manifest").edges_rev.hash
+    };
+    let (old, new) = (reverse("a"), reverse("b"));
+    f.overwrite_loose(&old, &new);
+    f.migrate_refuses(&new);
 }
 
 /// The refusals above come from the damage and not from the fixture.
