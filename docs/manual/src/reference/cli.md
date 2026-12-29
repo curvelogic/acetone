@@ -541,8 +541,10 @@ else as a string.
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 
 Insert or replace a node. `--prop` sets a non-key property and may be
-repeated. Declared constraints (`--require`, `--unique`) are enforced as on
-the Cypher write path; a write to an undeclared label stays raw.
+repeated. The label must be declared, as in Cypher, with a key of one
+property; `--prop` cannot give that property a second value. Declared
+constraints (`--require`, `--unique`) are enforced as on the Cypher write
+path.
 
 ### `acetone get-node <LABEL> <KEY>`
 
