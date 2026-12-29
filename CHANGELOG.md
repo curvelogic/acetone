@@ -83,6 +83,21 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Breaking: `WHERE` after `WITH DISTINCT`, or after a `WITH` that
+  aggregates, reads only what the `WITH` keeps** (acetone-7qw.24), as
+  `ORDER BY` already did. `MATCH (n:P) WITH count(*) AS c WHERE n.id = 1
+  RETURN c` used to test one arbitrary node of the group and answer with the
+  count of all of them; it is now refused as an undefined variable. **What to
+  do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
+  A long chain of `WITH` clauses also no longer slows down with each clause.
+
+- **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
+  these are refused where the variable is not projected: in `ORDER BY` after
+  `DISTINCT` or an aggregation, as in `RETURN DISTINCT m.x AS x ORDER BY
+  size([(n)-->(b) | 1])`, and in a returned expression that also aggregates,
+  as in `RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c`. **What to
+  do:** project the variable too, here `n`.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 
@@ -99,6 +114,20 @@ fine.)
   lists come in id order. `PersistError` has a new variant, `Limit`, for a
   write that meets a limit while its changes are checked. **What to do:** add
   a match arm for it, and call `into_changes` last.
+
+- **Breaking: a node and its label's key can no longer disagree** (ADR-0094,
+  acetone-dxhx.5). `put-node` refuses an undeclared label, as Cypher does.
+  Declaring a label over nodes already stored under it, by any route, is
+  refused if one of them holds another value, or null, for a key property or
+  has a key of another length, and the error lists the nodes. So is writing
+  such a node. Otherwise the declaration now rebuilds the indexes that it
+  changes, which used to go wrong silently: a lookup by the new key could miss
+  a node. `rekey` drops a key property the record repeats, which kept the old
+  value. **What to do:** declare a label before `put-node`; where a
+  declaration is refused, name the key something those records do not hold.
+  Run `acetone reindex` once if an earlier version declared a label over
+  existing nodes. Format impact: none. Library: new
+  `GraphError::KeyDeclarationContradicted` and `NodeContradictsKey`.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
@@ -128,6 +157,29 @@ fine.)
   test a value's range before `toInteger` if it may be out of it, as in
   `CASE WHEN abs(x) < 9e18 THEN toInteger(x) END`; to round a negative tie
   away from zero, write `-round(-x)`.
+
+- **Breaking: a `CREATE` or `MERGE` pattern can no longer read what it has
+  not created yet** (acetone-ujss.3). `CREATE (a:P {id: 1, name: a.name})`
+  stored no name; it is now refused, naming the variable. The same goes for a
+  relationship, or the path, read from its own pattern before it exists. An
+  element created earlier in the pattern can still be read. **What to do:**
+  write the value itself, or `SET` it after the `CREATE`.
+
+- **Breaking: `SKIP` and `LIMIT` refuse a variable from the rows before the
+  query runs** (acetone-ujss.3), as openCypher does. `LIMIT n.id` failed
+  later, with a message about null, and `LIMIT coalesce(n.id, 5)` ran as if
+  every `n.id` were null. **What to do:** use a number or a parameter.
+
+- **`SET n = {…}` and `SET n += {…}` accept a map that keeps the key**
+  (acetone-ujss.4). Naming the label used to refuse any whole map, even one
+  that repeated the key as it was. What counts now is whether the key
+  changes, judged when the statement is saved, with or without the label.
+  **Breaking:** that also covers a node the same statement created, so
+  `CREATE (n:P {id: 1}) SET n += $map` with another `id` in the map is
+  refused. **What to do:** create the node with the key it should have.
+  Library: new `BindError::VariableNotYetCreated` and
+  `RowVariableInSkipOrLimit`, and `PersistError::KeyDropped`; `WriteChanges`
+  has a private field, so take one from `MutableGraph::into_changes`.
 
 - **`AND` and `OR` stop at a left side that decides the answer**
   (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
@@ -203,6 +255,16 @@ fine.)
   signatures are unchanged, but the curated `acetone-core` surface can
   no longer produce a commit whose committer is the author. Only the
   store-level `NewCommit::committer` field sets a committer directly.
+
+- **acetone now builds on gix 0.90** (acetone-cnbg), the library it reads and
+  writes git repositories with. Stored data and hashes are unchanged. Three
+  things look different. Errors that come from git storage are worded
+  differently, and give the whole chain of causes. The message of a tag
+  signed with SSH or X.509 no longer includes the signature, as was already
+  so for PGP; a tag message holding a `-----BEGIN PGP MESSAGE-----` block now
+  counts as signed. A search for the repository that starts inside a
+  symlinked directory climbs from the directory the link points to, as git
+  does.
 
 ### Added
 

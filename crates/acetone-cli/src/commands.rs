@@ -2041,9 +2041,20 @@ fn put_node(
     // Constraint guard (acetone-9gw, PR #184 review): plumbing must not
     // bypass what Cypher CREATE and import enforce. Judged against the
     // post-put state with a one-key focus, so an upsert of the same node is
-    // never a self-collision. Undeclared labels stay raw, as before.
+    // never a self-collision. An undeclared label is refused, as Cypher
+    // refuses it: its nodes would have no key to be found by (ADR-0094).
     {
         let snapshot = repo.workspace_snapshot()?;
+        let declared = snapshot.schema_entries()?.iter().any(|entry| {
+            matches!(entry, acetone_core::model::schema::SchemaEntry::Label { name, .. } if name == label)
+        });
+        if !declared {
+            bail!(
+                "unknown label {} (not declared in the schema): declare it and its key first, \
+                 with `acetone declare-label`",
+                format_label(label)
+            );
+        }
         let violations =
             acetone_core::graph::constraints::check_upsert(&snapshot, &node_key, &record)?;
         if !violations.is_empty() {

@@ -2,6 +2,9 @@
 //! Invariant #5): transactional maintenance, `reindex` reproducing identical
 //! roots, and the null/NaN-blind rule.
 
+mod common;
+
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -404,16 +407,7 @@ fn composite_index_maintains_a_value_tuple_and_is_null_blind() {
     );
     assert!(root_before.is_some());
 
-    // fsck (which shares index_entry_key) verifies the composite index clean.
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        !report
-            .findings
-            .iter()
-            .any(|f| matches!(f.kind, FindingKind::IndexInconsistency)),
-        "composite index must be fsck-consistent: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -711,12 +705,7 @@ fn redeclaring_an_index_with_a_new_property_rebuilds_it() {
         "index must be rebuilt over the new property, not left stale on the old one"
     );
     // And it is consistent with `nodes` under the new schema (no stale-index error).
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        report.is_clean(),
-        "redeclared index must be consistent with nodes: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -753,12 +742,7 @@ fn redeclaring_a_composite_index_with_reordered_properties_rebuilds_it() {
     tx.commit("reorder composite index", &[], None)
         .expect("commit");
 
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        report.is_clean(),
-        "a reordered composite index must be rebuilt to match nodes: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -818,7 +802,7 @@ fn redeclaring_one_of_two_indexes_leaves_the_other_untouched() {
         vec![Value::String("z1".into())],
         "b_idx unchanged over `zone`"
     );
-    assert!(fsck::check(&repo).expect("fsck").is_clean());
+    assert_sound(&repo);
 }
 
 #[test]

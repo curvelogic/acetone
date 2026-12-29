@@ -1205,8 +1205,9 @@ impl Repository {
     /// Rekey a node: change its identity from `old` to `new`. A key change
     /// is modelled as delete-plus-create (Invariant #3, spec §5.9): in one
     /// transaction the old node and its incident edges are removed and
-    /// recreated under the new key with the same records, then committed —
-    /// a single commit whose diff shows the transition. Errors if `old` is
+    /// recreated under the new key with the same records, less any key
+    /// property the node's record repeats (ADR-0094), then committed — a
+    /// single commit whose diff shows the transition. Errors if `old` is
     /// absent, if `new` already exists, or if `old == new`.
     pub fn rekey(&self, old: &NodeKey, new: &NodeKey, message: &str) -> Result<Hash, GraphError> {
         if old == new {
@@ -1218,12 +1219,24 @@ impl Repository {
         let mut txn = self.begin_write()?;
         // Read the workspace this transaction locked.
         let snapshot = self.workspace_snapshot()?;
-        let record = snapshot
+        let mut record = snapshot
             .get_node(old)?
             .ok_or_else(|| GraphError::NoSuchNode {
                 label: old.label().to_string(),
                 key: render_node_key(old),
             })?;
+        // A record may repeat a key property (ADR-0094). The repeat goes with
+        // the old key; any other value there is left for the save to refuse.
+        let keys = crate::index::schema_index_info(&snapshot.schema_entries()?).1;
+        if let Some(names) = keys.get(old.label()) {
+            let mut properties = record.properties().clone();
+            for (name, value) in names.iter().zip(old.key()) {
+                if properties.get(name) == Some(value) {
+                    properties.remove(name);
+                }
+            }
+            record = NodeRecord::new(record.secondary_labels().iter().cloned(), properties);
+        }
         if snapshot.get_node(new)?.is_some() {
             return Err(GraphError::RekeyConflict {
                 label: new.label().to_string(),
@@ -2583,8 +2596,9 @@ fn check_label_key_stability(
 ) -> Result<(), GraphError> {
     let root = base_nodes.to_root(params)?;
     for (label, new_key) in new_keys {
-        // A label absent from the old schema is a fresh declaration, not a
-        // change; an unchanged key tuple is fine.
+        // A label absent from the old schema is a first declaration, which
+        // `check_first_key_declarations` judges; an unchanged key tuple is
+        // fine.
         match old_keys.get(label) {
             Some(old_key) if old_key != new_key => {}
             _ => continue,
@@ -2609,6 +2623,70 @@ fn check_label_key_stability(
         }
     }
     Ok(())
+}
+
+/// A label's first key declaration must agree with the nodes already stored
+/// under it (ADR-0094). It gives their key values names, so a record that
+/// holds another value under one of those names, or a key with another number
+/// of values, would leave two answers to what the property is. Refuses, naming
+/// the nodes; `nodes` is the map this transaction is about to save, so it may
+/// carry the repair as well.
+///
+/// Returns the newly declared labels that `base_nodes` holds nodes of. Those
+/// nodes now draw the key properties from the key, so an index on one of them
+/// is out of date for every such node, not only those this transaction wrote.
+///
+/// Cost: a scan of each newly declared label's nodes.
+fn check_first_key_declarations(
+    store: &GitStore,
+    params: ChunkParams,
+    base_nodes: &MapRoot,
+    nodes: &MapRoot,
+    old_keys: &BTreeMap<String, Vec<String>>,
+    new_entries: &[SchemaEntry],
+) -> Result<BTreeSet<String>, GraphError> {
+    let base_root = base_nodes.to_root(params)?;
+    let root = nodes.to_root(params)?;
+    let mut populated = BTreeSet::new();
+    for entry in new_entries {
+        let SchemaEntry::Label { name, def } = entry else {
+            continue;
+        };
+        if old_keys.contains_key(name) {
+            continue;
+        }
+        let prefix = acetone_model::graph_keys::node_label_prefix(name);
+        let from = (Bound::Included(prefix.as_slice()), Bound::Unbounded);
+        if let Some(first) = acetone_prolly::scan(store, &base_root, from)?.next()
+            && first?.0.starts_with(&prefix)
+        {
+            populated.insert(name.clone());
+        }
+        let mut found = Vec::new();
+        let mut total = 0;
+        for item in acetone_prolly::scan(store, &root, from)? {
+            let (key, value) = item?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            let node = NodeKey::decode(&key)?;
+            let record = NodeRecord::decode(&value)?;
+            if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                total += 1;
+                if found.len() < crate::constraints::REPORT_LIMIT {
+                    found.push(why);
+                }
+            }
+        }
+        if total > 0 {
+            return Err(GraphError::KeyDeclarationContradicted {
+                label: name.clone(),
+                nodes: found,
+                total,
+            });
+        }
+    }
+    Ok(populated)
 }
 
 /// The relationship counterpart of [`check_label_key_stability`]
@@ -3420,8 +3498,8 @@ impl<'r> Transaction<'r> {
             && self.named.is_empty())
     }
 
-    /// Enforce declared property types over the node records staged in this
-    /// transaction (spec §2, ADR-0066).
+    /// Enforce declared keys (ADR-0094) and property types (spec §2,
+    /// ADR-0066) over the node records staged in this transaction.
     ///
     /// This is the universal chokepoint: `cypher/persist.rs` enforces the same
     /// rule earlier and with a friendlier message for Cypher writes, but
@@ -3444,18 +3522,16 @@ impl<'r> Transaction<'r> {
         if staged.iter().all(|op| matches!(op, BatchOp::Delete(_))) {
             return Ok(());
         }
-        let mut typed_labels: BTreeMap<String, LabelDef> = BTreeMap::new();
+        let mut labels: BTreeMap<String, LabelDef> = BTreeMap::new();
         let schema_root = schema.to_root(params)?;
         for item in acetone_prolly::scan(store, &schema_root, ..)? {
             let (key, value) = item?;
-            if let SchemaEntry::Label { name, def } = SchemaEntry::decode(&key, &value)?
-                && !def.types().is_empty()
-            {
-                typed_labels.insert(name, def);
+            if let SchemaEntry::Label { name, def } = SchemaEntry::decode(&key, &value)? {
+                labels.insert(name, def);
             }
         }
-        // No label declares a type: nothing to enforce, and no record decoding.
-        if typed_labels.is_empty() {
+        // No label is declared: nothing to enforce, and no record decoding.
+        if labels.is_empty() {
             return Ok(());
         }
         for op in staged {
@@ -3463,10 +3539,13 @@ impl<'r> Transaction<'r> {
                 continue;
             };
             let node = NodeKey::decode(key)?;
-            let Some(def) = typed_labels.get(node.label()) else {
+            let Some(def) = labels.get(node.label()) else {
                 continue;
             };
             let record = NodeRecord::decode(value)?;
+            if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                return Err(GraphError::NodeContradictsKey(why));
+            }
             // Shared with the declare-time and merge-time checks, so all
             // three agree by construction — and so key properties, whose
             // values live in the node key rather than the record, are covered
@@ -3717,12 +3796,21 @@ impl<'r> Transaction<'r> {
         // label's key tuple while nodes bearing that label already exist — that
         // would orphan every existing node's key from the schema. Such a change
         // needs an explicit `migrate`, not a redeclare.
+        let mut first_declared = BTreeSet::new();
         if schema_changed {
             let old_entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
             let new_entries = Snapshot::new(store, manifest.clone()).schema_entries()?;
             let old_keys = crate::index::schema_index_info(&old_entries).1;
             let new_keys = crate::index::schema_index_info(&new_entries).1;
             check_label_key_stability(store, params, &base_nodes, &old_keys, &new_keys)?;
+            first_declared = check_first_key_declarations(
+                store,
+                params,
+                &base_nodes,
+                &manifest.nodes,
+                &old_keys,
+                &new_entries,
+            )?;
             check_rel_disc_stability(
                 store,
                 params,
@@ -3767,9 +3855,11 @@ impl<'r> Transaction<'r> {
             // definition onto the map built for the old one leaves stale/wrong
             // entries, so a redefined index must be rebuilt from scratch: drop
             // its base root, which sends `maintain` down the full-build path.
-            // Indexes whose definition is unchanged keep their base root and stay
-            // cheap-incremental. (Only possible on a schema change, so the common
-            // path is untouched.)
+            // So must an index on a property that a first key declaration moved
+            // from the record to the key, for nodes this save did not touch.
+            // Other indexes keep their base root and stay cheap-incremental.
+            // (Only possible on a schema change, so the common path is
+            // untouched.)
             let base_for_maintain = if schema_changed {
                 let old_entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
                 let old_defs: BTreeMap<String, IndexDef> =
@@ -3778,9 +3868,19 @@ impl<'r> Transaction<'r> {
                         .into_iter()
                         .collect();
                 let new_defs: BTreeMap<String, IndexDef> = index_defs.iter().cloned().collect();
+                let rekeyed: BTreeSet<&String> = first_declared
+                    .iter()
+                    .filter_map(|label| label_keys.get(label))
+                    .flatten()
+                    .collect();
                 base_indexes
                     .iter()
                     .filter(|(name, _)| old_defs.get(*name) == new_defs.get(*name))
+                    .filter(|(name, _)| {
+                        old_defs.get(*name).is_some_and(|def| {
+                            !def.properties().iter().any(|p| rekeyed.contains(p))
+                        })
+                    })
                     .map(|(k, v)| (k.clone(), *v))
                     .collect()
             } else {

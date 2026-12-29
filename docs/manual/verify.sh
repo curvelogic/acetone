@@ -14,6 +14,9 @@
 #   D. working/parallel-relationships.md — every example in a fresh
 #      repository: declaration, CREATE/MERGE rules, edits, import --disc,
 #      diff/report/export rendering, merges, and the JSON round trip.
+#   E. working/history-branch-merge.md — settling a conflict property by
+#      property, and the worktree examples: a branch checked out elsewhere, a
+#      branch moved under a workspace, and rescuing that work.
 #   C. reference/library-api.md — the compiled cargo example's documented
 #      output (compilation itself is cargo's job).
 #
@@ -316,6 +319,75 @@ assert_contains "$OUT" 'import produced no graph changes; nothing to commit' "JS
 
 expect_error "$ACETONE" declare-rel-type DEPENDS_ON
 assert_contains "$ERR_OUT" "cannot change relationship type \"DEPENDS_ON\"'s discriminator while relationships of that type exist" "declare-rel-type cannot drop a discriminator in use"
+
+# --- E. Conflicts and worktrees (working/history-branch-merge.md) -----------
+
+echo "== E: history-branch-merge.md in a fresh repository"
+
+cd "$WORK"
+"$ACETONE" init conflicts > /dev/null
+cd conflicts
+"$ACETONE" declare-label Service --key name > /dev/null
+"$ACETONE" query "CREATE (:Service {name: 'search', owner: 'web', tier: 'standard'})" > /dev/null
+"$ACETONE" commit -m "Add search" > /dev/null
+"$ACETONE" branch handover > /dev/null
+"$ACETONE" checkout handover > /dev/null
+"$ACETONE" query "MATCH (s:Service {name: 'search'}) SET s.owner = 'discovery', s.tier = 'core'" > /dev/null
+"$ACETONE" commit -m "Hand search over" > /dev/null
+"$ACETONE" checkout main > /dev/null
+"$ACETONE" query "MATCH (s:Service {name: 'search'}) SET s.owner = 'platform', s.tier = 'best-effort'" > /dev/null
+"$ACETONE" commit -m "Move search to platform" > /dev/null
+
+# Resolving: a write settles only the property it names.
+expect_error "$ACETONE" merge handover -m "merge handover"
+assert_contains "$ERR_OUT" 'merge produced 2 conflict(s):' "both properties conflict"
+assert_contains "$ERR_OUT" 'node "Service" ["search"] property "owner"' "the first conflict names its property"
+assert_contains "$ERR_OUT" 'node "Service" ["search"] property "tier"' "and so does the second"
+OUT="$("$ACETONE" query 'MATCH (s:Service {name: "search"}) SET s.owner = "discovery"')"
+assert_contains "$OUT" '1 property set' "SET settles owner"
+OUT="$("$ACETONE" status)"
+assert_contains "$OUT" 'merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`' "tier is still in conflict"
+expect_error "$ACETONE" commit -m "merge handover"
+assert_contains "$ERR_OUT" 'cannot commit: 1 unresolved conflict(s)' "commit refuses while tier is in conflict"
+OUT="$("$ACETONE" query 'MATCH (s:Service {name: "search"}) SET s.tier = "critical"')"
+assert_contains "$OUT" '1 property set' "SET settles tier"
+OUT="$("$ACETONE" commit -m "merge handover")"
+assert_contains "$OUT" 'committed ' "the merge completes once both are settled"
+OUT="$("$ACETONE" query --format csv "MATCH (s:Service) RETURN s.owner, s.tier")"
+assert_contains "$OUT" 'discovery,critical' "the merge keeps both decisions"
+
+# Several worktrees: a branch belongs to one of them.
+START="$(head_hash)"
+git worktree add -q --detach ../review
+cd ../review
+expect_error "$ACETONE" checkout main
+assert_contains "$ERR_OUT" 'branch "main" is checked out in the worktree at ' "a branch checked out elsewhere is refused"
+assert_contains "$ERR_OUT" 'switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)' "and the way on is named"
+expect_error "$ACETONE" branch -d main
+assert_contains "$ERR_OUT" 'branch "main" is checked out in the worktree at ' "nor can it be deleted from here"
+"$ACETONE" checkout handover > /dev/null
+"$ACETONE" query "CREATE (:Service {name: 'mail'})" > /dev/null
+"$ACETONE" commit -m "Add mail" > /dev/null
+MOVED="$(head_hash)"
+
+# A branch that moves under a workspace: commit refuses and says how to keep
+# the work, and doing as it says keeps it.
+cd ../conflicts
+"$ACETONE" query "CREATE (:Service {name: 'db3'})" > /dev/null
+git update-ref refs/heads/main "$MOVED"
+expect_error "$ACETONE" commit -m "add db3"
+assert_contains "$ERR_OUT" "branch \"main\" is now at $MOVED, but this workspace started from $START, so the commit would overwrite whatever differs between the two" "commit refuses a branch that moved"
+assert_contains "$ERR_OUT" "to keep its changes, run \`acetone branch <new> $START\`, \`acetone checkout <new>\` and commit there, then merge" "and says how to keep the changes"
+OUT="$("$ACETONE" branch rescue "$START")"
+assert_contains "$OUT" "created branch \"rescue\" at $START" "a branch at the commit the work started from"
+OUT="$("$ACETONE" checkout rescue)"
+assert_contains "$OUT" 'switched to branch "rescue"' "checkout takes the changes with it"
+"$ACETONE" commit -m "add db3" > /dev/null
+"$ACETONE" checkout main > /dev/null
+OUT="$("$ACETONE" merge rescue -m "merge rescue")"
+assert_contains "$OUT" 'merge commit ' "the rescued work merges"
+OUT="$("$ACETONE" query --format csv "MATCH (s:Service) RETURN s.name ORDER BY s.name")"
+assert_contains "$OUT" "$(printf 'db3\nmail\nsearch')" "nothing is lost from either side"
 
 # --- C. The library API example (reference/library-api.md) ------------------
 
