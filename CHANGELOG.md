@@ -143,6 +143,10 @@ fine.)
 - Creating a branch `a/b` beside a branch `a`, or a tag likewise, says which
   existing name is in the way instead of reporting a git backend error.
 
+- **`acetone serve` says it is ready only once it can shut down gracefully.**
+  A SIGTERM sent straight after the readiness line could kill the daemon
+  outright and leave its socket behind.
+
 - **A commit or tag author is stored exactly as given, within a size
   limit.** A name or email that starts or ends with whitespace is now
   refused, because git reads it back trimmed. A name or email over 1024
