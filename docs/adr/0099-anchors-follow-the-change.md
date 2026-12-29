@@ -1,4 +1,4 @@
-# ADR-0096: A save changes the anchors it starts from
+# ADR-0099: A save changes the anchors it starts from
 
 *Status: accepted · Date: 2026-12-29 · Bead: acetone-taf · Amends: ADR-0015, ADR-0023*
 

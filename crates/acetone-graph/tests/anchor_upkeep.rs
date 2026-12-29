@@ -1,5 +1,5 @@
 //! A save or commit changes the anchors of the version it starts from
-//! (ADR-0096). Whatever led to a version, its anchors are the complete chunk
+//! (ADR-0099). Whatever led to a version, its anchors are the complete chunk
 //! set of its manifest and nothing else.
 
 use std::collections::{BTreeMap, BTreeSet};

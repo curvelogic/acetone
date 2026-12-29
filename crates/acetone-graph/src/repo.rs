@@ -3853,7 +3853,7 @@ impl<'r> Transaction<'r> {
     /// (spec §3.3, Invariant #5: `reindex` reproduces identical roots). A
     /// no-op — same manifest hash — when they are already right.
     ///
-    /// Also anchors the workspace's chunks afresh (ADR-0096).
+    /// Also anchors the workspace's chunks afresh (ADR-0099).
     ///
     /// Refuses with [`GraphError::MergeInProgress`] while a merge is in
     /// progress.
@@ -4355,7 +4355,7 @@ pub(crate) fn manifest_chunk_set(
 ///
 /// `base` is a commit or workspace tree with most of the same chunks. Its
 /// anchors are changed by what differs between the two manifests, so the cost
-/// follows the size of the change and not that of the graph (ADR-0096). Without
+/// follows the size of the change and not that of the graph (ADR-0099). Without
 /// a base, or with one that turns out to be damaged or to anchor something
 /// other than its manifest's chunks, the whole graph is walked.
 fn anchor_tree_for(
@@ -4417,7 +4417,7 @@ fn start_commit(start: Option<&WorkspaceStart>) -> Option<&Hash> {
 
 /// The `README.md` at the root of every commit tree, for whoever browses the
 /// repository with a git tool. It says nothing about this one version: counting
-/// nodes would read the whole graph on every commit (ADR-0096).
+/// nodes would read the whole graph on every commit (ADR-0099).
 pub(crate) const COMMIT_README: &str = "# acetone graph\n\n\
     This commit is a version of an [acetone](https://github.com/curvelogic/acetone) graph. \
     `.acetone/manifest` is its machine-readable record, and `.acetone/chunks/` anchors its \
