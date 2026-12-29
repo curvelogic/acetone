@@ -182,6 +182,39 @@ mod tests {
         );
     }
 
+    /// As above, for patterns that differ only in which variable they name
+    /// twice. When these shared a digest, every sort key was compared with
+    /// every projected one.
+    #[test]
+    fn grouping_key_validation_stays_linear_on_patterns() {
+        let chain: String = (0..60).map(|i| format!("--(a{i})")).collect();
+        let list = |last: &str, alias: bool| {
+            let items: Vec<String> = (0..600)
+                .map(|i| {
+                    let alias = if alias {
+                        format!(" AS k{i}")
+                    } else {
+                        String::new()
+                    };
+                    format!("[(n){chain}--({last}) | 1]{alias}")
+                })
+                .collect();
+            items.join(", ")
+        };
+        let query = format!(
+            "MATCH (n) RETURN DISTINCT n AS z, {} ORDER BY {}",
+            list("a0", true),
+            list("a1", false)
+        );
+        let started = std::time::Instant::now();
+        bind_lenient(&query).expect("valid");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "bind took {:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn order_by_and_aggregation_scoping_families() {
         // acetone-1qj: the four TCK-pinned compile-time error families.
@@ -400,6 +433,8 @@ mod tests {
             ("[(n)-->(b)-->(c) | b.x]", "[(n)-->(b)-->(c) | c.x]"),
             ("[(n)-->(a)-->(b) | a.x]", "[(n)-->(a)-->(a) | a.x]"),
             ("[(n)-->(a)-->(a) | a.x]", "[(n)-->(a)-->(b) | a.x]"),
+            ("[(n)-->(a)-->(a) | 1]", "[(n)-->(a)-->(b) | 1]"),
+            ("[(n)-->(a)-->(b) | 1]", "[(n)-->(a)-->(a) | 1]"),
             ("[(n)-->(b) | b.x]", "[(n)-->(m) | m.x]"),
             ("(n)-->(m)", "(m)-->(n)"),
         ] {

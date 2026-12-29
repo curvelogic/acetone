@@ -59,10 +59,16 @@ fine.)
   aggregates, reads only what the `WITH` keeps** (acetone-7qw.24), as
   `ORDER BY` already did. `MATCH (n:P) WITH count(*) AS c WHERE n.id = 1
   RETURN c` used to test one arbitrary node of the group and answer with the
-  count of all of them; it is now refused as an undefined variable. Patterns
-  in these places are checked too: `(n)-->()` reads `n`. **What to do:** add
-  the value to the `WITH`, or move the test to a `WHERE` before it. A long
-  chain of `WITH` clauses also no longer slows down with each clause.
+  count of all of them; it is now refused as an undefined variable. **What to
+  do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
+  A long chain of `WITH` clauses also no longer slows down with each clause.
+
+- **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
+  these are refused where the variable is not projected: in `ORDER BY` after
+  `DISTINCT` or an aggregation, as in `RETURN DISTINCT m.x AS x ORDER BY
+  size([(n)-->(b) | 1])`, and in a returned expression that also aggregates,
+  as in `RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c`. **What to
+  do:** project the variable too, here `n`.
 
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.

@@ -1803,8 +1803,8 @@ fn collect_range_bounds(expr: &BoundExpr, out: &mut RangeBounds) {
 /// `same_bound` trees get equal digests — including alpha-equivalent
 /// iteration constructs, whose locals hash by stack position exactly as
 /// the correspondence stack pairs them — and spans never contribute.
-/// A variable a comprehension's pattern introduces contributes only that it
-/// is new; the others hash as variables do. Hashing is `DefaultHasher`
+/// A variable a comprehension's pattern introduces hashes by the place where
+/// the pattern first names it; the others hash as variables do. Hashing is `DefaultHasher`
 /// (SipHash, randomly keyed per process), so bucket collisions are not
 /// craftable; a digest match is always CONFIRMED with `same_bound`.
 ///
@@ -2041,9 +2041,16 @@ fn digest_pattern_shape(
     h: &mut impl std::hash::Hasher,
 ) {
     use std::hash::Hash;
-    let var = |id: &Option<VarId>, h: &mut _| match id {
+    let mut introduced: HashMap<u32, usize> = HashMap::new();
+    let mut var = |id: &Option<VarId>, h: &mut _| match id {
         None => 0u8.hash(h),
-        Some(id) if fresh.contains(&id.0) && !locals.contains(&id.0) => 1u8.hash(h),
+        // By first occurrence, so patterns that repeat their variables in
+        // different places do not share a digest: a query could otherwise
+        // fill one bucket with keys that all have to be compared.
+        Some(id) if fresh.contains(&id.0) && !locals.contains(&id.0) => {
+            let next = introduced.len();
+            (1u8, *introduced.entry(id.0).or_insert(next)).hash(h);
+        }
         Some(id) => match locals.iter().rev().position(|l| *l == id.0) {
             Some(depth) => (2u8, depth).hash(h),
             None => (3u8, id.0).hash(h),
@@ -2051,12 +2058,12 @@ fn digest_pattern_shape(
     };
     let mut h = h;
     var(&pattern.path_var, &mut h);
-    let node = |node: &BoundNodePattern, h: &mut _| {
-        var(&node.var, h);
+    let labels_and_map = |node: &BoundNodePattern, h: &mut _| {
         node.labels.hash(h);
         node.properties.is_some().hash(h);
     };
-    node(&pattern.start, &mut h);
+    var(&pattern.start.var, &mut h);
+    labels_and_map(&pattern.start, &mut h);
     pattern.steps.len().hash(&mut h);
     for (rel, end) in &pattern.steps {
         var(&rel.var, &mut h);
@@ -2064,7 +2071,8 @@ fn digest_pattern_shape(
         rel.direction.hash(&mut h);
         rel.var_length.map(|v| (v.min, v.max)).hash(&mut h);
         rel.properties.is_some().hash(&mut h);
-        node(end, &mut h);
+        var(&end.var, &mut h);
+        labels_and_map(end, &mut h);
     }
 }
 
@@ -2890,4 +2898,39 @@ fn contains_aggregate(expr: &BoundExpr) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The digest already tells these apart, so only the comparator itself
+    /// shows whether it would.
+    #[test]
+    fn the_comparator_matches_introduced_variables_one_to_one() {
+        let same = |a: &str, b: &str| {
+            let source = format!("MATCH (n)-->(m) RETURN {a} AS a, {b} AS b");
+            let query = crate::parser::parse(&source).expect("parses");
+            let bound = super::bind(&source, &query, &Catalogue::empty(), BindMode::Lenient)
+                .expect("binds");
+            let Some(BoundClause::Return(projection)) = bound.clauses.last() else {
+                panic!("{source}");
+            };
+            // `n` and `m` are bound first.
+            let fresh: HashSet<u32> = (2..100).collect();
+            same_bound(&projection.items[0].expr, &projection.items[1].expr, &fresh)
+        };
+        assert!(same("[(n)-->(a)-->(b) | 1]", "[(n)-->(c)-->(d) | 1]"));
+        assert!(same("[(n)-->(a)-->(a) | 1]", "[(n)-->(c)-->(c) | 1]"));
+        for (a, b) in [
+            ("[(n)-->(a)-->(a) | 1]", "[(n)-->(c)-->(d) | 1]"),
+            ("[(n)-->(a)-->(b) | 1]", "[(n)-->(c)-->(c) | 1]"),
+            ("[(n)-->(a)-->(b)-->(a) | 1]", "[(n)-->(c)-->(d)-->(d) | 1]"),
+            ("[(n)-->(a) | 1]", "[(m)-->(a) | 1]"),
+            ("[(n)-->(a) | 1]", "[(n)-->(m) | 1]"),
+            ("(n)-->(m)", "(m)-->(n)"),
+        ] {
+            assert!(!same(a, b), "{a} / {b}");
+        }
+    }
 }
