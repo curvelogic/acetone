@@ -674,7 +674,8 @@ pub enum Command {
     ///
     /// A key change is modelled as delete-plus-create in one commit
     /// (Invariant #3); incident edges are rewritten onto the new key. `SET`
-    /// cannot change a key.
+    /// cannot change a key. Refused while the workspace has uncommitted
+    /// changes or a merge is in progress.
     Rekey {
         /// The node's primary label.
         label: String,
@@ -691,7 +692,8 @@ pub enum Command {
     /// NEW in one commit and moves its schema declaration. If NEW already
     /// exists, edges that would collide onto an identical key are refused
     /// unless `--merge` is given (which unions their properties, still
-    /// refusing a property the two edges disagree on).
+    /// refusing a property the two edges disagree on). Refused while the
+    /// workspace has uncommitted changes or a merge is in progress.
     RenameRelType {
         /// The current relationship type.
         old: String,
