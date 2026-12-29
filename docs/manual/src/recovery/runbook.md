@@ -284,10 +284,13 @@ fault in acetone.
 **Fix.** For an index or reverse edge entry the message says to run
 `acetone reindex`: see
 [the next section](#a-wrong-index-or-reverse-edge-map). In any other map the
-record cannot be rebuilt. `fsck` names the versions that hold it. If the
-branch tip passes, only the workspace is damaged, and `acetone discard` drops
-its uncommitted changes. If not, branch from the last commit that passes, or
-restore from a [backup](#backup-and-restore).
+record cannot be rebuilt, and a version without it is the way back. `fsck`
+reports a map once, for the first version it finds holding it, and checks the
+workspace first, so an error that names the workspace may be in commits too.
+If you can do without the uncommitted changes, run `acetone discard` and then
+`fsck` again: if it is clean, only the workspace was damaged. If not, branch
+from the last commit whose data `acetone query --at <commit>` can still read,
+or restore from a [backup](#backup-and-restore).
 
 ## A wrong index or reverse edge map
 

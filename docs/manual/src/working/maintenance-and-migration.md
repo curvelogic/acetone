@@ -19,7 +19,7 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **manifest decode** — each commit's manifest parses at its recorded format
   version;
 - **chunk reachability** — every chunk each prolly tree references is present
-  in the object store, with the contents its hash names;
+  in the object store;
 - **records** — every node, relationship, schema, index and conflict entry
   decodes;
 - **prolly-tree structure** — trees are well-formed, and a
