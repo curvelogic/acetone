@@ -109,7 +109,7 @@ Test-driven throughout: property tests for storage invariants land before or wit
 
 ## Autonomous Working Protocol
 
-The owner (the repository's maintainer) reviews **only at phase boundaries**. Between boundaries, agents work autonomously under these rules. This repository grants agents the rights of the beads **Team-maintainer** profile (close beads, run quality gates, commit, push). Agents do not merge: GitHub merges a PR that passes the merge gate below, and the owner merges what [`REVIEW.md`](REVIEW.md) reserves (ADR-0086). The beads-managed block above stays at its minimal/pointer profile; this section is the "active instructions say otherwise" that it defers to.
+The owner (the repository's maintainer) reviews the work **at phase boundaries**, and between them merges only what `REVIEW.md` reserves. Between boundaries, agents work autonomously under these rules. This repository grants agents the rights of the beads **Team-maintainer** profile (close beads, run quality gates, commit, push). Agents do not merge: GitHub merges a PR that passes the merge gate below, and the owner merges what [`REVIEW.md`](REVIEW.md) reserves (ADR-0086). The beads-managed block above stays at its minimal/pointer profile; this section is the "active instructions say otherwise" that it defers to.
 
 Per unit of work (one bead, or a small coherent group claimed together — the group then counts as one unit):
 
@@ -118,7 +118,7 @@ Per unit of work (one bead, or a small coherent group claimed together — the g
 3. **TDD**: tests precede or accompany implementation; invariant-touching code carries property tests. No `unsafe` without justification and a test.
 4. **Branch & PR** per the branch discipline. CI (build, test, clippy `-D warnings`, fmt, audit) must be green.
 5. **Independent review — mandatory merge gate**: every PR is reviewed against `REVIEW.md` by a **fresh subagent with no implementation context** (`rig-review`), prompted to review adversarially for correctness, security, spec conformance (docs/acetone-02-spec.md) and invariant protection. The gate is **reviewer sign-off, not implementer self-certification**: each finding is fixed or rebutted, the responses go back to a reviewer (the same one, or a fresh one given the full finding/response trail), and the PR merges only when the reviewer accepts. Non-trivial fix commits are re-reviewed, for two rounds at most (`REVIEW.md`, *Review rounds*). **On unresolved disagreement the PR does not merge**: file a `decision` bead, leave the PR open, flag it in the phase report for the owner.
-6. **Merge & close**: on a pass the reviewer switches on auto-merge, and GitHub squash-merges once CI and the `rig-review` status are green and deletes the branch. Confirm the change is on `main`, then close the bead with a one-paragraph summary of what shipped and any deviations from the spec'd design.
+6. **Merge & close**: on a pass the reviewer switches on auto-merge, and GitHub squash-merges once `main`'s required checks, `rig-review` among them, are green and deletes the branch. Confirm the change is on `main`, then close the bead with a one-paragraph summary of what shipped and any deviations from the spec'd design.
 
 Review depth by change class:
 

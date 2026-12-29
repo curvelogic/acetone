@@ -2,8 +2,8 @@
 
 Criteria the reviewer (`rig-review`) applies to every PR, on top of green
 CI. `CLAUDE.md` holds the workflow; this file says what blocks and who
-merges. Reviews are never downgraded to a cheaper model to save tokens
-(ADR-0009).
+merges. `CLAUDE.md` sets the depth of review and the model tier for each class
+of change (ADR-0009); neither is lowered to save tokens.
 
 ## Owner signals
 
@@ -62,9 +62,10 @@ themselves.
 - **This repository is public.** Nothing names a private project, repository
   or person. Prose is UK English.
 
-A finding about wording, naming or layout alone, where the code and tests
-are right, does not send a PR back: the verdict is `pass after fixes`, and
-one check of the changed lines follows.
+**Every finding is fixed or answered on the PR before it merges**, blocking or
+not. When none blocks, the verdict is `pass after fixes`: the author fixes or
+answers each one, and a single check of those changes and answers follows, not
+another round. A PR with no findings passes outright.
 
 ## Sensitive areas
 
@@ -83,7 +84,7 @@ merges if any matching row says so.
 | A PR whose bead carries the label `owner-merge` | the owner merges |
 | A PR from outside (from a fork, or opened by any account or bot other than the one agents act as and the repository's Dependabot) | the owner merges |
 | Code that deletes objects, packs or refs (`gc`, consolidation, `migrate`), the writer lock, or `unsafe` | second independent review |
-| A Dependabot PR that bumps one existing dependency to a patch or minor release, and changes nothing but that dependency's version and the lockfile entries the bump brings: no package added to the lockfile, none moved across a major version, none fetched from a different source (registry, URL or git repository), and no tool CI or the check runs. On a 0.x version, a change to the first non-zero part (0.3 to 0.4, 0.0.3 to 0.0.4) is a major bump. | agent-merged after review |
+| A Dependabot PR that bumps one existing dependency to a patch or minor release, and changes nothing but that dependency's version and the lockfile entries the bump brings: no package added to the lockfile, none moved across a major version, none fetched from a different source (registry, URL or git repository), and no tool CI or the check runs. Not a bump under `spikes/`, which CI does not build: the owner merges that. On a 0.x version, a change to the first non-zero part (0.3 to 0.4, 0.0.3 to 0.0.4) is a major bump. | agent-merged after review |
 | Only external actions' `uses:` refs change, each to the full SHA of an upstream release in the same major version, in workflows that declare read-only `permissions:` at the top level, grant no job more and use no secrets. This class wins over the `.github/` and gating-CI rows. | agent-merged after review |
 
 Everything else is agent-merged after review, the spec included: a change to
@@ -110,6 +111,13 @@ No reviewer switches auto-merge on until `main`'s rules require the
 `rig-review` status. Read them first:
 `gh api repos/curvelogic/acetone/rules/branches/main`. Without it, the
 verdict is `wait` and the owner merges.
+
+That rule is a ruleset of its own on `main`. It requires `rig-review`, and
+the CI jobs `protect-main` does not, as reported by GitHub Actions. It lists
+repository admins as able to bypass it: `wait` leaves the status pending, so
+the owner's own merge would otherwise be blocked too. No other workflow may
+be given `statuses: write` or `checks: write`, or a job named `rig-review`;
+the owner merges any new `contents: write`.
 
 After the merge, the session that dispatched the review confirms the change
 is on `main` and closes the bead.

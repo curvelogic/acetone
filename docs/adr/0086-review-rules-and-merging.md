@@ -36,8 +36,12 @@ themselves from now on, except those already marked as theirs, and answered
 
 - Nothing changes until `main`'s rules require the `rig-review` status; until
   then the owner merges every PR, and `REVIEW.md` tells reviewers to check.
-- `main` trusts the status, so no other workflow may be granted
-  `statuses: write`; reviewers check that, and workflow changes are the
-  owner's to merge.
+- That rule is a separate ruleset on `main` which repository admins may
+  bypass. Without the bypass the owner could not merge a reserved PR, whose
+  status stays pending.
+- Every finding is still fixed or answered before a merge. One that does not
+  block costs a check of the changes, not a round.
+- `main` trusts the status, so no other workflow may be able to post it.
+  Reviewers check that, and workflow changes are the owner's to merge.
 - The workflow runs on comments, holds `statuses: write`, and checks out
   nothing from the PR. It acts only on comments from the login agents use.
