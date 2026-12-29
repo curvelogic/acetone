@@ -506,7 +506,7 @@ version reachable from workspaces, branches and tags; that every record
 decodes; that the reverse edge map and every index are exactly what the edges
 and nodes imply; and that the node, edge, reverse edge and index maps are
 stored in canonical form. All of those are errors. Declared-constraint
-breaches are advisories. Exits non-zero when any error-severity finding
+breaches, and nodes that contradict their label's key, are advisories. Exits non-zero when any error-severity finding
 exists. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc [--grace-days DAYS] [--keep-unreachable]`
