@@ -329,11 +329,22 @@ $ acetone put-node Host db1 --prop os=linux
 ```
 
 Otherwise delete the node in a query, then create it and its relationships
-again. A query finds it by what `fsck` says it holds, not by its key:
-`h.name = "db01"` here, or `IS NULL` for a null. Another node may really have
-that name, so `RETURN h` before you `DETACH DELETE h`, and if there are two,
-tell them apart by another property. A commit that holds such a node keeps it,
-and `fsck` goes on naming that commit.
+again. A query sees what the node holds, not its key: here `h.name` is `db01`.
+A key with fewer values than the label's reads as null for the ones it lacks,
+and one with more reads as if it stopped at the label's last. Another node may
+really have the key this one seems to have, so list first, with the condition
+after a `WITH`:
+
+```console
+$ acetone query 'MATCH (h:Host) WITH h WHERE h.name = "db01" RETURN h'
+```
+
+The `WITH` matters. Without it the query may look the key up and show only the
+sound node, though a `DELETE` with the same condition would take both. If the
+list has more than one node, add a property that only the wrong one has. Then
+put `DETACH DELETE h` in place of `RETURN h` and change nothing else. If no
+property tells them apart, that deletes them all: create each again. A commit
+that holds such a node keeps it, and `fsck` goes on naming that commit.
 
 ## Changing schema on a populated graph
 

@@ -69,7 +69,8 @@ canonical tree for its contents
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
-The advisory kinds are constraint breaches and "nothing to verify" refs.
+The advisory kinds are constraint breaches, nodes that contradict their label's
+key, and "nothing to verify" refs.
 
 ## A stale writer lock
 
