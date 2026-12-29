@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use acetone_graph::fsck::{self, FindingKind, MapId, Severity};
+use acetone_graph::fsck::{self, FindingKind, MapId, Origin, Severity};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_graph::{Rechunk, rewrite_history};
 use acetone_model::Value;
@@ -162,7 +162,8 @@ fn deleted_chunk_is_reported_missing_and_named() {
         report
             .findings
             .iter()
-            .all(|f| f.kind == FindingKind::MissingChunk),
+            .all(|f| f.kind == FindingKind::MissingChunk
+                || (f.kind == FindingKind::Unverified && f.severity == Severity::Advisory)),
         "deletion must not manufacture corruption findings: {:?}",
         report.findings
     );
@@ -930,6 +931,220 @@ fn a_dangling_edge_is_a_referential_integrity_error() {
         "detail: {}",
         danglers[0].detail
     );
+}
+
+/// The workspace of `repo` with `n` relationships whose target is absent.
+fn dangling_workspace(repo: &Repository, n: usize) {
+    let store = repo.store();
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    let params = manifest.chunk_params;
+    let put = |root: &MapRoot, ops| {
+        let root = root.to_root(params).expect("root");
+        MapRoot::from_root(&apply_batch(store, &root, ops).expect("apply_batch"))
+    };
+    let record = NodeRecord::new([], Default::default()).encode();
+    let source = node("Host", "a").encode().expect("encode");
+    manifest.nodes = put(
+        &manifest.nodes,
+        vec![BatchOp::Put(source, record.expect("record"))],
+    );
+    let edges: Vec<EdgeKey> = (0..n)
+        .map(|i| {
+            let target = node("Host", &format!("gone{i:03}"));
+            EdgeKey::new(node("Host", "a"), "LINK", target, Value::Null).expect("key")
+        })
+        .collect();
+    let record = EdgeRecord::default().encode().expect("record");
+    let fwd = |e: &EdgeKey| BatchOp::Put(e.encode_fwd().expect("encode"), record.clone());
+    let rev = |e: &EdgeKey| BatchOp::Put(e.encode_rev().expect("encode"), Vec::new());
+    manifest.edges_fwd = put(&manifest.edges_fwd, edges.iter().map(fwd).collect());
+    manifest.edges_rev = put(&manifest.edges_rev, edges.iter().map(rev).collect());
+    write_anchored_workspace(repo, &manifest, WORKTREE_WORKSPACE_REF_NAME);
+}
+
+#[test]
+fn many_dangling_edges_are_named_up_to_a_limit_and_counted() {
+    for (n, lines) in [(20, 20), (21, 21), (45, 21)] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = init_repo(dir.path());
+        dangling_workspace(&repo, n);
+        let report = fsck::check(&repo).expect("fsck");
+        assert_eq!(report.findings.len(), lines, "{:?}", report.findings);
+        assert_eq!(report.error_count(), n);
+        assert_eq!(report.advisory_count(), 0);
+        let last = &report.findings[lines - 1];
+        assert_eq!(last.stands_for, n.saturating_sub(20).max(1), "{last}");
+        assert_eq!(last.detail.contains("more of this kind"), n > 20, "{last}");
+    }
+}
+
+/// One absent chunk that every commit uses is not a line for every commit.
+#[test]
+fn a_fault_shared_by_many_versions_is_counted_not_repeated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    commit_many_nodes(&repo, 2500);
+    for i in 0..29 {
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(
+            &node("Host", "h00002499"),
+            &NodeRecord::new([], props("v", i)),
+        )
+        .expect("put");
+        tx.commit("change", &[], None).expect("commit");
+    }
+    let manifest = repo.workspace_manifest().expect("manifest");
+    let root = manifest.nodes.to_root(manifest.chunk_params).expect("root");
+    let victim = {
+        let mut commit = repo.store().read_ref("refs/heads/main").expect("ref");
+        let mut shared: std::collections::BTreeSet<Hash> = reachable_chunks(repo.store(), &root)
+            .expect("reachable")
+            .into_iter()
+            .collect();
+        while let Some(id) = commit {
+            let version = repo
+                .store()
+                .read_commit(&id)
+                .expect("read")
+                .expect("commit");
+            let anchors = repo
+                .store()
+                .commit_anchors(&id, &mut Default::default())
+                .expect("anchors")
+                .unwrap_or_default();
+            let anchors: Vec<Hash> = anchors.iter().collect();
+            if !anchors.is_empty() {
+                shared.retain(|h| anchors.contains(h));
+            }
+            commit = version.parents.first().copied();
+        }
+        *shared.iter().next().expect("a chunk every version has")
+    };
+    fs::remove_file(loose_object_path(&repo, &victim)).expect("remove");
+
+    let report = fsck::check(&repo).expect("fsck");
+    let missing: Vec<_> = report
+        .errors()
+        .filter(|f| f.kind == FindingKind::MissingChunk)
+        .collect();
+    assert_eq!(missing.len(), 21, "{missing:?}");
+    // 30 commits and the workspace.
+    assert_eq!(report.error_count(), 31);
+    assert_eq!(missing[20].stands_for, 11);
+    assert!(
+        missing[20].detail.contains("in this and 10 more place(s)"),
+        "{}",
+        missing[20]
+    );
+}
+
+/// Every file of the repository and what it holds.
+fn contents(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.clone(), fs::read(path).expect("read"));
+            }
+        }
+    }
+    files
+}
+
+/// Rebuilding a map to compare it must not leave the rebuilt chunks behind.
+/// Each map here is wrong, so the chunks of the right one are not there yet.
+#[test]
+fn fsck_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    commit_many_nodes(&repo, 2500);
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    // Built with other parameters than the manifest declares.
+    let other = ChunkParams::new(512, 10, 8192).expect("params");
+    let items: Vec<(Vec<u8>, Vec<u8>)> = {
+        let root = manifest.nodes.to_root(manifest.chunk_params).expect("root");
+        acetone_prolly::scan(repo.store(), &root, ..)
+            .expect("scan")
+            // Not the whole map, which the commit stores in the right form.
+            .take(1000)
+            .map(|item| item.map(|(k, v)| (k.to_vec(), v.to_vec())))
+            .collect::<Result<_, _>>()
+            .expect("items")
+    };
+    let right = acetone_prolly::build_sorted(
+        &repo.store().chunk_hasher(),
+        manifest.chunk_params,
+        items.iter().map(|(k, v)| Ok((k, v))),
+    )
+    .expect("build");
+    assert_eq!(repo.store().get(&right.hash()).expect("get"), None);
+    let nodes = acetone_prolly::bulk_load(repo.store(), other, items).expect("build");
+    manifest.nodes = MapRoot::from_root(&nodes);
+    write_anchored_workspace(&repo, &manifest, WORKTREE_WORKSPACE_REF_NAME);
+
+    let before = contents(dir.path());
+    let report = fsck::check(&repo).expect("fsck");
+    let kinds: Vec<_> = report.findings.iter().map(|f| f.kind.clone()).collect();
+    assert_eq!(kinds, [FindingKind::HistoryIndependence], "{report:?}");
+    fsck::check_path(&dir.path().join("graph.git")).expect("fsck");
+    assert!(
+        before == contents(dir.path()),
+        "fsck changed the repository"
+    );
+}
+
+/// A damaged index hides every object in its pack. fsck names the file first.
+#[test]
+fn a_damaged_pack_index_is_named_before_what_it_hides() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("graph.git");
+    {
+        let repo = init_repo(dir.path());
+        commit_many_nodes(&repo, 200);
+        repo.gc().expect("gc");
+    }
+    let index = fs::read_dir(path.join("objects/pack"))
+        .expect("packs")
+        .map(|e| e.expect("entry").path())
+        .find(|p| p.extension().is_some_and(|e| e == "idx"))
+        .expect("an index");
+    let bytes = fs::read(&index).expect("read");
+    fs::remove_file(&index).expect("remove");
+    fs::write(&index, &bytes[..bytes.len() / 2]).expect("write");
+
+    let report = fsck::check_path(&path).expect("fsck");
+    let first = &report.findings[0];
+    assert_eq!(first.kind, FindingKind::PackFile, "{first}");
+    assert_eq!(first.severity, Severity::Error);
+    assert_eq!(
+        first.origin,
+        Origin::File {
+            path: index.clone()
+        }
+    );
+    assert!(
+        first.to_string().contains(index.to_str().unwrap()),
+        "{first}"
+    );
+    assert!(report.findings.len() > 1, "{:?}", report.findings);
+
+    // A pack with no index at all may be the harmless remains of a killed run.
+    fs::remove_file(&index).expect("remove");
+    let report = fsck::check_path(&path).expect("fsck");
+    let first = &report.findings[0];
+    assert_eq!(first.kind, FindingKind::Unverified, "{first}");
+    assert_eq!(first.severity, Severity::Advisory);
+
+    fs::write(&index, &bytes).expect("write");
+    assert!(fsck::check_path(&path).expect("fsck").is_clean());
+}
+
+fn props(name: &str, value: i64) -> std::collections::BTreeMap<String, Value> {
+    [(name.to_owned(), Value::Int(value))].into()
 }
 
 // --- declared-constraint advisories (acetone-9gw) ---------------------------

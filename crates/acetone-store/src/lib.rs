@@ -70,6 +70,8 @@ mod error;
 mod git;
 mod hash;
 mod pack;
+mod pack_check;
+mod read_cache;
 mod store;
 
 pub use bytes::Bytes;
@@ -77,10 +79,12 @@ pub use bytes::Bytes;
 pub use consolidate::{ConsolidateOptions, ConsolidateStats};
 pub use error::StoreError;
 pub use git::{
-    ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore, GitStoreOptions, MAX_SYMREF_DEPTH,
-    MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors, WorkspaceStart, validate_trailer,
+    AnchorCache, AnchorSet, ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore, GitStoreOptions,
+    MAX_SYMREF_DEPTH, MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors, WorkspaceStart,
+    validate_trailer,
 };
 pub use hash::Hash;
+pub use pack_check::{PackFault, PackFaultKind};
 pub use store::{
     ChunkStore, Commit, CommitStore, Identity, NewCommit, RefStore, RefSwing, RewriteCommit,
     Signature, TagObject,
