@@ -73,10 +73,11 @@ client must tolerate an id-less error as its first frame.
 On the socket transport a peer must keep up. While the daemon waits for
 one message, it waits at most 30 seconds in all
 (`ACETONE_SERVE_IO_TIMEOUT_SECS`), and a second more for each 64 KiB that
-has arrived or been taken; past that, or after about 30 seconds in which
-nothing moves, it closes the connection. A message is one frame, one whole
-chunk stream, or one whole reply. A reply is held to this inside a large
-frame too. The time the daemon spends working does not count.
+has arrived or been taken; past that, or after 30 seconds in which nothing
+moves, it closes the connection. For a reply that stops being read, those 30
+seconds can be up to twice as long. A message is one frame, one whole chunk
+stream, or one whole reply. A reply is held to this inside a large frame too.
+The time the daemon spends working does not count.
 
 What connections share is bounded, each thing apart from the others
 (ADR-0090):

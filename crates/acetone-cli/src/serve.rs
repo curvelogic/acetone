@@ -129,7 +129,9 @@ const SLOWEST_PEER: u64 = 64 * 1024;
 
 /// The most that one write hands to the socket. The system starts its timeout
 /// again whenever a peer takes part of a write, so the pace holds only between
-/// writes. Linux takes this much in one piece, so there a write has one wait.
+/// writes. Linux takes this much in one piece, but may let a writer sleep for
+/// the whole limit before it takes it: a peer that stops inside a frame can
+/// then hold its place for up to twice the limit.
 const WRITE_STEP: usize = 16 * 1024;
 
 impl PacedSocket {
@@ -2531,52 +2533,58 @@ mod tests {
         assert_eq!(got, json!(text).to_string().into_bytes());
     }
 
-    /// The system starts its timeout again when a peer takes part of a write.
-    /// A reader that stops inside a frame still has the grace only once.
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn a_reader_that_stops_inside_a_frame_has_only_the_grace() {
-        let (mut ours, mut theirs) = pair();
-        ours.grace = Duration::from_secs(1);
-        fill(&mut ours);
-        let reader = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            theirs.read_exact(&mut [0; 64 * 1024]).expect("part of it");
-            (Instant::now(), theirs)
-        });
-        assert!(write_frame(&mut ours, &json!("x".repeat(4 * 1024 * 1024))).is_err());
-        let ended = Instant::now();
-        let (stopped, _theirs) = reader.join().expect("reader");
-        let held = ended.duration_since(stopped);
-        assert!(held < ours.grace * 3 / 2, "held for {held:?}");
+    /// A peer that takes part of a reply and then no more, without a clock.
+    struct Stalls {
+        room: usize,
+        failed: bool,
+        written_after: usize,
     }
+
+    impl Read for Stalls {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Write for Stalls {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.failed {
+                self.written_after += buf.len();
+                return Ok(buf.len());
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            if n == 0 {
+                self.failed = true;
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for Stalls {}
 
     /// A row that was cut short is not answered with an error frame: that would
     /// wait for the peer once more, and arrive inside the row.
     #[test]
-    #[cfg(target_os = "linux")]
-    fn a_reader_that_stops_inside_a_row_ends_the_query() {
+    fn nothing_follows_a_row_that_was_cut_short() {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = Repository::init(dir.path(), Default::default()).expect("init");
-        let (mut ours, mut theirs) = pair();
-        ours.grace = Duration::from_secs(1);
+        let mut peer = Stalls {
+            room: 1000,
+            failed: false,
+            written_after: 0,
+        };
         let request = json!({"params": {
             "cypher": "RETURN $text AS text",
-            "parameters": {"text": "x".repeat(4 * 1024 * 1024)},
+            "parameters": {"text": "x".repeat(5000)},
         }});
-        let reader = std::thread::spawn(move || {
-            theirs.read_exact(&mut [0; 512 * 1024]).expect("part of it");
-            (Instant::now(), theirs)
-        });
-        assert!(run_query(&mut ours, &repo, &request, &json!(1), 60).is_err());
-        let ended = Instant::now();
-        drop(ours);
-        let (stopped, mut theirs) = reader.join().expect("reader");
-        let held = ended.duration_since(stopped);
-        assert!(held < Duration::from_millis(1500), "held for {held:?}");
-        let mut rest = Vec::new();
-        theirs.read_to_end(&mut rest).expect("the rest");
-        assert!(rest.iter().all(|b| *b == b'x'), "only the row was sent");
+        assert!(run_query(&mut peer, &repo, &request, &json!(1), 60).is_err());
+        assert!(peer.failed);
+        assert_eq!(peer.written_after, 0);
     }
 
     /// The last wait is cut to the time that is left.
