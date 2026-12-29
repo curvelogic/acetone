@@ -510,6 +510,23 @@ fn write_refs_atomic_names_the_absent_ref_that_should_exist() {
 }
 
 #[test]
+fn a_damaged_ref_file_is_not_repeated_in_full_in_the_error() {
+    let (dir, store) = new_store();
+    std::fs::write(
+        repo_path(&dir).join("refs/heads/damaged"),
+        "x".repeat(1 << 20),
+    )
+    .expect("ref file");
+
+    let message = store
+        .read_ref("refs/heads/damaged")
+        .expect_err("not a ref")
+        .to_string();
+    assert!(message.len() < 4096, "{} bytes", message.len());
+    assert!(message.contains("refs/heads/damaged"), "{message}");
+}
+
+#[test]
 fn a_ref_that_cannot_be_locked_is_a_backend_error_that_gives_the_reason() {
     // Another process holds `one`'s own lock file: trouble, not a lost
     // compare-and-swap, and the message must say what is in the way rather

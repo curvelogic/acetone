@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 
-use crate::error::StoreError;
+use crate::error::{StoreError, reason};
 use crate::hash::Hash;
 use crate::store::{
     ChunkStore, Commit, CommitStore, NewCommit, RefStore, RefSwing, RewriteCommit, TagObject,
@@ -266,12 +266,19 @@ impl GitStore {
         // (ADR-0050). Inject acetone's own fixed identity so those reflog
         // entries are stamped consistently and independently of the user's git
         // config. These are identity *strings* only — no programs or paths — so
-        // they do not weaken the reduced-trust posture.
+        // they do not weaken the reduced-trust posture. Overrides win over the
+        // repository's own config.
         gix::open::Options::isolated()
             .with(gix::sec::Trust::Reduced)
             .config_overrides([
                 "committer.name=acetone",
                 "committer.email=acetone@acetone.invalid",
+                // Never follow `refs/replace/*`, whatever the repository's own
+                // config says: a read of an object must return that object.
+                // gix does not re-hash what it reads, so `gc` would otherwise
+                // pack the replacement's bytes under the original's id and
+                // then prune the original.
+                "core.useReplaceRefs=false",
             ])
     }
 
@@ -305,13 +312,12 @@ impl GitStore {
         // Reads GIT_CEILING_DIRECTORIES (colon/`;`-separated absolute paths).
         .apply_environment();
 
-        // Discover from an absolute start path. gix 0.85's upward walk has a
-        // debug-build assertion that a *bare* repository found while the start
-        // path was made absolute for it is named `.git` — which acetone's bare
-        // repositories are not — so it panics when handed a relative start
-        // (e.g. the `--repo .` default). Absolutising here keeps the walk on
-        // its already-absolute path and never trips that branch; gix still
-        // normalises the path internally, so semantics are unchanged.
+        // Discover from an absolute start path. Given a relative start (e.g.
+        // the `--repo .` default), gix 0.90 shortens any repository it reaches
+        // by an absolute path, and that code has a debug-build assertion that
+        // the repository is named `.git` — which acetone's bare repositories
+        // are not — so it panics. An absolute start never reaches it; gix
+        // still normalises the path internally, so semantics are unchanged.
         let start = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -418,7 +424,7 @@ impl GitStore {
         };
         let data = self.read_object_checked(id, &header, gix::object::Kind::Commit, "commit")?;
         let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt("commit object", format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt("commit object", reason(&e)))?;
         let tree_hash = Hash::from_oid(commit.tree());
         let tree_header = self
             .find_header(&tree_hash)?
@@ -426,7 +432,7 @@ impl GitStore {
         let tree_data =
             self.read_object_checked(&tree_hash, &tree_header, gix::object::Kind::Tree, "tree")?;
         let tree = gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt("commit tree", format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt("commit tree", reason(&e)))?;
         self.root_manifest_hash(&tree, "commit tree").map(Some)
     }
 
@@ -522,7 +528,7 @@ impl GitStore {
             let data =
                 self.read_object_checked(&current, &header, gix::object::Kind::Tag, "tag")?;
             let tag = gix::objs::TagRef::from_bytes(&data, self.repo.object_hash())
-                .map_err(|e| StoreError::corrupt("tag object", format!("{e:#}")))?;
+                .map_err(|e| StoreError::corrupt("tag object", reason(&e)))?;
             current = Hash::from_oid(tag.target());
         }
         Err(StoreError::corrupt(
@@ -554,10 +560,10 @@ impl GitStore {
         }
         let data = self.read_object_checked(id, &header, gix::object::Kind::Tag, "tag")?;
         let tag = gix::objs::TagRef::from_bytes(&data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt("tag object", format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt("tag object", reason(&e)))?;
         let tagger = tag
             .tagger()
-            .map_err(|e| StoreError::corrupt("tag tagger", format!("{e:#}")))?
+            .map_err(|e| StoreError::corrupt("tag tagger", reason(&e)))?
             .map(|sig| identity_from_ref(sig, "tag tagger"))
             .transpose()?;
         let message = String::from_utf8_lossy(tag.message).into_owned();
@@ -629,8 +635,9 @@ impl GitStore {
     /// refused ([`StoreError::SignedTag`]): the rewritten bytes could never
     /// carry the original signature, and dropping it silently is forbidden.
     /// The check mirrors [`Self::read_tag`]'s detection — the `signed` flag
-    /// *and* an independent scan of the message for signature blocks — so even a hand-built [`TagObject`] cannot smuggle a signed
-    /// message past the door.
+    /// *and* an independent scan of the message for signature blocks — so
+    /// even a hand-built [`TagObject`] cannot smuggle a signed message past
+    /// the door.
     pub fn rewrite_tag(&self, tag: &TagObject, new_target: &Hash) -> Result<Hash, StoreError> {
         if tag.signed || message_has_signature_block(&tag.message) {
             return Err(StoreError::SignedTag {
@@ -817,7 +824,7 @@ impl GitStore {
                     "workspace tree",
                 )?;
                 let tree = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
-                    .map_err(|e| StoreError::corrupt("workspace tree", format!("{e:#}")))?;
+                    .map_err(|e| StoreError::corrupt("workspace tree", reason(&e)))?;
                 self.root_manifest_hash(&tree, "workspace tree")
             }
             other => Err(StoreError::corrupt(
@@ -1026,7 +1033,7 @@ impl GitStore {
             .ok_or_else(|| StoreError::corrupt(what, "commit is absent from the store"))?;
         let data = self.read_object_checked(id, &header, gix::object::Kind::Commit, what)?;
         let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt(what, format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
         self.anchors_under_root_tree(&Hash::from_oid(commit.tree()), what)
     }
 
@@ -1069,7 +1076,7 @@ impl GitStore {
         };
         let root_data = read_tree(tree_hash)?;
         let root = gix::objs::TreeRef::from_bytes(&root_data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt(what, format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
         let Some(acetone) = root
             .entries
             .iter()
@@ -1080,7 +1087,7 @@ impl GitStore {
         let acetone_hash = Hash::from_oid(acetone.oid.to_owned());
         let acetone_data = read_tree(&acetone_hash)?;
         let acetone_tree = gix::objs::TreeRef::from_bytes(&acetone_data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt(what, format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
         let Some(chunks) = acetone_tree
             .entries
             .iter()
@@ -1091,7 +1098,7 @@ impl GitStore {
         let chunks_hash = Hash::from_oid(chunks.oid.to_owned());
         let chunks_data = read_tree(&chunks_hash)?;
         let chunks_tree = gix::objs::TreeRef::from_bytes(&chunks_data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt(what, format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
         // Two-level sharding: each top entry is a shard tree whose blob
         // entries' object ids ARE the anchored chunk hashes.
         let mut anchors = std::collections::BTreeSet::new();
@@ -1099,7 +1106,7 @@ impl GitStore {
             let shard_hash = Hash::from_oid(shard.oid.to_owned());
             let shard_data = read_tree(&shard_hash)?;
             let shard_tree = gix::objs::TreeRef::from_bytes(&shard_data, self.repo.object_hash())
-                .map_err(|e| StoreError::corrupt(what, format!("{e:#}")))?;
+                .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
             for entry in &shard_tree.entries {
                 // The two-level blobs-only layout the write side enforces
                 // is normative on read too: a non-blob leaf (e.g. a chunk
@@ -1327,7 +1334,7 @@ impl GitStore {
         let data =
             self.read_object_checked(&acetone_hash, &header, gix::object::Kind::Tree, what)?;
         let sub = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt(what, format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
         let manifest = sub
             .entries
             .iter()
@@ -1370,16 +1377,21 @@ impl ChunkStore for GitStore {
 /// supplied by a caller has had nothing split off.
 /// Git's armour headers are `-----BEGIN PGP SIGNATURE-----`, `-----BEGIN PGP
 /// MESSAGE-----`, `-----BEGIN SSH SIGNATURE-----` and, for `gpg.format=x509`,
-/// `-----BEGIN SIGNED MESSAGE-----`. Any line that *is* such a header counts:
+/// `-----BEGIN SIGNED MESSAGE-----`. Like gix, any line that *starts with*
+/// one counts, as does any other whole-line `… SIGNATURE-----` header:
 /// over-matching merely refuses a rewrite (safe: the operator deletes or
 /// replaces the tag), while under-matching would silently invalidate a
 /// signature (forbidden).
 fn message_has_signature_block(message: &str) -> bool {
+    const HEADERS: [&str; 4] = [
+        "-----BEGIN PGP SIGNATURE-----",
+        "-----BEGIN PGP MESSAGE-----",
+        "-----BEGIN SSH SIGNATURE-----",
+        "-----BEGIN SIGNED MESSAGE-----",
+    ];
     message.lines().any(|line| {
-        let line = line.trim_end();
-        (line.starts_with("-----BEGIN ") && line.ends_with("SIGNATURE-----"))
-            || line == "-----BEGIN SIGNED MESSAGE-----"
-            || line == "-----BEGIN PGP MESSAGE-----"
+        HEADERS.iter().any(|header| line.starts_with(header))
+            || (line.starts_with("-----BEGIN ") && line.trim_end().ends_with("SIGNATURE-----"))
     })
 }
 
@@ -1396,7 +1408,7 @@ fn validated_ref_name(name: &str) -> Result<gix::refs::FullName, StoreError> {
     }
     gix::refs::FullName::try_from(name).map_err(|e| StoreError::InvalidRefName {
         name: name.to_owned(),
-        reason: format!("{e:#}"),
+        reason: reason(&e),
     })
 }
 
@@ -1611,9 +1623,9 @@ impl RefStore for GitStore {
     /// Deliberately **not** serialised through `acetone-refs.lock`
     /// (acetone-3gy): the swing is unconditional (`PreviousValue::Any`), so
     /// there is no read-check-write window for the store-level lock to
-    /// protect — the lock exists because gix evaluates compare-and-swap
-    /// preconditions against a read taken before its per-ref lock, and this
-    /// edit has no precondition. gix's own per-ref lock file keeps the swing
+    /// protect — the lock exists because `write_ref` reads the ref itself
+    /// before gix takes its per-ref lock, and this edit reads nothing first.
+    /// gix's own per-ref lock file keeps the swing
     /// itself atomic against concurrent writers.
     fn set_head(&self, pointer: &str, target: &str) -> Result<(), StoreError> {
         use gix::refs::Target;
@@ -1857,19 +1869,19 @@ impl CommitStore for GitStore {
         };
         let data = self.read_object_checked(id, &header, gix::object::Kind::Commit, "commit")?;
         let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt("commit object", format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt("commit object", reason(&e)))?;
 
         let parents: Vec<Hash> = commit.parents().map(Hash::from_oid).collect();
         let author = identity_from_ref(
             commit
                 .author()
-                .map_err(|e| StoreError::corrupt("commit author", format!("{e:#}")))?,
+                .map_err(|e| StoreError::corrupt("commit author", reason(&e)))?,
             "commit author",
         )?;
         let committer = identity_from_ref(
             commit
                 .committer()
-                .map_err(|e| StoreError::corrupt("commit committer", format!("{e:#}")))?,
+                .map_err(|e| StoreError::corrupt("commit committer", reason(&e)))?,
             "commit committer",
         )?;
         let message = String::from_utf8_lossy(commit.message).into_owned();
@@ -1895,7 +1907,7 @@ impl CommitStore for GitStore {
         let tree_data =
             self.read_object_checked(&tree_hash, &tree_header, gix::object::Kind::Tree, "tree")?;
         let tree = gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt("commit tree", format!("{e:#}")))?;
+            .map_err(|e| StoreError::corrupt("commit tree", reason(&e)))?;
 
         let manifest_hash = self.root_manifest_hash(&tree, "commit tree")?;
         let manifest = self
@@ -1922,7 +1934,7 @@ fn identity_from_ref(
 ) -> Result<crate::store::Identity, StoreError> {
     let time = sig
         .time()
-        .map_err(|e| StoreError::corrupt(what, format!("unparsable timestamp: {e:#}")))?;
+        .map_err(|e| StoreError::corrupt(what, format!("unparsable timestamp: {}", reason(&e))))?;
     Ok(crate::store::Identity {
         name: String::from_utf8_lossy(sig.name).into_owned(),
         email: String::from_utf8_lossy(sig.email).into_owned(),
@@ -1955,6 +1967,10 @@ mod tests {
         // The other header git accepts from OpenPGP.
         assert!(message_has_signature_block(
             "msg\n-----BEGIN PGP MESSAGE-----\n\nAAAA\n-----END PGP MESSAGE-----\n"
+        ));
+        // gix reads a header by its prefix, whatever follows on the line.
+        assert!(message_has_signature_block(
+            "msg\n-----BEGIN PGP MESSAGE----- x\n"
         ));
         // Armour headers count only at line starts…
         assert!(!message_has_signature_block(

@@ -33,7 +33,7 @@ use std::path::PathBuf;
 
 use gix::ObjectId;
 
-use crate::error::StoreError;
+use crate::error::{StoreError, reason};
 use crate::git::GitStore;
 use crate::hash::Hash;
 use crate::pack::{self, PackEntry};
@@ -280,8 +280,8 @@ impl GitStore {
         let mut pack_roots: Vec<ObjectId> = Vec::new();
         let mut guard_roots: Vec<ObjectId> = Vec::new();
         for reference in all {
-            let mut reference = reference
-                .map_err(|e| StoreError::corrupt("ref for consolidation", format!("{e:#}")))?;
+            let mut reference =
+                reference.map_err(|e| StoreError::corrupt("ref for consolidation", reason(&e)))?;
             let name = reference.name().as_bstr().to_string();
             if let Ok(id) = reference.follow_to_object() {
                 let oid = id.detach();
@@ -337,7 +337,7 @@ impl GitStore {
                 .map_err(|e| StoreError::backend("iterating worktree refs", e))?;
             for reference in private {
                 let mut reference =
-                    reference.map_err(|e| StoreError::corrupt("worktree ref", format!("{e:#}")))?;
+                    reference.map_err(|e| StoreError::corrupt("worktree ref", reason(&e)))?;
                 let name = reference.name().as_bstr().to_string();
                 if let Ok(id) = reference.follow_to_object() {
                     roots.push((name, id.detach()));
@@ -401,25 +401,21 @@ impl GitStore {
             };
             match kind {
                 Kind::Commit => {
-                    let commit =
-                        gix::objs::CommitRef::from_bytes(&data, oid.kind()).map_err(|e| {
-                            StoreError::corrupt("commit for consolidation", format!("{e:#}"))
-                        })?;
+                    let commit = gix::objs::CommitRef::from_bytes(&data, oid.kind())
+                        .map_err(|e| StoreError::corrupt("commit for consolidation", reason(&e)))?;
                     stack.push(commit.tree());
                     stack.extend(commit.parents());
                 }
                 Kind::Tree => {
-                    let tree = gix::objs::TreeRef::from_bytes(&data, oid.kind()).map_err(|e| {
-                        StoreError::corrupt("tree for consolidation", format!("{e:#}"))
-                    })?;
+                    let tree = gix::objs::TreeRef::from_bytes(&data, oid.kind())
+                        .map_err(|e| StoreError::corrupt("tree for consolidation", reason(&e)))?;
                     for entry in tree.entries {
                         stack.push(entry.oid.to_owned());
                     }
                 }
                 Kind::Tag => {
-                    let tag = gix::objs::TagRef::from_bytes(&data, oid.kind()).map_err(|e| {
-                        StoreError::corrupt("tag for consolidation", format!("{e:#}"))
-                    })?;
+                    let tag = gix::objs::TagRef::from_bytes(&data, oid.kind())
+                        .map_err(|e| StoreError::corrupt("tag for consolidation", reason(&e)))?;
                     stack.push(tag.target());
                 }
                 Kind::Blob => {}
