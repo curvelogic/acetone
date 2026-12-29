@@ -83,7 +83,8 @@ rekeyed "Team" ["webshop"] -> "Team" ["web"] in 1487065ec7ecaa45297ca5cb0cc333fc
 (One consequence worth understanding: to `diff`, `blame` and `merge`, the
 rekeyed node's history starts afresh — the old key's trail ends, the new
 key's begins. That is the honest reading of "identity changed". `rekey`
-currently handles single-column keys.)
+handles keys of one property only. It makes a commit of its own, so commit or
+discard other changes, or finish a merge, first.)
 
 ### Match-or-create: `MERGE`
 
