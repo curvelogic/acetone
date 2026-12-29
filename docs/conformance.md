@@ -9,20 +9,22 @@ from a run of the whole corpus, and CI fails when they are out of date.
 
 <!-- generated:figure -->
 
-**2,223 of 3,897 scenarios pass (57.04%), 217 fail and 1,457 are unsupported.**
+**2,350 of 3,897 scenarios pass (60.30%), 223 fail and 1,324 are unsupported.**
 
 TCK commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`.
 
 | Outcome | Scenarios | Share | Meaning |
 |---|---|---|---|
-| passed, by running the query | 1,916 | 49.17% | the rows, the side effects and any control query matched |
+| passed, by running the query | 2,043 | 52.42% | the rows, the side effects and any control query matched, or acetone gave the class of error the TCK demands |
 | passed, by refusing the query | 307 | 7.88% | the TCK demands a compile-time error, and acetone gave it |
 | **failed**, accepted | 209 | 5.36% | the TCK demands a compile-time error, and acetone accepted the query |
 | **failed**, refused | 7 | 0.18% | the query is valid, and acetone refused it |
-| **failed**, wrong result | 1 | 0.03% | wrong rows, wrong side effects, or an error when run |
-| unsupported, deferred syntax | 1,125 | 28.87% | acetone refused syntax or a function it does not claim to support |
-| unsupported, different error | 65 | 1.67% | acetone refused the query, as the TCK demands, with a different error |
-| unsupported, not run | 267 | 6.85% | the harness cannot run or check the scenario, or acetone declined it when run |
+| **failed**, wrong result | 7 | 0.18% | wrong rows, wrong side effects, an error when run, or no error where the TCK demands one |
+| unsupported, deferred syntax | 1,169 | 30.00% | acetone refused syntax or a function it does not claim to support |
+| unsupported, different error | 72 | 1.85% | the TCK demands an error, and acetone gave a different one |
+| unsupported, declined when run | 15 | 0.38% | acetone said, when it ran the query, that it does not implement part of it |
+| unsupported, stub procedure | 49 | 1.26% | the scenario registers a procedure of its own, which the harness cannot do |
+| unsupported, named graph | 19 | 0.49% | the scenario starts from a named graph that the vendored corpus does not include |
 
 <!-- /generated:figure -->
 
@@ -32,8 +34,8 @@ By area of the corpus:
 
 | Area | Scenarios | Passed | Failed | Unsupported | Pass rate |
 |---|---|---|---|---|---|
-| clauses | 1,251 | 966 | 48 | 237 | 77.22% |
-| expressions | 2,616 | 1,246 | 169 | 1,201 | 47.63% |
+| clauses | 1,251 | 989 | 54 | 208 | 79.06% |
+| expressions | 2,616 | 1,350 | 169 | 1,097 | 51.61% |
 | useCases | 30 | 11 | 0 | 19 | 36.67% |
 
 <!-- /generated:areas -->
@@ -57,15 +59,19 @@ executor serve both, but three things a repository adds are outside the figure:
 
 - A scenario **passes** when the rows, the side effects and any control query
   match what the TCK expects. Side effects are taken from the graph before and
-  after, not from acetone's own counters. Where the TCK expects a compile-time
-  error, the scenario passes when acetone gives it.
+  after, not from acetone's own counters. Where the TCK expects an error, the
+  scenario passes when acetone gives it, at compile time or when the query runs,
+  as the TCK says.
 - A scenario **fails** when acetone and the TCK disagree. acetone accepted a
   query that the TCK refuses at compile time, refused a query that is valid, or
-  gave a wrong result. A query that acetone accepts and that would then fail
-  when run still counts as failed: whether the error comes depends on the data.
+  gave a wrong result, such as no error where the TCK expects one. A query that
+  the TCK refuses at compile time, and that acetone accepts, counts as failed
+  even if it would then fail when run: whether that error comes depends on the
+  data.
 - A scenario is **unsupported** when acetone declines something it does not
-  claim to support, when it rightly refuses a query but names a different
-  error, or when the harness cannot run or check the scenario.
+  claim to support, when it rightly gives an error but a different one, or when
+  the harness cannot run or check the scenario. The table gives each reason a
+  line of its own.
 
 No scenario is treated by name: there is no list of expected failures. The
 rules are in `tck/src/classify.rs`.
@@ -99,11 +105,17 @@ result on others.
 |---|---|
 | refused | `clauses/create/Create3` [2] WITH-CREATE |
 | refused | `clauses/create/Create3` [3] MATCH-CREATE-WITH-CREATE |
+| wrong result | `clauses/merge/Merge1` [17] Fail on merging node with null property |
 | refused | `clauses/merge/Merge5` [11] Use outgoing direction when unspecified |
 | refused | `clauses/merge/Merge5` [12] Match outgoing relationship when direction unspecified |
 | refused | `clauses/merge/Merge5` [13] Match both incoming and outgoing relationships when direction unspecified |
+| wrong result | `clauses/merge/Merge5` [29] Fail on merging relationship with null property |
+| wrong result | `clauses/return/Return2` [15] Fail when returning properties of deleted nodes |
+| wrong result | `clauses/return/Return2` [16] Fail when returning labels of deleted nodes |
+| wrong result | `clauses/return/Return2` [17] Fail when returning properties of deleted relationships |
 | refused | `clauses/set/Set1` [3] Set a property by selecting the node using a simple expression |
 | refused | `clauses/set/Set1` [4] Set a property by selecting the relationship using a simple expression |
+| wrong result | `clauses/set/Set1` [10] Failing when setting a list of maps as a property |
 | wrong result | `expressions/graph/Graph8` [8] Using `keys()` and `IN` to check property existence |
 
 <!-- /generated:failures -->
@@ -115,7 +127,7 @@ result on others.
   scenarios, and the largest gap in acetone's conformance.
 - **Other functions**: `rand`, `percentileCont` and `percentileDisc`.
 - **`UNION`**, and **`EXISTS`** as a function or a subquery.
-- **Two forms refused when the query runs**, and so counted as "not run":
+- **Two forms refused when the query runs**, counted as "declined when run":
   a variable-length relationship in a pattern predicate, and an aggregate
   function outside `RETURN` and `WITH`.
 - **`FOREACH`, `CALL {}` subqueries, shortest-path functions and map
@@ -164,17 +176,19 @@ These can count a fault as a pass:
 
 - **The reason for a parse error.** The parser does not say which of the TCK's
   errors it found, so any parse error passes a scenario that expects a syntax
-  error. Errors after parsing are compared by name.
+  error. Other compile-time errors are compared by name.
+- **The detail of an error when the query runs.** Only its class is compared,
+  such as `TypeError` or `ArgumentError`.
 - **Which node or relationship came back.** Expected ones are compared by
   labels, type and properties. A wrong one that looks the same passes.
 
 These can leave a fault uncounted, as unsupported:
 
-- a scenario that expects an error when the query runs;
-- a scenario that needs query parameters, a named graph or a stub procedure;
-- a scenario whose expected lists may come in any order, or whose expected path
-  has a relationship with no direction;
-- a scenario whose own set-up queries acetone cannot run.
+- a scenario that needs a named graph or a procedure of its own, which the
+  harness does not run;
+- a scenario that acetone answers with a different error from the one the TCK
+  names. A negative or fractional `SKIP` or `LIMIT` given as a parameter is one:
+  the TCK calls it a syntax error, and acetone a bad argument.
 
 ## Reading a change
 

@@ -31,11 +31,7 @@ fn whole_corpus_loads_and_classifies() {
     assert_eq!(t.scenarios, plans.len());
     assert_eq!(
         t.scenarios,
-        t.passed
-            + t.failed
-            + t.unsupported_executor
-            + t.unsupported_compile_classification
-            + t.unsupported_deferred_syntax,
+        t.passed + t.failed + t.unsupported_total(),
         "every scenario must land in exactly one bucket"
     );
     assert_eq!(report.failures.len(), t.failed);

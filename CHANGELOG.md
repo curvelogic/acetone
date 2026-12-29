@@ -61,7 +61,9 @@ fine.)
   acetone accepts is now a failure, as is a valid write that acetone refuses;
   both were reported as unsupported. The engine has not changed. The figure
   goes from no failures to more than 200, and `docs/conformance.md` breaks
-  them down. The manual now shows that page instead of an older one of its own.
+  them down. More scenarios are run: those with query parameters, those that
+  expect an error when the query runs, and those whose lists may come in any
+  order. The manual now shows that page instead of an older one of its own.
 
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.

@@ -16,6 +16,8 @@ pub struct ExpectedTable {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
     pub ordered: bool,
+    /// Lists match whatever the order of their elements.
+    pub lists_unordered: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -29,6 +31,7 @@ pub fn parse_table(
     header: &[String],
     rows: &[Vec<String>],
     ordered: bool,
+    lists_unordered: bool,
 ) -> Result<ExpectedTable, ExpectedError> {
     let mut parsed_rows = Vec::new();
     for row in rows {
@@ -53,6 +56,7 @@ pub fn parse_table(
         columns: header.to_vec(),
         rows: parsed_rows,
         ordered,
+        lists_unordered,
     })
 }
 
@@ -439,8 +443,9 @@ impl CellParser<'_> {
 /// labels (as a set), relationship type, properties, and for paths each
 /// step's orientation — never by id: the table's entities are patterns.
 /// (Looser than execution's `=`, stricter than orderability equivalence —
-/// this is result *checking*.)
-fn values_match(expected: &Value, actual: &Value) -> bool {
+/// this is result *checking*.) With `any_order`, a list matches whatever the
+/// order of its elements, at every depth.
+fn values_match(expected: &Value, actual: &Value, any_order: bool) -> bool {
     use Value::*;
     match (expected, actual) {
         (Null, Null) => true,
@@ -448,38 +453,52 @@ fn values_match(expected: &Value, actual: &Value) -> bool {
         (Int(a), Int(b)) => a == b,
         (Float(a), Float(b)) => (a.is_nan() && b.is_nan()) || a == b,
         (String(a), String(b)) => a == b,
+        (List(a), List(b)) if any_order => {
+            // Greedy, and sound for the reason given in `compare`.
+            let mut remaining: Vec<&Value> = b.iter().collect();
+            a.len() == b.len()
+                && a.iter().all(|x| {
+                    let found = remaining.iter().position(|y| values_match(x, y, any_order));
+                    found.map(|at| remaining.swap_remove(at)).is_some()
+                })
+        }
         (List(a), List(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_match(x, y))
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_match(x, y, any_order))
         }
         (Map(a), Map(b)) => {
             a.len() == b.len()
                 && a.iter()
-                    .all(|(k, x)| b.get(k).is_some_and(|y| values_match(x, y)))
+                    .all(|(k, x)| b.get(k).is_some_and(|y| values_match(x, y, any_order)))
         }
-        (Node(a), Node(b)) => nodes_match(a, b),
-        (Relationship(a), Relationship(b)) => rels_match(a, b),
-        (Path(a), Path(b)) => paths_match(a, b),
+        (Node(a), Node(b)) => nodes_match(a, b, any_order),
+        (Relationship(a), Relationship(b)) => rels_match(a, b, any_order),
+        (Path(a), Path(b)) => paths_match(a, b, any_order),
         _ => false,
     }
 }
 
-fn nodes_match(expected: &NodeValue, actual: &NodeValue) -> bool {
+fn nodes_match(expected: &NodeValue, actual: &NodeValue, any_order: bool) -> bool {
     use std::collections::BTreeSet;
     let want: BTreeSet<&String> = expected.labels.iter().collect();
     let got: BTreeSet<&String> = actual.labels.iter().collect();
-    want == got && props_match(&expected.properties, &actual.properties)
+    want == got && props_match(&expected.properties, &actual.properties, any_order)
 }
 
 /// Type and properties; endpoint identity is a path concern.
-fn rels_match(expected: &RelValue, actual: &RelValue) -> bool {
-    expected.rel_type == actual.rel_type && props_match(&expected.properties, &actual.properties)
+fn rels_match(expected: &RelValue, actual: &RelValue, any_order: bool) -> bool {
+    expected.rel_type == actual.rel_type
+        && props_match(&expected.properties, &actual.properties, any_order)
 }
 
-fn props_match(expected: &BTreeMap<String, Value>, actual: &BTreeMap<String, Value>) -> bool {
+fn props_match(
+    expected: &BTreeMap<String, Value>,
+    actual: &BTreeMap<String, Value>,
+    any_order: bool,
+) -> bool {
     expected.len() == actual.len()
         && expected
             .iter()
-            .all(|(k, x)| actual.get(k).is_some_and(|y| values_match(x, y)))
+            .all(|(k, x)| actual.get(k).is_some_and(|y| values_match(x, y, any_order)))
 }
 
 /// Paths match when their node/relationship sequences match pairwise and
@@ -487,7 +506,7 @@ fn props_match(expected: &BTreeMap<String, Value>, actual: &BTreeMap<String, Val
 /// when the relationship starts at node `i`; the expected side encodes it
 /// through positional ids. A self-loop step (start == end) has both
 /// orientations and matches either.
-fn paths_match(expected: &PathValue, actual: &PathValue) -> bool {
+fn paths_match(expected: &PathValue, actual: &PathValue, any_order: bool) -> bool {
     if expected.nodes.len() != actual.nodes.len() || expected.rels.len() != actual.rels.len() {
         return false;
     }
@@ -495,7 +514,7 @@ fn paths_match(expected: &PathValue, actual: &PathValue) -> bool {
         .nodes
         .iter()
         .zip(&actual.nodes)
-        .all(|(want, got)| nodes_match(want, got))
+        .all(|(want, got)| nodes_match(want, got, any_order))
     {
         return false;
     }
@@ -505,7 +524,7 @@ fn paths_match(expected: &PathValue, actual: &PathValue) -> bool {
         .zip(&actual.rels)
         .enumerate()
         .all(|(i, (want, got))| {
-            if !rels_match(want, got) {
+            if !rels_match(want, got, any_order) {
                 return false;
             }
             // Both endpoints must link, not just the start, so a
@@ -539,7 +558,7 @@ pub fn compare(expected: &ExpectedTable, actual: &QueryResult) -> Option<String>
     }
     if expected.ordered {
         for (index, (want, got)) in expected.rows.iter().zip(&actual.rows).enumerate() {
-            if !rows_match(want, got) {
+            if !rows_match(want, got, expected.lists_unordered) {
                 return Some(format!(
                     "row {index} differs: expected {want:?}, got {got:?}"
                 ));
@@ -556,7 +575,10 @@ pub fn compare(expected: &ExpectedTable, actual: &QueryResult) -> Option<String>
         // could at worst produce a false Failed — never a false Passed.
         let mut remaining: Vec<&Vec<Value>> = actual.rows.iter().collect();
         for want in &expected.rows {
-            match remaining.iter().position(|got| rows_match(want, got)) {
+            match remaining
+                .iter()
+                .position(|got| rows_match(want, got, expected.lists_unordered))
+            {
                 Some(found) => {
                     remaining.remove(found);
                 }
@@ -567,12 +589,12 @@ pub fn compare(expected: &ExpectedTable, actual: &QueryResult) -> Option<String>
     }
 }
 
-fn rows_match(expected: &[Value], actual: &[Value]) -> bool {
+fn rows_match(expected: &[Value], actual: &[Value], any_order: bool) -> bool {
     expected.len() == actual.len()
         && expected
             .iter()
             .zip(actual)
-            .all(|(want, got)| values_match(want, got))
+            .all(|(want, got)| values_match(want, got, any_order))
 }
 
 #[cfg(test)]
@@ -668,16 +690,19 @@ mod tests {
         // Different id, different label order: still a match.
         assert!(values_match(
             &expected,
-            &make_node("real-id", &["B", "A"], Some(("p", 1)))
+            &make_node("real-id", &["B", "A"], Some(("p", 1))),
+            false
         ));
         // Extra property or missing label: no match.
         assert!(!values_match(
             &expected,
-            &make_node("real-id", &["A"], Some(("p", 1)))
+            &make_node("real-id", &["A"], Some(("p", 1))),
+            false
         ));
         assert!(!values_match(
             &expected,
-            &make_node("real-id", &["A", "B"], None)
+            &make_node("real-id", &["A", "B"], None),
+            false
         ));
     }
 
@@ -687,6 +712,7 @@ mod tests {
             columns: vec!["x".to_string()],
             rows: cells,
             ordered: false,
+            lists_unordered: false,
         };
         let result = |cells: Vec<Vec<Value>>| QueryResult {
             columns: vec!["x".to_string()],
@@ -716,7 +742,7 @@ mod tests {
         let header = vec!["a".to_string(), "b".to_string()];
         let rows = vec![vec!["1".to_string()]];
         assert!(matches!(
-            parse_table(&header, &rows, false),
+            parse_table(&header, &rows, false, false),
             Err(ExpectedError::Malformed(_))
         ));
         // Pathological nesting errors instead of overflowing the stack.
@@ -751,19 +777,35 @@ mod tests {
         });
         let expect_forward = parse_value("<(:A)-[:R]->(:A)>").unwrap();
         let expect_backward = parse_value("<(:A)<-[:R]-(:A)>").unwrap();
-        assert!(values_match(&expect_forward, &forward));
-        assert!(!values_match(&expect_forward, &backward));
-        assert!(values_match(&expect_backward, &backward));
-        assert!(!values_match(&expect_backward, &forward));
+        assert!(values_match(&expect_forward, &forward, false));
+        assert!(!values_match(&expect_forward, &backward, false));
+        assert!(values_match(&expect_backward, &backward, false));
+        assert!(!values_match(&expect_backward, &forward, false));
     }
 
     #[test]
     fn integer_and_float_expectations_are_distinct() {
-        assert!(values_match(&Value::Int(1), &Value::Int(1)));
-        assert!(!values_match(&Value::Int(1), &Value::Float(1.0)));
+        assert!(values_match(&Value::Int(1), &Value::Int(1), false));
+        assert!(!values_match(&Value::Int(1), &Value::Float(1.0), false));
         assert!(values_match(
             &Value::Float(f64::NAN),
-            &Value::Float(f64::NAN)
+            &Value::Float(f64::NAN),
+            false
         ));
+    }
+
+    #[test]
+    fn lists_match_in_any_order_only_when_asked() {
+        let value = |text| parse_value(text).unwrap();
+        let (a, b) = (value("{l: [1, [2, 3], 1]}"), value("{l: [[3, 2], 1, 1]}"));
+        assert!(!values_match(&a, &b, false));
+        assert!(values_match(&a, &b, true));
+        // The same elements, but not as often.
+        assert!(!values_match(
+            &value("[1, 1, 2]"),
+            &value("[1, 2, 2]"),
+            true
+        ));
+        assert!(!values_match(&value("[1, 2]"), &value("[1, 2, 2]"), true));
     }
 }

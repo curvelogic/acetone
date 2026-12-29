@@ -18,9 +18,8 @@ pub struct Counts {
     pub scenarios: usize,
     pub passed: usize,
     pub failed: usize,
-    pub unsupported_executor: usize,
-    pub unsupported_compile_classification: usize,
-    pub unsupported_deferred_syntax: usize,
+    /// The unsupported scenarios, by reason. A reason with none is absent.
+    pub unsupported: BTreeMap<UnsupportedReason, usize>,
 }
 
 impl Counts {
@@ -29,14 +28,20 @@ impl Counts {
         match verdict {
             Verdict::Passed => self.passed += 1,
             Verdict::Failed { .. } => self.failed += 1,
-            Verdict::Unsupported(UnsupportedReason::Executor) => self.unsupported_executor += 1,
-            Verdict::Unsupported(UnsupportedReason::CompileClassification) => {
-                self.unsupported_compile_classification += 1;
-            }
-            Verdict::Unsupported(UnsupportedReason::DeferredSyntax) => {
-                self.unsupported_deferred_syntax += 1;
+            Verdict::Unsupported(reason) => {
+                *self.unsupported.entry(*reason).or_default() += 1;
             }
         }
+    }
+
+    /// Every unsupported scenario, whatever the reason.
+    pub fn unsupported_total(&self) -> usize {
+        self.unsupported.values().sum()
+    }
+
+    /// How many scenarios are unsupported for one reason.
+    pub fn unsupported_as(&self, reason: UnsupportedReason) -> usize {
+        self.unsupported.get(&reason).copied().unwrap_or(0)
     }
 }
 
@@ -156,15 +161,10 @@ impl Report {
             self.failed_as(FailureKind::RefusedValid),
             self.failed_as(FailureKind::WrongResult),
         ));
-        out.push_str(&format!(
-            "  unsupported: {:5}  (executor {} / compile-classification {} / deferred syntax {})\n",
-            t.unsupported_executor
-                + t.unsupported_compile_classification
-                + t.unsupported_deferred_syntax,
-            t.unsupported_executor,
-            t.unsupported_compile_classification,
-            t.unsupported_deferred_syntax,
-        ));
+        out.push_str(&format!("  unsupported: {:5}\n", t.unsupported_total()));
+        for (reason, n) in &t.unsupported {
+            out.push_str(&format!("               {n:5}  {}\n", reason.name()));
+        }
         out.push_str(&format!(
             "  parser over queries-under-test: {}/{} parse ({} deferred-syntax rejects, {} other rejects)\n",
             self.parse.parse_ok,

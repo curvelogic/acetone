@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::classify::{FailureKind, Outcome};
-use crate::report::{Counts, Report};
+use crate::report::Report;
 
 /// Rewrite every generated block of `page` from `report`. A block that is
 /// missing, repeated or not closed is an error.
@@ -65,12 +65,6 @@ fn grouped(n: usize) -> String {
     out
 }
 
-fn unsupported(counts: &Counts) -> usize {
-    counts.unsupported_deferred_syntax
-        + counts.unsupported_compile_classification
-        + counts.unsupported_executor
-}
-
 fn figure(report: &Report) -> String {
     let t = &report.totals;
     let row = |name: &str, n: usize, meaning: &str| {
@@ -89,13 +83,13 @@ fn figure(report: &Report) -> String {
         grouped(t.scenarios),
         percent(t.passed, t.scenarios),
         grouped(t.failed),
-        grouped(unsupported(t)),
+        grouped(t.unsupported_total()),
         report.tck_commit,
     );
     out += &row(
         "passed, by running the query",
         t.passed - report.passed_by_refusal,
-        "the rows, the side effects and any control query matched",
+        "the rows, the side effects and any control query matched, or acetone gave the class of error the TCK demands",
     );
     out += &row(
         "passed, by refusing the query",
@@ -115,23 +109,15 @@ fn figure(report: &Report) -> String {
     out += &row(
         "**failed**, wrong result",
         report.failed_as(FailureKind::WrongResult),
-        "wrong rows, wrong side effects, or an error when run",
+        "wrong rows, wrong side effects, an error when run, or no error where the TCK demands one",
     );
-    out += &row(
-        "unsupported, deferred syntax",
-        t.unsupported_deferred_syntax,
-        "acetone refused syntax or a function it does not claim to support",
-    );
-    out += &row(
-        "unsupported, different error",
-        t.unsupported_compile_classification,
-        "acetone refused the query, as the TCK demands, with a different error",
-    );
-    out += &row(
-        "unsupported, not run",
-        t.unsupported_executor,
-        "the harness cannot run or check the scenario, or acetone declined it when run",
-    );
+    for (reason, &n) in &t.unsupported {
+        out += &row(
+            &format!("unsupported, {}", reason.name()),
+            n,
+            reason.meaning(),
+        );
+    }
     out
 }
 
@@ -146,7 +132,7 @@ fn areas(report: &Report) -> String {
             grouped(counts.scenarios),
             grouped(counts.passed),
             grouped(counts.failed),
-            grouped(unsupported(counts)),
+            grouped(counts.unsupported_total()),
             percent(counts.passed, counts.scenarios),
         );
     }
