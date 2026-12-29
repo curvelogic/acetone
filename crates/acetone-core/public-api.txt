@@ -9,6 +9,7 @@ pub use acetone_core::Hash
 pub use acetone_core::InitOptions
 pub use acetone_core::LogEntry
 pub use acetone_core::MigrateReport
+pub use acetone_core::NamedProperties
 pub use acetone_core::NodeKey
 pub use acetone_core::NodeRecord
 pub use acetone_core::ObjectFormat

@@ -206,7 +206,8 @@ and a branch checked out; fast-forwards when possible, otherwise a clean
 three-way merge writes a two-parent merge commit. Conflicts — cell-level (a
 key edited incompatibly) or graph-level (a dangling edge or broken schema
 constraint) — enter a merge-in-progress state: resolve cell conflicts with
-`acetone resolve --all-ours|--all-theirs` or by writing the entities, repair
+`acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
+conflicted property (a write resolves only the properties it names), repair
 graph violations by editing the graph, then `acetone commit` to complete (it
 re-validates first). `merge --abort` discards the merge and restores the
 pre-merge branch tip; `REF` may be omitted only with `--abort`. `--author`

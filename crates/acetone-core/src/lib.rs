@@ -58,6 +58,8 @@ pub use acetone_graph::repo::{DEFAULT_BRANCH, DEFAULT_WORKSPACE, InitOptions, Lo
 pub use acetone_graph::{
     FormatTransform, MigrateReport, Rechunk, Repository, Snapshot, Transaction, rewrite_history,
 };
+// What `Transaction::resolve_node` and `resolve_edge` take (ADR-0088).
+pub use acetone_graph::conflicts::NamedProperties;
 
 /// `GraphError` is `#[non_exhaustive]` from 0.4 (`acetone-fht`): match it with
 /// a wildcard arm and the variants added by each release — `NothingToCommit`
