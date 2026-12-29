@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_prolly::{BatchOp, ChunkParams, Root, apply_batch, empty, scan};
+use acetone_prolly::{BatchOp, ChunkParams, ProllyError, Root, apply_batch, empty, scan};
 use acetone_store::ChunkStore;
 
 use crate::error::GraphError;
@@ -216,41 +216,49 @@ impl WrittenKeys {
 }
 
 /// Append a length-prefixed field, so a run of them cannot alias. Keys and
-/// property names are bounded far below 4 GiB by the graph's own encodings, so
-/// the `u32` prefix never truncates.
-fn push_field(key: &mut Vec<u8>, bytes: &[u8]) {
-    debug_assert!(
-        bytes.len() <= u32::MAX as usize,
-        "conflict-entry field exceeds u32 length prefix"
-    );
-    key.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+/// property names are bounded far below 4 GiB by the graph's own encodings; one
+/// that is not is an error, because a truncated prefix would name another
+/// conflict.
+fn push_field(key: &mut Vec<u8>, bytes: &[u8]) -> Result<(), GraphError> {
+    key.extend_from_slice(&field_length(bytes.len())?.to_be_bytes());
     key.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// A field's length as its prefix holds it.
+fn field_length(len: usize) -> Result<u32, GraphError> {
+    u32::try_from(len).map_err(|_| {
+        GraphError::Prolly(ProllyError::KeyTooLong {
+            len,
+            max: acetone_prolly::MAX_KEY_LEN,
+        })
+    })
 }
 
 /// The `[KIND_CELL][map_tag][key_len][key]` prefix every conflict entry for a
 /// `(map, key)` pair shares — a node/edge may carry several per-property
 /// conflicts, each resolved on its own. The map key is
 /// length-prefixed so the property suffix cannot alias into it.
-fn cell_key_prefix(map: ConflictMap, key: &[u8]) -> Vec<u8> {
+fn cell_key_prefix(map: ConflictMap, key: &[u8]) -> Result<Vec<u8>, GraphError> {
     let mut prefix = Vec::with_capacity(2 + 4 + key.len());
     prefix.push(KIND_CELL);
     prefix.push(map_tag(map));
-    push_field(&mut prefix, key);
-    prefix
+    push_field(&mut prefix, key)?;
+    Ok(prefix)
 }
 
 /// The persisted-map entry key for one conflict.
-fn entry_key(conflict: &MergeConflict) -> Vec<u8> {
-    match conflict {
+fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
+    Ok(match conflict {
         MergeConflict::Cell(cell) => {
             // `[…prefix…][prop_present:u8][if present: len-prefixed property]`,
             // so all of a key's per-property conflicts sort together after the
             // shared prefix and none aliases another.
-            let mut key = cell_key_prefix(cell.map, &cell.key);
+            let mut key = cell_key_prefix(cell.map, &cell.key)?;
             match &cell.property {
                 Some(property) => {
                     key.push(1);
-                    push_field(&mut key, property.as_bytes());
+                    push_field(&mut key, property.as_bytes())?;
                 }
                 None => key.push(0),
             }
@@ -270,12 +278,12 @@ fn entry_key(conflict: &MergeConflict) -> Vec<u8> {
                         Endpoint::Src => 0,
                         Endpoint::Dst => 1,
                     });
-                    push_field(&mut key, edge);
+                    push_field(&mut key, edge)?;
                 }
                 GraphViolation::MissingRequired { node, property } => {
                     key.push(1);
-                    push_field(&mut key, property.as_bytes());
-                    push_field(&mut key, node);
+                    push_field(&mut key, property.as_bytes())?;
+                    push_field(&mut key, node)?;
                 }
                 GraphViolation::WrongType {
                     node,
@@ -284,12 +292,12 @@ fn entry_key(conflict: &MergeConflict) -> Vec<u8> {
                     ..
                 } => {
                     key.push(3);
-                    push_field(&mut key, property.as_bytes());
+                    push_field(&mut key, property.as_bytes())?;
                     // The declared type distinguishes two violations on the
                     // same (node, property) across a retyping merge; `actual`
                     // is a function of the stored value, so it adds nothing.
-                    push_field(&mut key, declared.as_str().as_bytes());
-                    push_field(&mut key, node);
+                    push_field(&mut key, declared.as_str().as_bytes())?;
+                    push_field(&mut key, node)?;
                 }
                 GraphViolation::EdgeWrongType {
                     edge,
@@ -301,9 +309,9 @@ fn entry_key(conflict: &MergeConflict) -> Vec<u8> {
                     // (property, declared) discrimination, edge key last
                     // (acetone-7qw.12).
                     key.push(4);
-                    push_field(&mut key, property.as_bytes());
-                    push_field(&mut key, declared.as_str().as_bytes());
-                    push_field(&mut key, edge);
+                    push_field(&mut key, property.as_bytes())?;
+                    push_field(&mut key, declared.as_str().as_bytes())?;
+                    push_field(&mut key, edge)?;
                 }
                 GraphViolation::StaleDiscriminator { edge, declared, .. } => {
                     // 5: a relationship written under a different
@@ -318,11 +326,11 @@ fn entry_key(conflict: &MergeConflict) -> Vec<u8> {
                     match declared {
                         Some(name) => {
                             key.push(1);
-                            push_field(&mut key, name.as_bytes());
+                            push_field(&mut key, name.as_bytes())?;
                         }
                         None => key.push(0),
                     }
-                    push_field(&mut key, edge);
+                    push_field(&mut key, edge)?;
                 }
                 GraphViolation::UniqueViolation {
                     label,
@@ -331,14 +339,14 @@ fn entry_key(conflict: &MergeConflict) -> Vec<u8> {
                     ..
                 } => {
                     key.push(2);
-                    push_field(&mut key, label.as_bytes());
-                    push_field(&mut key, property.as_bytes());
-                    push_field(&mut key, value);
+                    push_field(&mut key, label.as_bytes())?;
+                    push_field(&mut key, property.as_bytes())?;
+                    push_field(&mut key, value)?;
                 }
             }
             key
         }
-    }
+    })
 }
 
 /// Read a big-endian `u32` length prefix and the field it introduces from
@@ -394,8 +402,8 @@ pub fn build_conflicts_map<S: ChunkStore>(
 ) -> Result<Root, GraphError> {
     let ops: Vec<BatchOp> = conflicts
         .iter()
-        .map(|c| BatchOp::Put(entry_key(c), Vec::new()))
-        .collect();
+        .map(|c| Ok(BatchOp::Put(entry_key(c)?, Vec::new())))
+        .collect::<Result<_, GraphError>>()?;
     let base = empty(store, params)?;
     Ok(apply_batch(store, &base, ops)?)
 }
@@ -452,6 +460,23 @@ pub(crate) fn read_entries<S: ChunkStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry_key(conflict: &MergeConflict) -> Vec<u8> {
+        super::entry_key(conflict).expect("short fields")
+    }
+
+    /// Truncated to 32 bits, a field of 4 GiB and 3 bytes would claim to be 3
+    /// bytes long and so name another conflict.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_field_too_long_for_its_prefix_is_an_error() {
+        assert_eq!(field_length(u32::MAX as usize).expect("fits"), u32::MAX);
+        let err = field_length(u32::MAX as usize + 4).expect_err("too long");
+        assert!(
+            matches!(err, GraphError::Prolly(ProllyError::KeyTooLong { .. })),
+            "{err:?}"
+        );
+    }
     use crate::merge::CellConflict;
 
     /// Distinct violations that share a primary entity must not collide on

@@ -577,6 +577,10 @@ pub acetone_graph::error::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::error::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::error::GraphError::TagExists
 pub acetone_graph::error::GraphError::TagExists::name: alloc::string::String
+pub acetone_graph::error::GraphError::Unindexable
+pub acetone_graph::error::GraphError::Unindexable::node: alloc::string::String
+pub acetone_graph::error::GraphError::Unindexable::properties: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::Unindexable::source: acetone_model::graph_keys::GraphKeyError
 pub acetone_graph::error::GraphError::UnresolvedRefspec
 pub acetone_graph::error::GraphError::UnresolvedRefspec::refspec: alloc::string::String
 pub acetone_graph::error::GraphError::ValueEncode(acetone_model::values::ValueEncodeError)
@@ -1250,6 +1254,40 @@ pub fn acetone_graph::import::VecExtractor::name(&self) -> &str
 pub fn acetone_graph::import::VecExtractor::next_record(&mut self) -> core::result::Result<core::option::Option<acetone_graph::import::ImportRecord>, acetone_graph::import::ImportError>
 pub fn acetone_graph::import::run(&acetone_graph::repo::Repository, &mut dyn acetone_graph::import::SourceExtractor, acetone_graph::import::ImportOptions) -> core::result::Result<acetone_graph::import::ImportOutcome, acetone_graph::error::GraphError>
 pub mod acetone_graph::index
+pub struct acetone_graph::index::EntryChange
+pub acetone_graph::index::EntryChange::added: core::option::Option<alloc::vec::Vec<u8>>
+pub acetone_graph::index::EntryChange::removed: core::option::Option<alloc::vec::Vec<u8>>
+impl core::default::Default for acetone_graph::index::EntryChange
+pub fn acetone_graph::index::EntryChange::default() -> acetone_graph::index::EntryChange
+impl core::fmt::Debug for acetone_graph::index::EntryChange
+pub fn acetone_graph::index::EntryChange::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for acetone_graph::index::EntryChange
+impl core::marker::Send for acetone_graph::index::EntryChange
+impl core::marker::Sync for acetone_graph::index::EntryChange
+impl core::marker::Unpin for acetone_graph::index::EntryChange
+impl core::marker::UnsafeUnpin for acetone_graph::index::EntryChange
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::index::EntryChange
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::index::EntryChange
+impl<T, U> core::convert::Into<U> for acetone_graph::index::EntryChange where U: core::convert::From<T>
+pub fn acetone_graph::index::EntryChange::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::index::EntryChange where U: core::convert::Into<T>
+pub type acetone_graph::index::EntryChange::Error = core::convert::Infallible
+pub fn acetone_graph::index::EntryChange::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::index::EntryChange where U: core::convert::TryFrom<T>
+pub type acetone_graph::index::EntryChange::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::index::EntryChange::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for acetone_graph::index::EntryChange where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::index::EntryChange::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::index::EntryChange where T: ?core::marker::Sized
+pub fn acetone_graph::index::EntryChange::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::index::EntryChange where T: ?core::marker::Sized
+pub fn acetone_graph::index::EntryChange::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for acetone_graph::index::EntryChange
+pub fn acetone_graph::index::EntryChange::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::index::EntryChange
+pub type acetone_graph::index::EntryChange::Output = T
+pub fn acetone_graph::index::changed_entries(&acetone_model::graph_keys::NodeKey, core::option::Option<&acetone_model::records::NodeRecord>, core::option::Option<&acetone_model::records::NodeRecord>, &acetone_model::schema::IndexDef, &acetone_graph::index::LabelKeys) -> core::result::Result<acetone_graph::index::EntryChange, acetone_graph::error::GraphError>
+pub type acetone_graph::index::LabelKeys = alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>
 pub mod acetone_graph::lock
 pub enum acetone_graph::lock::StaleLockOutcome
 pub acetone_graph::lock::StaleLockOutcome::Absent
@@ -2488,6 +2526,10 @@ pub acetone_graph::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::GraphError::TagExists
 pub acetone_graph::GraphError::TagExists::name: alloc::string::String
+pub acetone_graph::GraphError::Unindexable
+pub acetone_graph::GraphError::Unindexable::node: alloc::string::String
+pub acetone_graph::GraphError::Unindexable::properties: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::Unindexable::source: acetone_model::graph_keys::GraphKeyError
 pub acetone_graph::GraphError::UnresolvedRefspec
 pub acetone_graph::GraphError::UnresolvedRefspec::refspec: alloc::string::String
 pub acetone_graph::GraphError::ValueEncode(acetone_model::values::ValueEncodeError)

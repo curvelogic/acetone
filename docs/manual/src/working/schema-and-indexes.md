@@ -403,6 +403,10 @@ Two small print items: indexes are null- and NaN-blind (a node without the
 property simply is not in the index), and equality is what they serve —
 range queries fall back to scans in this release.
 
+An indexed property cannot hold a list nested about 128 deep, because an index
+entry has no room for it. acetone refuses the write, or the index declaration
+if the value is already stored, and names the node.
+
 ## Schema is versioned too
 
 Because schema lives in the same commits as data, history queries resolve

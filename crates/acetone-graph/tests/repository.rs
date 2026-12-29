@@ -3,6 +3,8 @@
 //! locking, commits with complete chunk anchoring (verified against a
 //! real `git gc --prune=now`), branches, checkout and log.
 
+mod common;
+
 use acetone_graph::repo::{DEFAULT_BRANCH, InitOptions, Repository, WORKTREE_WORKSPACE_REF};
 use acetone_graph::{GraphError, WriteLock};
 use acetone_model::Value;
@@ -10,6 +12,7 @@ use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, SchemaEntry};
 use acetone_store::RefStore;
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -863,8 +866,7 @@ fn rekey_moves_a_node_and_its_edges_in_one_commit() {
     assert_eq!(snapshot.reverse_edge_keys().expect("rev").len(), 1);
 
     // fsck stays clean (no dangling edge, edges_rev consistent).
-    let report = acetone_graph::fsck::check(&repo).expect("fsck");
-    assert!(report.is_clean(), "fsck: {report:?}");
+    assert_sound(&repo);
 
     // Rekey to an existing key, to the same key, or of an absent node all
     // error cleanly.
@@ -1412,8 +1414,7 @@ fn rename_rel_type_moves_edges_and_schema_in_one_commit() {
     );
 
     // edges_rev stays consistent (Invariant #5): fsck clean.
-    let report = acetone_graph::fsck::check(&repo).expect("fsck");
-    assert!(report.is_clean(), "fsck: {report:?}");
+    assert_sound(&repo);
 }
 
 #[test]
@@ -1456,7 +1457,7 @@ fn rename_into_existing_type_refuses_a_collision_then_merges() {
         Some(&Value::Int(1)),
         "the merged record carries OLD's property"
     );
-    assert!(acetone_graph::fsck::check(&repo).expect("fsck").is_clean());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -1560,7 +1561,7 @@ fn rename_of_a_parallel_edge_type_preserves_distinct_discriminators() {
         discs.contains(&Value::Int(1)) && discs.contains(&Value::Int(2)),
         "{discs:?}"
     );
-    assert!(acetone_graph::fsck::check(&repo).expect("fsck").is_clean());
+    assert_sound(&repo);
 }
 
 #[test]
