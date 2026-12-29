@@ -574,9 +574,10 @@ pub enum Command {
     /// Checks manifest decode, chunk reachability and prolly-tree structure for
     /// every version reachable from workspaces, branches and tags; that the
     /// reverse edge map and every index are exactly what the edges and nodes
-    /// imply (repair with `reindex`); and that each map is stored in canonical
-    /// form. Breaches of a declared constraint are advisories. Exits non-zero
-    /// when any error-severity finding exists.
+    /// imply (repair with `reindex`); and that the node, edge, reverse edge
+    /// and index maps are stored in canonical form. Breaches of a declared
+    /// constraint are advisories. Exits non-zero when any error-severity
+    /// finding exists.
     Fsck,
     /// Consolidate the object store into a packfile.
     ///
@@ -597,7 +598,8 @@ pub enum Command {
     /// flag defaults to the repo's current value, so a no-flag `migrate`
     /// re-chunks under the same parameters (a repair: hashes come out
     /// unchanged by history-independence, except where a map was not stored
-    /// in canonical form); override a subset to re-chunk.
+    /// in canonical form, or an index or reverse edge map was wrong);
+    /// override a subset to re-chunk.
     Migrate {
         /// Target minimum chunk size in bytes (default: the repo's current value).
         #[arg(long)]

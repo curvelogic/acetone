@@ -19,9 +19,9 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **chunk reachability** — every chunk each prolly tree references is present
   in the object store;
 - **prolly-tree structure** — trees are well-formed, and a
-  history-independence spot-check confirms each map is in canonical form (a
-  non-canonical map is an error: it would break the identical-content ⇒
-  identical-hash invariant);
+  history-independence check confirms the node, edge, reverse edge and index
+  maps are in canonical form (a non-canonical map is an error: it would break
+  the identical-content ⇒ identical-hash invariant);
 - **graph consistency** — no dangling edges (you saw this catch a real one
   mid-merge in the [history chapter](history-branch-merge.md), where it
   named the exact edge the commit error would not);

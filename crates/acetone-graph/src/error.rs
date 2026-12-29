@@ -423,7 +423,8 @@ pub enum GraphError {
         actual: &'static str,
     },
     /// A history rewrite (`acetone migrate`) hit an internal inconsistency
-    /// (a cycle in the commit graph, or a reachable commit that vanished).
+    /// (a cycle in the commit graph, or a reachable commit that vanished), or
+    /// a commit whose graph version it cannot rewrite.
     #[error("migrate: {0}")]
     Migrate(String),
     /// An import extractor failed, or a source record could not be mapped to
