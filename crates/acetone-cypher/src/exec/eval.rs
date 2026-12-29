@@ -131,7 +131,7 @@ pub(crate) mod row_copies {
 }
 
 impl Clone for Row {
-    fn clone(&self) -> Self {
+    fn clone(&self) -> Row {
         #[cfg(test)]
         row_copies::COUNT.with(|count| count.set(count.get() + 1));
         Row {
