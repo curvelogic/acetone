@@ -300,7 +300,14 @@ fn fsck_writes_nothing_to_the_repository() {
     // store does not hold.
     let mut manifest = repo.workspace_manifest().expect("manifest");
     let params = manifest.chunk_params;
-    manifest.edges_fwd = damage(&repo, params, &manifest.edges_fwd, Fault::MissingEntry);
+    let map = MapId::EdgesFwd;
+    manifest.edges_fwd = damage(
+        &repo,
+        params,
+        &map,
+        &manifest.edges_fwd,
+        Fault::MissingEntry,
+    );
     set_workspace(&repo, &manifest);
     let before = files(dir.path());
     only_finding(&repo);
