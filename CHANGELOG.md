@@ -162,6 +162,13 @@ fine.)
 
 ### Fixed
 
+- **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
+  well-formed object with the wrong contents, left by bit rot or a disk fault,
+  used to be rewritten under a new, valid hash, after which `fsck` said clean.
+  `migrate` now compares every object it reads with its hash, names one that
+  does not match and stops before it moves any branch or tag. If it does, see
+  "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
 - **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
   ADR-0093). An earlier pack used to stay whenever it held one unreachable
   object, and it nearly always did, so every run added a pack. Now `gc` writes
