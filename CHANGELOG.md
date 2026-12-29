@@ -162,6 +162,12 @@ fine.)
 
 ### Fixed
 
+- **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
+  well-formed object with the wrong contents, left by bit rot or a disk fault,
+  used to be rewritten under a new, valid hash, after which `fsck` said clean.
+  `migrate` now compares every object it reads with its hash, names a damaged
+  one and stops with every branch and tag where it was. Format impact: none.
+
 - **`acetone fsck` reports every record that does not decode**
   (acetone-i0at.2). Garbage in the nodes, schema or conflicts map used to pass
   as clean. An unreadable entry in any map is now an error naming the map and

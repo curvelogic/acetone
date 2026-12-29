@@ -515,7 +515,8 @@ except where a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
 or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
-head.
+head. If an object it reads does not match its hash, it names the object and
+stops, and no branch or tag moves.
 
 ## Plumbing commands
 

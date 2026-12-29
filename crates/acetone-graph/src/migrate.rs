@@ -43,6 +43,11 @@
 //! history rewrite (migrate is the explicit opt-in path, ADR-0048; the
 //! default read-old-write-new path never touches existing commits).
 //!
+//! **Damaged objects.** Every object of the old history that is read is
+//! compared with its hash. A well-formed object with the wrong contents would
+//! otherwise be copied under a new, valid hash, and nothing could tell
+//! afterwards. The migration names it and stops with every ref in place.
+//!
 //! **Crash safety — the journalled atomic swing.** The rewrite proceeds in
 //! phases so that a process death at *any* point leaves the repository fully
 //! old, fully new, or *detectably* in-between — never silently mixed:
@@ -84,7 +89,7 @@ use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_prolly::{ChunkParams, bulk_load, scan};
 use acetone_store::{
     ChunkStore, CommitStore, GitStore, Hash, MAX_TAG_PEEL_DEPTH, RefStore, RefSwing, RewriteCommit,
-    TagObject,
+    StoreError, TagObject,
 };
 
 use crate::error::GraphError;
@@ -406,6 +411,14 @@ pub fn rewrite_history(
     // detect already-current commits or record the transform in the journal.
     recover_pending(repo)?;
 
+    // Hash what is read (module docs, "Damaged objects"). The head goes first,
+    // because the dirty check below reads it without hashing, and would take a
+    // damaged manifest for an uncommitted change.
+    let store = &repo.store().verifying_reads();
+    if let Some(head) = repo.head_commit()? {
+        store.read_commit(&head)?;
+    }
+
     // The rewrite resets the workspace, so refuse to run over uncommitted or
     // mid-merge state.
     if repo.workspace_manifest()?.conflicts.is_some() {
@@ -415,7 +428,6 @@ pub fn rewrite_history(
         return Err(GraphError::DirtyWorkspace);
     }
 
-    let store = repo.store();
     let namespace = repo.namespace();
     let mut refs: Vec<(String, Hash)> = Vec::new();
     refs.extend(store.list_refs(namespace.branch_prefix())?);
@@ -587,10 +599,14 @@ fn peel_ref(store: &GitStore, name: &str, target: Hash) -> Result<RefPlan, Graph
     // Anything that is not readable as a commit here — a blob, a tree, or a
     // genuinely damaged object — aborts the whole migration before any
     // object is rewritten or any ref is swung.
-    if !matches!(store.read_commit(&current), Ok(Some(_))) {
-        return Err(GraphError::NotACommit {
-            name: name.to_owned(),
-        });
+    match store.read_commit(&current) {
+        Ok(Some(_)) => {}
+        Err(err @ StoreError::HashMismatch { .. }) => return Err(err.into()),
+        _ => {
+            return Err(GraphError::NotACommit {
+                name: name.to_owned(),
+            });
+        }
     }
     Ok(RefPlan {
         name: name.to_owned(),

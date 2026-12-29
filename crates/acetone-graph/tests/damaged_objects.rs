@@ -2,13 +2,15 @@
 //! are another valid object, so git's checks on read pass and only hashing
 //! finds them (ADR-0012). `fsck` must name each one, and `gc` must refuse
 //! before it writes a pack or deletes any object, whether the object is loose or
-//! packed.
+//! packed. `migrate` must refuse too, or it would copy the damage under a new,
+//! valid hash.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use acetone_graph::fsck::{self, FindingKind, FsckReport};
 use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::{GraphError, MigrateReport, Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
@@ -116,6 +118,30 @@ impl Fixture {
     }
 }
 
+/// Rebuild all history with chunks of another size, so every commit changes.
+fn migrate(repo: &Repository) -> Result<MigrateReport, GraphError> {
+    let rechunk = Rechunk::from_raw(256, 8, 4096).expect("params");
+    rewrite_history(repo, &rechunk)
+}
+
+impl Fixture {
+    fn refs(&self) -> Vec<(String, Hash)> {
+        self.open().store().list_refs("refs/").expect("list refs")
+    }
+
+    /// Run migrate, which must fail naming `hash` and leave every ref alone.
+    fn migrate_refuses(&self, hash: &Hash) {
+        let before = self.refs();
+        let err = migrate(&self.open()).expect_err("migrate must refuse");
+        let err = err.to_string();
+        assert!(
+            err.contains(&format!("object {hash} is damaged")),
+            "migrate must name the object: {err}"
+        );
+        assert_eq!(before, self.refs(), "migrate moved a ref");
+    }
+}
+
 /// Every file under `dir` with its contents.
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -159,6 +185,7 @@ fn a_loose_object_with_another_objects_contents_is_found() {
         f.overwrite_loose(from, to);
         assert_names(&f.fsck(), kind, to);
         f.gc_refuses(to);
+        f.migrate_refuses(to);
     }
 }
 
@@ -175,6 +202,7 @@ fn a_packed_object_with_another_objects_contents_is_found() {
         f.redirect_packed(from, to);
         assert_names(&f.fsck(), kind, to);
         f.gc_refuses(to);
+        f.migrate_refuses(to);
     }
 }
 
@@ -193,4 +221,42 @@ fn a_damaged_chunk_is_named_in_the_finding() {
     );
     // Ordinary reads do not hash, so the branch still resolves.
     assert!(f.open().store().read_ref("refs/heads/main").is_ok());
+}
+
+/// Damage in an older version, which a branch names, behind a sound head.
+#[test]
+fn migrate_finds_a_damaged_object_in_an_older_version() {
+    for (pick, _) in CASES {
+        let f = fixture();
+        let repo = f.open();
+        repo.store()
+            .write_ref("refs/heads/old", None, &f.old.commit)
+            .expect("ref");
+        let (from, to) = (pick(&f.new), pick(&f.old));
+        f.overwrite_loose(from, to);
+        f.migrate_refuses(to);
+    }
+}
+
+#[test]
+fn migrate_finds_a_damaged_tag() {
+    let f = fixture();
+    let tags = ["one", "two"].map(|name| {
+        let repo = f.open();
+        repo.create_tag(name, None, Some("a tag")).expect("tag");
+        let tag = repo.store().read_ref(&format!("refs/tags/{name}"));
+        tag.expect("read").expect("present")
+    });
+    f.overwrite_loose(&tags[0], &tags[1]);
+    f.migrate_refuses(&tags[1]);
+}
+
+/// The refusals above come from the damage and not from the fixture.
+#[test]
+fn migrate_rewrites_a_sound_repository() {
+    let f = fixture();
+    let before = f.refs();
+    assert_eq!(migrate(&f.open()).expect("migrate").commits_rewritten, 2);
+    assert_ne!(before, f.refs());
+    assert!(f.fsck().is_clean());
 }

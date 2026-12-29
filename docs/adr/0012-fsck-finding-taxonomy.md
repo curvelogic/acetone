@@ -187,6 +187,9 @@ packed it and deleted the original.
   refs of deleted worktrees, which it does first.) It also compares an already
   installed pack with the bytes it would write, where it used to trust the
   file name.
+- `migrate` checks each object of the old history as it reads it, and stops
+  before it moves any ref (acetone-i0at.9). It rebuilds the reverse edge map
+  and the indexes without reading the old ones, so damage there is not seen.
 - Ordinary reads stay unchecked, because they would pay on every query.
 - There is no flag to turn the check off or on. On 200,000 nodes and 200,000
   edges (98 MB loose) `fsck` went from about 2.5 to 3.0 seconds and `gc` from
