@@ -1,4 +1,4 @@
-# ADR-0088: What the daemon's connections share, and how slow a peer may be
+# ADR-0090: What the daemon's connections share, and how slow a peer may be
 
 *Status: accepted — agent decision within Phase 14 (ADR-0084), on the
 owner's answer to the 0.8.0 review · Date: 2026-12-29 · Amends ADR-0074*
@@ -20,9 +20,12 @@ The memory that frames need was not bounded over all connections.
   second more for each 64 KiB moved. This is what limits how long a reply
   can hold its permit. The reply keeps the permit because the result is in
   memory until it has been sent.
-- **Frames over 128 KiB share 64 MiB.** A frame takes its share before its
-  body is read and gives it back when its request has been served. Smaller
-  frames never wait.
+- **Large frames share 256 MiB of memory.** A frame over 128 KiB takes its
+  size before its body is read. One that needs over 1 MiB once parsed takes
+  that too, estimated from its text, because JSON made of tiny objects grows
+  about a hundred times. Shares go back when the request has been served. A
+  frame that would need more than the whole budget gets all of it, alone.
+  Other frames never wait.
 - **Waiting is bounded.** A payload or large frame with no place within the
   timeout is answered `busy`, and the connection closes, because what
   follows on it is not a request.

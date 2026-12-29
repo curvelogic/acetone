@@ -114,7 +114,7 @@ trait Transport: Read + Write {
     fn start_message(&mut self) {}
 }
 
-/// A unix socket whose peer must keep up (ADR-0088). The socket's own timeout
+/// A unix socket whose peer must keep up (ADR-0090). The socket's own timeout
 /// bounds one read or write, so a peer that moves a byte at a time never
 /// meets it. This also bounds the time spent waiting for the peer over a whole
 /// message: [`io_timeout`], and a second more for each [`SLOWEST_PEER`] bytes
@@ -139,19 +139,27 @@ impl PacedSocket {
         }
     }
 
+    /// Take one step, which waits for the peer no longer than it has left.
     fn paced(
         &mut self,
+        limit: impl FnOnce(&UnixStream, Option<std::time::Duration>) -> std::io::Result<()>,
         step: impl FnOnce(&mut UnixStream) -> std::io::Result<usize>,
     ) -> std::io::Result<usize> {
         let allowed = self.grace.saturating_add(std::time::Duration::from_millis(
             self.moved.saturating_mul(1000) / SLOWEST_PEER,
         ));
-        if self.waited > allowed {
+        let left = allowed.saturating_sub(self.waited);
+        if left.is_zero() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "the peer is too slow",
             ));
         }
+        // A timeout under a microsecond would round down to none at all.
+        limit(
+            &self.socket,
+            Some(left.max(std::time::Duration::from_millis(1))),
+        )?;
         let start = std::time::Instant::now();
         let result = step(&mut self.socket);
         self.waited = self.waited.saturating_add(start.elapsed());
@@ -164,13 +172,13 @@ impl PacedSocket {
 
 impl Read for PacedSocket {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.paced(|socket| socket.read(buf))
+        self.paced(UnixStream::set_read_timeout, |socket| socket.read(buf))
     }
 }
 
 impl Write for PacedSocket {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.paced(|socket| socket.write(buf))
+        self.paced(UnixStream::set_write_timeout, |socket| socket.write(buf))
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.socket.flush()
@@ -218,12 +226,16 @@ impl Transport for StdioStream {}
 const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 
 /// A frame up to this size is read at once. A larger one first takes its size
-/// from [`FRAME_BUDGET_BYTES`]: parsed, a frame can need ten times its size,
-/// and every connection may send one (ADR-0088).
+/// from [`FRAME_BUDGET_BYTES`] (ADR-0090).
 const SMALL_FRAME_BYTES: usize = 128 * 1024;
 
-/// The larger frames held at one time, over all connections.
-const FRAME_BUDGET_BYTES: usize = 4 * MAX_FRAME_BYTES as usize;
+/// A frame that needs up to this much memory once parsed takes nothing from
+/// the budget for it.
+const SMALL_PARSED_BYTES: usize = 1024 * 1024;
+
+/// The memory that larger frames may need at one time, over all connections:
+/// their text, and what they become when parsed ([`parsed_bytes`]).
+const FRAME_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// Payloads (`schema-apply`, `import`) being received or applied at one time.
 /// Their own bound, so that a client still sending one does not hold a permit
@@ -234,7 +246,7 @@ const MAX_PAYLOADS: usize = 8;
 /// so that they answer while queries run.
 const MAX_LOOKUPS: usize = 4;
 
-/// What the connections share: a bound on each thing they use up (ADR-0088).
+/// What the connections share: a bound on each thing they use up (ADR-0090).
 struct Bounds {
     /// Requests executing: `--max-concurrent`.
     execution: Semaphore,
@@ -587,6 +599,7 @@ fn reclaim_stale_socket(path: &Path) -> Result<()> {
         ),
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => std::fs::remove_file(path)
             .with_context(|| format!("removing the stale socket {}", path.display())),
+        // Not proof that nobody is there, so it stays.
         Err(e) => Err(e).with_context(|| {
             format!(
                 "socket path {} is in use, or cannot be tested",
@@ -1419,8 +1432,8 @@ fn read_payload(
 /// `{"chunk_end": true}` frame (ADR-0074 §4 — the peer streams the bytes; NO
 /// path ever crosses the wire) — writing each chunk to `sink` as it arrives,
 /// so a large import stays O(1) in daemon memory. The cumulative size is
-/// capped at `cap`, and what carries it at sixteen times that. On a protocol violation (over the cap, a frame that is
-/// neither `chunk` nor `chunk_end`, or EOF before `chunk_end`) it sends a
+/// capped at `cap`, and the frames that carry it at sixteen times that and
+/// 1 MiB. On a protocol violation (over the cap, a frame that is neither `chunk` nor `chunk_end`, or EOF before `chunk_end`) it sends a
 /// typed error frame and returns `Err`, which closes the connection: the
 /// chunk stream is then desynced and must not be read as the next request.
 fn read_payload_to_writer(
@@ -1455,11 +1468,18 @@ fn read_payload_to_writer(
             Some(chunk) => {
                 total = total.saturating_add(chunk.len());
                 if total > cap || wire > wire_cap {
+                    let message = if total > cap {
+                        format!("streamed payload exceeds the {cap}-byte cap")
+                    } else {
+                        "the frames of this payload are far larger than what they carry; \
+                         send larger chunks"
+                            .to_owned()
+                    };
                     let _ = write_frame(
                         stream,
                         &json!({"id": id, "error": {
                             "kind": "payload-too-large",
-                            "message": format!("streamed payload exceeds the {cap}-byte cap"),
+                            "message": message,
                         }}),
                     );
                     bail!("streamed payload exceeded the cap");
@@ -2052,7 +2072,39 @@ struct Frame<'b> {
     json: Json,
     /// Its size as sent.
     bytes: usize,
-    _share: Option<Permit<'b>>,
+    _share: [Option<Permit<'b>>; 2],
+}
+
+/// About how much memory `text` needs as a [`Json`] value, from its marks
+/// outside strings. Objects weigh most, by far more than their text: one with
+/// a single field takes a whole tree node. The weights are above what was
+/// measured for 16 MiB of each of eleven shapes; the worst, `{"":0}` over and
+/// over, took 1.5 GB.
+fn parsed_bytes(text: &[u8]) -> usize {
+    let mut bytes = text.len();
+    let (mut in_string, mut escaped) = (false, false);
+    for &b in text {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            bytes += match b {
+                b'"' => {
+                    in_string = true;
+                    16
+                }
+                b'{' => 768,
+                b'[' => 160,
+                b',' => 128,
+                _ => 0,
+            };
+        }
+    }
+    bytes
 }
 
 /// `Ok(None)` is a clean EOF between frames.
@@ -2070,30 +2122,49 @@ fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Opti
         bail!("peer sent a frame of {len} bytes, over the {MAX_FRAME_BYTES}-byte cap");
     }
     let bytes = len as usize;
-    let share = if bytes <= SMALL_FRAME_BYTES {
+    let text_share = if bytes <= SMALL_FRAME_BYTES {
         None
-    } else if let Some(share) = bounds.frames.acquire_within(bytes, bounds.patience) {
-        Some(share)
     } else {
-        write_frame(
-            stream,
-            &json!({"error": {
-                "kind": "busy",
-                "message": "the daemon is holding as many large frames as it can; retry",
-            }}),
-        )?;
-        bail!("no room for a frame of {bytes} bytes");
+        Some(frame_share(stream, bounds, bytes)?)
     };
     let mut buf = vec![0u8; bytes];
     // A read timeout fires as WouldBlock/TimedOut: a truncated or
     // slow-loris body ends the connection rather than parking the thread
     // (review majors 2/4).
     stream.read_exact(&mut buf)?;
+    let parsed = parsed_bytes(&buf);
+    let parsed_share = if parsed <= SMALL_PARSED_BYTES {
+        None
+    } else {
+        // The largest of all may need more than there is: it goes alone.
+        let most = FRAME_BUDGET_BYTES - MAX_FRAME_BYTES as usize;
+        Some(frame_share(stream, bounds, parsed.min(most))?)
+    };
     Ok(Some(Frame {
         json: serde_json::from_slice(&buf).context("parsing frame JSON")?,
         bytes,
-        _share: share,
+        _share: [text_share, parsed_share],
     }))
+}
+
+/// A share of the frame budget. If there is none in time the client is told,
+/// and the error closes the connection.
+fn frame_share<'b>(
+    stream: &mut dyn Transport,
+    bounds: &'b Bounds,
+    bytes: usize,
+) -> Result<Permit<'b>> {
+    if let Some(share) = bounds.frames.acquire_within(bytes, bounds.patience) {
+        return Ok(share);
+    }
+    write_frame(
+        stream,
+        &json!({"error": {
+            "kind": "busy",
+            "message": "the daemon is holding as many large frames as it can; retry",
+        }}),
+    )?;
+    bail!("no room for a frame that needs {bytes} bytes");
 }
 
 // --- a minimal counting semaphore over std ----------------------------------
@@ -2200,6 +2271,10 @@ mod tests {
         let grace = Duration::from_millis(300);
         ours.set_read_timeout(Some(grace)).expect("timeout");
         ours.set_write_timeout(Some(grace)).expect("timeout");
+        // A test whose code is broken fails, and does not hang.
+        let patience = Some(Duration::from_secs(10));
+        theirs.set_read_timeout(patience).expect("timeout");
+        theirs.set_write_timeout(patience).expect("timeout");
         (PacedSocket::new(ours, grace), theirs)
     }
 
@@ -2247,6 +2322,80 @@ mod tests {
         assert_eq!(room(), FRAME_BUDGET_BYTES - SMALL_FRAME_BYTES - 1);
         drop(frame);
         assert_eq!(room(), FRAME_BUDGET_BYTES);
+    }
+
+    /// A small frame that needs much memory once parsed takes a share too.
+    #[test]
+    fn what_a_frame_becomes_is_counted() {
+        let bounds = bounds();
+        let objects = format!("[{}{{}}]", "{},".repeat(20_000));
+        assert!(objects.len() <= SMALL_FRAME_BYTES);
+        let (mut ours, mut theirs) = pair();
+        send(&mut theirs, objects.as_bytes());
+        let frame = read_frame(&mut ours, &bounds).expect("read");
+        let left = lock_count(&bounds.frames.count).to_owned();
+        assert_eq!(left, FRAME_BUDGET_BYTES - parsed_bytes(objects.as_bytes()));
+        drop(frame);
+        // The same marks inside a string are only text.
+        let text = json!({"chunk": objects}).to_string();
+        assert!(parsed_bytes(text.as_bytes()) < text.len() + 1000);
+        let quoted = json!(["\"{[,\\", 1]).to_string();
+        assert_eq!(
+            parsed_bytes(quoted.as_bytes()),
+            quoted.len() + 160 + 128 + 16
+        );
+    }
+
+    /// The waits of one message are counted, not those of a connection.
+    #[test]
+    fn a_connection_lasts_while_each_message_keeps_up() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(100));
+                send(&mut theirs, b"{}");
+            }
+        });
+        for n in 0..6 {
+            ours.start_message();
+            assert!(read_frame(&mut ours, &bounds()).is_ok(), "message {n}");
+        }
+        sender.join().expect("sender");
+    }
+
+    /// Bytes that arrive earn time, so a long transfer may take long.
+    #[test]
+    fn a_steady_transfer_outlasts_the_grace() {
+        let (mut ours, mut theirs) = pair();
+        let bytes = 512 * 1024;
+        let sender = std::thread::spawn(move || {
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(100));
+                if theirs.write_all(&vec![0; bytes / 8]).is_err() {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        ours.read_exact(&mut vec![0; bytes]).expect("all of it");
+        assert!(start.elapsed() > ours.grace * 2);
+        sender.join().expect("sender");
+    }
+
+    /// The last wait is cut to the time that is left.
+    #[test]
+    fn a_wait_ends_when_the_time_is_spent() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            theirs.write_all(b"x").expect("a byte");
+            theirs
+        });
+        ours.read_exact(&mut [0]).expect("in time");
+        let start = Instant::now();
+        assert!(ours.read(&mut [0]).is_err());
+        assert!(start.elapsed() < Duration::from_millis(200));
+        drop(sender.join());
     }
 
     #[test]
@@ -2320,9 +2469,12 @@ mod tests {
             }
         });
         let row = json!({"row": "x".repeat(4096)});
+        let late = Duration::from_secs(20);
         let start = Instant::now();
-        let ended = (0..10_000).any(|_| write_frame(&mut ours, &row).is_err());
-        assert!(ended && start.elapsed() < Duration::from_secs(20));
+        let ended = (0..10_000)
+            .take_while(|_| start.elapsed() < late)
+            .any(|_| write_frame(&mut ours, &row).is_err());
+        assert!(ended);
         ours.socket
             .shutdown(std::net::Shutdown::Both)
             .expect("shutdown");
@@ -2348,6 +2500,12 @@ mod tests {
         assert!(reclaim_stale_socket(&dir.path().join("live")).is_err());
         assert!(dir.path().join("live").exists());
         drop(live);
+        // A socket of another type cannot be connected to, which does not
+        // show that nobody uses it.
+        let other = dir.path().join("other");
+        let _datagram = std::os::unix::net::UnixDatagram::bind(&other).expect("bind");
+        assert!(reclaim_stale_socket(&other).is_err());
+        assert!(other.exists());
         reclaim_stale_socket(&dead).expect("a dead one");
         assert!(!dead.exists());
     }

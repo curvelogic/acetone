@@ -28,7 +28,7 @@ only by ADR. History of note within major 1:
 - **0.8**: `commit`, `import` and `merge` accept `author` (additive),
   with the `invalid-author` error kind.
 - **0.8**: `busy` can also answer a request, and a peer that stays too
-  slow is disconnected (ADR-0088; see "Keeping up").
+  slow is disconnected (ADR-0090; see "Keeping up").
 
 ## Transports and lifecycle
 
@@ -78,7 +78,7 @@ one frame, one whole chunk stream, or one whole reply. The time the daemon
 spends working does not count.
 
 What connections share is bounded, each thing apart from the others
-(ADR-0088):
+(ADR-0090):
 
 | What | How many at one time |
 |---|---|
@@ -86,12 +86,14 @@ What connections share is bounded, each thing apart from the others
 | Requests executing | `--max-concurrent` (4) |
 | `status` and `schema` requests | 4 |
 | Payloads being received or applied (`schema-apply`, `import`) | 8 |
-| Frames over 128 KiB | 64 MiB of them in all |
+| Memory for frames over 128 KiB, and for those that need over 1 MiB once parsed | 256 MiB in all, by estimate |
 
 A payload takes its execution permit once it has arrived. A payload or a
 large frame that finds no place within the same 30 seconds is answered with
 `busy`, and the connection closes: connect again and retry. Send a payload
-as chunks of about 64 KiB, which count as small frames.
+as chunks of about 64 KiB, which count as small frames. The frames of a
+payload may take at most sixteen times its cap, and 1 MiB, on the wire, so
+chunks of a few bytes are refused in a very long payload.
 
 ## Hello
 
@@ -305,8 +307,8 @@ guide covers the feature end to end.
 `bad-request`, `unknown-verb`, `protocol-mismatch`, `parse`, `bind`,
 `exec`, `persist`, `graph`, `locked` (the single-writer conflict —
 retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
-`schema-apply`, `import`, `export`, `report`, `busy` (the connection
-cap), `internal`, and the ref-verb refusals mapped from typed graph
+`schema-apply`, `import`, `export`, `report`, `busy` (a bound under
+["Keeping up"](#keeping-up) is reached; retry on a new connection), `internal`, and the ref-verb refusals mapped from typed graph
 errors: `dirty-workspace`, `no-such-branch`, `branch-exists`,
 `no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
 branch; send the full ref path), `nothing-to-commit`, `merge-in-progress`,
@@ -317,8 +319,8 @@ unknown kinds as terminal errors.
 A **payload-protocol violation** — an over-cap stream, a non-chunk
 frame inside a payload, or EOF before `chunk_end` — answers its typed
 error and then **closes the connection**: the chunk stream is
-desynchronised and cannot be resumed. Every other typed refusal leaves
-the connection usable.
+desynchronised and cannot be resumed. `busy` closes it too. Every other
+typed refusal leaves the connection usable.
 
 ## Budgets and bounds
 
@@ -327,8 +329,8 @@ governed scan budgets); the daemon additionally caps result rows at
 100,000 (it materialises results before streaming, and the peak sums
 across `--max-concurrent`, default 4). A separate cap bounds open
 connections (256, socket transport); on the socket transport,
-read/write idle timeouts (default 30 s) close stalled peers — the
-stdio transport sets none (the pipe peer is the parent by
+a peer that does not [keep up](#keeping-up) is disconnected — the
+stdio transport sets no such limit (the pipe peer is the parent by
 construction). Payload verbs cap inbound streams
 (schema-apply 16 MiB, import 1 GiB). Writes serialise on the
 single-writer lock: a concurrent write returns `locked` to retry,
