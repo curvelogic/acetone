@@ -1232,6 +1232,31 @@ fn sigterm_drains_a_live_connection_after_its_request() {
     assert!(!socket.exists(), "the socket stays unlinked");
 }
 
+/// The readiness line promises the graceful drain: a SIGTERM sent the moment
+/// it is read is never met by the default disposition (acetone-qw8k). Many
+/// daemons start at once, each on its own repository, because the gap this
+/// guards against is microseconds wide on an idle machine.
+#[test]
+fn sigterm_straight_after_readiness_always_drains() {
+    std::thread::scope(|scope| {
+        for i in 0..32 {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let repo = dir.path().join("repo");
+                let init = acetone(dir.path(), &["init", repo.to_str().unwrap()]);
+                assert!(init.status.success(), "{init:?}");
+                let socket = dir.path().join("acetone.sock");
+                for _ in 0..4 {
+                    let mut daemon = start_daemon(&repo, &socket);
+                    sigterm(&daemon);
+                    let status = wait_exit(&mut daemon, 30);
+                    assert!(status.success(), "daemon {i} drained: {status:?}");
+                }
+            });
+        }
+    });
+}
+
 /// A second SIGTERM during the drain means the host is done waiting: the
 /// daemon exits at once, nonzero, rather than sitting out the grace period
 /// behind an idle peer (PR #276 review SF-1 — SIGTERM must never become a
@@ -2073,6 +2098,23 @@ fn the_query_verb_accepts_params_at() {
             .contains("nonesuch"),
         "the refusal names the refspec: {e}"
     );
+
+    // A name that is both a tag and a branch has its own kind, on every
+    // verb that takes a refspec.
+    for verb in ["branch", "tag"] {
+        assert!(acetone(&repo, &[verb, "both"]).status.success());
+    }
+    for (id, verb) in [(6, "query"), (7, "schema"), (8, "report")] {
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": id, "verb": verb, "params": {
+                "cypher": "MATCH (d:Doc) RETURN count(d)", "at": "both",
+                "from": "both", "to": "HEAD",
+            }}),
+        );
+        let e = read_frame(&mut s);
+        assert_eq!(e["error"]["kind"], "ambiguous-ref", "{verb}: {e}");
+    }
 }
 
 /// The `schema` verb (acetone-ezyj): the same document `acetone schema

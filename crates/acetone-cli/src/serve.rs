@@ -256,13 +256,6 @@ pub fn serve(
     published.with_context(|| format!("publishing the socket at {}", socket.display()))?;
     let mut socket_guard = SocketGuard(Some(socket.to_path_buf()));
 
-    // Readiness handshake: exactly one line on stdout (ADR-0074 §7).
-    println!(
-        "{}",
-        json!({"ready": true, "pid": std::process::id(), "protocol": PROTOCOL})
-    );
-    std::io::stdout().flush().ok();
-
     // `--max-concurrent` bounds simultaneous query EXECUTION (summed
     // per-query budgets in one address space, ADR-0074 §6);
     // `MAX_CONNECTIONS` separately bounds open connections so an idle
@@ -274,8 +267,9 @@ pub fn serve(
     // thread sets the flag, then wake-connects once to the published socket
     // so the blocking accept below returns and sees it. Registered only
     // after the socket is published, so the wake-connect always has an
-    // endpoint; a SIGTERM in the narrow start-up window before this point
-    // keeps the default disposition (die; stale-socket reclaim covers it).
+    // endpoint; a SIGTERM in the start-up window before this point, which
+    // ends before the daemon says it is ready, keeps the default disposition
+    // (die; stale-socket reclaim covers it).
     let draining = Arc::new(AtomicBool::new(false));
     {
         let draining = Arc::clone(&draining);
@@ -305,6 +299,15 @@ pub fn serve(
             })
             .context("spawning the signal thread")?;
     }
+
+    // Readiness handshake: exactly one line on stdout (ADR-0074 §7). It comes
+    // after the SIGTERM handler, so a host that stops the daemon as soon as it
+    // is ready still gets the graceful drain (acetone-qw8k).
+    println!(
+        "{}",
+        json!({"ready": true, "pid": std::process::id(), "protocol": PROTOCOL})
+    );
+    std::io::stdout().flush().ok();
 
     for stream in listener.incoming() {
         if draining.load(Ordering::SeqCst) {
@@ -790,6 +793,7 @@ fn run_query(
                 // lock conflict from a permanent graph error consistently
                 // across verbs (PR #270 review M-2).
                 QueryError::Graph(GraphError::Locked { .. }) => "locked",
+                QueryError::Graph(GraphError::AmbiguousRefspec { .. }) => "ambiguous-ref",
                 QueryError::Graph(_) => "graph",
                 QueryError::WriteAtVersion => "write-at-version",
             };
@@ -965,10 +969,7 @@ fn run_schema(
             stream,
             &json!({"id": id, "ok": crate::commands::schema_document(&entries)}),
         ),
-        Err(e) => write_frame(
-            stream,
-            &json!({"id": id, "error": {"kind": "graph", "message": e.to_string()}}),
-        ),
+        Err(e) => graph_error_frame(stream, id, &e),
     }
 }
 
@@ -1189,10 +1190,16 @@ fn run_report(
                 }}),
             )
         }
-        Err(e) => write_frame(
-            stream,
-            &json!({"id": id, "error": {"kind": "report", "message": format!("{e:#}")}}),
-        ),
+        Err(e) => {
+            let kind = match e.downcast_ref::<GraphError>() {
+                Some(GraphError::AmbiguousRefspec { .. }) => "ambiguous-ref",
+                _ => "report",
+            };
+            write_frame(
+                stream,
+                &json!({"id": id, "error": {"kind": kind, "message": format!("{e:#}")}}),
+            )
+        }
     }
 }
 
@@ -1535,6 +1542,7 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
         GraphError::NoSuchBranch { .. } => "no-such-branch",
         GraphError::BranchExists { .. } => "branch-exists",
         GraphError::NoCurrentBranch => "no-current-branch",
+        GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
         GraphError::NothingToCommit => "nothing-to-commit",
         GraphError::MergeInProgress | GraphError::DiscardDuringMerge => "merge-in-progress",
         GraphError::Store(StoreError::InvalidSignature { .. }) => "invalid-author",

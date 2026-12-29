@@ -128,6 +128,41 @@ pub enum GraphError {
         /// The refspec as given.
         refspec: String,
     },
+    /// A short name is both a tag and a branch, so it does not say which
+    /// one is meant. Either full ref path does.
+    #[error("{refspec:?} is both a tag and a branch — write {tag:?} or {branch:?}")]
+    AmbiguousRefspec {
+        /// The refspec as given.
+        refspec: String,
+        /// The tag's full ref path.
+        tag: String,
+        /// The branch's full ref path.
+        branch: String,
+    },
+    /// A new branch or tag was given a name that a refspec already reads as
+    /// something else (ADR-0085).
+    #[error("a {kind} cannot be named {name:?}: {reason}")]
+    ReservedName {
+        /// `"branch"` or `"tag"`.
+        kind: &'static str,
+        /// The name asked for.
+        name: String,
+        /// Why it is refused.
+        reason: &'static str,
+    },
+    /// A new branch or tag name is a path prefix of an existing one, or the
+    /// reverse. Git stores refs as paths, so both cannot exist.
+    #[error(
+        "{kind} {name:?} cannot exist beside {kind} {existing:?}: one is a path prefix of the other"
+    )]
+    NameConflict {
+        /// `"branch"` or `"tag"`.
+        kind: &'static str,
+        /// The name asked for.
+        name: String,
+        /// The name already taken.
+        existing: String,
+    },
     /// A ref resolved but the object it names is not a readable commit.
     #[error("ref {name:?} does not point at an acetone commit")]
     NotACommit {
@@ -388,7 +423,8 @@ pub enum GraphError {
         actual: &'static str,
     },
     /// A history rewrite (`acetone migrate`) hit an internal inconsistency
-    /// (a cycle in the commit graph, or a reachable commit that vanished).
+    /// (a cycle in the commit graph, or a reachable commit that vanished), or
+    /// a commit whose graph version it cannot rewrite.
     #[error("migrate: {0}")]
     Migrate(String),
     /// An import extractor failed, or a source record could not be mapped to
@@ -425,9 +461,10 @@ pub enum GraphError {
         /// The underlying I/O error.
         source: std::io::Error,
     },
-    /// A co-tenant `init` was asked to add a graph whose name is not a valid
-    /// single ref-path component (empty, containing `/` or `..`, or otherwise
-    /// rejected by git's ref-format rules). The graph name namespaces the
+    /// A co-tenant `init` or `attach` was asked to add a graph whose name is
+    /// not a valid single ref-path component (empty, containing `/` or `..`,
+    /// or otherwise rejected by git's ref-format rules), or is one acetone
+    /// reserves (ADR-0085). The graph name namespaces the
     /// graph's refs (ADR-0050), so it must be a well-formed ref component.
     #[error("invalid graph name {name:?}: {reason}")]
     InvalidGraphName {

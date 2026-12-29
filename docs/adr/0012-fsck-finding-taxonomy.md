@@ -165,6 +165,10 @@ gives wrong answers while `fsck` exits zero.
   both kinds of map from their sources rather than copying them. That gives
   committed versions a repair, and the same hashes as before when nothing
   was wrong.
+- Deriving a map means decoding its source, so a rewrite now refuses a
+  history it used to copy: one where any commit holds a node, edge or schema
+  record that does not decode and a derived map needs it. No ref moves, and
+  the error names the commit.
 - A repository that passed `fsck` may now fail it.
 
 ## Update: fsck hashes what it reads (2026-12-29, acetone-i0at.1)

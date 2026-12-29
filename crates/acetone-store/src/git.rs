@@ -960,7 +960,13 @@ impl GitStore {
     /// [`LOOKUP_ATTEMPTS`]): a concurrent `gc` may have pruned the loose
     /// copy this handle was about to open, and only a fresh lookup
     /// refreshes the pack list that now holds the object.
+    ///
+    /// A hash of the other object format names nothing here, and gix
+    /// asserts that it is never asked for one.
     fn find_header(&self, hash: &Hash) -> Result<Option<gix::odb::find::Header>, StoreError> {
+        if hash.oid().kind() != self.repo.object_hash() {
+            return Ok(None);
+        }
         let lookup = || {
             self.repo
                 .try_find_header(hash.oid())

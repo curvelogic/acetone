@@ -1,10 +1,9 @@
 //! Integration tests for refspec resolution (`Repository::resolve_commit`,
 //! acetone-lqq): tag short names resolve like branch short names, annotated
-//! tags peel to their target commit, and precedence follows git
-//! (gitrevisions "first match wins": exact `refs/…` path, then
-//! `refs/tags/<name>`, then `refs/heads/<name>`, then a commit hash) — so a
-//! name that is both a tag and a branch resolves to the tag, exactly as
-//! `git rev-parse` would.
+//! tags peel to their target commit, and the form of a refspec decides what
+//! it means before any ref is looked up (ADR-0085): a full hash, `HEAD` and
+//! `refs/…` each mean one thing, and a short name that is both a tag and a
+//! branch is refused as ambiguous.
 
 use std::path::Path;
 
@@ -113,10 +112,9 @@ fn a_nested_annotated_tag_chain_peels_all_the_way_down() {
 }
 
 #[test]
-fn a_name_that_is_both_tag_and_branch_resolves_to_the_tag() {
-    // Git parity (gitrevisions): refs/tags/<name> is tried before
-    // refs/heads/<name>, so the tag wins. This test pins the documented
-    // precedence; the full ref paths keep both reachable unambiguously.
+fn a_name_that_is_both_tag_and_branch_is_refused() {
+    // Git warns and takes the tag; acetone refuses (ADR-0085). The full ref
+    // paths keep both reachable.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init_repo(dir.path());
     let first = commit_one(&repo, "a");
@@ -126,11 +124,18 @@ fn a_name_that_is_both_tag_and_branch_resolves_to_the_tag() {
         .write_ref("refs/tags/release", None, &second)
         .expect("tag ref");
 
-    assert_eq!(
-        repo.resolve_commit("release").expect("ambiguous"),
-        second,
-        "tags resolve before branches (git parity)"
-    );
+    match repo.resolve_commit("release") {
+        Err(GraphError::AmbiguousRefspec {
+            refspec,
+            tag,
+            branch,
+        }) => {
+            assert_eq!(refspec, "release");
+            assert_eq!(tag, "refs/tags/release");
+            assert_eq!(branch, "refs/heads/release");
+        }
+        other => panic!("a name that is both must be refused: {other:?}"),
+    }
     assert_eq!(
         repo.resolve_commit("refs/heads/release")
             .expect("branch path"),
@@ -297,5 +302,174 @@ fn hostile_ancestry_suffixes_refuse_without_panicking() {
             Err(GraphError::UnresolvedRefspec { .. }) => {}
             other => panic!("{hostile:?} must refuse typed: {other:?}"),
         }
+    }
+}
+
+/// A full hash is that commit, `HEAD` and `@` are the current head, and
+/// `refs/…` is that exact path, whatever refs exist (ADR-0085). The refs are
+/// written through the store, as plain git or an earlier acetone would have.
+#[test]
+fn the_form_of_a_refspec_decides_its_meaning_before_any_ref() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let first = commit_one(&repo, "a");
+    let second = commit_one(&repo, "b");
+    let head = commit_one(&repo, "c");
+
+    for prefix in ["refs/tags/", "refs/heads/"] {
+        let named_as_hash = format!("{prefix}{}", first.to_hex());
+        for full in [
+            named_as_hash.as_str(),
+            &format!("{prefix}HEAD"),
+            &format!("{prefix}@"),
+            &format!("{prefix}refs/heads/absent"),
+        ] {
+            repo.store().write_ref(full, None, &second).expect("ref");
+            // Each stays reachable by its full path.
+            assert_eq!(repo.resolve_commit(full).expect(full), second);
+        }
+    }
+    assert_eq!(repo.resolve_commit(&first.to_hex()).expect("hash"), first);
+    assert_eq!(
+        repo.resolve_commit(&format!("{}~1", second.to_hex()))
+            .expect("hash~1"),
+        first
+    );
+    assert_eq!(repo.resolve_commit("HEAD").expect("HEAD"), head);
+    assert_eq!(repo.resolve_commit("@").expect("@"), head);
+    assert_eq!(repo.resolve_commit("HEAD~1").expect("HEAD~1"), second);
+    assert_eq!(repo.resolve_commit("@^^").expect("@^^"), first);
+    assert!(matches!(
+        repo.resolve_commit("refs/heads/absent"),
+        Err(GraphError::UnresolvedRefspec { .. })
+    ));
+}
+
+/// A full hash that names nothing here does not fall back to a ref of that
+/// name.
+#[test]
+fn an_absent_hash_is_unresolved_even_when_a_ref_has_its_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let head = commit_one(&repo, "a");
+    for absent in ["0".repeat(40), "A".repeat(40), "b".repeat(64)] {
+        repo.store()
+            .write_ref(&format!("refs/tags/{absent}"), None, &head)
+            .expect("ref");
+        match repo.resolve_commit(&absent) {
+            Err(GraphError::UnresolvedRefspec { refspec }) => assert_eq!(refspec, absent),
+            other => panic!("{absent} must not resolve: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn head_is_unresolved_on_an_unborn_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    for word in ["HEAD", "@"] {
+        assert!(matches!(
+            repo.resolve_commit(word),
+            Err(GraphError::UnresolvedRefspec { .. })
+        ));
+    }
+}
+
+/// An ambiguous name is refused with its suffix too, and through a merge.
+#[test]
+fn an_ambiguous_name_is_refused_wherever_a_refspec_is_taken() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    commit_one(&repo, "a");
+    commit_one(&repo, "b");
+    repo.create_branch("both", None).expect("branch");
+    repo.create_tag("both", None, None).expect("tag");
+
+    assert!(matches!(
+        repo.resolve_commit("both~1"),
+        Err(GraphError::AmbiguousRefspec { .. })
+    ));
+    assert!(matches!(
+        repo.merge("both", "m"),
+        Err(GraphError::AmbiguousRefspec { .. })
+    ));
+}
+
+#[test]
+fn new_branches_and_tags_refuse_names_that_mean_something_else() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let head = commit_one(&repo, "a");
+    let hash = head.to_hex();
+    for name in [
+        hash.as_str(),
+        &"0".repeat(40),
+        &"F".repeat(64),
+        "HEAD",
+        "@",
+        "MERGE_HEAD",
+        "-x",
+        "--delete",
+        "refs/heads/x",
+    ] {
+        match repo.create_branch(name, None) {
+            Err(GraphError::ReservedName { kind: "branch", .. }) => {}
+            other => panic!("branch {name:?}: {other:?}"),
+        }
+        match repo.create_tag(name, None, None) {
+            Err(GraphError::ReservedName { kind: "tag", .. }) => {}
+            other => panic!("tag {name:?}: {other:?}"),
+        }
+    }
+    assert_eq!(repo.branches().expect("branches").len(), 1);
+    assert_eq!(repo.tags().expect("tags"), vec![]);
+}
+
+#[test]
+fn a_name_beneath_or_above_an_existing_one_is_a_typed_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    commit_one(&repo, "a");
+    repo.create_branch("x", None).expect("x");
+    repo.create_branch("deep/er", None).expect("deep/er");
+    repo.create_tag("t/u", None, None).expect("t/u");
+    for (name, taken) in [("x/y", "x"), ("deep", "deep/er")] {
+        match repo.create_branch(name, None) {
+            Err(GraphError::NameConflict { existing, .. }) => assert_eq!(existing, taken),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        repo.create_tag("t", None, None),
+        Err(GraphError::NameConflict { kind: "tag", .. })
+    ));
+    // Branches and tags are separate namespaces.
+    repo.create_tag("x/y", None, None).expect("tag x/y");
+}
+
+/// A ref that already has a refused name keeps working by its short name
+/// where the command takes a branch or tag name, and can be renamed.
+#[test]
+fn an_existing_ref_with_a_refused_name_can_be_renamed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let first = commit_one(&repo, "a");
+    commit_one(&repo, "b");
+    for name in ["HEAD", "-x", &first.to_hex()] {
+        let old = format!("refs/heads/{name}");
+        repo.store().write_ref(&old, None, &first).expect("ref");
+        assert!(matches!(
+            repo.create_branch(name, None),
+            Err(GraphError::BranchExists { .. })
+        ));
+        assert_eq!(
+            repo.create_branch("renamed", Some(&old)).expect("new"),
+            first
+        );
+        repo.checkout_branch(name).expect("checkout by short name");
+        repo.checkout_branch("renamed").expect("checkout");
+        assert_eq!(repo.delete_branch(name).expect("delete old"), first);
+        repo.checkout_branch("main").expect("back");
+        repo.delete_branch("renamed").expect("tidy");
     }
 }

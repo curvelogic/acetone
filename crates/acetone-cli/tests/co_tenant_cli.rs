@@ -359,3 +359,132 @@ fn multi_graph_cli_selection_and_listing() {
         "refs/heads/main"
     );
 }
+
+#[test]
+fn init_refuses_graph_names_acetone_uses_for_its_own_refs() {
+    let (_dir, repo) = code_repo();
+    for name in [
+        "graphs",
+        "Graphs",
+        "workspace",
+        "workspaces",
+        "worktree-anchors",
+        "worktree-graph-anchors",
+        "merge-head",
+        "migrate-journal",
+        "HEAD",
+        "@",
+        "0123456789abcdef0123456789abcdef01234567",
+    ] {
+        let out = acetone(&repo, &["init", "--co-tenant", name]);
+        assert!(!out.status.success(), "{name} must be refused");
+        assert!(
+            stderr(&out).contains("invalid graph name"),
+            "{name}: {}",
+            stderr(&out)
+        );
+    }
+    let refs = stdout(&git(&repo, &["for-each-ref", "refs/acetone"]));
+    assert_eq!(refs, "", "a refused init writes nothing");
+}
+
+/// The manual's steps for renaming a graph (maintenance chapter), run on a
+/// graph whose name `init` no longer accepts, made as an earlier acetone
+/// would have made it.
+#[test]
+fn a_graph_with_a_reserved_name_still_opens_and_can_be_renamed() {
+    let (_dir, repo) = code_repo();
+    let ok = |out: std::process::Output| {
+        assert!(out.status.success(), "{}", stderr(&out));
+        stdout(&out)
+    };
+    ok(acetone(&repo, &["init", "--co-tenant", "seed"]));
+    ok(acetone(&repo, &["declare-label", "Host", "--key", "name"]));
+    ok(acetone(&repo, &["query", "CREATE (:Host {name:'web1'})"]));
+    ok(acetone(&repo, &["commit", "-m", "first"]));
+    ok(acetone(&repo, &["tag", "v1"]));
+
+    // The rename steps, `old` to `new`.
+    let rename = |old: &str, new: &str| {
+        for (from, to) in [
+            (
+                format!("refs/heads/acetone/{old}/*"),
+                format!("refs/remotes/rename/acetone/{new}/*"),
+            ),
+            (
+                format!("refs/tags/acetone/{old}/*"),
+                format!("refs/tags/acetone/{new}/*"),
+            ),
+        ] {
+            ok(git(
+                &repo,
+                &["fetch", "--no-tags", ".", &format!("{from}:{to}")],
+            ));
+        }
+    };
+    let remove = |old: &str| {
+        ok(git(
+            &repo,
+            &[
+                "symbolic-ref",
+                "--delete",
+                &format!("refs/acetone/{old}/HEAD"),
+            ],
+        ));
+        let mut doomed = stdout(&git(
+            &repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/heads/acetone/{old}/"),
+                &format!("refs/tags/acetone/{old}/"),
+                &format!("refs/worktree/acetone/{old}/"),
+                "refs/remotes/rename/",
+            ],
+        ));
+        doomed.push_str(&format!("refs/acetone/graphs/{old}\n"));
+        for name in doomed.lines() {
+            ok(git(&repo, &["update-ref", "-d", name]));
+        }
+    };
+
+    // Build the reserved-name graph with git alone: `init` refuses it.
+    rename("seed", "graphs");
+    let branch = "refs/remotes/rename/acetone/graphs/main";
+    ok(git(
+        &repo,
+        &["update-ref", "refs/heads/acetone/graphs/main", branch],
+    ));
+    let marker = ok(git(&repo, &["rev-parse", "refs/acetone/graphs/seed"]));
+    ok(git(
+        &repo,
+        &["update-ref", "refs/acetone/graphs/graphs", marker.trim()],
+    ));
+    ok(git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/acetone/graphs/HEAD",
+            "refs/heads/acetone/graphs/main",
+        ],
+    ));
+    remove("seed");
+
+    let count = [
+        "query",
+        "--at",
+        "v1",
+        "MATCH (h:Host) RETURN count(h) AS n",
+        "--format",
+        "csv",
+    ];
+    assert_eq!(ok(acetone(&repo, &count)).trim(), "n\n1", "still opens");
+
+    rename("graphs", "assets");
+    ok(acetone(&repo, &["--graph", "assets", "attach"]));
+    remove("graphs");
+    assert_eq!(ok(acetone(&repo, &["graph", "list"])), "assets\n");
+    assert_eq!(ok(acetone(&repo, &count)).trim(), "n\n1");
+    assert!(ok(acetone(&repo, &["status"])).contains("clean"));
+    ok(acetone(&repo, &["fsck"]));
+}

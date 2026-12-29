@@ -279,7 +279,8 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 `schema-apply`, `import`, `export`, `report`, `busy` (the connection
 cap), `internal`, and the ref-verb refusals mapped from typed graph
 errors: `dirty-workspace`, `no-such-branch`, `branch-exists`,
-`no-current-branch`, `nothing-to-commit`, `merge-in-progress`,
+`no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
+branch; send the full ref path), `nothing-to-commit`, `merge-in-progress`,
 `concurrent-modification`, and `invalid-author` (a `params.author` git
 cannot store). New kinds may be added; clients should treat
 unknown kinds as terminal errors.

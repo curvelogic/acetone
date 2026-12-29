@@ -392,6 +392,10 @@ pub mod acetone_graph::error
 #[non_exhaustive] pub enum acetone_graph::error::GraphError
 pub acetone_graph::error::GraphError::AmbiguousAttach
 pub acetone_graph::error::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::AmbiguousRefspec
+pub acetone_graph::error::GraphError::AmbiguousRefspec::branch: alloc::string::String
+pub acetone_graph::error::GraphError::AmbiguousRefspec::refspec: alloc::string::String
+pub acetone_graph::error::GraphError::AmbiguousRefspec::tag: alloc::string::String
 pub acetone_graph::error::GraphError::BranchCheckedOut
 pub acetone_graph::error::GraphError::BranchCheckedOut::name: alloc::string::String
 pub acetone_graph::error::GraphError::BranchConflict
@@ -451,6 +455,10 @@ pub acetone_graph::error::GraphError::MergeViolations(alloc::vec::Vec<acetone_gr
 pub acetone_graph::error::GraphError::Migrate(alloc::string::String)
 pub acetone_graph::error::GraphError::MultipleGraphs
 pub acetone_graph::error::GraphError::MultipleGraphs::names: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::NameConflict
+pub acetone_graph::error::GraphError::NameConflict::existing: alloc::string::String
+pub acetone_graph::error::GraphError::NameConflict::kind: &'static str
+pub acetone_graph::error::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::error::GraphError::NoAttachableGraph
 pub acetone_graph::error::GraphError::NoAttachableGraph::reason: alloc::string::String
 pub acetone_graph::error::GraphError::NoCurrentBranch
@@ -489,6 +497,10 @@ pub acetone_graph::error::GraphError::RelDiscriminatorChanged
 pub acetone_graph::error::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::error::GraphError::RelTypeRenameConflict
 pub acetone_graph::error::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::error::GraphError::ReservedName
+pub acetone_graph::error::GraphError::ReservedName::kind: &'static str
+pub acetone_graph::error::GraphError::ReservedName::name: alloc::string::String
+pub acetone_graph::error::GraphError::ReservedName::reason: &'static str
 pub acetone_graph::error::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::error::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::error::GraphError::TagExists
@@ -2266,6 +2278,10 @@ pub type acetone_graph::fsck::FindingKind::Output = T
 #[non_exhaustive] pub enum acetone_graph::GraphError
 pub acetone_graph::GraphError::AmbiguousAttach
 pub acetone_graph::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::AmbiguousRefspec
+pub acetone_graph::GraphError::AmbiguousRefspec::branch: alloc::string::String
+pub acetone_graph::GraphError::AmbiguousRefspec::refspec: alloc::string::String
+pub acetone_graph::GraphError::AmbiguousRefspec::tag: alloc::string::String
 pub acetone_graph::GraphError::BranchCheckedOut
 pub acetone_graph::GraphError::BranchCheckedOut::name: alloc::string::String
 pub acetone_graph::GraphError::BranchConflict
@@ -2325,6 +2341,10 @@ pub acetone_graph::GraphError::MergeViolations(alloc::vec::Vec<acetone_graph::me
 pub acetone_graph::GraphError::Migrate(alloc::string::String)
 pub acetone_graph::GraphError::MultipleGraphs
 pub acetone_graph::GraphError::MultipleGraphs::names: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::NameConflict
+pub acetone_graph::GraphError::NameConflict::existing: alloc::string::String
+pub acetone_graph::GraphError::NameConflict::kind: &'static str
+pub acetone_graph::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::GraphError::NoAttachableGraph
 pub acetone_graph::GraphError::NoAttachableGraph::reason: alloc::string::String
 pub acetone_graph::GraphError::NoCurrentBranch
@@ -2363,6 +2383,10 @@ pub acetone_graph::GraphError::RelDiscriminatorChanged
 pub acetone_graph::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::GraphError::RelTypeRenameConflict
 pub acetone_graph::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::GraphError::ReservedName
+pub acetone_graph::GraphError::ReservedName::kind: &'static str
+pub acetone_graph::GraphError::ReservedName::name: alloc::string::String
+pub acetone_graph::GraphError::ReservedName::reason: &'static str
 pub acetone_graph::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::GraphError::TagExists

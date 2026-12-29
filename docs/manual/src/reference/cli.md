@@ -43,11 +43,11 @@ graph data never reaches the terminal raw.
 `query` and `schema` take `--at <ref>` — a branch or tag short name, full ref
 name or commit hash, optionally with git ancestry suffixes (`main~1`,
 `HEAD^`, `main^2`) — to read a past version without checking it out:
-whole-query time travel. Refspecs resolve in git's order (exact `refs/…` path,
-then tags, then branches, then a commit hash — with one divergence: a ref
-whose *name* is itself 40 hex characters resolves as a ref, where git would
-ignore it and use the object), and annotated tags are peeled to their target
-commit. With no `--at`, the current workspace state is used.
+whole-query time travel. A full commit hash, `HEAD` (or `@`) and a `refs/…`
+path each always mean what they say. Anything else is a tag or branch short
+name, and one that is both is refused, naming the two full paths. Annotated
+tags are peeled to their target commit. With no `--at`, the current workspace
+state is used.
 
 ### `--format`
 
@@ -157,6 +157,10 @@ full ref name or commit hash, with any ancestry suffix); the new branch is not c
 `--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
 commit or graph data is deleted, so the branch's commits stay reachable by
 hash — and the checked-out branch is refused. Takes `--json`.
+
+A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
+commit hash, start with `-` or `refs/`, or be a path prefix of an existing
+branch (or the reverse). The same rules apply to a new tag.
 
 ### `acetone tag [NAME [REFSPEC]] [-m <MESSAGE>] [--author <AUTHOR>] [--delete NAME]`
 
@@ -478,9 +482,10 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 Verify repository integrity: manifest decode, chunk reachability and
 prolly-tree structure for every version reachable from workspaces, branches
 and tags; that the reverse edge map and every index are exactly what the
-edges and nodes imply; and that each map is stored in canonical form. All of
-those are errors. Declared-constraint breaches are advisories. Exits non-zero
-when any error-severity finding exists. See the [recovery runbook](../recovery/runbook.md).
+edges and nodes imply; and that the node, edge, reverse edge and index maps
+are stored in canonical form. All of those are errors. Declared-constraint
+breaches are advisories. Exits non-zero when any error-severity finding
+exists. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc`
 
