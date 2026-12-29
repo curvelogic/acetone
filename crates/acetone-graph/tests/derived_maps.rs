@@ -4,7 +4,7 @@
 //! (acetone-i0at.3).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use acetone_graph::fsck::{self, Finding, FindingKind, MapId, Severity};
 use acetone_graph::merge::MergeOutcome;
@@ -16,6 +16,7 @@ use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
 use acetone_prolly::{BatchOp, ChunkParams, apply_batch, bulk_load, reachable_chunks, scan};
+use acetone_store::{CommitStore, Hash, NewCommit};
 
 const INDEX: &str = "host_region";
 const NODES: i64 = 200;
@@ -134,7 +135,8 @@ fn damaged(repo: &Repository, map: &MapId, fault: Fault) -> Manifest {
     manifest
 }
 
-fn set_workspace(repo: &Repository, manifest: &Manifest) {
+/// Every chunk of `manifest`'s maps.
+fn chunks(repo: &Repository, manifest: &Manifest) -> Vec<Hash> {
     let mut anchors = Vec::new();
     let maps = [
         &manifest.schema,
@@ -148,9 +150,13 @@ fn set_workspace(repo: &Repository, manifest: &Manifest) {
     }
     anchors.sort();
     anchors.dedup();
+    anchors
+}
+
+fn set_workspace(repo: &Repository, manifest: &Manifest) {
     let store = repo.store();
     let tree = store
-        .write_workspace_tree(&manifest.encode(), &anchors)
+        .write_workspace_tree(&manifest.encode(), &chunks(repo, manifest))
         .expect("workspace tree");
     store
         .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
@@ -244,4 +250,120 @@ fn reindex_is_refused_during_a_merge() {
     let before = repo.workspace_manifest().expect("manifest");
     assert!(matches!(repo.reindex(), Err(GraphError::MergeInProgress)));
     assert_eq!(repo.workspace_manifest().expect("manifest"), before);
+}
+
+#[test]
+fn a_history_rewrite_names_the_commit_it_cannot_rewrite() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded(dir.path());
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    let root = manifest.nodes.to_root(manifest.chunk_params).expect("root");
+    let key = host(1).encode().expect("key");
+    let op = BatchOp::Put(key, b"not a record".to_vec());
+    let nodes = apply_batch(repo.store(), &root, vec![op]).expect("apply");
+    manifest.nodes = MapRoot::from_root(&nodes);
+    set_workspace(&repo, &manifest);
+    let tx = repo.begin_write().expect("begin");
+    let commit = tx.commit("undecodable", &[], None).expect("commit");
+
+    let error = rewrite_history(&repo, &Rechunk::new(manifest.chunk_params))
+        .expect_err("an index cannot be derived from a record that does not decode");
+    assert!(error.to_string().contains(&commit.to_hex()), "{error}");
+    let head = repo.head_commit().expect("head");
+    assert_eq!(head, Some(commit), "no ref moves");
+}
+
+/// Every file under `dir`, with its contents.
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).expect("read_dir") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            let contents = std::fs::read(&path).expect("read");
+            found.insert(path, contents);
+        }
+    }
+    found
+}
+
+#[test]
+fn fsck_writes_nothing_to_the_repository() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded(dir.path());
+    let before = files(dir.path());
+    assert!(fsck::check(&repo).expect("fsck").is_clean());
+    assert!(files(dir.path()) == before, "fsck of a sound graph wrote");
+
+    // With a forward edge gone, the reverse map fsck works out is one the
+    // store does not hold.
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    let params = manifest.chunk_params;
+    let map = MapId::EdgesFwd;
+    manifest.edges_fwd = damage(
+        &repo,
+        params,
+        &map,
+        &manifest.edges_fwd,
+        Fault::MissingEntry,
+    );
+    set_workspace(&repo, &manifest);
+    let before = files(dir.path());
+    only_finding(&repo);
+    assert!(files(dir.path()) == before, "fsck of a damaged graph wrote");
+
+    // Nor has it ever held the canonical tree of these nodes: one is gone,
+    // and the rest are chunked under other parameters.
+    let root = manifest.nodes.to_root(params).expect("root");
+    let rest: Vec<(Vec<u8>, Vec<u8>)> = scan(repo.store(), &root, ..)
+        .expect("scan")
+        .skip(1)
+        .map(|item| item.map(|(k, v)| (k.to_vec(), v.to_vec())))
+        .collect::<Result<_, _>>()
+        .expect("entries");
+    let other = ChunkParams::new(64, 6, 512).expect("params");
+    let tree = bulk_load(repo.store(), other, rest).expect("other tree");
+    manifest.nodes = MapRoot::from_root(&tree);
+    set_workspace(&repo, &manifest);
+    let before = files(dir.path());
+    let findings = fsck::check(&repo).expect("fsck").findings;
+    assert!(
+        findings
+            .iter()
+            .any(|f| { f.kind == FindingKind::HistoryIndependence && f.map == Some(MapId::Nodes) }),
+        "{findings:?}"
+    );
+    assert!(
+        files(dir.path()) == before,
+        "the canonical-form check wrote"
+    );
+}
+
+/// The same pair of edge maps is right under one version's chunk parameters
+/// and wrong under another's, so having checked one says nothing of the other.
+#[test]
+fn edge_maps_are_checked_again_under_other_chunk_parameters() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded(dir.path());
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    manifest.chunk_params = ChunkParams::new(64, 6, 512).expect("params");
+    // The sound workspace is checked first. A write transaction would refuse
+    // these parameters, so the commit is made in the store.
+    let store = repo.store();
+    let bytes = manifest.encode();
+    let anchors = chunks(&repo, &manifest);
+    let mut new = NewCommit::new(&bytes, "", "other parameters");
+    new.anchors = &anchors;
+    let commit = store.create_commit(&new).expect("commit");
+    store
+        .overwrite_ref("refs/heads/other", &commit)
+        .expect("branch");
+
+    let report = fsck::check(&repo).expect("fsck");
+    let asymmetries = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::EdgeAsymmetry);
+    assert_eq!(asymmetries.count(), 1, "{:?}", report.findings);
 }

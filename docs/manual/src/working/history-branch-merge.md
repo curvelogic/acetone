@@ -190,7 +190,7 @@ answer exists:
 $ acetone merge bump-identity -m "merge bump-identity"
 merge produced 1 conflict(s):
   node "Service" ["identity"] property "version"
-resolve with `acetone resolve --all-ours|--all-theirs` (or write the conflicted entities), then `acetone commit` to complete — or `acetone merge --abort` to back out
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
 error: merge conflicts remain
 ```
 
@@ -205,7 +205,7 @@ $ acetone status
 On branch main
 HEAD: bce960e3498f2360d5e808b31288eb0ae7f245e0
 workspace: dirty
-merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or write the conflicted entities directly), or `acetone merge --abort`
+merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`
 nodes: 12, edges: 15, schema entries: 7
 ```
 
@@ -255,16 +255,49 @@ reproduces exactly the same result, conflict included:
 $ acetone merge bump-identity -m "merge bump-identity"
 merge produced 1 conflict(s):
   node "Service" ["identity"] property "version"
-resolve with `acetone resolve --all-ours|--all-theirs` (or write the conflicted entities), then `acetone commit` to complete — or `acetone merge --abort` to back out
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
 error: merge conflicts remain
 ```
 
 ## Resolving
 
-Cell conflicts are resolved either by **ordinary writes** (just `SET` the
-value you want on the conflicted entity) or wholesale with `acetone resolve`,
-taking every conflicted value from one side. Identity 2.5.0 genuinely
-shipped, so take the incoming side:
+Cell conflicts are resolved either by **ordinary writes** (`SET` the value
+you want on each conflicted property, or `REMOVE` it) or wholesale with
+`acetone resolve`, taking every conflicted value from one side. The two mix:
+`resolve` takes a side only for what is still conflicted.
+
+A write resolves only the properties it names. Say a merge conflicts on both
+`owner` and `tier` of one service, because each branch changed both:
+
+```console
+$ acetone merge handover -m "merge handover"
+merge produced 2 conflict(s):
+  node "Service" ["search"] property "owner"
+  node "Service" ["search"] property "tier"
+…
+```
+
+Until it is resolved, a conflicted property has no value in the workspace.
+Setting `owner` leaves `tier` in conflict, and `commit` refuses until that is
+decided too:
+
+```console
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s.owner = "discovery"'
+1 property set
+$ acetone status
+…
+merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`
+…
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s.tier = "critical"'
+1 property set
+$ acetone commit -m "merge handover"
+committed 9a7018f3aa1a13f360f6b6773f1be175b6dba959
+```
+
+Deleting the node or relationship resolves all its conflicts.
+
+Back in the registry, there is only `version` to settle. Identity 2.5.0
+genuinely shipped, so take the incoming side:
 
 ```console
 $ acetone resolve --all-theirs
@@ -478,12 +511,30 @@ tags cannot be rewritten by `acetone migrate` (the rewritten bytes would
 invalidate the signature), so a signed tag blocks history migration until
 you re-tag or delete it.
 
-Refspecs resolve in git's own order (the first match wins): an exact
-`refs/…` path, then `refs/tags/<name>`, then `refs/heads/<name>`, then a
-commit hash. So in the unlikely event that one name is both a tag and a
-branch, the **tag** wins — just as it would for `git rev-parse` — and the
-full ref name (`refs/heads/<name>`) always reaches the branch
-unambiguously.
+The form of a refspec decides what it means. A full commit hash is always
+that commit, `HEAD` (or `@`) is always the current head, and `refs/…` is
+always that exact path. Anything else is the short name of a tag or a branch.
+If one name is both, acetone refuses it and prints the two full names to
+choose from (`refs/tags/<name>`, `refs/heads/<name>`).
+
+So that a name never looks like one of the other forms, a new branch or tag
+cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full hash, and
+cannot start with `-` or `refs/`. Git stores refs as paths, so `a` and `a/b`
+cannot both be branches, or both be tags.
+
+A repository may already hold such a name, made by plain git or an earlier
+acetone. To rename a branch, create the new one from the old one's full name,
+then delete the old one (`--` lets a name start with `-`; delete with
+`--delete=<name>`):
+
+```sh
+acetone branch better-name refs/heads/HEAD
+acetone branch --delete=HEAD
+```
+
+In a co-tenant graph the full names are `refs/heads/acetone/<graph>/HEAD` and
+the like. `acetone tag` works the same way, from `refs/tags/<name>`. If the old branch
+is checked out, check out the new one before deleting it.
 
 Git ancestry suffixes apply on top of any of those: `main~2` is two
 first-parent steps back from `main`, `HEAD^` is the current branch's

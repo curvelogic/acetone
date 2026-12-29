@@ -439,7 +439,9 @@ pub fn rewrite_history(
             GraphError::Migrate(format!("reachable commit {old_id} vanished mid-rewrite"))
         })?;
         let old_manifest = Manifest::decode(&commit.manifest)?;
-        let new_manifest = transform.transform(store, &old_manifest)?;
+        let new_manifest = transform.transform(store, &old_manifest).map_err(|e| {
+            GraphError::Migrate(format!("commit {old_id} cannot be rewritten: {e}"))
+        })?;
         let manifest_bytes = new_manifest.encode();
         let anchors = manifest_chunk_set(store, &new_manifest)?;
         let summary = summarise(store, &new_manifest)?;

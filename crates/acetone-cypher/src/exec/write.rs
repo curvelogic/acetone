@@ -18,6 +18,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use acetone_graph::conflicts::NamedProperties;
+
 use crate::ast::Direction;
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -113,6 +115,33 @@ pub struct WriteChanges {
     /// Relationships to delete, carrying endpoints and type so the edge key
     /// can be rebuilt.
     pub deleted_rels: Vec<RelValue>,
+    /// The properties `SET` and `REMOVE` named on each node, so that during a
+    /// merge a write resolves the conflicts it decided and no others
+    /// (ADR-0088). A final state cannot carry this: a removed property and an
+    /// untouched conflicted one are both absent from it.
+    pub named_node_properties: HashMap<EntityId, NamedProperties>,
+    /// The relationship counterpart of [`Self::named_node_properties`].
+    pub named_rel_properties: HashMap<EntityId, NamedProperties>,
+}
+
+/// Record that a statement named `properties` on `id`, or every property when
+/// it replaced the whole map.
+fn name_properties<'k>(
+    named: &mut HashMap<EntityId, NamedProperties>,
+    id: &EntityId,
+    properties: impl IntoIterator<Item = &'k String>,
+    replaced: bool,
+) {
+    let entry = named
+        .entry(id.clone())
+        .or_insert_with(NamedProperties::none);
+    if replaced {
+        *entry = NamedProperties::All;
+    } else {
+        for property in properties {
+            entry.name(property);
+        }
+    }
 }
 
 /// A read-only base graph plus an overlay of pending creates. Reads merge
@@ -136,6 +165,10 @@ pub struct MutableGraph<'a> {
     /// key (the id alone does not encode the endpoints).
     deleted_nodes: HashSet<EntityId>,
     deleted_rels: HashMap<EntityId, RelValue>,
+    /// See [`WriteChanges::named_node_properties`].
+    named_nodes: HashMap<EntityId, NamedProperties>,
+    /// See [`WriteChanges::named_rel_properties`].
+    named_rels: HashMap<EntityId, NamedProperties>,
     log: Vec<Mutation>,
     summary: WriteSummary,
     /// Monotonic counter for synthesising overlay identities. Shared
@@ -153,6 +186,8 @@ impl<'a> MutableGraph<'a> {
             rel_overrides: HashMap::new(),
             deleted_nodes: HashSet::new(),
             deleted_rels: HashMap::new(),
+            named_nodes: HashMap::new(),
+            named_rels: HashMap::new(),
             log: Vec::new(),
             summary: WriteSummary::default(),
             next_id: 0,
@@ -262,6 +297,7 @@ impl<'a> MutableGraph<'a> {
                 node.properties.remove(&key);
             }
         }
+        name_properties(&mut self.named_nodes, id, [&key], false);
         self.log.push(Mutation::SetNodeProperty {
             id: id.clone(),
             key,
@@ -294,6 +330,7 @@ impl<'a> MutableGraph<'a> {
             }
             written += 1;
         }
+        name_properties(&mut self.named_nodes, id, properties.keys(), !merge);
         self.log.push(Mutation::ReplaceNodeProperties {
             id: id.clone(),
             properties: node.properties.clone(),
@@ -354,6 +391,7 @@ impl<'a> MutableGraph<'a> {
                 rel.properties.remove(&key);
             }
         }
+        name_properties(&mut self.named_rels, &rel.id, [&key], false);
         self.log.push(Mutation::SetRelProperty {
             id: rel.id.clone(),
             key,
@@ -384,6 +422,7 @@ impl<'a> MutableGraph<'a> {
             }
             written += 1;
         }
+        name_properties(&mut self.named_rels, &rel.id, properties.keys(), !merge);
         self.log.push(Mutation::ReplaceRelProperties {
             id: rel.id.clone(),
             properties: rel.properties.clone(),
@@ -533,6 +572,8 @@ impl<'a> MutableGraph<'a> {
             created_rels,
             modified_rels,
             deleted_rels,
+            named_node_properties: self.named_nodes.clone(),
+            named_rel_properties: self.named_rels.clone(),
         }
     }
 }

@@ -48,6 +48,56 @@ pub fn acetone_graph::cell_merge::merge_labels(&[alloc::string::String], &[alloc
 pub fn acetone_graph::cell_merge::merge_node_record(&acetone_model::records::NodeRecord, &acetone_model::records::NodeRecord, &acetone_model::records::NodeRecord) -> core::result::Result<(acetone_model::records::NodeRecord, alloc::vec::Vec<acetone_graph::cell_merge::PropertyConflict>), acetone_graph::error::GraphError>
 pub fn acetone_graph::cell_merge::merge_properties(&alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>, alloc::vec::Vec<acetone_graph::cell_merge::PropertyConflict>), acetone_graph::error::GraphError>
 pub mod acetone_graph::conflicts
+pub enum acetone_graph::conflicts::NamedProperties
+pub acetone_graph::conflicts::NamedProperties::All
+pub acetone_graph::conflicts::NamedProperties::Only(alloc::collections::btree::set::BTreeSet<alloc::string::String>)
+impl acetone_graph::conflicts::NamedProperties
+pub fn acetone_graph::conflicts::NamedProperties::extend(&mut self, &acetone_graph::conflicts::NamedProperties)
+pub fn acetone_graph::conflicts::NamedProperties::name(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn acetone_graph::conflicts::NamedProperties::none() -> Self
+impl core::clone::Clone for acetone_graph::conflicts::NamedProperties
+pub fn acetone_graph::conflicts::NamedProperties::clone(&self) -> acetone_graph::conflicts::NamedProperties
+impl core::cmp::Eq for acetone_graph::conflicts::NamedProperties
+impl core::cmp::PartialEq for acetone_graph::conflicts::NamedProperties
+pub fn acetone_graph::conflicts::NamedProperties::eq(&self, &acetone_graph::conflicts::NamedProperties) -> bool
+impl core::fmt::Debug for acetone_graph::conflicts::NamedProperties
+pub fn acetone_graph::conflicts::NamedProperties::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::conflicts::NamedProperties
+impl core::marker::Freeze for acetone_graph::conflicts::NamedProperties
+impl core::marker::Send for acetone_graph::conflicts::NamedProperties
+impl core::marker::Sync for acetone_graph::conflicts::NamedProperties
+impl core::marker::Unpin for acetone_graph::conflicts::NamedProperties
+impl core::marker::UnsafeUnpin for acetone_graph::conflicts::NamedProperties
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::conflicts::NamedProperties
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::conflicts::NamedProperties
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::conflicts::NamedProperties where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::conflicts::NamedProperties::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::conflicts::NamedProperties where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::conflicts::NamedProperties::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::conflicts::NamedProperties where U: core::convert::From<T>
+pub fn acetone_graph::conflicts::NamedProperties::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::conflicts::NamedProperties where U: core::convert::Into<T>
+pub type acetone_graph::conflicts::NamedProperties::Error = core::convert::Infallible
+pub fn acetone_graph::conflicts::NamedProperties::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::conflicts::NamedProperties where U: core::convert::TryFrom<T>
+pub type acetone_graph::conflicts::NamedProperties::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::conflicts::NamedProperties::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::conflicts::NamedProperties where T: core::clone::Clone
+pub type acetone_graph::conflicts::NamedProperties::Owned = T
+pub fn acetone_graph::conflicts::NamedProperties::clone_into(&self, &mut T)
+pub fn acetone_graph::conflicts::NamedProperties::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::conflicts::NamedProperties where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::conflicts::NamedProperties::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::conflicts::NamedProperties where T: ?core::marker::Sized
+pub fn acetone_graph::conflicts::NamedProperties::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::conflicts::NamedProperties where T: ?core::marker::Sized
+pub fn acetone_graph::conflicts::NamedProperties::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::conflicts::NamedProperties where T: core::clone::Clone
+pub unsafe fn acetone_graph::conflicts::NamedProperties::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::conflicts::NamedProperties
+pub fn acetone_graph::conflicts::NamedProperties::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::conflicts::NamedProperties
+pub type acetone_graph::conflicts::NamedProperties::Output = T
 pub enum acetone_graph::conflicts::WorkspaceConflict
 pub acetone_graph::conflicts::WorkspaceConflict::Cell
 pub acetone_graph::conflicts::WorkspaceConflict::Cell::key: alloc::vec::Vec<u8>
@@ -98,7 +148,6 @@ pub fn acetone_graph::conflicts::WorkspaceConflict::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::conflicts::WorkspaceConflict
 pub type acetone_graph::conflicts::WorkspaceConflict::Output = T
 pub fn acetone_graph::conflicts::build_conflicts_map<S: acetone_store::store::ChunkStore>(&S, acetone_prolly::chunker::ChunkParams, &[acetone_graph::merge::MergeConflict]) -> core::result::Result<acetone_prolly::Root, acetone_graph::error::GraphError>
-pub fn acetone_graph::conflicts::clear_written<S: acetone_store::store::ChunkStore>(&S, &acetone_prolly::Root, &[(acetone_graph::merge::ConflictMap, alloc::vec::Vec<u8>)]) -> core::result::Result<core::option::Option<acetone_prolly::Root>, acetone_graph::error::GraphError>
 pub mod acetone_graph::constraints
 pub enum acetone_graph::constraints::ConstraintViolation
 pub acetone_graph::constraints::ConstraintViolation::MissingRequired
@@ -392,6 +441,10 @@ pub mod acetone_graph::error
 #[non_exhaustive] pub enum acetone_graph::error::GraphError
 pub acetone_graph::error::GraphError::AmbiguousAttach
 pub acetone_graph::error::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::AmbiguousRefspec
+pub acetone_graph::error::GraphError::AmbiguousRefspec::branch: alloc::string::String
+pub acetone_graph::error::GraphError::AmbiguousRefspec::refspec: alloc::string::String
+pub acetone_graph::error::GraphError::AmbiguousRefspec::tag: alloc::string::String
 pub acetone_graph::error::GraphError::BranchCheckedOut
 pub acetone_graph::error::GraphError::BranchCheckedOut::name: alloc::string::String
 pub acetone_graph::error::GraphError::BranchConflict
@@ -451,6 +504,10 @@ pub acetone_graph::error::GraphError::MergeViolations(alloc::vec::Vec<acetone_gr
 pub acetone_graph::error::GraphError::Migrate(alloc::string::String)
 pub acetone_graph::error::GraphError::MultipleGraphs
 pub acetone_graph::error::GraphError::MultipleGraphs::names: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::NameConflict
+pub acetone_graph::error::GraphError::NameConflict::existing: alloc::string::String
+pub acetone_graph::error::GraphError::NameConflict::kind: &'static str
+pub acetone_graph::error::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::error::GraphError::NoAttachableGraph
 pub acetone_graph::error::GraphError::NoAttachableGraph::reason: alloc::string::String
 pub acetone_graph::error::GraphError::NoCurrentBranch
@@ -489,6 +546,10 @@ pub acetone_graph::error::GraphError::RelDiscriminatorChanged
 pub acetone_graph::error::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::error::GraphError::RelTypeRenameConflict
 pub acetone_graph::error::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::error::GraphError::ReservedName
+pub acetone_graph::error::GraphError::ReservedName::kind: &'static str
+pub acetone_graph::error::GraphError::ReservedName::name: alloc::string::String
+pub acetone_graph::error::GraphError::ReservedName::reason: &'static str
 pub acetone_graph::error::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::error::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::error::GraphError::TagExists
@@ -2167,6 +2228,8 @@ pub fn acetone_graph::repo::Transaction<'r>::put_edge(&mut self, &acetone_model:
 pub fn acetone_graph::repo::Transaction<'r>::put_node(&mut self, &acetone_model::graph_keys::NodeKey, &acetone_model::records::NodeRecord) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::put_schema(&mut self, &acetone_model::schema::SchemaEntry) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::reindex(self) -> core::result::Result<(), acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::resolve_edge(&mut self, &acetone_model::graph_keys::EdgeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::resolve_node(&mut self, &acetone_model::graph_keys::NodeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::save(self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 impl<'r> core::fmt::Debug for acetone_graph::repo::Transaction<'r>
 pub fn acetone_graph::repo::Transaction<'r>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2266,6 +2329,10 @@ pub type acetone_graph::fsck::FindingKind::Output = T
 #[non_exhaustive] pub enum acetone_graph::GraphError
 pub acetone_graph::GraphError::AmbiguousAttach
 pub acetone_graph::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::AmbiguousRefspec
+pub acetone_graph::GraphError::AmbiguousRefspec::branch: alloc::string::String
+pub acetone_graph::GraphError::AmbiguousRefspec::refspec: alloc::string::String
+pub acetone_graph::GraphError::AmbiguousRefspec::tag: alloc::string::String
 pub acetone_graph::GraphError::BranchCheckedOut
 pub acetone_graph::GraphError::BranchCheckedOut::name: alloc::string::String
 pub acetone_graph::GraphError::BranchConflict
@@ -2325,6 +2392,10 @@ pub acetone_graph::GraphError::MergeViolations(alloc::vec::Vec<acetone_graph::me
 pub acetone_graph::GraphError::Migrate(alloc::string::String)
 pub acetone_graph::GraphError::MultipleGraphs
 pub acetone_graph::GraphError::MultipleGraphs::names: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::NameConflict
+pub acetone_graph::GraphError::NameConflict::existing: alloc::string::String
+pub acetone_graph::GraphError::NameConflict::kind: &'static str
+pub acetone_graph::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::GraphError::NoAttachableGraph
 pub acetone_graph::GraphError::NoAttachableGraph::reason: alloc::string::String
 pub acetone_graph::GraphError::NoCurrentBranch
@@ -2363,6 +2434,10 @@ pub acetone_graph::GraphError::RelDiscriminatorChanged
 pub acetone_graph::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::GraphError::RelTypeRenameConflict
 pub acetone_graph::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::GraphError::ReservedName
+pub acetone_graph::GraphError::ReservedName::kind: &'static str
+pub acetone_graph::GraphError::ReservedName::name: alloc::string::String
+pub acetone_graph::GraphError::ReservedName::reason: &'static str
 pub acetone_graph::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::GraphError::TagExists
@@ -3333,6 +3408,8 @@ pub fn acetone_graph::repo::Transaction<'r>::put_edge(&mut self, &acetone_model:
 pub fn acetone_graph::repo::Transaction<'r>::put_node(&mut self, &acetone_model::graph_keys::NodeKey, &acetone_model::records::NodeRecord) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::put_schema(&mut self, &acetone_model::schema::SchemaEntry) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::reindex(self) -> core::result::Result<(), acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::resolve_edge(&mut self, &acetone_model::graph_keys::EdgeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::resolve_node(&mut self, &acetone_model::graph_keys::NodeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::save(self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 impl<'r> core::fmt::Debug for acetone_graph::repo::Transaction<'r>
 pub fn acetone_graph::repo::Transaction<'r>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result

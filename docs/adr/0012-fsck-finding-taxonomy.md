@@ -165,6 +165,10 @@ gives wrong answers while `fsck` exits zero.
   both kinds of map from their sources rather than copying them. That gives
   committed versions a repair, and the same hashes as before when nothing
   was wrong.
+- Deriving a map means decoding its source, so a rewrite now refuses a
+  history it used to copy: one where any commit holds a node, edge or schema
+  record that does not decode and a derived map needs it. No ref moves, and
+  the error names the commit.
 - A repository that passed `fsck` may now fail it.
 
 ## Update: fsck hashes what it reads (2026-12-29, acetone-i0at.1)
@@ -179,8 +183,10 @@ packed it and deleted the original.
   `StoreError::HashMismatch`, reported under the kind the unreadable object
   already had.
 - `gc` checks each object as it walks and again as it packs, and stops before
-  it writes or deletes anything. It also compares an already installed pack
-  with the bytes it would write, where it used to trust the file name.
+  it writes a pack or deletes any object. (It has already removed the anchor
+  refs of deleted worktrees, which it does first.) It also compares an already
+  installed pack with the bytes it would write, where it used to trust the
+  file name.
 - Ordinary reads stay unchecked, because they would pay on every query.
 - There is no flag to turn the check off or on. On 200,000 nodes and 200,000
   edges (98 MB loose) `fsck` went from about 2.5 to 3.0 seconds and `gc` from

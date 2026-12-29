@@ -2085,6 +2085,106 @@ fn merge_conflict_resolved_by_ordinary_write() {
     assert!(stdout(&q).contains("merged"), "{}", stdout(&q));
 }
 
+/// Mid-merge, with `a` and `b` conflicted on a node and on a relationship.
+fn repo_with_two_property_conflicts(repo: &Path) {
+    assert!(init(repo).status.success());
+    let run = |args: &[&str]| {
+        let out = acetone(repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let set = |side: &str| {
+        run(&[
+            "query",
+            &format!(
+                "MATCH (p:P {{id: 1}})-[r:R]->(:P) \
+                 SET p.a = '{side}-a', p.b = '{side}-b', r.a = '{side}-a', r.b = '{side}-b'"
+            ),
+        ]);
+        run(&["commit", "-m", side]);
+    };
+    run(&["declare-label", "P", "--key", "id"]);
+    run(&["declare-rel-type", "R"]);
+    run(&["query", "CREATE (:P {id: 1})-[:R]->(:P {id: 2})"]);
+    set("base");
+    run(&["branch", "other"]);
+    set("ours");
+    run(&["checkout", "other"]);
+    set("theirs");
+    run(&["checkout", "main"]);
+    assert!(!acetone(repo, &["merge", "other"]).status.success());
+    assert!(stdout(&acetone(repo, &["status"])).contains("4 conflict(s)"));
+}
+
+#[test]
+fn set_and_remove_resolve_only_the_properties_they_name() {
+    // acetone-dxhx.1: resolving `a` used to drop the conflict on `b`, and the
+    // commit then lost both sides' value of `b`.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    repo_with_two_property_conflicts(&repo);
+    let q = |cypher: &str| {
+        let out = acetone(&repo, &["query", cypher]);
+        assert!(out.status.success(), "{cypher}: {}", stderr(&out));
+    };
+    let status = || stdout(&acetone(&repo, &["status"]));
+
+    // An unrelated property settles nothing.
+    q("MATCH (p:P {id: 1}) SET p.c = 1");
+    assert!(status().contains("4 conflict(s)"), "{}", status());
+    q("MATCH (p:P {id: 1}) SET p.a = 'resolved'");
+    assert!(status().contains("3 conflict(s)"), "{}", status());
+    // `a` is already absent from the merged relationship: REMOVE still
+    // decides it.
+    q("MATCH (:P {id: 1})-[r:R]->() REMOVE r.a");
+    assert!(status().contains("2 conflict(s)"), "{}", status());
+
+    assert!(!acetone(&repo, &["commit", "-m", "no"]).status.success());
+    let left = acetone(
+        &repo,
+        &[
+            "query",
+            "--format",
+            "csv",
+            "CALL acetone.conflicts() YIELD label, property RETURN label, property ORDER BY label",
+        ],
+    );
+    let left = stdout(&left);
+    assert!(left.contains("P,b") && left.contains("R,b"), "{left}");
+    assert!(!left.contains(",a"), "{left}");
+
+    q("MATCH (p:P {id: 1}) SET p += {b: null}");
+    q("MATCH (:P {id: 1})-[r:R]->() SET r.b = 'kept'");
+    assert!(status().contains("all conflicts resolved"), "{}", status());
+    assert!(acetone(&repo, &["commit", "-m", "done"]).status.success());
+    let out = acetone(
+        &repo,
+        &[
+            "query",
+            "--format",
+            "json",
+            "MATCH (p:P {id: 1})-[r:R]->() RETURN p.a, p.b, r.a, r.b",
+        ],
+    );
+    let row = r#"{"p.a": "resolved", "p.b": null, "r.a": null, "r.b": "kept"}"#;
+    assert!(stdout(&out).contains(row), "{}", stdout(&out));
+}
+
+#[test]
+fn replacing_a_whole_map_or_deleting_resolves_every_property() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    repo_with_two_property_conflicts(&repo);
+    let q = |cypher: &str| {
+        let out = acetone(&repo, &["query", cypher]);
+        assert!(out.status.success(), "{cypher}: {}", stderr(&out));
+    };
+    let status = || stdout(&acetone(&repo, &["status"]));
+    q("MATCH (:P {id: 1})-[r:R]->() SET r = {}");
+    assert!(status().contains("2 conflict(s)"), "{}", status());
+    q("MATCH (p:P {id: 1}) DETACH DELETE p");
+    assert!(status().contains("all conflicts resolved"), "{}", status());
+}
+
 #[test]
 fn merge_renders_edge_and_schema_conflicts() {
     // acetone-5fh: the CLI's conflict rendering for the Edges and Schema maps

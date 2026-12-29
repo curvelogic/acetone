@@ -43,11 +43,11 @@ graph data never reaches the terminal raw.
 `query` and `schema` take `--at <ref>` — a branch or tag short name, full ref
 name or commit hash, optionally with git ancestry suffixes (`main~1`,
 `HEAD^`, `main^2`) — to read a past version without checking it out:
-whole-query time travel. Refspecs resolve in git's order (exact `refs/…` path,
-then tags, then branches, then a commit hash — with one divergence: a ref
-whose *name* is itself 40 hex characters resolves as a ref, where git would
-ignore it and use the object), and annotated tags are peeled to their target
-commit. With no `--at`, the current workspace state is used.
+whole-query time travel. A full commit hash, `HEAD` (or `@`) and a `refs/…`
+path each always mean what they say. Anything else is a tag or branch short
+name, and one that is both is refused, naming the two full paths. Annotated
+tags are peeled to their target commit. With no `--at`, the current workspace
+state is used.
 
 ### `--format`
 
@@ -158,6 +158,10 @@ full ref name or commit hash, with any ancestry suffix); the new branch is not c
 commit or graph data is deleted, so the branch's commits stay reachable by
 hash — and the checked-out branch is refused. Takes `--json`.
 
+A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
+commit hash, start with `-` or `refs/`, or be a path prefix of an existing
+branch (or the reverse). The same rules apply to a new tag.
+
 ### `acetone tag [NAME [REFSPEC]] [-m <MESSAGE>] [--author <AUTHOR>] [--delete NAME]`
 
 With no argument, list the graph's tags (short names). With `NAME`, create
@@ -202,7 +206,8 @@ and a branch checked out; fast-forwards when possible, otherwise a clean
 three-way merge writes a two-parent merge commit. Conflicts — cell-level (a
 key edited incompatibly) or graph-level (a dangling edge or broken schema
 constraint) — enter a merge-in-progress state: resolve cell conflicts with
-`acetone resolve --all-ours|--all-theirs` or by writing the entities, repair
+`acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
+conflicted property (a write resolves only the properties it names), repair
 graph violations by editing the graph, then `acetone commit` to complete (it
 re-validates first). `merge --abort` discards the merge and restores the
 pre-merge branch tip; `REF` may be omitted only with `--abort`. `--author`
@@ -475,19 +480,23 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 
 ### `acetone fsck`
 
-Verify repository integrity: manifest decode, chunk reachability and
-prolly-tree structure for every version reachable from workspaces, branches
-and tags; that the reverse edge map and every index are exactly what the
-edges and nodes imply; and that each map is stored in canonical form. All of
-those are errors. Declared-constraint breaches are advisories. Exits non-zero
-when any error-severity finding exists. See the [recovery runbook](../recovery/runbook.md).
+Verify repository integrity: that every object read hashes to its name,
+manifest decode, chunk reachability and prolly-tree structure for every
+version reachable from workspaces, branches and tags; that every record
+decodes; that the reverse edge map and every index are exactly what the edges
+and nodes imply; and that the node, edge, reverse edge and index maps are
+stored in canonical form. All of those are errors. Declared-constraint
+breaches are advisories. Exits non-zero when any error-severity finding
+exists. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
 chunks against their predecessors and prune the loose copies and earlier packs
 it replaces. Representation-only — preserves every object exactly: one that
-nothing reaches is left as a loose object. Run periodically after churn to
+nothing reaches is left as a loose object. Each object is compared with its
+hash first: if a reachable one is damaged, gc names it and stops, with no pack
+written and no object deleted. Run periodically after churn to
 reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`

@@ -174,8 +174,8 @@ fn physically_corrupted_loose_object_is_reported_corrupt() {
     let repo = init_repo(dir.path());
     commit_many_nodes(&repo, 2500);
     let victim = a_non_root_nodes_chunk(&repo);
-    // Overwrite the loose object's on-disk bytes: git's zlib/hash checks
-    // fail on read, so the store cannot return the chunk — a corrupt signal.
+    // Overwrite the loose object's on-disk bytes: they no longer
+    // inflate, so the store cannot return the chunk — a corrupt signal.
     let path = loose_object_path(&repo, &victim);
     fs::remove_file(&path).expect("remove");
     fs::write(&path, b"\xff\xff\xff not a valid loose object \x00\x01\x02").expect("write garbage");
