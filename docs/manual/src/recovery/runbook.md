@@ -317,6 +317,14 @@ earlier left it out. A query that uses the index misses the node, and `reindex`
 stops at it. Store a shallower value and commit; that also puts the node in the
 index.
 
+A commit made before that keeps the value, so `fsck` goes on reporting it and
+`acetone migrate` refuses to rewrite the history that contains it. Everything
+else in that commit reads as before, and later commits are sound, so you can
+leave it. For a repository that passes `fsck` or that `migrate` accepts,
+declare the same schema in a new repository, then `acetone export` the corrected
+version and `acetone import` it there. The old history stays in the old
+repository.
+
 **Fix.** No data is lost: both maps are rebuilt from the nodes and forward
 edges. For the workspace:
 

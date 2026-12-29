@@ -9,7 +9,8 @@
 //!
 //! Corruption handling: every node is validated on read against its place in
 //! the tree (`Located` in `node.rs`), so a hostile tree produces an `Err`
-//! item, never out-of-order or duplicated results. After yielding an error the scan is fused.
+//! item, never out-of-order or duplicated results. After yielding an error the
+//! scan is fused.
 
 use std::ops::{Bound, RangeBounds};
 

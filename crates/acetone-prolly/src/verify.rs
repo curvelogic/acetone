@@ -5,10 +5,10 @@
 //! only needs child *addresses* and therefore never reads leaves — this
 //! walk reads every chunk's bytes (root, internal nodes and leaves) and
 //! validates each against its position in the tree with the same check
-//! the read paths apply (`Located` in `node.rs`): the level tag must match the level
-//! the tree claims, the child's last key must equal its parent's boundary
-//! claim, and its first key must lie above the preceding sibling's. A
-//! chunk that fails any check, or that the store cannot return, is a
+//! the read paths apply (`Located` in `node.rs`): the level tag must match
+//! the level the tree claims, the child's last key must equal its parent's
+//! boundary claim, and its first key must lie above the preceding sibling's.
+//! A chunk that fails any check, or that the store cannot return, is a
 //! [`ChunkFault`].
 //!
 //! # Totality (hostile input)

@@ -1447,11 +1447,18 @@ fn check_manifest(
                         0 => String::new(),
                         n => format!(" (and {n} more)"),
                     };
+                    let remedy = match map.origin {
+                        Origin::Commit { .. } => "a commit cannot be corrected, only a later one",
+                        _ => "change the value",
+                    };
+                    let cause = std::error::Error::source(first)
+                        .map(|cause| format!(" ({cause})"))
+                        .unwrap_or_default();
                     report.push(
                         FindingKind::IndexInconsistency,
                         map.origin,
                         Some(map.id.clone()),
-                        format!("index {name:?} is incomplete: {first}{more}; change the value"),
+                        format!("index {name:?} is incomplete: {first}{cause}{more}; {remedy}"),
                     );
                 }
                 check_index_consistency(&map, name, expected, report);

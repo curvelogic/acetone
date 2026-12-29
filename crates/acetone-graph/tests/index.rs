@@ -7,6 +7,7 @@ use std::path::Path;
 
 use acetone_graph::GraphError;
 use acetone_graph::fsck::{self, FindingKind};
+use acetone_graph::migrate::{Rechunk, rewrite_history};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
@@ -987,6 +988,15 @@ fn a_value_no_index_entry_can_hold_is_refused() {
 /// must say so, and the write that corrects the value must go through.
 #[test]
 fn a_node_an_earlier_version_left_out_is_reported_and_can_be_corrected() {
+    left_out_by_an_earlier_version(false);
+}
+
+#[test]
+fn a_commit_that_left_a_node_out_stays_reported_and_stops_migrate() {
+    left_out_by_an_earlier_version(true);
+}
+
+fn left_out_by_an_earlier_version(committed: bool) {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
     declare_host_label(&repo);
@@ -1035,7 +1045,16 @@ fn a_node_an_earlier_version_left_out_is_reported_and_can_be_corrected() {
         .collect();
     assert_eq!(found.len(), 1, "{:?}", report.findings);
     assert!(found[0].to_string().contains("web1"), "{}", found[0]);
+    assert!(found[0].to_string().contains("change the value"));
     assert_unindexable(repo.begin_write().expect("begin").reindex());
+
+    // An unrelated commit takes the value into history.
+    if committed {
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(&node("Host", "web2"), &record(&[]))
+            .expect("put");
+        tx.commit("unrelated", &[], None).expect("commit");
+    }
 
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(
@@ -1044,6 +1063,24 @@ fn a_node_an_earlier_version_left_out_is_reported_and_can_be_corrected() {
     )
     .expect("put");
     tx.commit("correct it", &[], None).expect("commit");
-    assert!(fsck::check(&repo).expect("fsck").is_clean());
     assert_eq!(index_contents(&repo, "host_region").len(), 1);
+    repo.begin_write()
+        .expect("begin")
+        .reindex()
+        .expect("reindex");
+    let report = fsck::check(&repo).expect("fsck");
+    if !committed {
+        assert!(report.is_clean(), "{:?}", report.findings);
+        return;
+    }
+    // The commit keeps it (ADR-0027): fsck says so once, migrate refuses.
+    let errors: Vec<_> = report.errors().map(ToString::to_string).collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("a commit cannot be corrected"),
+        "{errors:?}"
+    );
+    let transform = Rechunk::new(repo.workspace_manifest().expect("manifest").chunk_params);
+    let err = rewrite_history(&repo, &transform).expect_err("must be refused");
+    assert!(err.to_string().contains("cannot be rewritten"), "{err}");
 }

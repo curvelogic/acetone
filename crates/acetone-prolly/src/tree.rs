@@ -73,8 +73,9 @@ enum Item {
     /// the node's own trailing cut is reproducible; otherwise read and
     /// re-chunked.
     Old { node: Untouched, is_final: bool },
-    /// An untouched old subtree rooted strictly above the current level. Passes through unopened unless a shifted boundary
-    /// cascades into it, in which case it is expanded one level at a time.
+    /// An untouched old subtree rooted strictly above the current level.
+    /// Passes through unopened unless a shifted boundary cascades into it, in
+    /// which case it is expanded one level at a time.
     Subtree { node: Untouched, is_final: bool },
     /// Fresh entries to chunk. `base`, when set, is the old chunk these
     /// entries were derived from (a rewritten leaf, or a re-chunked node):

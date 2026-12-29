@@ -330,7 +330,8 @@ Declare a property index `idx/<name>`. The index is built from the current
 nodes and maintained transactionally thereafter; it accelerates equality
 lookups. Repeat `--property`, in order, for a **composite** index — its key
 is the ordered tuple of those property values. Indexes are null- and
-NaN-blind.
+NaN-blind. A node whose indexed value no entry can hold (a list nested about
+128 deep) is refused, at declaration and at every later write.
 
 ### `acetone reindex`
 

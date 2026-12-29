@@ -43,6 +43,13 @@ key is the ordered tuple of those properties' values.
   entry, which nests the value once more. A write or declaration that needs
   such an entry is refused, a merge or `migrate` that does stops, and `fsck`
   reports a node an earlier version left out.
+  This holds for commits too, whose values cannot change. `fsck` keeps
+  reporting such a commit after the value is corrected, and `migrate` refuses
+  the history that contains it. The alternative, leaving the node out of an old
+  commit's index as before, would have `migrate` write new commits whose index
+  is known to be wrong and `fsck` pass them. Only a value nested that deep
+  under an indexed property is affected, and the rest of the commit reads as
+  it did.
 - **CLI.** `acetone declare-index <name> --label L --property p1 --property p2 …`
   — `--property` repeats, in order.
 

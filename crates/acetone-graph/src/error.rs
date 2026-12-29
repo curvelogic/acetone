@@ -39,7 +39,7 @@ pub enum GraphError {
     /// hold, such as a list nested too deep. Leaving the node out would make
     /// the index answer wrongly, so the write (or the index) is refused.
     #[error(
-        "node {node} cannot be indexed on ({}): {source}",
+        "node {node} cannot be indexed on ({}): the value has no index entry",
         properties.join(", ")
     )]
     Unindexable {
