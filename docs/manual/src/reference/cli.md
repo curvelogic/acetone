@@ -517,9 +517,9 @@ it replaces. Every object still in use is preserved exactly. An object of
 acetone's that nothing reaches is deleted once `DAYS` (14 by default) have
 passed since a run first saw it unreachable and since it was last written;
 `--keep-unreachable` deletes none. `--grace-days 0` deletes at once, and is only
-safe while nothing else uses the repository. Each object of
-the graph's is compared with its hash: if a reachable one is damaged, gc names
-it and stops, with no pack left behind and no object deleted. Run periodically after churn to
+safe while nothing else uses the repository. Each object of the graph's is
+compared with its hash: if a reachable one is damaged, gc names it and stops,
+with no pack left behind and no object deleted. Run periodically after churn to
 reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`

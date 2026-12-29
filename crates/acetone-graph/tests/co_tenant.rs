@@ -276,8 +276,6 @@ fn gc_scopes_to_the_graph_and_leaves_code_storage_untouched() {
     );
 }
 
-/// ADR-0095: with no grace period, `gc` deletes the graph's old workspaces and
-/// leaves the user's own unreachable objects.
 /// `gc` does not compare the project's own files with their hashes. That is
 /// for git to do.
 #[test]
@@ -301,6 +299,8 @@ fn a_damaged_project_file_does_not_stop_gc() {
     assert_eq!(std::fs::read(&path).expect("read"), bytes);
 }
 
+/// ADR-0095: with no grace period, `gc` deletes the graph's old workspaces and
+/// leaves the user's own unreachable objects.
 #[test]
 fn gc_deletes_the_graphs_garbage_and_not_the_users() {
     let (project, _dir, _, _) = code_repo();

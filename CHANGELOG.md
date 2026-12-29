@@ -339,6 +339,11 @@ fine.)
   Such a pattern now also takes each relationship only once, as `MATCH` does.
   A query with one may return fewer rows than before.
 
+- **A relationship added and deleted in one transaction no longer needs its
+  ends** (acetone-dxhx.14). Such a transaction, which only the library can
+  write, was refused with `DanglingEdge` if it also deleted one of the ends,
+  though its result was sound. Format impact: none.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.

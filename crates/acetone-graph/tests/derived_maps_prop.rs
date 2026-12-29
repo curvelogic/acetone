@@ -162,15 +162,6 @@ fn run(repo: &Repository, model: &mut Model, ops: &[Op]) {
             Op::Commit => {
                 tx.commit_allow_empty("step", &[], None).expect("commit");
             }
-            // A transaction refuses to delete the end of a relationship it
-            // also added and deleted (acetone-dxhx.14), so end it first.
-            Op::DeleteNode(_) => {
-                tx.save().expect("save");
-                assert_sound(repo);
-                tx = repo.begin_write().expect("begin");
-                stage(&mut tx, model, op);
-                continue;
-            }
             _ => {
                 stage(&mut tx, model, op);
                 continue;
