@@ -3,6 +3,7 @@
 //! report internally consistent. The published conformance statement must
 //! show the figures this run gives.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -70,11 +71,42 @@ fn the_conformance_statement_is_current() {
     for (published, current) in published.lines().zip(current.lines()) {
         assert_eq!(
             published, current,
-            "docs/conformance.md is out of date; run: cargo run --release -p acetone-tck \
-             --bin tck_runner -- --bless-page docs/conformance.md"
+            "docs/conformance.md is out of date; run scripts/bless-conformance.sh"
         );
     }
     assert_eq!(published.lines().count(), current.lines().count());
+}
+
+/// No scenario stops passing unnoticed, whether it now fails or has become
+/// unsupported. `passing.txt` names them all, so a scenario that starts to
+/// pass is listed too, and cannot be lost again without a word.
+#[test]
+fn the_passing_scenarios_are_the_listed_ones() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("passing.txt");
+    let listed = std::fs::read_to_string(&path).expect("tck/passing.txt");
+    let listed: BTreeSet<&str> = listed.lines().collect();
+    let passing: BTreeSet<&str> = REPORT.passing.iter().map(String::as_str).collect();
+    assert_eq!(
+        passing.len(),
+        REPORT.totals.passed,
+        "two passing scenarios share a name, so losing one would not show"
+    );
+    let names = |set: BTreeSet<&&str>| {
+        set.into_iter()
+            .map(|s| format!("\n  {s}"))
+            .collect::<String>()
+    };
+    let lost = names(listed.difference(&passing).collect());
+    let new = names(passing.difference(&listed).collect());
+    assert!(
+        lost.is_empty(),
+        "these scenarios no longer pass:{lost}\n\
+         If that is intended, run scripts/bless-conformance.sh and say why in the pull request."
+    );
+    assert!(
+        new.is_empty(),
+        "these scenarios now pass:{new}\nRun scripts/bless-conformance.sh to list them."
+    );
 }
 
 /// The manual shows the statement itself, not a second one that can differ.

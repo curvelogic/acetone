@@ -1,10 +1,12 @@
 //! Runs the vendored TCK and emits the conformance report.
 //!
 //! Usage: `tck_runner [--features <dir>] [--report <file.json>]
-//! [--bless-page <file.md>]`
+//! [--bless-page <file.md>] [--bless-passing <file.txt>]`
 //!
 //! `--bless-page` rewrites the generated tables of the conformance statement,
-//! `docs/conformance.md`, from this run.
+//! `docs/conformance.md`, from this run, and `--bless-passing` rewrites the
+//! list of passing scenarios, `tck/passing.txt`. `scripts/bless-conformance.sh`
+//! does both.
 //!
 //! Exit code 0 means the harness ran to completion, whatever the pass rate.
 //! Non-zero means the harness itself failed: an unreadable corpus, an unknown
@@ -19,6 +21,7 @@ fn main() -> ExitCode {
     let mut features = PathBuf::from("tck/features");
     let mut report_path: Option<PathBuf> = None;
     let mut page_path: Option<PathBuf> = None;
+    let mut passing_path: Option<PathBuf> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -34,6 +37,10 @@ fn main() -> ExitCode {
             "--bless-page" => match args.next() {
                 Some(file) => page_path = Some(PathBuf::from(file)),
                 None => return usage("--bless-page needs a file path"),
+            },
+            "--bless-passing" => match args.next() {
+                Some(file) => passing_path = Some(PathBuf::from(file)),
+                None => return usage("--bless-passing needs a file path"),
             },
             other => return usage(&format!("unknown argument {other:?}")),
         }
@@ -75,12 +82,20 @@ fn main() -> ExitCode {
         }
         println!("figures updated in {}", path.display());
     }
+
+    if let Some(path) = passing_path {
+        if let Err(e) = std::fs::write(&path, report.passing_list()) {
+            eprintln!("cannot write {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+        println!("passing scenarios listed in {}", path.display());
+    }
     ExitCode::SUCCESS
 }
 
 fn usage(problem: &str) -> ExitCode {
     eprintln!(
-        "{problem}\nusage: tck_runner [--features <dir>] [--report <file.json>] [--bless-page <file.md>]"
+        "{problem}\nusage: tck_runner [--features <dir>] [--report <file.json>] [--bless-page <file.md>] [--bless-passing <file.txt>]"
     );
     ExitCode::FAILURE
 }

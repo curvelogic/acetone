@@ -192,14 +192,15 @@ These can leave a fault uncounted, as unsupported:
 
 ## Reading a change
 
-More failures or fewer passes is a regression unless the change says why.
-Passes that turn into unsupported scenarios are a regression too, even though
-the failures stay the same.
+A scenario that no longer passes is a regression unless the change says why,
+whether it now fails or has become unsupported. `tck/passing.txt` lists every
+scenario that passes, and CI fails when the list and a run differ, so a lost
+scenario is a line removed in the change that lost it.
 
-To run the corpus and update the tables on this page:
+To run the corpus, and update the list and the tables on this page:
 
 ```bash
-cargo run --release -p acetone-tck --bin tck_runner -- --bless-page docs/conformance.md
+scripts/bless-conformance.sh
 ```
 
 CI also runs the corpus on every commit, in the job "openCypher TCK
