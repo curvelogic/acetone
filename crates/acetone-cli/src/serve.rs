@@ -114,11 +114,9 @@ trait Transport: Read + Write {
     fn start_message(&mut self) {}
 }
 
-/// A unix socket whose peer must keep up (ADR-0090). The socket's own timeout
-/// bounds one read or write, so a peer that moves a byte at a time never
-/// meets it. This also bounds the time spent waiting for the peer over a whole
-/// message: [`io_timeout`], and a second more for each [`SLOWEST_PEER`] bytes
-/// moved.
+/// A unix socket whose peer must keep up (ADR-0090). No wait is
+/// longer than [`io_timeout`], and nor is all the waiting for the peer over one
+/// message, but for a second more for each [`SLOWEST_PEER`] bytes moved.
 struct PacedSocket {
     socket: UnixStream,
     grace: std::time::Duration,
@@ -155,11 +153,18 @@ impl PacedSocket {
                 "the peer is too slow",
             ));
         }
-        // A timeout under a microsecond would round down to none at all.
-        limit(
-            &self.socket,
-            Some(left.max(std::time::Duration::from_millis(1))),
-        )?;
+        // Time earned by moving bytes is for moving more: a peer that stops
+        // altogether has the grace and no longer. A timeout under a
+        // microsecond would round down to none at all.
+        let wait = left
+            .min(self.grace)
+            .max(std::time::Duration::from_millis(1));
+        match limit(&self.socket, Some(wait)) {
+            // macOS refuses to set a timeout once the peer has closed; the
+            // step then returns at once.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {}
+            set => set?,
+        }
         let start = std::time::Instant::now();
         let result = step(&mut self.socket);
         self.waited = self.waited.saturating_add(start.elapsed());
@@ -233,9 +238,11 @@ const SMALL_FRAME_BYTES: usize = 128 * 1024;
 /// the budget for it.
 const SMALL_PARSED_BYTES: usize = 1024 * 1024;
 
-/// The memory that larger frames may need at one time, over all connections:
-/// their text, and what they become when parsed ([`parsed_bytes`]).
-const FRAME_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+/// The larger frames held at one time as text, over all connections.
+const FRAME_BUDGET_BYTES: usize = 4 * MAX_FRAME_BYTES as usize;
+
+/// The memory they may need at one time once parsed ([`parsed_bytes`]).
+const PARSED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// Payloads (`schema-apply`, `import`) being received or applied at one time.
 /// Their own bound, so that a client still sending one does not hold a permit
@@ -252,8 +259,11 @@ struct Bounds {
     execution: Semaphore,
     lookups: Semaphore,
     payloads: Semaphore,
-    /// Bytes, not requests.
+    /// Bytes of large frames as text, then bytes of what they become. A frame
+    /// takes them in that order and only waits for the second while holding
+    /// the first, so two frames cannot each hold what the other needs.
     frames: Semaphore,
+    parsed: Semaphore,
     /// How long to wait for a place among the payloads or the frames.
     patience: std::time::Duration,
 }
@@ -265,6 +275,7 @@ impl Bounds {
             lookups: Semaphore::new(MAX_LOOKUPS),
             payloads: Semaphore::new(MAX_PAYLOADS),
             frames: Semaphore::new(FRAME_BUDGET_BYTES),
+            parsed: Semaphore::new(PARSED_BUDGET_BYTES),
             patience: io_timeout(),
         }
     }
@@ -2125,7 +2136,7 @@ fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Opti
     let text_share = if bytes <= SMALL_FRAME_BYTES {
         None
     } else {
-        Some(frame_share(stream, bounds, bytes)?)
+        Some(frame_share(stream, &bounds.frames, bounds, bytes)?)
     };
     let mut buf = vec![0u8; bytes];
     // A read timeout fires as WouldBlock/TimedOut: a truncated or
@@ -2137,8 +2148,8 @@ fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Opti
         None
     } else {
         // The largest of all may need more than there is: it goes alone.
-        let most = FRAME_BUDGET_BYTES - MAX_FRAME_BYTES as usize;
-        Some(frame_share(stream, bounds, parsed.min(most))?)
+        let most = parsed.min(PARSED_BUDGET_BYTES);
+        Some(frame_share(stream, &bounds.parsed, bounds, most)?)
     };
     Ok(Some(Frame {
         json: serde_json::from_slice(&buf).context("parsing frame JSON")?,
@@ -2147,14 +2158,15 @@ fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Opti
     }))
 }
 
-/// A share of the frame budget. If there is none in time the client is told,
+/// A share of one of the frame budgets. If there is none in time the client is told,
 /// and the error closes the connection.
 fn frame_share<'b>(
     stream: &mut dyn Transport,
-    bounds: &'b Bounds,
+    budget: &'b Semaphore,
+    bounds: &Bounds,
     bytes: usize,
 ) -> Result<Permit<'b>> {
-    if let Some(share) = bounds.frames.acquire_within(bytes, bounds.patience) {
+    if let Some(share) = budget.acquire_within(bytes, bounds.patience) {
         return Ok(share);
     }
     write_frame(
@@ -2333,8 +2345,8 @@ mod tests {
         let (mut ours, mut theirs) = pair();
         send(&mut theirs, objects.as_bytes());
         let frame = read_frame(&mut ours, &bounds).expect("read");
-        let left = lock_count(&bounds.frames.count).to_owned();
-        assert_eq!(left, FRAME_BUDGET_BYTES - parsed_bytes(objects.as_bytes()));
+        let left = lock_count(&bounds.parsed.count).to_owned();
+        assert_eq!(left, PARSED_BUDGET_BYTES - parsed_bytes(objects.as_bytes()));
         drop(frame);
         // The same marks inside a string are only text.
         let text = json!({"chunk": objects}).to_string();
@@ -2344,6 +2356,61 @@ mod tests {
             parsed_bytes(quoted.as_bytes()),
             quoted.len() + 160 + 128 + 16
         );
+    }
+
+    /// Two frames that each need most of the budget are served one after the
+    /// other: neither holds what the other waits for.
+    #[test]
+    fn two_very_large_frames_are_both_served() {
+        let bounds = Bounds {
+            patience: Duration::from_secs(10),
+            ..Bounds::new(1)
+        };
+        let rows = format!("[{}0]", "{},".repeat(300_000));
+        assert!(parsed_bytes(rows.as_bytes()) > PARSED_BUDGET_BYTES / 2);
+        let both_read = std::sync::Barrier::new(2);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let (mut ours, mut theirs) = pair();
+                    let rows = &rows;
+                    both_read.wait();
+                    std::thread::scope(|inner| {
+                        inner.spawn(move || send(&mut theirs, rows.as_bytes()));
+                        assert!(read_frame(&mut ours, &bounds).expect("served").is_some());
+                    });
+                });
+            }
+        });
+        assert!(start.elapsed() < Duration::from_secs(9));
+        // Also when the text of the frames takes up its whole budget.
+        let _text = bounds
+            .frames
+            .acquire_within(FRAME_BUDGET_BYTES, Duration::ZERO);
+        assert!(
+            bounds
+                .parsed
+                .acquire_within(PARSED_BUDGET_BYTES, Duration::ZERO)
+                .is_some(),
+            "text takes nothing from the budget for parsed frames"
+        );
+    }
+
+    /// Time earned by moving much is not time to stand still.
+    #[test]
+    fn a_peer_that_stops_has_only_the_grace() {
+        let (mut ours, mut theirs) = pair();
+        let bytes = 1024 * 1024;
+        let sender = std::thread::spawn(move || {
+            theirs.write_all(&vec![0; bytes]).expect("all of it");
+            theirs
+        });
+        ours.read_exact(&mut vec![0; bytes]).expect("all of it");
+        let start = Instant::now();
+        assert!(ours.read(&mut [0]).is_err());
+        assert!(start.elapsed() < ours.grace * 3);
+        drop(sender.join());
     }
 
     /// The waits of one message are counted, not those of a connection.

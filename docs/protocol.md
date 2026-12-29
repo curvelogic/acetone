@@ -73,7 +73,8 @@ client must tolerate an id-less error as its first frame.
 On the socket transport a peer must keep up. While the daemon waits for
 one message, it waits at most 30 seconds in all
 (`ACETONE_SERVE_IO_TIMEOUT_SECS`), and a second more for each 64 KiB that
-has arrived or been taken; past that it closes the connection. A message is
+has arrived or been taken; past that, or after 30 seconds in which nothing
+moves, it closes the connection. A message is
 one frame, one whole chunk stream, or one whole reply. The time the daemon
 spends working does not count.
 
@@ -86,7 +87,8 @@ What connections share is bounded, each thing apart from the others
 | Requests executing | `--max-concurrent` (4) |
 | `status` and `schema` requests | 4 |
 | Payloads being received or applied (`schema-apply`, `import`) | 8 |
-| Memory for frames over 128 KiB, and for those that need over 1 MiB once parsed | 256 MiB in all, by estimate |
+| Frames over 128 KiB, as text | 64 MiB of them in all |
+| Frames that need over 1 MiB once parsed | 256 MiB of memory in all, by estimate |
 
 A payload takes its execution permit once it has arrived. A payload or a
 large frame that finds no place within the same 30 seconds is answered with
