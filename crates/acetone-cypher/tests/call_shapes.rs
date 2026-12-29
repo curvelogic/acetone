@@ -138,7 +138,7 @@ fn a_query_that_ends_in_a_call_gives_every_call_s_columns() {
                 vec!["\"one\"", "\"P\"", "\"added\""],
             ],
         ),
-        // A WITH ends the names before it, unless it passes them on.
+        // Columns from before a WITH are left out, even if it passes them on.
         (
             "CALL acetone.log() YIELD subject WITH count(*) AS commits \
              CALL acetone.diff('main~1', 'main') YIELD kind",
