@@ -761,12 +761,13 @@ $ acetone query 'MERGE (s:Service {name: "search"}) MERGE (h:Host {name: "app2"}
 (no changes)
 ```
 
-**Update and remove properties.** `SET` writes, `REMOVE` deletes a property
-(both count as property writes in the summary line):
+**Update and remove properties.** `SET` writes a property and `REMOVE` deletes
+one. The summary line counts them apart, and a `REMOVE` of a property that was
+not there counts for nothing:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "search"}) SET s.owner = "web" REMOVE s.reviewed'
-2 properties set
+1 property set, 1 property removed
 ```
 
 One `SET` is off limits, by design: **key properties are immutable**,
@@ -796,6 +797,22 @@ $ acetone query 'MATCH (s:Service {name: "search"}) DETACH DELETE s'
 1 node deleted, 1 relationship deleted
 ```
 
+Later clauses cannot read or change what the query has deleted. If you need
+something from it, take that first:
+
+```console
+$ acetone query 'MATCH (s:Service {name: "vault"}) DELETE s RETURN s.tier'
+error: line 1, column 51: this node was deleted earlier in the query: take what you need from it with WITH before the DELETE
+$ acetone query 'MATCH (s:Service {name: "vault"}) WITH s, s.tier AS tier DELETE s RETURN tier'
+┌──────┐
+│ tier │
+├──────┤
+│ core │
+└──────┘
+1 row
+1 node deleted
+```
+
 **Wrap up the experiment.** The workspace is dirty, and `checkout` says so:
 
 ```console
@@ -803,7 +820,7 @@ $ acetone status
 On branch scratch
 HEAD: 5884ee9c683c4e3b6c03e4fbdca30196cbcf4295
 workspace: dirty
-nodes: 16, edges: 15, schema entries: 7
+nodes: 15, edges: 15, schema entries: 7
 $ acetone checkout main
 error: checking out branch "main": workspace has uncommitted changes; commit them first
 ```

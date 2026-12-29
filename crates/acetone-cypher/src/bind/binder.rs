@@ -122,6 +122,39 @@ const AGG_OK: ExprCtx = ExprCtx {
     in_aggregate: false,
 };
 
+/// Refuse a DELETE of something that is never a node, relationship or path,
+/// whatever its parts hold.
+fn check_deletable(target: &BoundExpr) -> Result<(), BindError> {
+    match target {
+        BoundExpr::HasLabels { span, .. } => Err(BindError::DeleteOfLabel { span: *span }),
+        BoundExpr::Literal {
+            value: ast::Literal::Null,
+            ..
+        }
+        | BoundExpr::Parameter { .. }
+        | BoundExpr::Variable { .. }
+        | BoundExpr::Property { .. }
+        | BoundExpr::Index { .. }
+        | BoundExpr::Function { .. }
+        | BoundExpr::Aggregate { .. }
+        | BoundExpr::Case { .. }
+        | BoundExpr::Reduce { .. } => Ok(()),
+        BoundExpr::Literal { .. }
+        | BoundExpr::Unary { .. }
+        | BoundExpr::Binary { .. }
+        | BoundExpr::IsNull { .. }
+        | BoundExpr::PatternComprehension { .. }
+        | BoundExpr::ListLiteral { .. }
+        | BoundExpr::ListComprehension { .. }
+        | BoundExpr::Quantifier { .. }
+        | BoundExpr::MapLiteral { .. }
+        | BoundExpr::Slice { .. }
+        | BoundExpr::PatternPredicate { .. } => Err(BindError::DeleteOfValue {
+            span: target.span(),
+        }),
+    }
+}
+
 impl<'a> Binder<'a> {
     fn declare(&mut self, name: &str, kind: EntityKind, labels: Vec<String>) -> VarId {
         let id = VarId(self.variables.len() as u32);
@@ -207,7 +240,9 @@ impl<'a> Binder<'a> {
             ast::Clause::Delete(d) => {
                 let mut targets = Vec::new();
                 for target in &d.targets {
-                    targets.push(self.expr(target, NO_AGG)?);
+                    let bound = self.expr(target, NO_AGG)?;
+                    check_deletable(&bound)?;
+                    targets.push(bound);
                 }
                 Ok(BoundClause::Delete {
                     detach: d.detach,

@@ -53,6 +53,45 @@ mod tests {
     }
 
     #[test]
+    fn delete_refuses_what_is_never_an_entity() {
+        for (target, detail) in [
+            ("n:Person", "InvalidDelete"),
+            ("(n:Person)", "InvalidDelete"),
+            ("1", "InvalidArgumentType"),
+            ("'n'", "InvalidArgumentType"),
+            ("1 + 1", "InvalidArgumentType"),
+            ("-n.x", "InvalidArgumentType"),
+            ("n IS NULL", "InvalidArgumentType"),
+            ("[n]", "InvalidArgumentType"),
+            ("[n][0..1]", "InvalidArgumentType"),
+            ("[x IN [n] | x]", "InvalidArgumentType"),
+            ("[(n)-->(m) | m]", "InvalidArgumentType"),
+            ("any(x IN [n] WHERE true)", "InvalidArgumentType"),
+            ("{a: n}", "InvalidArgumentType"),
+        ] {
+            let query = format!("MATCH (n) DELETE n, {target}");
+            let err = bind_lenient(&query).expect_err(&query);
+            assert_eq!(err.tck_detail(), Some(detail), "{query}");
+            assert!(err.span().start >= "MATCH (n) DELETE n, ".len(), "{query}");
+        }
+        for target in [
+            "n",
+            "null",
+            "$n",
+            "n.x",
+            "[n][0]",
+            "{a: n}.a",
+            "head([n])",
+            "coalesce(null, n)",
+            "CASE WHEN true THEN n END",
+            "reduce(a = null, x IN [n] | x)",
+        ] {
+            let query = format!("MATCH (n) DETACH DELETE {target}");
+            bind_lenient(&query).expect(&query);
+        }
+    }
+
+    #[test]
     fn resolves_variables_across_clauses() {
         let bound = bind_lenient("MATCH (n:Host) WHERE n.up RETURN n.hostname AS h").unwrap();
         assert_eq!(bound.variables[0].name, "n");

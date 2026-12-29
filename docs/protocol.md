@@ -104,8 +104,9 @@ Streamed frame vocabulary (each carries the request's `id`):
   Rows stream as `row` frames, advisories as `advisory` frames; the
   terminal `ok` carries `{"rows": n}` plus, for a write, a `write`
   object with the summary counts (`nodes_created`,
-  `relationships_created`, `properties_set`, `labels_added`,
-  `labels_removed`, `nodes_deleted`, `relationships_deleted`).
+  `relationships_created`, `properties_set`, `properties_removed`,
+  `labels_added`, `labels_removed`, `nodes_deleted`,
+  `relationships_deleted`).
   `autodeclare: true` opts a write into relationship-type coinage
   (ADR-0060). `at: "<refspec>"` runs a **read** against that version
   (git ancestry syntax accepted, e.g. `main~1`); a write with `at` is

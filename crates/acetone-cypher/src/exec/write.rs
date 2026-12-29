@@ -38,7 +38,11 @@ const ENTRY_BYTES: u64 = 96;
 pub struct WriteSummary {
     pub nodes_created: u64,
     pub relationships_created: u64,
+    /// Properties given a value, one for each assignment.
     pub properties_set: u64,
+    /// Properties that a node or relationship had and lost: by `REMOVE`, by a
+    /// null, or by a `SET n = {…}` whose map leaves them out.
+    pub properties_removed: u64,
     pub labels_added: u64,
     pub labels_removed: u64,
     pub nodes_deleted: u64,
@@ -49,6 +53,29 @@ impl WriteSummary {
     /// Whether any change was recorded (drives "nothing to commit").
     pub fn is_empty(&self) -> bool {
         *self == WriteSummary::default()
+    }
+
+    /// Write the map of a `SET n = {…}` or `SET n += {…}` over `held`, and
+    /// count what that sets and removes.
+    fn write_properties(
+        &mut self,
+        held: &mut BTreeMap<String, Value>,
+        written: &BTreeMap<String, Value>,
+        merge: bool,
+    ) {
+        if !merge {
+            let before = held.len();
+            held.retain(|key, _| written.contains_key(key));
+            self.properties_removed += (before - held.len()) as u64;
+        }
+        for (key, value) in written {
+            if !value.is_null() {
+                held.insert(key.clone(), value.clone());
+                self.properties_set += 1;
+            } else if held.remove(key).is_some() {
+                self.properties_removed += 1;
+            }
+        }
     }
 }
 
@@ -261,6 +288,19 @@ impl<'a> MutableGraph<'a> {
         })
     }
 
+    /// Whether `value` is a node or relationship the query has deleted.
+    pub(crate) fn is_deleted(&self, value: &Value) -> bool {
+        match value {
+            Value::Node(node) => self.is_deleted_node(&node.id),
+            Value::Relationship(rel) => self.deleted_rels.contains_key(&rel.id),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_deleted_node(&self, id: &EntityId) -> bool {
+        self.deleted_nodes.contains(id)
+    }
+
     /// The node created as `id`, before any later change to it.
     fn created_node(&self, id: &EntityId) -> Option<&NodeValue> {
         self.created_index
@@ -292,15 +332,17 @@ impl<'a> MutableGraph<'a> {
         match &value {
             Some(v) => {
                 node.properties.insert(key.clone(), v.clone());
+                self.summary.properties_set += 1;
             }
             None => {
-                node.properties.remove(&key);
+                if node.properties.remove(&key).is_some() {
+                    self.summary.properties_removed += 1;
+                }
             }
         }
         self.bytes =
             self.bytes
                 .saturating_add(name_properties(&mut self.named_nodes, id, [&key], false));
-        self.summary.properties_set += 1;
         self.store_node(node.clone());
         Some(node)
     }
@@ -315,25 +357,14 @@ impl<'a> MutableGraph<'a> {
         merge: bool,
     ) -> Option<NodeValue> {
         let mut node = self.current_node(id)?;
-        if !merge {
-            node.properties.clear();
-        }
-        let mut written = 0u64;
-        for (key, value) in &properties {
-            if value.is_null() {
-                node.properties.remove(key);
-            } else {
-                node.properties.insert(key.clone(), value.clone());
-            }
-            written += 1;
-        }
+        self.summary
+            .write_properties(&mut node.properties, &properties, merge);
         self.bytes = self.bytes.saturating_add(name_properties(
             &mut self.named_nodes,
             id,
             properties.keys(),
             !merge,
         ));
-        self.summary.properties_set += written;
         self.store_node(node.clone());
         Some(node)
     }
@@ -379,9 +410,12 @@ impl<'a> MutableGraph<'a> {
         match &value {
             Some(v) => {
                 rel.properties.insert(key.clone(), v.clone());
+                self.summary.properties_set += 1;
             }
             None => {
-                rel.properties.remove(&key);
+                if rel.properties.remove(&key).is_some() {
+                    self.summary.properties_removed += 1;
+                }
             }
         }
         self.bytes = self.bytes.saturating_add(name_properties(
@@ -390,7 +424,6 @@ impl<'a> MutableGraph<'a> {
             [&key],
             false,
         ));
-        self.summary.properties_set += 1;
         self.store_rel(rel.clone());
         rel
     }
@@ -403,25 +436,14 @@ impl<'a> MutableGraph<'a> {
         merge: bool,
     ) -> RelValue {
         let mut rel = self.current_rel(current);
-        if !merge {
-            rel.properties.clear();
-        }
-        let mut written = 0u64;
-        for (key, value) in &properties {
-            if value.is_null() {
-                rel.properties.remove(key);
-            } else {
-                rel.properties.insert(key.clone(), value.clone());
-            }
-            written += 1;
-        }
+        self.summary
+            .write_properties(&mut rel.properties, &properties, merge);
         self.bytes = self.bytes.saturating_add(name_properties(
             &mut self.named_rels,
             &rel.id,
             properties.keys(),
             !merge,
         ));
-        self.summary.properties_set += written;
         self.store_rel(rel.clone());
         rel
     }

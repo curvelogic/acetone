@@ -770,6 +770,7 @@ fn run_query(
                     "nodes_created": s.nodes_created,
                     "relationships_created": s.relationships_created,
                     "properties_set": s.properties_set,
+                    "properties_removed": s.properties_removed,
                     "labels_added": s.labels_added,
                     "labels_removed": s.labels_removed,
                     "nodes_deleted": s.nodes_deleted,

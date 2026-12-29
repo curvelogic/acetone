@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ast::{AtRef, Direction};
 use crate::bind::bound::*;
 use crate::exec::eval::ResourceLimit;
-use crate::exec::eval::{EvalCtx, ExecError, Row, eval, eval_held, truth};
+use crate::exec::eval::{EvalCtx, ExecError, Row, deleted, eval, eval_held, truth};
 use crate::exec::governor::{Governor, QueryLimits};
 use crate::exec::source::{
     GraphSource, NoProcedures, ProcedureProvider, SeekProbe, SingleVersion, VersionResolver,
@@ -232,7 +232,7 @@ fn run_versioned(
                 };
                 let clause_ctx = match &at_graph {
                     Some(at) => EvalCtx::new(at.as_ref(), parameters, governor),
-                    None => EvalCtx::new(&graph, parameters, governor),
+                    None => EvalCtx::over(&graph, parameters, governor),
                 };
                 rows = match_clause(
                     rows,
@@ -248,7 +248,7 @@ fn run_versioned(
                     // strings to the alias.
                     identifier_vars.insert(*alias);
                 }
-                let ctx = EvalCtx::new(&graph, parameters, governor);
+                let ctx = EvalCtx::over(&graph, parameters, governor);
                 // When the immediately following WITH truncates the
                 // stream per row, UNWIND materialises (and charges) only
                 // the rows that survive it (acetone-2ck.5).
@@ -296,7 +296,7 @@ fn run_versioned(
                     .map(|item| item.var)
                     .collect();
                 identifier_vars = rescoped;
-                let ctx = EvalCtx::new(&graph, parameters, governor);
+                let ctx = EvalCtx::over(&graph, parameters, governor);
                 rows = project(rows, projection, &ctx, true)?.1;
             }
             BoundClause::Return(projection) => {
@@ -305,7 +305,7 @@ fn run_versioned(
                     .iter()
                     .map(|item| is_identifier_expr(&item.expr, &identifier_vars))
                     .collect();
-                let ctx = EvalCtx::new(&graph, parameters, governor);
+                let ctx = EvalCtx::over(&graph, parameters, governor);
                 let (columns, projected) = project(rows, projection, &ctx, false)?;
                 let output = projected
                     .into_iter()
@@ -384,7 +384,7 @@ fn run_versioned(
                 // tuple with the requested YIELD columns bound.
                 let mut produced = Vec::new();
                 for row in &rows {
-                    let ctx = EvalCtx::new(&graph, parameters, governor);
+                    let ctx = EvalCtx::over(&graph, parameters, governor);
                     let arg_values = args
                         .iter()
                         .map(|arg| eval(arg, row, &ctx))
@@ -417,7 +417,7 @@ fn run_versioned(
                         let bytes = next.held_bytes().saturating_add(tuple_bytes);
                         governor.hold(bytes)?;
                         if let Some(pred) = where_clause {
-                            let pred_ctx = EvalCtx::new(&graph, parameters, governor);
+                            let pred_ctx = EvalCtx::over(&graph, parameters, governor);
                             if truth(&eval(pred, &next, &pred_ctx)?, pred.span())? != Some(true) {
                                 governor.release(bytes);
                                 continue;
@@ -549,7 +549,7 @@ fn create_path(
         // The binder guarantees exactly one type and a concrete direction.
         let rel_type = rel_pattern.types[0].clone();
         let props = {
-            let ctx = EvalCtx::new(&*graph, parameters, governor);
+            let ctx = EvalCtx::over(graph, parameters, governor);
             eval_property_map(rel_pattern.properties.as_ref(), row, &ctx, rel_pattern.span)?
         };
         let (start_id, end_id) = match rel_pattern.direction {
@@ -599,6 +599,10 @@ fn resolve_or_create_node(
         && row.contains(var)
     {
         return match row.get(var) {
+            // A relationship may not lead to or from a node that is gone.
+            Value::Node(existing) if graph.is_deleted_node(&existing.id) => {
+                Err(deleted(&Value::Node(existing), node.span))
+            }
             Value::Node(existing) => Ok(existing),
             other => Err(ExecError::Type {
                 message: format!(
@@ -610,7 +614,7 @@ fn resolve_or_create_node(
         };
     }
     let mut props = {
-        let ctx = EvalCtx::new(&*graph, parameters, governor);
+        let ctx = EvalCtx::over(graph, parameters, governor);
         eval_property_map(node.properties.as_ref(), row, &ctx, node.span)?
     };
     // Surrogate identity (spec §2, acetone-yx1o.4): mint the ULID key at
@@ -660,7 +664,7 @@ fn merge_clause(
         governor.hold(row.held_bytes())?;
         // Try to match the whole pattern against the current graph.
         let matched: Vec<Row> = {
-            let ctx = EvalCtx::new(&*graph, parameters, governor);
+            let ctx = EvalCtx::over(graph, parameters, governor);
             let state = MatchState {
                 row: row.clone(),
                 used_rels: HashSet::new(),
@@ -707,8 +711,8 @@ fn merge_clause(
 
 /// Execute a SET clause: apply each assignment to every row, in order.
 /// Items in one clause see each other's effects (`SET n.a = 1, n.b = n.a`),
-/// so the target is rebound after each item; a final refresh re-resolves
-/// every entity binding from the overlay so aliases converge.
+/// so every copy of the target in the row is rebound after each item. A
+/// final refresh brings in what other rows' assignments changed.
 fn set_clause(
     rows: Vec<Row>,
     items: &[BoundSetItem],
@@ -748,7 +752,7 @@ fn apply_set_item(
             span,
         } => {
             let new_value = {
-                let ctx = EvalCtx::new(&*graph, parameters, governor);
+                let ctx = EvalCtx::over(graph, parameters, governor);
                 eval(value, row, &ctx)?
             };
             // openCypher: `SET x.p = null` removes the property.
@@ -757,16 +761,16 @@ fn apply_set_item(
             } else {
                 Some(new_value)
             };
-            match row.get_ref(*target) {
+            match live_target(row, *target, graph, *span)? {
                 Value::Null => {} // SET on a null entity is a no-op
                 Value::Node(node) => {
                     if let Some(updated) = graph.set_node_property(&node.id, key.clone(), value) {
-                        row.set(*target, Value::Node(updated));
+                        row.rebind(&Value::Node(updated));
                     }
                 }
                 Value::Relationship(rel) => {
                     let updated = graph.set_rel_property(rel, key.clone(), value);
-                    row.set(*target, Value::Relationship(updated));
+                    row.rebind(&Value::Relationship(updated));
                 }
                 other => return Err(not_an_entity(other, *span)),
             }
@@ -789,7 +793,7 @@ fn apply_set_item(
             target,
             labels,
             span,
-        } => match row.get_ref(*target) {
+        } => match live_target(row, *target, graph, *span)? {
             Value::Null => {}
             Value::Node(node) => {
                 let mut current = node.clone();
@@ -798,7 +802,7 @@ fn apply_set_item(
                         current = updated;
                     }
                 }
-                row.set(*target, Value::Node(current));
+                row.rebind(&Value::Node(current));
             }
             other => {
                 return Err(ExecError::Type {
@@ -810,6 +814,20 @@ fn apply_set_item(
     }
     governor.recount(before, row.held_bytes())?;
     governor.set_pending(graph.held_bytes())
+}
+
+/// What a SET or REMOVE writes to, refused if the query has deleted it.
+fn live_target<'r>(
+    row: &'r Row,
+    target: VarId,
+    graph: &MutableGraph,
+    span: crate::span::Span,
+) -> Result<&'r Value, ExecError> {
+    let value = row.get_ref(target);
+    if graph.is_deleted(value) {
+        return Err(deleted(value, span));
+    }
+    Ok(value)
 }
 
 /// Changing an entity copies it while its old value is still in the row and
@@ -832,12 +850,13 @@ fn apply_set_map(
     span: crate::span::Span,
 ) -> Result<(), ExecError> {
     let map = {
-        let ctx = EvalCtx::new(&*graph, parameters, governor);
+        let ctx = EvalCtx::over(graph, parameters, governor);
         match eval(value, row, &ctx)? {
             Value::Map(map) => map,
             // openCypher: a node or relationship source copies its
             // property map, exactly as if a map literal had been written
             // (TCK Merge6/Merge7 `SET r = a`; bead acetone-q9m).
+            entity if graph.is_deleted(&entity) => return Err(deleted(&entity, span)),
             Value::Node(node) => node.properties,
             Value::Relationship(rel) => rel.properties,
             // openCypher: `SET x = null` clears all properties; `SET x +=
@@ -856,16 +875,16 @@ fn apply_set_map(
             }
         }
     };
-    match row.get_ref(target) {
+    match live_target(row, target, graph, span)? {
         Value::Null => {}
         Value::Node(node) => {
             if let Some(updated) = graph.set_node_properties(&node.id, map, merge) {
-                row.set(target, Value::Node(updated));
+                row.rebind(&Value::Node(updated));
             }
         }
         Value::Relationship(rel) => {
             let updated = graph.set_rel_properties(rel, map, merge);
-            row.set(target, Value::Relationship(updated));
+            row.rebind(&Value::Relationship(updated));
         }
         other => return Err(not_an_entity(other, span)),
     }
@@ -885,25 +904,28 @@ fn remove_clause(
             let before = row.held_bytes();
             copies_an_entity(&row, governor)?;
             match item {
-                BoundRemoveItem::Property { target, key, span } => match row.get_ref(*target) {
-                    Value::Null => {}
-                    Value::Node(node) => {
-                        if let Some(updated) = graph.set_node_property(&node.id, key.clone(), None)
-                        {
-                            row.set(*target, Value::Node(updated));
+                BoundRemoveItem::Property { target, key, span } => {
+                    match live_target(&row, *target, graph, *span)? {
+                        Value::Null => {}
+                        Value::Node(node) => {
+                            if let Some(updated) =
+                                graph.set_node_property(&node.id, key.clone(), None)
+                            {
+                                row.set(*target, Value::Node(updated));
+                            }
                         }
+                        Value::Relationship(rel) => {
+                            let updated = graph.set_rel_property(rel, key.clone(), None);
+                            row.set(*target, Value::Relationship(updated));
+                        }
+                        other => return Err(not_an_entity(other, *span)),
                     }
-                    Value::Relationship(rel) => {
-                        let updated = graph.set_rel_property(rel, key.clone(), None);
-                        row.set(*target, Value::Relationship(updated));
-                    }
-                    other => return Err(not_an_entity(other, *span)),
-                },
+                }
                 BoundRemoveItem::Labels {
                     target,
                     labels,
                     span,
-                } => match row.get_ref(*target) {
+                } => match live_target(&row, *target, graph, *span)? {
                     Value::Null => {}
                     Value::Node(node) => {
                         let mut current = node.clone();
@@ -956,7 +978,7 @@ fn delete_clause(
     let mut node_ids = Vec::new();
     let mut rels = Vec::new();
     {
-        let ctx = EvalCtx::new(&*graph, parameters, governor);
+        let ctx = EvalCtx::over(graph, parameters, governor);
         for row in &rows {
             for target in targets {
                 // Counted until the clause ends: the relationships are kept.
@@ -2216,6 +2238,7 @@ fn eval_with_group(
         // shape sideways (PR #239 review blocker 1). Same graph borrow, so
         // the ownership-invalidation argument is unchanged.
         scans: std::rc::Rc::clone(&ctx.scans),
+        pending: ctx.pending,
     };
     let value = eval(expr, representative, &inner)?;
     ctx.governor.settle(mark, value.held_bytes())?;
