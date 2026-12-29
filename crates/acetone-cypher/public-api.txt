@@ -4072,7 +4072,6 @@ pub mod acetone_cypher::exec::write
 pub struct acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> acetone_cypher::exec::write::MutableGraph<'a>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::add_node_label(&mut self, &acetone_cypher::exec::value::EntityId, alloc::string::String) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
-pub fn acetone_cypher::exec::write::MutableGraph<'a>::changes(&self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_node(&mut self, alloc::vec::Vec<alloc::string::String>, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::NodeValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_rel(&mut self, acetone_cypher::exec::value::EntityId, alloc::string::String, acetone_cypher::exec::value::EntityId, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::RelValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::current_node(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
@@ -4081,6 +4080,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_node(&mut self, &ac
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_rel(&mut self, &acetone_cypher::exec::value::RelValue)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::detach_delete_node(&mut self, &acetone_cypher::exec::value::EntityId)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::has_incident_rels(&self, &acetone_cypher::exec::value::EntityId) -> bool
+pub fn acetone_cypher::exec::write::MutableGraph<'a>::into_changes(self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::new(&'a dyn acetone_cypher::exec::source::GraphSource) -> Self
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::node_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::rel_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::RelValue>
@@ -4653,7 +4653,6 @@ pub type acetone_cypher::exec::source::MemoryGraph::Output = T
 pub struct acetone_cypher::exec::MutableGraph<'a>
 impl<'a> acetone_cypher::exec::write::MutableGraph<'a>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::add_node_label(&mut self, &acetone_cypher::exec::value::EntityId, alloc::string::String) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
-pub fn acetone_cypher::exec::write::MutableGraph<'a>::changes(&self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_node(&mut self, alloc::vec::Vec<alloc::string::String>, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::NodeValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::create_rel(&mut self, acetone_cypher::exec::value::EntityId, alloc::string::String, acetone_cypher::exec::value::EntityId, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>) -> acetone_cypher::exec::value::RelValue
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::current_node(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
@@ -4662,6 +4661,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_node(&mut self, &ac
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::delete_rel(&mut self, &acetone_cypher::exec::value::RelValue)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::detach_delete_node(&mut self, &acetone_cypher::exec::value::EntityId)
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::has_incident_rels(&self, &acetone_cypher::exec::value::EntityId) -> bool
+pub fn acetone_cypher::exec::write::MutableGraph<'a>::into_changes(self) -> acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::new(&'a dyn acetone_cypher::exec::source::GraphSource) -> Self
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::node_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'a>::rel_override(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<acetone_cypher::exec::value::RelValue>

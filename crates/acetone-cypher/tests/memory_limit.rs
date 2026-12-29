@@ -16,7 +16,7 @@ use acetone_cypher::exec::{
 use acetone_cypher::parser::MAX_QUERY_BYTES;
 use acetone_cypher::session::{self, Session};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_model::schema::{IndexDef, LabelDef, PropertyType, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 const MIB: u64 = 1 << 20;
 
@@ -91,7 +91,7 @@ fn whatever_a_query_keeps_is_counted() {
         &nested("[x IN [1] | {}]", 4),
         &nested("reduce(s = 0, x IN [1] | {})", 4),
         &nested("any(x IN [1] WHERE {} IS NOT NULL)", 4),
-        &nested("[(a)-->() | {}]", 2),
+        &nested("[(a)-->() | {}]", 1),
     ] {
         match run(&graph, cypher, 16) {
             Err(error) if is_memory(&error) => {}
@@ -190,7 +190,11 @@ fn count(repo: &Repository) -> String {
 #[test]
 fn a_write_is_held_to_the_memory_limit_and_changes_nothing() {
     let (_dir, repo) = repo();
-    declare(&repo, &[label("N", BTreeMap::new())]);
+    let rel = SchemaEntry::RelType {
+        name: "R".into(),
+        def: RelTypeDef::new(None, BTreeMap::new(), []).expect("def"),
+    };
+    declare(&repo, &[label("N", BTreeMap::new()), rel]);
     let parameters = BTreeMap::from([("text".to_owned(), Value::String("x".repeat(100_000)))]);
     let limits = QueryLimits::default().with_max_memory_bytes(16 * MIB);
     let session = Session::new(&repo);
