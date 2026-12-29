@@ -631,9 +631,12 @@ clauses/return-orderby/ReturnOrderBy5 [1] Renaming columns before ORDER BY shoul
 clauses/return-orderby/ReturnOrderBy6 [2] Handle returned aliases inside an order by item which contains an aggregation expression
 clauses/return-orderby/ReturnOrderBy6 [3] Handle returned property accesses inside an order by item which contains an aggregation expression
 clauses/return-orderby/ReturnOrderBy6 [4] Fail if not returned variables are used inside an order by item which contains an aggregation expression
+clauses/return-orderby/ReturnOrderBy6 [5] Fail if more complex expressions, even if returned, are used inside an order by item which contains an aggregation expression
 clauses/return-skip-limit/ReturnSkipLimit1 [1] Start the result from the second row
 clauses/return-skip-limit/ReturnSkipLimit1 [2] Start the result from the second row by param
 clauses/return-skip-limit/ReturnSkipLimit1 [4] Accept skip zero
+clauses/return-skip-limit/ReturnSkipLimit1 [5] SKIP with an expression that depends on variables should fail
+clauses/return-skip-limit/ReturnSkipLimit1 [10] Fail when using non-constants in SKIP
 clauses/return-skip-limit/ReturnSkipLimit2 [1] Limit to two hits
 clauses/return-skip-limit/ReturnSkipLimit2 [2] Limit to two hits with explicit order
 clauses/return-skip-limit/ReturnSkipLimit2 [3] LIMIT 0 should return an empty result
@@ -642,6 +645,7 @@ clauses/return-skip-limit/ReturnSkipLimit2 [5] ORDER BY with LIMIT 0 should not 
 clauses/return-skip-limit/ReturnSkipLimit2 [6] LIMIT with an expression that does not depend on variables
 clauses/return-skip-limit/ReturnSkipLimit2 [7] Limit to more rows than actual results 1
 clauses/return-skip-limit/ReturnSkipLimit2 [8] Limit to more rows than actual results 2
+clauses/return-skip-limit/ReturnSkipLimit2 [9] Fail when using non-constants in LIMIT
 clauses/return-skip-limit/ReturnSkipLimit3 [1] Get rows in the middle
 clauses/return-skip-limit/ReturnSkipLimit3 [2] Get rows in the middle by param
 clauses/return-skip-limit/ReturnSkipLimit3 [3] Limiting amount of rows when there are fewer left than the LIMIT argument
