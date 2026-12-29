@@ -409,11 +409,19 @@ diagnostics, e.g. a match on an undeclared label) go to stderr and never
 affect rows or exit status.
 
 `--timeout <SECONDS>` sets the query's wall-clock budget — **60 seconds by
-default**, `0` disables it. The deterministic resource caps (the resource
-governor) apply regardless; the timeout bounds how long they may take to be
-reached on a large stored graph, and a query it cuts off fails with a typed
-error naming the flag. The library API sets no timeout by default — this is
+default**, `0` disables it. It covers the whole statement, up to the moment a
+write is saved; a write it cuts off changes nothing. The deterministic
+resource caps (the resource governor) apply regardless; the timeout bounds how
+long they may take to be reached on a large stored graph, and a query it cuts
+off fails with a typed error naming the flag. The library API sets no timeout by default — this is
 a CLI-surface backstop (ADR-0069).
+
+Two of those caps concern size. The query text may be at most 1 MiB: pass bulk
+data as parameters. And the query's rows and values may hold at most 4 GiB at
+once, by acetone's own estimate. A query that fails with `query exceeded the
+memory resource limit` is usually collecting or returning whole nodes where a
+few properties would do, or creating too much in one statement: return less,
+or do it in batches.
 
 `--autodeclare` opts this invocation into **relationship-type autodeclare**
 (ADR-0060, off by default): a write may use a relationship type the schema
@@ -492,19 +500,21 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 
 Verify repository integrity: that every object read hashes to its name,
 manifest decode, chunk reachability and prolly-tree structure for every
-version reachable from workspaces, branches and tags; that the reverse edge
-map and every index are exactly what the edges and nodes imply; and that the node, edge, reverse edge and index maps
-are stored in canonical form. All of those are errors. Declared-constraint
+version reachable from workspaces, branches and tags; that every record
+decodes; that the reverse edge map and every index are exactly what the edges
+and nodes imply; and that the node, edge, reverse edge and index maps are
+stored in canonical form. All of those are errors. Declared-constraint
 breaches are advisories. Exits non-zero when any error-severity finding
 exists. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
-chunks against their predecessors and prune superseded loose objects and
-packs. Representation-only — preserves every object exactly. Each object is
-compared with its hash first: if one is damaged, gc names it and stops, with
-no pack written and no object deleted. Run periodically after churn to
+chunks against their predecessors and prune the loose copies and earlier packs
+it replaces. Representation-only — preserves every object exactly: one that
+nothing reaches is left as a loose object. Each object is compared with its
+hash first: if a reachable one is damaged, gc names it and stops, with no pack
+written and no object deleted. Run periodically after churn to
 reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`
@@ -520,7 +530,9 @@ except where a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
 or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
-head.
+head. If an object it reads does not match its hash, it names the object and
+stops, and no branch or tag moves. (If an earlier `migrate` was interrupted, it
+finishes moving that run's branches and tags first.)
 
 ## Plumbing commands
 

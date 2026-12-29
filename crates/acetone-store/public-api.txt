@@ -327,10 +327,12 @@ impl<T> typenum::type_operators::Same for acetone_store::ConsolidateOptions
 pub type acetone_store::ConsolidateOptions::Output = T
 #[non_exhaustive] pub struct acetone_store::ConsolidateStats
 pub acetone_store::ConsolidateStats::deltas: usize
+pub acetone_store::ConsolidateStats::kept_packs: usize
 pub acetone_store::ConsolidateStats::objects: usize
 pub acetone_store::ConsolidateStats::pack_bytes: u64
 pub acetone_store::ConsolidateStats::pruned_loose: usize
 pub acetone_store::ConsolidateStats::pruned_packs: usize
+pub acetone_store::ConsolidateStats::unpacked: usize
 pub acetone_store::ConsolidateStats::whole: usize
 impl core::clone::Clone for acetone_store::ConsolidateStats
 pub fn acetone_store::ConsolidateStats::clone(&self) -> acetone_store::ConsolidateStats

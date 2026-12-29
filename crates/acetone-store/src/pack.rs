@@ -321,7 +321,7 @@ fn zlib(data: &[u8]) -> Vec<u8> {
     enc.finish().expect("write to Vec cannot fail")
 }
 
-fn hash_bytes(kind: Kind, data: &[u8]) -> ObjectId {
+pub(crate) fn hash_bytes(kind: Kind, data: &[u8]) -> ObjectId {
     let mut h = gix::hash::hasher(kind);
     h.update(data);
     h.try_finalize().expect("hashing bytes cannot fail")
