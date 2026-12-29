@@ -296,7 +296,7 @@ the connection usable.
 ## Budgets and bounds
 
 Per-query budgets are the CLI's (wall-clock via `--timeout`, the
-governed scan budgets); the daemon additionally caps result rows at
+governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps result rows at
 100,000 (it materialises results before streaming, and the peak sums
 across `--max-concurrent`, default 4). A separate cap bounds open
 connections (256, socket transport); on the socket transport,

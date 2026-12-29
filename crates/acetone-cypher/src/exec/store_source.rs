@@ -725,29 +725,7 @@ impl StoreBackedSource<'_> {
             };
             per_component.push(alternatives);
         }
-        // `product()` wraps on overflow in release, so a key of >=64
-        // numeric components made the cap vacuous and the tuple loop
-        // allocate unboundedly (PR #219 review finding 4).
-        let mut combinations: usize = 1;
-        for alternatives in &per_component {
-            combinations = combinations.checked_mul(alternatives.len())?;
-            if combinations > 16 {
-                return None;
-            }
-        }
-        let mut tuples: Vec<Vec<ModelValue>> = vec![Vec::new()];
-        for alternatives in &per_component {
-            let mut next = Vec::with_capacity(tuples.len() * alternatives.len());
-            for prefix in &tuples {
-                for alt in alternatives {
-                    let mut tuple = prefix.clone();
-                    tuple.push(alt.clone());
-                    next.push(tuple);
-                }
-            }
-            tuples = next;
-        }
-        Some(tuples)
+        probe_tuples(&per_component)
     }
 
     /// The candidate keys an equality index seek would materialise —
@@ -781,22 +759,7 @@ impl StoreBackedSource<'_> {
             }
             per_component.push(probes);
         }
-        let combinations: usize = per_component.iter().map(Vec::len).product();
-        if combinations > 16 {
-            return None;
-        }
-        let mut tuples: Vec<Vec<ModelValue>> = vec![Vec::new()];
-        for alternatives in &per_component {
-            let mut next = Vec::with_capacity(tuples.len() * alternatives.len());
-            for prefix in &tuples {
-                for alt in alternatives {
-                    let mut tuple = prefix.clone();
-                    tuple.push(alt.clone());
-                    next.push(tuple);
-                }
-            }
-            tuples = next;
-        }
+        let tuples = probe_tuples(&per_component)?;
         // The equality/composite path had no budget at all: it fired
         // however unselective the probe was, which is what made declaring
         // an index able to make a query slower (acetone-2ck.2).
@@ -954,6 +917,32 @@ impl StoreBackedSource<'_> {
             Candidates::OverBudget => None,
         }
     }
+}
+
+/// Every combination of one alternative per component, or `None` past 16, or
+/// where the count would not fit: a component has up to two alternatives, so a
+/// wide key or index multiplies out quickly (PR #219 review finding 4).
+fn probe_tuples(per_component: &[Vec<ModelValue>]) -> Option<Vec<Vec<ModelValue>>> {
+    let mut combinations: usize = 1;
+    for alternatives in per_component {
+        combinations = combinations.checked_mul(alternatives.len())?;
+        if combinations > 16 {
+            return None;
+        }
+    }
+    let mut tuples: Vec<Vec<ModelValue>> = vec![Vec::new()];
+    for alternatives in per_component {
+        let mut next = Vec::with_capacity(tuples.len() * alternatives.len());
+        for prefix in &tuples {
+            for alt in alternatives {
+                let mut tuple = prefix.clone();
+                tuple.push(alt.clone());
+                next.push(tuple);
+            }
+        }
+        tuples = next;
+    }
+    Some(tuples)
 }
 
 #[cfg(test)]

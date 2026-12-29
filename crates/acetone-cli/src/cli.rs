@@ -588,8 +588,9 @@ pub enum Command {
     ///
     /// Packs the object store into a self-contained packfile (spec §3.1,
     /// ADR-0011): delta rewritten chunks against their predecessors and prune
-    /// superseded loose objects and packs. Representation-only — preserves
-    /// every object exactly. Run periodically after churn to reclaim space.
+    /// the loose copies and earlier packs it replaces. Representation-only —
+    /// preserves every object exactly: one that nothing reaches is left as a
+    /// loose object. Run periodically after churn to reclaim space.
     Gc,
     /// Rewrite all history under new chunk parameters.
     ///

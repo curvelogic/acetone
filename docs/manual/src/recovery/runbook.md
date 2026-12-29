@@ -172,7 +172,8 @@ are not the ones its name is the hash of. Queries do not check for this, so
 they answer from it without an error. `fsck` hashes every object it reads and
 reports `object <id> is damaged: its stored contents hash to <other id>`.
 `acetone gc` checks too, and stops with the same message before it writes a
-pack or deletes any object.
+pack or deletes any object. `acetone migrate` stops with it before it moves any
+branch or tag.
 
 **Recovery.** Corruption cannot be repaired in place — the bytes are gone.
 But every object is content-addressed, so an intact copy of the same object
