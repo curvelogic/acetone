@@ -10,7 +10,8 @@ The **curated headline surface** — the items re-exported flat at the
 `acetone-core` crate root — is stable and follows semantic versioning:
 
 - Repository & history: `Repository`, `Transaction`, `Snapshot`, `InitOptions`,
-  `LogEntry`, `DEFAULT_BRANCH`, `DEFAULT_WORKSPACE`, `GraphError`
+  `LogEntry`, `DEFAULT_BRANCH`, `DEFAULT_WORKSPACE`, `NamedProperties` (what
+  `Transaction::resolve_node` and `resolve_edge` take), `GraphError`
   (`#[non_exhaustive]` from 0.4 — match it with a wildcard arm, and new
   variants will never break your build).
 - Migrate: `FormatTransform`, `Rechunk`, `MigrateReport`, `rewrite_history`.
