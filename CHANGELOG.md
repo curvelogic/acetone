@@ -115,6 +115,14 @@ fine.)
 
 ### Fixed
 
+- **`acetone fsck` and `acetone gc` compare every object with its hash**
+  (acetone-i0at.1). An object left well formed but wrong by bit rot or a disk
+  fault used to pass `fsck`, and `gc` packed it and deleted the original.
+  `fsck` now reports it as an error, and `gc` names it and stops before
+  writing or deleting anything. Both take roughly a quarter longer. Queries
+  still do not check. Format impact: none. Library: new
+  `GitStore::verifying_reads` and `StoreError::HashMismatch`.
+
 - **Deleting nearly everything at the start of a large map no longer gives
   it a different hash from a fresh build** (acetone-i0at.7). One batch that
   deleted every key before the last subtree could leave the tree a level too

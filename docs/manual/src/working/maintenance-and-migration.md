@@ -91,7 +91,9 @@ What to know about its behaviour:
 - **Representation-only, guaranteed.** Consolidation never changes any
   object's bytes, so every object ID — and every prolly root above it — is
   preserved exactly. A stored copy is deleted only after the object is
-  confirmed present in the freshly written pack.
+  confirmed present in the freshly written pack. Every object is checked
+  against its hash first: if one is damaged, gc names it, stops, and deletes
+  nothing ([recovery](../recovery/runbook.md#a-corrupt-object)).
 - **Unreachable objects are left alone.** The 238 objects remaining above are
   mostly superseded intermediate workspace states no longer reachable from
   any ref. gc does not prune what it did not pack — unreferenced loose

@@ -166,6 +166,13 @@ error: unable to unpack header of ./objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b
 error: 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: object corrupt or missing: ./objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298
 ```
 
+An object can also be well formed but wrong: it inflates, but its contents
+are not the ones its name is the hash of. Queries do not check for this, so
+they answer from it without an error. `fsck` hashes every object it reads and
+reports `object <id> is damaged: its stored contents hash to <other id>`.
+`acetone gc` checks too, and stops with the same message before it writes or
+deletes anything. The recovery is the same.
+
 **Recovery.** Corruption cannot be repaired in place — the bytes are gone.
 But every object is content-addressed, so an intact copy of the same object
 from **any** clone or backup is, provably, the right bytes. If you have a

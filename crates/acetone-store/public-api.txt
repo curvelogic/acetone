@@ -58,6 +58,9 @@ pub acetone_store::StoreError::CasFailed::name: alloc::string::String
 pub acetone_store::StoreError::Corrupt
 pub acetone_store::StoreError::Corrupt::context: &'static str
 pub acetone_store::StoreError::Corrupt::reason: alloc::string::String
+pub acetone_store::StoreError::HashMismatch
+pub acetone_store::StoreError::HashMismatch::actual: acetone_store::Hash
+pub acetone_store::StoreError::HashMismatch::expected: acetone_store::Hash
 pub acetone_store::StoreError::InvalidAnchor
 pub acetone_store::StoreError::InvalidAnchor::hash: acetone_store::Hash
 pub acetone_store::StoreError::InvalidAnchor::reason: &'static str
@@ -348,6 +351,7 @@ pub fn acetone_store::GitStore::read_tag(&self, &acetone_store::Hash) -> core::r
 pub fn acetone_store::GitStore::resolve_symref(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::rewrite_commit(&self, &acetone_store::RewriteCommit<'_>) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::rewrite_tag(&self, &acetone_store::TagObject, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
+pub fn acetone_store::GitStore::verifying_reads(&self) -> Self
 pub fn acetone_store::GitStore::workspace_anchors(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::WorkspaceAnchors, acetone_store::StoreError>
 pub fn acetone_store::GitStore::workspace_manifest_hash(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::write_refs_atomic(&self, &[acetone_store::RefSwing]) -> core::result::Result<(), acetone_store::StoreError>

@@ -17,6 +17,9 @@
 //!    consistent with its position — with **missing** chunks reported
 //!    distinctly from **corrupt** ones
 //!    ([`acetone_prolly::verify_reachable`]).
+//!
+//!    Every object read, chunk or not, is hashed and compared with its
+//!    address, so one that is well formed but wrong is reported too.
 //! 3. **Reverse edges** (error): `edges_rev` is exactly the map `edges_fwd`
 //!    implies (spec §3.3, Invariant #5).
 //! 4. **Indexes** (error): every declared `idx/<name>` map is exactly the map
@@ -80,8 +83,8 @@ pub enum FindingKind {
     Commit,
     /// A map root transitively references a chunk absent from the store.
     MissingChunk,
-    /// A chunk exists but is not a valid prolly node at its position, or
-    /// the store could not return it.
+    /// A chunk exists but does not hash to its address, is not a valid prolly
+    /// node at its position, or could not be returned by the store.
     CorruptChunk,
     /// A map root records a height outside `1..=MAX_HEIGHT` (in practice
     /// unreachable via the strict decoder; kept so the walk stays total).
@@ -487,6 +490,8 @@ fn check_store(
     workspace_ref: &str,
     legacy_workspace_ref: Option<&str>,
 ) -> Result<FsckReport, GraphError> {
+    // Every object body read below is compared with its address.
+    let store = &store.verifying_reads();
     let mut report = FsckReport::default();
     let mut verified = Verified::default();
     check_workspaces(

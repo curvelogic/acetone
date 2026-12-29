@@ -46,8 +46,9 @@ false when one fires.
 - `CorruptChunk` — a chunk exists but is not a valid prolly node at its
   position in the tree (wrong level tag, keys out of order, truncated
   frames, a parent boundary the child does not honour), **or** the store
-  could not return it at all (a physically damaged loose object whose
-  zlib/hash check fails on read, surfacing as `ProllyError::Store`).
+  could not return it at all (a physically damaged loose object that no
+  longer inflates, or whose contents do not hash to its address, surfacing
+  as `ProllyError::Store`).
   Both mean "the chunk cannot be trusted as the node the tree requires",
   which is the operator-relevant fact; the underlying reason string
   preserves the distinction for diagnosis.
@@ -166,3 +167,22 @@ gives wrong answers while `fsck` exits zero.
   committed versions a repair, and the same hashes as before when nothing
   was wrong.
 - A repository that passed `fsck` may now fail it.
+
+## Update: fsck hashes what it reads (2026-12-29, acetone-i0at.1)
+
+This record assumed the store compares an object with its address on read. It
+does not: git's checks on read are that the object inflates and its header
+parses. A well-formed object under the wrong address passed `fsck`, and `gc`
+packed it and deleted the original.
+
+- `fsck` reads through `GitStore::verifying_reads`, which hashes every object
+  body: chunks, manifests, trees, commits and tags. A mismatch is
+  `StoreError::HashMismatch`, reported under the kind the unreadable object
+  already had.
+- `gc` checks each object as it walks and again as it packs, and stops before
+  it writes or deletes anything. It also compares an already installed pack
+  with the bytes it would write, where it used to trust the file name.
+- Ordinary reads stay unchecked, because they would pay on every query.
+- There is no flag to turn the check off or on. On 200,000 nodes and 200,000
+  edges (98 MB loose) `fsck` went from about 2.5 to 3.0 seconds and `gc` from
+  1.1 to 1.4.
