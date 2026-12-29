@@ -50,7 +50,7 @@
 //! rebuilt chunk can have the address of an old, damaged one, which writing it
 //! again does not replace, so every chunk of the new maps is read back too.
 //! The migration names the object and moves no ref of its own. (An interrupted
-//! migration's journalled swing is completed first, before any check.)
+//! migration's journalled swing is completed first, before this check.)
 //!
 //! **Crash safety — the journalled atomic swing.** The rewrite proceeds in
 //! phases so that a process death at *any* point leaves the repository fully
@@ -61,8 +61,9 @@
 //!    here leaves every ref untouched (fully old) and only unreferenced
 //!    objects behind.
 //! 2. **Journal.** Every planned ref swing — branches, tags *and* the
-//!    default workspace ref, uniformly — is recorded as `(ref, old, new)` in
-//!    a journal blob, and the journal ref
+//!    default workspace ref, and the backups below, uniformly — is recorded as
+//!    `(ref, old, new)` in a journal blob, with the transform's name, and the
+//!    journal ref
 //!    ([`GraphRefNamespace::migrate_journal_ref`](crate::GraphRefNamespace::migrate_journal_ref))
 //!    is created pointing at it. A crash before this ref exists: fully old.
 //! 3. **Swing.** All swings are applied as **one** batched ref transaction
@@ -77,6 +78,19 @@
 //!    is refused with the journal kept) before proceeding.
 //! 4. **Cleanup.** The journal ref is deleted. A crash before deletion:
 //!    recovery finds every ref already at its new value and just cleans up.
+//!
+//! **The way back.** The batch also creates a backup ref for each branch and tag
+//! it moves, at the old value, under
+//! [`GraphRefNamespace::migrate_backup_prefix`](crate::GraphRefNamespace::migrate_backup_prefix)
+//! (ADR-0097). They keep the old history alive until someone deletes them.
+//!
+//! **Other worktrees.** The branches are shared, but each worktree has its own
+//! workspace, and only this one's can be moved. A workspace left behind could
+//! never be committed on the new history, so a migration refuses while another
+//! worktree has one ([`GraphError::OtherWorkspaces`]), and looks again just before
+//! the swing. Finishing an interrupted migration looks before it moves anything
+//! too, as another worktree may have been written in since. This worktree's
+//! writer lock is held throughout.
 //!
 //! **Scope / limitations.** Rewrites the graph's branch and tag namespaces
 //! (scoped by [`GraphRefNamespace`](crate::GraphRefNamespace), so a co-tenant
@@ -97,6 +111,7 @@ use acetone_store::{
 };
 
 use crate::error::GraphError;
+use crate::lock::WriteLock;
 use crate::refns::GraphRefNamespace;
 use crate::repo::{
     Repository, WORKTREE_WORKSPACE_REF, manifest_chunk_set, read_manifest_chunk, summarise,
@@ -109,6 +124,11 @@ use crate::repo::{
 pub trait FormatTransform {
     /// Transform `old` into the new manifest, writing new chunks to `store`.
     fn transform(&self, store: &GitStore, old: &Manifest) -> Result<Manifest, GraphError>;
+
+    /// What the transform does and with which settings, on one line. The
+    /// journal records it, so that an interrupted migration can say what it
+    /// was.
+    fn describe(&self) -> String;
 }
 
 /// Rebuild every map under new chunk parameters. Version-preserving — the key
@@ -174,22 +194,40 @@ impl FormatTransform for Rechunk {
             },
         )
     }
+
+    fn describe(&self) -> String {
+        format!(
+            "rechunk min-bytes={} mask-bits={} max-bytes={}",
+            self.params.min_bytes(),
+            self.params.mask_bits(),
+            self.params.max_bytes()
+        )
+    }
 }
 
-/// What a migration rewrote.
+/// What a migration changed. Whatever came out with its old hash is not counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrateReport {
-    /// Number of commits rewritten.
+    /// Number of commits that got a new hash.
     pub commits_rewritten: usize,
     /// Number of refs (branches + tags) repointed.
     pub refs_updated: usize,
-    /// Number of distinct annotated-tag objects rewritten (a nested chain
-    /// counts each object once, however many refs reach it).
+    /// Number of distinct annotated-tag objects that got a new hash (a nested
+    /// chain counts each object once, however many refs reach it).
     pub tags_rewritten: usize,
+    /// The prefix, ending in `/`, of the backup refs to the old history;
+    /// `None` if no ref moved.
+    pub backup_prefix: Option<String>,
+    /// Set if an interrupted migration was completed first. The counts above
+    /// do not cover it.
+    pub recovered: Option<MigrateJournal>,
 }
 
-/// First line of the migration journal blob; versions the format.
-const JOURNAL_HEADER: &str = "acetone-migrate-journal v1";
+/// First line of the migration journal blob; versions the format. Version 2
+/// follows it with a `transform <description>` line.
+const JOURNAL_HEADER: &str = "acetone-migrate-journal v2";
+/// The header earlier versions wrote.
+const JOURNAL_HEADER_V1: &str = "acetone-migrate-journal v1";
 
 /// The planned ref swings of an in-flight migration, journalled before the
 /// swing is performed so an interrupted migration is detectable and
@@ -197,18 +235,41 @@ const JOURNAL_HEADER: &str = "acetone-migrate-journal v1";
 /// [`pending_migration`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrateJournal {
-    /// Every planned swing: branches, tags and the workspace ref, uniformly.
+    /// The transform that was running ([`FormatTransform::describe`]); `None`
+    /// in a journal an earlier version wrote. Text from the repository, so
+    /// escape it before showing it.
+    pub transform: Option<String>,
+    /// Every planned swing: branches, tags, the workspace ref and the backup
+    /// refs, uniformly.
     pub swings: Vec<RefSwing>,
 }
 
 impl MigrateJournal {
-    /// Serialise the journal: a header line, then one
+    /// The prefix, ending in `/`, of the backup refs this migration makes for
+    /// the graph behind `namespace`; `None` if it makes none, as a migration
+    /// by an earlier version did not.
+    pub fn backup_prefix(&self, namespace: &GraphRefNamespace) -> Option<String> {
+        let prefix = namespace.migrate_backup_prefix();
+        self.swings.iter().find_map(|swing| {
+            let number = swing.name.strip_prefix(prefix)?.split('/').next()?;
+            let number: u64 = number.parse().ok()?;
+            Some(format!("{prefix}{number}/"))
+        })
+    }
+
+    /// Serialise the journal: a header line, the transform's line, then one
     /// `<old-hex|-> <new-hex> <name>` line per swing (`-` marks a create —
     /// no old value). Git ref names cannot contain spaces, so the format
     /// splits unambiguously.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = String::from(JOURNAL_HEADER);
-        out.push('\n');
+        let mut out = match &self.transform {
+            // One line whatever the transform says.
+            Some(text) => format!(
+                "{JOURNAL_HEADER}\ntransform {}\n",
+                text.replace(['\n', '\r'], " ")
+            ),
+            None => format!("{JOURNAL_HEADER_V1}\n"),
+        };
         for swing in &self.swings {
             match &swing.expected {
                 Some(old) => out.push_str(&old.to_hex()),
@@ -230,11 +291,23 @@ impl MigrateJournal {
         let text = std::str::from_utf8(data)
             .map_err(|_| GraphError::Migrate("migration journal is not UTF-8".into()))?;
         let mut lines = text.lines();
-        if lines.next() != Some(JOURNAL_HEADER) {
-            return Err(GraphError::Migrate(
-                "migration journal has an unrecognised header".into(),
-            ));
-        }
+        let transform = match lines.next() {
+            Some(JOURNAL_HEADER_V1) => None,
+            Some(JOURNAL_HEADER) => Some(
+                lines
+                    .next()
+                    .and_then(|line| line.strip_prefix("transform "))
+                    .ok_or_else(|| {
+                        GraphError::Migrate("migration journal does not name its transform".into())
+                    })?
+                    .to_owned(),
+            ),
+            _ => {
+                return Err(GraphError::Migrate(
+                    "migration journal has an unrecognised header".into(),
+                ));
+            }
+        };
         let mut swings = Vec::new();
         for line in lines {
             let (old, rest) = line.split_once(' ').ok_or_else(|| {
@@ -253,7 +326,7 @@ impl MigrateJournal {
                 new: Hash::from_hex(new)?,
             });
         }
-        Ok(MigrateJournal { swings })
+        Ok(MigrateJournal { transform, swings })
     }
 }
 
@@ -278,8 +351,10 @@ pub fn pending_migration(repo: &Repository) -> Result<Option<MigrateJournal>, Gr
 /// Whether a migration of the graph behind `namespace` may legitimately swing
 /// the ref `name`. The allow-list is exactly what [`rewrite_history`] plans:
 /// the graph's own branches, tags and private namespace
-/// ([`GraphRefNamespace::owns_ref`]), plus the per-worktree workspace pointer
-/// [`WORKTREE_WORKSPACE_REF`]. `owns_ref` grew broader `refs/worktree/acetone/`
+/// ([`GraphRefNamespace::owns_ref`]), plus the graph's per-worktree workspace
+/// pointer. The shared pointer ([`WORKTREE_WORKSPACE_REF`]) is allowed too: an
+/// earlier version, which did not yet keep one per graph, may have named it in
+/// a co-tenant graph's journal. `owns_ref` grew broader `refs/worktree/acetone/`
 /// ownership for gc classification (acetone-6g5.10), but a recovery journal's
 /// swing surface must not widen with it: within `refs/worktree/` the workspace
 /// pointer stays the ONLY swing target — never merge state or future
@@ -288,7 +363,7 @@ pub fn pending_migration(repo: &Repository) -> Result<Option<MigrateJournal>, Gr
 /// recovery (acetone-w9uu).
 fn migrate_may_swing(namespace: &GraphRefNamespace, name: &str) -> bool {
     if name.starts_with("refs/worktree/") {
-        return name == WORKTREE_WORKSPACE_REF;
+        return name == namespace.workspace_ref() || name == WORKTREE_WORKSPACE_REF;
     }
     namespace.owns_ref(name)
 }
@@ -342,20 +417,42 @@ fn validate_journal_swings(repo: &Repository, swings: &[RefSwing]) -> Result<(),
 /// value (in one batched transaction), then the journal is cleared. A ref at
 /// **neither** journalled value was moved by something else while the
 /// migration lay interrupted — that is refused, keeping the journal, because
-/// completing the swing would discard the foreign update. Returns whether a
-/// journal was found and recovered.
-fn recover_pending(repo: &Repository) -> Result<bool, GraphError> {
+/// completing the swing would discard the foreign update. Another worktree with
+/// a workspace is refused in the same way, before any ref moves: it may have
+/// been written in since, or be the one the migration was interrupted in, whose
+/// workspace only it can move. Returns the journal, if there was one.
+fn recover_pending(repo: &Repository) -> Result<Option<MigrateJournal>, GraphError> {
     let Some(journal) = pending_migration(repo)? else {
-        return Ok(false);
+        return Ok(None);
     };
     // The journal is untrusted on-disk state: refuse (and keep) any journal
     // that names a foreign ref or a non-existent target before applying a
     // single swing (acetone-w9uu).
     validate_journal_swings(repo, &journal.swings)?;
     let store = repo.store();
-    let mut remaining: Vec<RefSwing> = Vec::new();
+    let mut current = Vec::with_capacity(journal.swings.len());
     for swing in &journal.swings {
-        let current = store.read_ref(&swing.name)?;
+        current.push(store.read_ref(&swing.name)?);
+    }
+    let unfinished = journal
+        .swings
+        .iter()
+        .zip(&current)
+        .any(|(swing, current)| current.as_ref() != Some(&swing.new));
+    if unfinished {
+        check_no_other_workspace(repo, true)?;
+        // A merge begun since holds a commit of the old history, and resolved
+        // to this side it leaves the workspace at its journalled value.
+        if repo.merge_head()?.is_some() {
+            return Err(GraphError::Migrate(
+                "cannot finish an interrupted migration during a merge, which could not be \
+                 completed afterwards. Run `acetone merge --abort`, then migrate again"
+                    .into(),
+            ));
+        }
+    }
+    let mut remaining: Vec<RefSwing> = Vec::new();
+    for (swing, current) in journal.swings.iter().zip(current) {
         if current.as_ref() == Some(&swing.new) {
             continue; // already swung before the interruption
         }
@@ -378,7 +475,44 @@ fn recover_pending(repo: &Repository) -> Result<bool, GraphError> {
     }
     store.write_refs_atomic(&remaining)?;
     store.delete_ref(repo.namespace().migrate_journal_ref())?;
-    Ok(true)
+    Ok(Some(journal))
+}
+
+/// Refuse while another worktree has a workspace of this graph, or an
+/// unfinished merge, as only this worktree's can follow the history.
+/// `interrupted` says that a migration is waiting to be finished.
+fn check_no_other_workspace(repo: &Repository, interrupted: bool) -> Result<(), GraphError> {
+    let namespace = repo.namespace();
+    let mut names = vec![namespace.workspace_ref(), namespace.merge_head_ref()];
+    // The names from before the split by graph hold this graph's state only if
+    // it is the only one.
+    if repo.is_sole_graph()? {
+        names.extend(namespace.legacy_workspace_ref());
+        names.extend(namespace.legacy_merge_head_ref());
+    }
+    let worktrees = repo.store().other_worktrees_with_ref(&names)?;
+    if worktrees.is_empty() {
+        Ok(())
+    } else {
+        Err(GraphError::OtherWorkspaces {
+            worktrees,
+            interrupted,
+        })
+    }
+}
+
+/// The prefix for one more migration's backup refs: `<prefix><n>/`, with `n`
+/// one more than the highest in use.
+fn next_backup_prefix(repo: &Repository) -> Result<String, GraphError> {
+    let prefix = repo.namespace().migrate_backup_prefix();
+    let last = repo
+        .store()
+        .list_refs(prefix)?
+        .iter()
+        .filter_map(|(name, _)| name.strip_prefix(prefix)?.split('/').next()?.parse().ok())
+        .max()
+        .unwrap_or(0u64);
+    Ok(format!("{prefix}{}/", last.saturating_add(1)))
 }
 
 /// One ref to migrate: its old target, the chain of annotated-tag objects
@@ -396,16 +530,30 @@ struct RefPlan {
 /// the default workspace — at the rewritten commits (rewriting any
 /// annotated-tag objects along the way).
 ///
-/// Requires a clean, non-merging workspace. All ref swings, the workspace
-/// included, are journalled and applied as one batched transaction — see the
-/// module docs on crash safety. If a previous migration was interrupted
-/// mid-swing, this first completes it from the journal. Deterministic: the
-/// same repository and transform always yield the same new hashes, so
-/// re-running is idempotent.
+/// Requires a clean, non-merging workspace, and no other worktree with one. All
+/// ref swings, the workspace and the backup refs included, are journalled and
+/// applied as one batched transaction — see the module docs on crash safety. If
+/// a previous migration was interrupted mid-swing, this first completes it from
+/// the journal; an error after that is a [`GraphError::AfterRecovery`].
+/// Deterministic: the same repository and transform always yield the same new
+/// hashes, so re-running is idempotent.
 pub fn rewrite_history(
     repo: &Repository,
     transform: &dyn FormatTransform,
 ) -> Result<MigrateReport, GraphError> {
+    rewrite_history_with_hook(repo, transform, |_| Ok(()))
+}
+
+/// [`rewrite_history`]'s body, with a test seam: `after_journal` runs once the
+/// journal is written and before any ref moves, and an error from it stops
+/// there, as a crash would.
+#[doc(hidden)]
+pub fn rewrite_history_with_hook(
+    repo: &Repository,
+    transform: &dyn FormatTransform,
+    after_journal: impl FnOnce(&MigrateJournal) -> Result<(), GraphError>,
+) -> Result<MigrateReport, GraphError> {
+    let _lock = WriteLock::acquire(repo.store().git_dir())?;
     // Complete any interrupted migration first: the crashed state legitimately
     // reads as dirty (refs swung, workspace lagging), so recovery must run
     // before the guards. Recovery-then-rerun leans on transform idempotence:
@@ -414,8 +562,33 @@ pub fn rewrite_history(
     // transform like `Rechunk` (same params ⇒ same hashes). A future
     // non-idempotent transform (one whose double application differs from a
     // single one) must not be re-applied blindly here — it would need to
-    // detect already-current commits or record the transform in the journal.
-    recover_pending(repo)?;
+    // detect already-current commits, or compare itself with the one the
+    // journal names.
+    let recovered = recover_pending(repo)?;
+    let backups = recovered
+        .as_ref()
+        .map(|journal| journal.backup_prefix(repo.namespace()));
+    let result = rewrite_locked(repo, transform, after_journal);
+    match (result, backups) {
+        (Ok(report), _) => Ok(MigrateReport {
+            recovered,
+            ..report
+        }),
+        (Err(source), Some(backups)) => Err(GraphError::AfterRecovery {
+            backups,
+            source: Box::new(source),
+        }),
+        (Err(err), None) => Err(err),
+    }
+}
+
+/// One migration, with the writer lock held and none left to finish.
+fn rewrite_locked(
+    repo: &Repository,
+    transform: &dyn FormatTransform,
+    after_journal: impl FnOnce(&MigrateJournal) -> Result<(), GraphError>,
+) -> Result<MigrateReport, GraphError> {
+    check_no_other_workspace(repo, false)?;
 
     // Hash what is read (module docs, "Damaged objects"). The checked-out
     // commit and the workspace go first, because the dirty check below reads
@@ -429,8 +602,9 @@ pub fn rewrite_history(
     }
 
     // The rewrite resets the workspace, so refuse to run over uncommitted or
-    // mid-merge state.
-    if repo.workspace_manifest()?.conflicts.is_some() {
+    // mid-merge state. A merge whose conflicts are all resolved has only its
+    // head left to show for it.
+    if repo.merge_head()?.is_some() || repo.workspace_manifest()?.conflicts.is_some() {
         return Err(GraphError::MergeInProgress);
     }
     if repo.is_dirty()? {
@@ -500,6 +674,8 @@ pub fn rewrite_history(
     // (and counted once).
     let mut tag_mapping: HashMap<Hash, Hash> = HashMap::new();
     let mut swings: Vec<RefSwing> = Vec::new();
+    let mut backups: Vec<RefSwing> = Vec::new();
+    let backup_prefix = next_backup_prefix(repo)?;
     for plan in &plans {
         let mut new_target = *mapping.get(&plan.commit).ok_or_else(|| {
             GraphError::Migrate(format!(
@@ -518,6 +694,15 @@ pub fn rewrite_history(
             };
         }
         if new_target != plan.old_target {
+            let kept_as = match (namespace.branch_name(&plan.name), &plan.name) {
+                (Some(branch), _) => format!("heads/{branch}"),
+                (None, name) => format!("tags/{}", namespace.tag_name(name).unwrap_or(name)),
+            };
+            backups.push(RefSwing {
+                name: format!("{backup_prefix}{kept_as}"),
+                expected: None,
+                new: plan.old_target,
+            });
             swings.push(RefSwing {
                 name: plan.name.clone(),
                 expected: Some(plan.old_target),
@@ -525,6 +710,9 @@ pub fn rewrite_history(
             });
         }
     }
+
+    let refs_updated = swings.len();
+    let mut swings = [backups, swings].concat();
 
     // The default workspace follows the rewritten head in the same swing, so
     // the repository moves in one step (the workspace was clean, i.e. equal
@@ -544,13 +732,22 @@ pub fn rewrite_history(
         let manifest_hash = repo.commit_manifest_hash(&new_head)?;
         let start = acetone_store::WorkspaceStart::Commit(new_head);
         let tree = repo.workspace_tree_for(&manifest_hash, Some(&start))?;
-        let current = store.read_ref(WORKTREE_WORKSPACE_REF)?;
-        if current != Some(tree) {
-            swings.push(RefSwing {
-                name: WORKTREE_WORKSPACE_REF.to_owned(),
-                expected: current,
-                new: tree,
-            });
+        // A linked worktree's workspace needs its anchor in the common
+        // directory to follow it, or a `git gc` run elsewhere could delete
+        // the new tree (ADR-0044).
+        let anchor = repo.worktree_anchor_ref()?;
+        for name in [Some(namespace.workspace_ref()), anchor.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            let current = store.read_ref(name)?;
+            if current != Some(tree) {
+                swings.push(RefSwing {
+                    name: name.to_owned(),
+                    expected: current,
+                    new: tree,
+                });
+            }
         }
     }
 
@@ -561,20 +758,26 @@ pub fn rewrite_history(
         // These freshly-planned swings are trusted by construction; the check
         // is a cheap internal invariant guard (acetone-w9uu).
         validate_journal_swings(repo, &swings)?;
+        // The rewrite can take a while, and another worktree has its own lock.
+        check_no_other_workspace(repo, false)?;
         let journal = MigrateJournal {
-            swings: swings.clone(),
+            transform: Some(transform.describe()),
+            swings,
         };
         let blob = store.put(&journal.encode())?;
         let journal_ref = namespace.migrate_journal_ref();
         store.write_ref(journal_ref, None, &blob)?;
-        store.write_refs_atomic(&swings)?;
+        after_journal(&journal)?;
+        store.write_refs_atomic(&journal.swings)?;
         store.delete_ref(journal_ref)?;
     }
 
     Ok(MigrateReport {
-        commits_rewritten: order.len(),
-        refs_updated: refs.len(),
-        tags_rewritten: tag_mapping.len(),
+        commits_rewritten: mapping.iter().filter(|(old, new)| old != new).count(),
+        refs_updated,
+        tags_rewritten: tag_mapping.iter().filter(|(old, new)| old != new).count(),
+        backup_prefix: (refs_updated > 0).then_some(backup_prefix),
+        recovered: None,
     })
 }
 
@@ -712,7 +915,8 @@ mod tests {
 
     #[test]
     fn journal_round_trips_including_creates() {
-        let journal = MigrateJournal {
+        let mut journal = MigrateJournal {
+            transform: Some("rechunk a=1".into()),
             swings: vec![
                 RefSwing {
                     name: "refs/heads/main".into(),
@@ -728,6 +932,16 @@ mod tests {
         };
         let decoded = MigrateJournal::decode(&journal.encode()).expect("decode");
         assert_eq!(decoded, journal);
+        // As earlier versions wrote it.
+        journal.transform = None;
+        let encoded = journal.encode();
+        assert!(encoded.starts_with(b"acetone-migrate-journal v1\n01"));
+        assert_eq!(MigrateJournal::decode(&encoded).expect("decode"), journal);
+        // A description cannot add a line.
+        journal.transform = Some("a\nb\rc".into());
+        let decoded = MigrateJournal::decode(&journal.encode()).expect("decode");
+        assert_eq!(decoded.transform.as_deref(), Some("a b c"));
+        assert_eq!(decoded.swings, journal.swings);
     }
 
     #[test]
@@ -735,9 +949,11 @@ mod tests {
         assert!(MigrateJournal::decode(b"acetone-migrate-journal v999\n").is_err());
         assert!(MigrateJournal::decode(b"").is_err());
         assert!(MigrateJournal::decode(b"\xff\xfe").is_err());
-        let missing_field = format!("{JOURNAL_HEADER}\nonly-one-field\n");
+        let unnamed = format!("{JOURNAL_HEADER}\n");
+        assert!(MigrateJournal::decode(unnamed.as_bytes()).is_err());
+        let missing_field = format!("{JOURNAL_HEADER}\ntransform t\nonly-one-field\n");
         assert!(MigrateJournal::decode(missing_field.as_bytes()).is_err());
-        let bad_hex = format!("{JOURNAL_HEADER}\nzz zz refs/heads/main\n");
+        let bad_hex = format!("{JOURNAL_HEADER_V1}\nzz zz refs/heads/main\n");
         assert!(MigrateJournal::decode(bad_hex.as_bytes()).is_err());
     }
 }

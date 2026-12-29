@@ -57,6 +57,9 @@ pub struct GraphRefNamespace {
     /// migration's ref swing is in flight, so its existence is the "migration
     /// interrupted" marker.
     migrate_journal_ref: String,
+    /// Where `acetone migrate` keeps the branches and tags it replaced
+    /// (ADR-0097), as `<n>/heads/<branch>` and `<n>/tags/<tag>`. Ends in `/`.
+    migrate_backup_prefix: String,
     /// This graph's per-worktree uncommitted-workspace ref (acetone-j6ui):
     /// standalone keeps the global `refs/worktree/acetone/workspace`;
     /// co-tenant is `refs/worktree/acetone/<graph>/workspace`, so two
@@ -101,6 +104,7 @@ impl GraphRefNamespace {
             private_prefixes: Vec::new(),
             private_refs: Vec::new(),
             migrate_journal_ref: "refs/acetone/migrate-journal".to_owned(),
+            migrate_backup_prefix: "refs/acetone/migrate-backups/".to_owned(),
             workspace_ref: WORKTREE_WORKSPACE_REF.to_owned(),
             merge_head_ref: WORKTREE_MERGE_HEAD_REF.to_owned(),
             legacy_worktree_refs: None,
@@ -164,6 +168,7 @@ impl GraphRefNamespace {
             // Inside the graph's private prefix, so ownership classification
             // (gc) covers it without a separate rule.
             migrate_journal_ref: format!("refs/acetone/{graph}/migrate-journal"),
+            migrate_backup_prefix: format!("refs/acetone/{graph}/migrate-backups/"),
             // Per-graph, still under the owned `refs/worktree/acetone/`
             // prefix so gc/ownership is unchanged (acetone-j6ui). The
             // legacy pair is the shared global names a single-graph
@@ -249,6 +254,14 @@ impl GraphRefNamespace {
     /// `refs/acetone/<graph>/` namespace. Local-only; never pushed.
     pub fn migrate_journal_ref(&self) -> &str {
         &self.migrate_journal_ref
+    }
+
+    /// The prefix under which `acetone migrate` keeps the branches and tags it
+    /// replaced (ADR-0097), as `<n>/heads/<branch>` and `<n>/tags/<tag>`, where
+    /// `n` counts migrations. It is the graph's own, so gc keeps the old
+    /// history until these refs are deleted. Local-only.
+    pub fn migrate_backup_prefix(&self) -> &str {
+        &self.migrate_backup_prefix
     }
 
     /// This graph's per-worktree uncommitted-workspace ref (acetone-j6ui):

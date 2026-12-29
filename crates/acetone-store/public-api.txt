@@ -396,6 +396,7 @@ pub fn acetone_store::GitStore::open_discovering(&std::path::Path) -> core::resu
 pub fn acetone_store::GitStore::open_discovering_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::other_worktrees_on(&self, &str, &str) -> core::result::Result<alloc::vec::Vec<std::path::PathBuf>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::other_worktrees_with_ref(&self, &[&str]) -> core::result::Result<alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::overwrite_ref(&self, &str, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::peel_tag(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::read_tag(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<acetone_store::TagObject>, acetone_store::StoreError>

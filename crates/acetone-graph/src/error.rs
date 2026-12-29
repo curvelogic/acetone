@@ -266,6 +266,30 @@ pub enum GraphError {
         /// The other worktree.
         worktree: std::path::PathBuf,
     },
+    /// `migrate` replaces the history under every worktree but moves only its
+    /// own worktree's workspace, so it refuses while another has one
+    /// (ADR-0097).
+    #[error("{}", other_workspaces_message(worktrees, *interrupted))]
+    OtherWorkspaces {
+        /// Each other worktree, with the names of the refs that hold its
+        /// workspace or unfinished merge.
+        worktrees: Vec<(std::path::PathBuf, Vec<String>)>,
+        /// Whether an interrupted migration is waiting to be finished. Then a
+        /// commit would move a branch that it has still to move.
+        interrupted: bool,
+    },
+    /// `migrate` finished an interrupted migration, then failed at the one it
+    /// was asked for.
+    #[error(
+        "an interrupted migration was finished first{}, but the new one failed",
+        backups.as_ref().map(|at| format!(" (the old history is kept under {at})")).unwrap_or_default()
+    )]
+    AfterRecovery {
+        /// The prefix of the finished migration's backup refs, if it has any.
+        backups: Option<String>,
+        /// What stopped the new migration.
+        source: Box<GraphError>,
+    },
     /// The branch no longer points at the commit the workspace started from,
     /// so committing would overwrite what others changed (ADR-0089).
     #[error("{}", branch_moved_message(name, started_from.as_ref(), tip.as_ref(), *merging))]
@@ -662,6 +686,34 @@ fn key_declaration_message(label: &str, nodes: &[String], total: usize) -> Strin
         },
         nodes.join("\n  "),
     )
+}
+
+/// The text of [`GraphError::OtherWorkspaces`].
+fn other_workspaces_message(
+    worktrees: &[(std::path::PathBuf, Vec<String>)],
+    interrupted: bool,
+) -> String {
+    let shown: Vec<String> = worktrees
+        .iter()
+        .map(|(at, refs)| format!("{} ({})", at.display(), refs.join(", ")))
+        .collect();
+    let shown = shown.join("; ");
+    let delete = "delete each ref shown with `git update-ref -d <ref>`, run in that worktree \
+                  (if its directory is gone, `git worktree prune` forgets it)";
+    if interrupted {
+        format!(
+            "cannot finish an interrupted migration while another worktree has an acetone \
+             workspace: {shown}. If the migration was interrupted in one of them, run this \
+             there. In any other, abort a merge or discard the changes, but do not commit, as \
+             the migration may still have to move the branch; then {delete}"
+        )
+    } else {
+        format!(
+            "cannot rewrite history while another worktree has an acetone workspace, which would \
+             be left on the old history: {shown}. Commit or discard its changes, then {delete}. \
+             It reads its checked-out commit until the next write"
+        )
+    }
 }
 
 fn branch_moved_message(

@@ -175,6 +175,8 @@ fn rechunk_migration_rewrites_history_preserving_data_and_metadata() {
             commits_rewritten: 3,
             refs_updated: 3,
             tags_rewritten: 0,
+            backup_prefix: Some("refs/acetone/migrate-backups/1/".into()),
+            recovered: None,
         }
     );
 
@@ -217,7 +219,17 @@ fn rechunk_migration_rewrites_history_preserving_data_and_metadata() {
     // Idempotent: re-running the same migration is a no-op (deterministic
     // hashes; refs already point at the rewritten commits).
     let again = rewrite_history(&repo, &Rechunk::new(new_params)).expect("migrate again");
-    assert_eq!(again.commits_rewritten, 3);
+    assert_eq!(
+        again,
+        MigrateReport {
+            commits_rewritten: 0,
+            refs_updated: 0,
+            tags_rewritten: 0,
+            backup_prefix: None,
+            recovered: None,
+        },
+        "nothing changed, so nothing is counted or backed up"
+    );
     assert_eq!(target(&repo, "refs/heads/main"), Some(new_main));
     assert_eq!(target(&repo, "refs/heads/feature"), Some(new_feature));
 }
@@ -602,6 +614,7 @@ fn interrupted_migration(dir: &Path) -> (Repository, RefState, RefState, ChunkPa
         .write_ref("refs/tags/v1", Some(&new.tag), &old.tag)
         .expect("unswing v1");
     let journal = MigrateJournal {
+        transform: None,
         swings: vec![
             RefSwing {
                 name: "refs/heads/feature".into(),
@@ -646,7 +659,8 @@ fn interrupted_swing_is_detected_and_recovered_to_fully_new() {
     // Re-running migrate completes the journalled swing first, then the
     // migration itself is an idempotent no-op: the repo ends fully new.
     let report = rewrite_history(&repo, &Rechunk::new(params)).expect("recover + migrate");
-    assert_eq!(report.commits_rewritten, 3);
+    assert_eq!(report.commits_rewritten, 0, "the swing had done them all");
+    assert_eq!(report.recovered, Some(pending));
     let after = capture(&repo);
     assert_eq!(after.main, new.main);
     assert_eq!(after.feature, new.feature);
@@ -699,6 +713,7 @@ fn recovery_refuses_a_swing_whose_target_names_no_object() {
     // A syntactically valid hash that names no object in the store.
     let ghost = Hash::from_hex("dead00000000000000000000000000000000beef").expect("hex");
     let journal = MigrateJournal {
+        transform: None,
         swings: vec![RefSwing {
             name: "refs/heads/main".into(),
             expected: Some(head),

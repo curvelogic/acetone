@@ -2,6 +2,7 @@
 //! process through the full Phase 1 surface (bead acetone-63m.6), the
 //! same way a user or the sprint-demo script would.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -2525,6 +2526,7 @@ fn migrate_with_no_flags_preserves_history() {
 
     let migrated = acetone(repo, &["migrate"]);
     assert!(migrated.status.success(), "no-flag migrate should succeed");
+    assert_eq!(stdout(&migrated), "migrate: nothing to change\n");
 
     let log_after = stdout(&acetone(repo, &["log"]));
     assert_eq!(
@@ -2536,6 +2538,149 @@ fn migrate_with_no_flags_preserves_history() {
         acetone(repo, &["fsck"]).status.success(),
         "fsck after no-flag migrate"
     );
+}
+
+/// acetone-dxhx.4 (ADR-0097): `migrate` names the worktree in its way, says
+/// where it kept the old history, and the commands the manual gives read it,
+/// go back to it and delete it.
+#[test]
+fn migrate_keeps_the_old_history_until_told_otherwise() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |at: &Path, args: &[&str]| {
+        let out = acetone(at, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let shell = |command: &str| {
+        let out = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(&repo)
+            .output()
+            .expect("sh");
+        assert!(out.status.success(), "{command}: {}", stderr(&out));
+    };
+    ok(&repo, &["declare-label", "Host", "--key", "name"]);
+    ok(&repo, &["put-node", "Host", "web-01"]);
+    ok(&repo, &["commit", "-m", "seed"]);
+    ok(&repo, &["tag", "v1", "-m", "first"]);
+    ok(&repo, &["branch", "side"]);
+    let old = ok(&repo, &["log"]);
+
+    let other = dir.path().join("other");
+    shell(&format!("git worktree add -q '{}' side", other.display()));
+    ok(&other, &["put-node", "Host", "web-02"]);
+    let refused = acetone(&repo, &["migrate", "--mask-bits", "13"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains(other.to_str().expect("utf-8")),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(ok(&repo, &["log"]), old, "nothing moved");
+    // What the manual says to do.
+    ok(&other, &["discard"]);
+    shell(&format!(
+        "cd '{}' && git update-ref -d refs/worktree/acetone/workspace",
+        other.display()
+    ));
+
+    assert_eq!(
+        ok(&repo, &["migrate", "--mask-bits", "13"]),
+        "migrate: rewrote 1 commit(s), updated 3 ref(s), rewrote 1 annotated tag(s)\n\
+         the old history is kept under refs/acetone/migrate-backups/1/\n"
+    );
+    let new = ok(&repo, &["log"]);
+    assert_ne!(new, old);
+    let backup = "refs/acetone/migrate-backups/1/heads/main";
+    let count = "MATCH (h:Host) RETURN count(h)";
+    let kept = ok(&repo, &["query", "--format", "csv", "--at", backup, count]);
+    assert_eq!(kept.lines().nth(1), Some("1"), "{kept}");
+
+    let restore = "git for-each-ref \
+                   --format='update refs/%(refname:lstrip=4) %(objectname)' \
+                   refs/acetone/migrate-backups/1 | git update-ref --stdin";
+    shell(restore);
+    ok(&repo, &["discard"]);
+    assert_eq!(ok(&repo, &["log"]), old);
+    ok(&repo, &["put-node", "Host", "web-03"]);
+    ok(&repo, &["commit", "-m", "on the old history again"]);
+    ok(&repo, &["fsck"]);
+
+    shell(
+        "git for-each-ref --format='delete %(refname)' \
+         refs/acetone/migrate-backups/1 | git update-ref --stdin",
+    );
+    let gone = acetone(&repo, &["query", "--at", backup, count]);
+    assert!(!gone.status.success(), "{}", stdout(&gone));
+}
+
+/// A `migrate` that finishes an interrupted one says where that one kept the old
+/// history (ADR-0097).
+#[test]
+fn migrate_says_what_it_finished() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let refs = || -> BTreeMap<String, String> {
+        git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+            .lines()
+            .map(|line| line.split_once(' ').expect("two fields"))
+            .map(|(name, hash)| (name.to_owned(), hash.to_owned()))
+            .collect()
+    };
+    ok(&["declare-label", "Host", "--key", "name"]);
+    ok(&["commit", "-m", "seed"]);
+    let before = refs();
+    ok(&["migrate", "--mask-bits", "13"]);
+    let after = refs();
+
+    // Put everything back, and leave the journal a crash would have left.
+    let what = "rechunk mask-bits=13";
+    let mut journal = format!("acetone-migrate-journal v2\ntransform {what}\n");
+    for (name, new) in &after {
+        match before.get(name) {
+            Some(old) if old == new => {}
+            Some(old) => {
+                journal += &format!("{old} {new} {name}\n");
+                git(&["update-ref", name, old]);
+            }
+            None => {
+                journal += &format!("- {new} {name}\n");
+                git(&["update-ref", "-d", name]);
+            }
+        }
+    }
+    let file = dir.path().join("journal");
+    std::fs::write(&file, journal).expect("write");
+    let blob = git(&["hash-object", "-w", file.to_str().expect("utf-8")]);
+    git(&["update-ref", "refs/acetone/migrate-journal", blob.trim()]);
+
+    assert_eq!(
+        ok(&["migrate", "--mask-bits", "13"]),
+        format!(
+            "migrate: finished an interrupted migration ({what})\n\
+             the history before it is kept under refs/acetone/migrate-backups/1/\n\
+             migrate: nothing more to change\n"
+        )
+    );
+    assert_eq!(refs(), after);
 }
 
 /// `acetone schema` dumps the declared schema grouped into labels,

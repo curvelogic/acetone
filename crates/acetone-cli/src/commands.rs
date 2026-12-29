@@ -1923,12 +1923,34 @@ fn migrate(
     let transform = Rechunk::from_raw(min_bytes, mask_bits, max_bytes)
         .context("invalid target chunk parameters")?;
     let report = rewrite_history(&repo, &transform).context("rewriting history")?;
+    if let Some(journal) = &report.recovered {
+        outln!(
+            "migrate: finished an interrupted migration ({})",
+            journal
+                .transform
+                .as_deref()
+                .map_or("which one is not recorded".into(), sanitise_line)
+        );
+        if let Some(backup) = journal.backup_prefix(repo.namespace()) {
+            outln!("the history before it is kept under {backup}");
+        }
+    }
+    let Some(backup) = &report.backup_prefix else {
+        let more = if report.recovered.is_some() {
+            "more "
+        } else {
+            ""
+        };
+        outln!("migrate: nothing {more}to change");
+        return Ok(());
+    };
     outln!(
         "migrate: rewrote {} commit(s), updated {} ref(s), rewrote {} annotated tag(s)",
         report.commits_rewritten,
         report.refs_updated,
         report.tags_rewritten
     );
+    outln!("the old history is kept under {backup}");
     Ok(())
 }
 
