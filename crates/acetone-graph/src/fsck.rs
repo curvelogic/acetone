@@ -20,8 +20,8 @@
 //! 3. **Reverse edges** (error): `edges_rev` is exactly the map `edges_fwd`
 //!    implies (spec §3.3, Invariant #5).
 //! 4. **Indexes** (error): every declared `idx/<name>` map is exactly the map
-//!    `nodes` implies (Invariant #5), and no declared index is missing or
-//!    undeclared one present.
+//!    `nodes` implies (Invariant #5), every declared index is present,
+//!    and no undeclared one is.
 //!
 //!    Checks 3 and 4 work out the root the source map implies, in memory, and
 //!    compare roots, so a missing entry, a wrong value and a tree that is not

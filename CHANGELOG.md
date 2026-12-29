@@ -28,7 +28,8 @@ fine.)
   committed. `reindex` is refused during a merge. Format impact: none.
   Library: `FindingKind::EdgeAsymmetry` and `IndexInconsistency` now carry
   `Severity::Error`, and an asymmetry is always reported against
-  `edges_rev`.
+  `edges_rev`. New: `acetone_prolly::build_sorted`, and
+  `acetone_store::ChunkHasher` from `GitStore::chunk_hasher`.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`

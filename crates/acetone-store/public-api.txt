@@ -150,6 +150,48 @@ impl<T> core::convert::From<T> for acetone_store::WorkspaceAnchors
 pub fn acetone_store::WorkspaceAnchors::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_store::WorkspaceAnchors
 pub type acetone_store::WorkspaceAnchors::Output = T
+pub struct acetone_store::ChunkHasher
+impl acetone_store::ChunkStore for acetone_store::ChunkHasher
+pub fn acetone_store::ChunkHasher::get(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<bytes::bytes::Bytes>, acetone_store::StoreError>
+pub fn acetone_store::ChunkHasher::max_chunk_size(&self) -> u64
+pub fn acetone_store::ChunkHasher::put(&self, &[u8]) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
+pub fn acetone_store::ChunkHasher::put_batch(&self, &[&[u8]]) -> core::result::Result<alloc::vec::Vec<acetone_store::Hash>, acetone_store::StoreError>
+impl core::clone::Clone for acetone_store::ChunkHasher
+pub fn acetone_store::ChunkHasher::clone(&self) -> acetone_store::ChunkHasher
+impl core::fmt::Debug for acetone_store::ChunkHasher
+pub fn acetone_store::ChunkHasher::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for acetone_store::ChunkHasher
+impl core::marker::Freeze for acetone_store::ChunkHasher
+impl core::marker::Send for acetone_store::ChunkHasher
+impl core::marker::Sync for acetone_store::ChunkHasher
+impl core::marker::Unpin for acetone_store::ChunkHasher
+impl core::marker::UnsafeUnpin for acetone_store::ChunkHasher
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_store::ChunkHasher
+impl core::panic::unwind_safe::UnwindSafe for acetone_store::ChunkHasher
+impl<T, U> core::convert::Into<U> for acetone_store::ChunkHasher where U: core::convert::From<T>
+pub fn acetone_store::ChunkHasher::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_store::ChunkHasher where U: core::convert::Into<T>
+pub type acetone_store::ChunkHasher::Error = core::convert::Infallible
+pub fn acetone_store::ChunkHasher::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_store::ChunkHasher where U: core::convert::TryFrom<T>
+pub type acetone_store::ChunkHasher::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_store::ChunkHasher::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_store::ChunkHasher where T: core::clone::Clone
+pub type acetone_store::ChunkHasher::Owned = T
+pub fn acetone_store::ChunkHasher::clone_into(&self, &mut T)
+pub fn acetone_store::ChunkHasher::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_store::ChunkHasher where T: 'static + ?core::marker::Sized
+pub fn acetone_store::ChunkHasher::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_store::ChunkHasher where T: ?core::marker::Sized
+pub fn acetone_store::ChunkHasher::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_store::ChunkHasher where T: ?core::marker::Sized
+pub fn acetone_store::ChunkHasher::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_store::ChunkHasher where T: core::clone::Clone
+pub unsafe fn acetone_store::ChunkHasher::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_store::ChunkHasher
+pub fn acetone_store::ChunkHasher::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_store::ChunkHasher
+pub type acetone_store::ChunkHasher::Output = T
 pub struct acetone_store::Commit
 pub acetone_store::Commit::author: acetone_store::Identity
 pub acetone_store::Commit::committer: acetone_store::Identity
@@ -310,6 +352,8 @@ pub fn acetone_store::GitStore::workspace_anchors(&self, &acetone_store::Hash) -
 pub fn acetone_store::GitStore::workspace_manifest_hash(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::write_refs_atomic(&self, &[acetone_store::RefSwing]) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::write_workspace_tree(&self, &[u8], &[acetone_store::Hash]) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
+impl acetone_store::GitStore
+pub fn acetone_store::GitStore::chunk_hasher(&self) -> acetone_store::ChunkHasher
 impl acetone_store::GitStore
 pub fn acetone_store::GitStore::consolidate(&self, acetone_store::ConsolidateOptions) -> core::result::Result<acetone_store::ConsolidateStats, acetone_store::StoreError>
 pub fn acetone_store::GitStore::consolidate_scoped(&self, acetone_store::ConsolidateOptions, &dyn core::ops::function::Fn(&str) -> bool) -> core::result::Result<acetone_store::ConsolidateStats, acetone_store::StoreError>
@@ -752,6 +796,11 @@ pub fn acetone_store::ChunkStore::get(&self, &acetone_store::Hash) -> core::resu
 pub fn acetone_store::ChunkStore::max_chunk_size(&self) -> u64
 pub fn acetone_store::ChunkStore::put(&self, &[u8]) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::ChunkStore::put_batch(&self, &[&[u8]]) -> core::result::Result<alloc::vec::Vec<acetone_store::Hash>, acetone_store::StoreError>
+impl acetone_store::ChunkStore for acetone_store::ChunkHasher
+pub fn acetone_store::ChunkHasher::get(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<bytes::bytes::Bytes>, acetone_store::StoreError>
+pub fn acetone_store::ChunkHasher::max_chunk_size(&self) -> u64
+pub fn acetone_store::ChunkHasher::put(&self, &[u8]) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
+pub fn acetone_store::ChunkHasher::put_batch(&self, &[&[u8]]) -> core::result::Result<alloc::vec::Vec<acetone_store::Hash>, acetone_store::StoreError>
 impl acetone_store::ChunkStore for acetone_store::GitStore
 pub fn acetone_store::GitStore::get(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<bytes::bytes::Bytes>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::max_chunk_size(&self) -> u64

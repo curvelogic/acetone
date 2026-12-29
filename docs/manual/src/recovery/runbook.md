@@ -267,6 +267,11 @@ are derived from, so a mismatch comes from another tool, from damage, or from
 a fault in acetone. Up to 0.7.0 `fsck` reported it as an advisory and exited
 zero, so a repository that used to pass may now fail.
 
+If the message says the entries are right but the tree is not canonical, no
+query is wrong. The cause is the fault described in
+[A map not in canonical form](#a-map-not-in-canonical-form), and the fix below
+still applies.
+
 **Fix.** No data is lost: both maps are rebuilt from the nodes and forward
 edges. For the workspace:
 
