@@ -451,11 +451,25 @@ fn run_versioned(
     // The last clause has no next one to read the clock for it.
     governor.poll_clock()?;
     // A trailing `CALL p YIELD cols` with no RETURN projects its yielded
-    // columns as the result (openCypher's implicit projection).
+    // columns as the result (openCypher's implicit projection), after those of
+    // the CALLs before it. A WITH ends what the clauses before it named.
     if result.is_none()
-        && let Some(BoundClause::Call { yields, .. }) = query.clauses.last()
-        && !yields.is_empty()
+        && let Some(BoundClause::Call { yields: last, .. }) = query.clauses.last()
+        && !last.is_empty()
     {
+        let since = query
+            .clauses
+            .iter()
+            .rposition(|clause| matches!(clause, BoundClause::With(_)))
+            .map_or(0, |with| with + 1);
+        let yields: Vec<_> = query.clauses[since..]
+            .iter()
+            .filter_map(|clause| match clause {
+                BoundClause::Call { yields, .. } => Some(yields),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         result = Some(QueryResult {
             columns: yields.iter().map(|y| y.name.clone()).collect(),
             rows: std::mem::take(&mut rows)
