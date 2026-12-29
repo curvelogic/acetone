@@ -4,7 +4,7 @@
 use crate::exec::eval::ExecError;
 use crate::exec::governor::Governor;
 use crate::exec::source::GraphSource;
-use crate::exec::value::Value;
+use crate::exec::value::{VALUE_BYTES, Value};
 use crate::span::Span;
 
 /// Wrap `items` as a list value after charging its length against the query's
@@ -41,7 +41,13 @@ pub fn call(
         return Ok(Value::Null);
     }
 
-    let arg = |index: usize| -> Value { args.get(index).cloned().unwrap_or(Value::Null) };
+    // Each argument is taken once, not copied.
+    let args = std::cell::RefCell::new(args);
+    let arg = |index: usize| -> Value {
+        args.borrow_mut()
+            .get_mut(index)
+            .map_or(Value::Null, |value| std::mem::replace(value, Value::Null))
+    };
 
     match () {
         _ if name.eq_ignore_ascii_case("abs") => match arg(0) {
@@ -213,7 +219,7 @@ pub fn call(
         _ if name.eq_ignore_ascii_case("range") => {
             let bounds: Vec<i64> = {
                 let mut out = Vec::new();
-                for value in &args {
+                for value in args.borrow().iter() {
                     match value {
                         Value::Int(n) => out.push(*n),
                         other => {
@@ -258,7 +264,9 @@ pub fn call(
             // rejected up front by the governor rather than exhausting memory
             // (acetone-iq6). `count` is non-negative here; clamp for the u64
             // cast so a value beyond u64::MAX still trips the cap.
-            governor.collection(count.min(i128::from(u64::MAX)) as u64)?;
+            let charged = count.min(i128::from(u64::MAX)) as u64;
+            governor.collection(charged)?;
+            governor.check_memory(charged.saturating_mul(VALUE_BYTES))?;
             let count = count as usize;
             let mut items = Vec::with_capacity(count);
             let mut at = start;
@@ -286,7 +294,9 @@ pub fn call(
                 // Charge *before* allocating the parts: a large input string can
                 // split into a large list, so count the parts (lazily, no
                 // allocation) and charge first — mirroring `range()`.
-                governor.collection(s.split(sep.as_str()).count() as u64)?;
+                let parts = s.split(sep.as_str()).count() as u64;
+                governor.collection(parts)?;
+                governor.check_memory(parts.saturating_mul(VALUE_BYTES))?;
                 Ok(Value::List(
                     s.split(&sep)
                         .map(|part| Value::String(part.to_string()))
@@ -315,6 +325,7 @@ pub fn call(
                     .saturating_sub(matches.saturating_mul(from.len() as u64))
                     .saturating_add(matches.saturating_mul(to.len() as u64));
                 governor.collection(out_len)?;
+                governor.check_memory(out_len)?;
                 Ok(Value::String(s.replace(&from, &to)))
             }
             _ => Err(type_error("replace() needs three strings".into())),
@@ -345,7 +356,7 @@ pub fn call(
             (Value::String(s), Value::Int(start)) if start >= 0 => {
                 let chars: Vec<char> = s.chars().collect();
                 let start = (start as usize).min(chars.len());
-                let taken: String = match args.get(2) {
+                let taken: String = match args.borrow().get(2) {
                     Some(Value::Int(len)) if *len >= 0 => {
                         chars[start..].iter().take(*len as usize).collect()
                     }
