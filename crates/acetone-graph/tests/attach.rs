@@ -99,6 +99,49 @@ fn attach_makes_a_cloned_graph_readable_and_is_idempotent() {
     assert!(again.branches_created.is_empty(), "{again:?}");
 }
 
+/// A graph an earlier acetone made under a name `init` now refuses
+/// (ADR-0085) still attaches from a clone, once it is named.
+#[test]
+fn a_graph_with_a_reserved_name_attaches_only_when_named() {
+    let (_dir, clone) = cloned_co_tenant();
+    let main = git(&clone, &["rev-parse", "refs/remotes/origin/acetone/g/main"]);
+    let reserved = "refs/remotes/origin/acetone/workspace/main";
+    git(&clone, &["update-ref", reserved, &main]);
+
+    // Beside another graph it is listed, not skipped.
+    match Repository::attach_co_tenant(&clone, None) {
+        Err(GraphError::AmbiguousAttach { candidates }) => {
+            assert_eq!(candidates, ["g", "workspace"]);
+        }
+        other => panic!("both graphs must be offered: {other:?}"),
+    }
+
+    // Alone, the refusal names it and says how to go on.
+    git(
+        &clone,
+        &["update-ref", "-d", "refs/remotes/origin/acetone/g/main"],
+    );
+    match Repository::attach_co_tenant(&clone, None) {
+        Err(GraphError::NoAttachableGraph { reason }) => {
+            assert!(reason.contains("\"workspace\""), "{reason}");
+            assert!(reason.contains("--graph"), "{reason}");
+        }
+        other => panic!("a reserved name must be asked for: {other:?}"),
+    }
+
+    let outcome = Repository::attach_co_tenant(&clone, Some("workspace")).expect("attach");
+    assert!(outcome.marker_written && outcome.head_set);
+    let repo = Repository::open_graph(&clone, "workspace").expect("open attached");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    assert!(snapshot.get_node(&node(1)).expect("get").is_some());
+    drop(repo);
+
+    // Once attached, running it again needs no name.
+    let again = Repository::attach_co_tenant(&clone, None).expect("re-attach");
+    assert_eq!(again.graph, "workspace");
+    assert!(!again.marker_written, "{again:?}");
+}
+
 #[test]
 fn attach_refuses_when_nothing_is_attachable() {
     let dir = tempfile::tempdir().expect("tmp");

@@ -2073,6 +2073,23 @@ fn the_query_verb_accepts_params_at() {
             .contains("nonesuch"),
         "the refusal names the refspec: {e}"
     );
+
+    // A name that is both a tag and a branch has its own kind, on every
+    // verb that takes a refspec.
+    for verb in ["branch", "tag"] {
+        assert!(acetone(&repo, &[verb, "both"]).status.success());
+    }
+    for (id, verb) in [(6, "query"), (7, "schema"), (8, "report")] {
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": id, "verb": verb, "params": {
+                "cypher": "MATCH (d:Doc) RETURN count(d)", "at": "both",
+                "from": "both", "to": "HEAD",
+            }}),
+        );
+        let e = read_frame(&mut s);
+        assert_eq!(e["error"]["kind"], "ambiguous-ref", "{verb}: {e}");
+    }
 }
 
 /// The `schema` verb (acetone-ezyj): the same document `acetone schema

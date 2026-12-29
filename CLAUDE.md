@@ -109,7 +109,7 @@ Test-driven throughout: property tests for storage invariants land before or wit
 
 ## Autonomous Working Protocol
 
-The owner (the repository's maintainer) reviews **only at phase boundaries**. Between boundaries, agents work autonomously under these rules. This repository grants agents the rights of the beads **Team-maintainer** profile (close beads, run quality gates, commit, push) and additionally the right to **merge PRs**, subject to the merge gate below. The beads-managed block above stays at its minimal/pointer profile; this section is the "active instructions say otherwise" that it defers to.
+The owner (the repository's maintainer) reviews the work **at phase boundaries**, and between them merges only what `REVIEW.md` reserves. Between boundaries, agents work autonomously under these rules. This repository grants agents the rights of the beads **Team-maintainer** profile (close beads, run quality gates, commit, push). Agents do not merge: GitHub merges a PR that passes the merge gate below, and the owner merges what [`REVIEW.md`](REVIEW.md) reserves (ADR-0086). The beads-managed block above stays at its minimal/pointer profile; this section is the "active instructions say otherwise" that it defers to.
 
 Per unit of work (one bead, or a small coherent group claimed together — the group then counts as one unit):
 
@@ -117,8 +117,8 @@ Per unit of work (one bead, or a small coherent group claimed together — the g
 2. **Spec first**: before coding, record the approach in the bead (`bd update <id> --design`): interfaces, key types, test plan, and how the work protects the Load-Bearing Invariants. Non-trivial design choices get an ADR (see below).
 3. **TDD**: tests precede or accompany implementation; invariant-touching code carries property tests. No `unsafe` without justification and a test.
 4. **Branch & PR** per the branch discipline. CI (build, test, clippy `-D warnings`, fmt, audit) must be green.
-5. **Independent review — mandatory merge gate**: every PR is reviewed by a **fresh subagent with no implementation context**, prompted to review adversarially for correctness, security, spec conformance (docs/acetone-02-spec.md) and invariant protection. The gate is **reviewer sign-off, not implementer self-certification**: each finding is fixed or rebutted, the responses go back to a reviewer (the same one, or a fresh one given the full finding/response trail), and the PR merges only when the reviewer accepts. Non-trivial fix commits are re-reviewed. **On unresolved disagreement the PR does not merge**: file a `decision` bead, leave the PR open, flag it in the phase report for the owner.
-6. **Merge & close**: squash-merge once CI is green and the reviewer has signed off; delete the branch; close the bead with a one-paragraph summary of what shipped and any deviations from the spec'd design.
+5. **Independent review — mandatory merge gate**: every PR is reviewed against `REVIEW.md` by a **fresh subagent with no implementation context** (`rig-review`), prompted to review adversarially for correctness, security, spec conformance (docs/acetone-02-spec.md) and invariant protection. The gate is **reviewer sign-off, not implementer self-certification**: each finding is fixed or rebutted, the responses go back to a reviewer (the same one, or a fresh one given the full finding/response trail), and the PR merges only when the reviewer accepts. Non-trivial fix commits are re-reviewed, for two rounds at most (`REVIEW.md`, *Review rounds*). **On unresolved disagreement the PR does not merge**: file a `decision` bead, leave the PR open, flag it in the phase report for the owner.
+6. **Merge & close**: on a pass the reviewer switches on auto-merge, and GitHub squash-merges once `main`'s required checks, `rig-review` among them, are green and deletes the branch. Confirm the change is on `main`, then close the bead with a one-paragraph summary of what shipped and any deviations from the spec'd design.
 
 Review depth by change class:
 
@@ -149,7 +149,7 @@ Trunk-based development with short-lived branches:
 
 - **`main` is always green**: builds, `cargo test --workspace`, clippy at `-D warnings` and `fmt --check` must pass on every commit that lands there. Never commit directly to `main`; never force-push it.
 - **One bead per branch**, named `<bead-id>/<short-slug>` (e.g. `acetone-28x.1/scaffold-workspace`). A branch may cover a small coherent group of beads when they only make sense together — say so in the PR description.
-- **Merge via PR, squash-merged**, so `main` stays linear and one commit ≈ one bead. Delete the branch after merge.
+- **Merge via PR, squash-merged**, so `main` stays linear and one commit ≈ one bead. GitHub merges and deletes the branch (`REVIEW.md`, *Merging*).
 - **PR title = squash commit subject**: imperative mood, ≤ 72 chars, referencing the bead, e.g. `Scaffold cargo workspace and CI (acetone-28x.1)`. The PR body carries the detail; close the bead when the PR merges.
 - **Rebase on `main`** to update a branch; never merge `main` into a feature branch.
 - **Phase exit criteria are review points**: the exit-criteria bead of each phase is closed by the owner after reviewing the gate evidence — directly, or by an agent acting on the owner's explicit, informed instruction with the instruction recorded in the close reason (ADR-0067); never on an agent's own initiative.
