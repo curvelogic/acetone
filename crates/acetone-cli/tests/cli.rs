@@ -2085,6 +2085,106 @@ fn merge_conflict_resolved_by_ordinary_write() {
     assert!(stdout(&q).contains("merged"), "{}", stdout(&q));
 }
 
+/// Mid-merge, with `a` and `b` conflicted on a node and on a relationship.
+fn repo_with_two_property_conflicts(repo: &Path) {
+    assert!(init(repo).status.success());
+    let run = |args: &[&str]| {
+        let out = acetone(repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let set = |side: &str| {
+        run(&[
+            "query",
+            &format!(
+                "MATCH (p:P {{id: 1}})-[r:R]->(:P) \
+                 SET p.a = '{side}-a', p.b = '{side}-b', r.a = '{side}-a', r.b = '{side}-b'"
+            ),
+        ]);
+        run(&["commit", "-m", side]);
+    };
+    run(&["declare-label", "P", "--key", "id"]);
+    run(&["declare-rel-type", "R"]);
+    run(&["query", "CREATE (:P {id: 1})-[:R]->(:P {id: 2})"]);
+    set("base");
+    run(&["branch", "other"]);
+    set("ours");
+    run(&["checkout", "other"]);
+    set("theirs");
+    run(&["checkout", "main"]);
+    assert!(!acetone(repo, &["merge", "other"]).status.success());
+    assert!(stdout(&acetone(repo, &["status"])).contains("4 conflict(s)"));
+}
+
+#[test]
+fn set_and_remove_resolve_only_the_properties_they_name() {
+    // acetone-dxhx.1: resolving `a` used to drop the conflict on `b`, and the
+    // commit then lost both sides' value of `b`.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    repo_with_two_property_conflicts(&repo);
+    let q = |cypher: &str| {
+        let out = acetone(&repo, &["query", cypher]);
+        assert!(out.status.success(), "{cypher}: {}", stderr(&out));
+    };
+    let status = || stdout(&acetone(&repo, &["status"]));
+
+    // An unrelated property settles nothing.
+    q("MATCH (p:P {id: 1}) SET p.c = 1");
+    assert!(status().contains("4 conflict(s)"), "{}", status());
+    q("MATCH (p:P {id: 1}) SET p.a = 'resolved'");
+    assert!(status().contains("3 conflict(s)"), "{}", status());
+    // `a` is already absent from the merged relationship: REMOVE still
+    // decides it.
+    q("MATCH (:P {id: 1})-[r:R]->() REMOVE r.a");
+    assert!(status().contains("2 conflict(s)"), "{}", status());
+
+    assert!(!acetone(&repo, &["commit", "-m", "no"]).status.success());
+    let left = acetone(
+        &repo,
+        &[
+            "query",
+            "--format",
+            "csv",
+            "CALL acetone.conflicts() YIELD label, property RETURN label, property ORDER BY label",
+        ],
+    );
+    let left = stdout(&left);
+    assert!(left.contains("P,b") && left.contains("R,b"), "{left}");
+    assert!(!left.contains(",a"), "{left}");
+
+    q("MATCH (p:P {id: 1}) SET p += {b: null}");
+    q("MATCH (:P {id: 1})-[r:R]->() SET r.b = 'kept'");
+    assert!(status().contains("all conflicts resolved"), "{}", status());
+    assert!(acetone(&repo, &["commit", "-m", "done"]).status.success());
+    let out = acetone(
+        &repo,
+        &[
+            "query",
+            "--format",
+            "json",
+            "MATCH (p:P {id: 1})-[r:R]->() RETURN p.a, p.b, r.a, r.b",
+        ],
+    );
+    let row = r#"{"p.a": "resolved", "p.b": null, "r.a": null, "r.b": "kept"}"#;
+    assert!(stdout(&out).contains(row), "{}", stdout(&out));
+}
+
+#[test]
+fn replacing_a_whole_map_or_deleting_resolves_every_property() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    repo_with_two_property_conflicts(&repo);
+    let q = |cypher: &str| {
+        let out = acetone(&repo, &["query", cypher]);
+        assert!(out.status.success(), "{cypher}: {}", stderr(&out));
+    };
+    let status = || stdout(&acetone(&repo, &["status"]));
+    q("MATCH (:P {id: 1})-[r:R]->() SET r = {}");
+    assert!(status().contains("2 conflict(s)"), "{}", status());
+    q("MATCH (p:P {id: 1}) DETACH DELETE p");
+    assert!(status().contains("all conflicts resolved"), "{}", status());
+}
+
 #[test]
 fn merge_renders_edge_and_schema_conflicts() {
     // acetone-5fh: the CLI's conflict rendering for the Edges and Schema maps
@@ -4208,4 +4308,69 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
     );
     ok(&["merge", "--abort"]);
     assert!(ok(&["discard"]).contains("nothing to discard"));
+}
+
+#[test]
+fn two_worktrees_cannot_undo_each_others_commits() {
+    // acetone-dxhx.2, as the manual's "Several worktrees" tells it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    assert!(init(&one).status.success());
+    let run = |repo: &Path, args: &[&str]| {
+        let out = acetone(repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let git = |repo: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_string()
+    };
+    run(&one, &["declare-label", "H", "--key", "n"]);
+    run(&one, &["query", "CREATE (:H {n: 1})"]);
+    run(&one, &["commit", "-m", "one"]);
+    let start = git(&one, &["rev-parse", "main"]);
+    let wt = two.to_str().unwrap();
+    git(&one, &["worktree", "add", "--detach", wt]);
+
+    let refused = acetone(&two, &["checkout", "main"]);
+    assert!(!refused.status.success());
+    let held = format!(
+        "checked out in the worktree at {}",
+        one.canonicalize().expect("path").display()
+    );
+    assert!(stderr(&refused).contains(&held), "{}", stderr(&refused));
+
+    git(&two, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    run(&two, &["query", "CREATE (:H {n: 3})"]);
+    run(&one, &["query", "CREATE (:H {n: 2})"]);
+    run(&one, &["commit", "-m", "two"]);
+    let refused = acetone(&two, &["commit", "-m", "three"]);
+    assert!(!refused.status.success());
+    let advice = format!("`acetone branch <new> {start}`");
+    assert!(stderr(&refused).contains(&advice), "{}", stderr(&refused));
+
+    run(&two, &["branch", "rescue", &start]);
+    run(&two, &["checkout", "rescue"]);
+    run(&two, &["commit", "-m", "three"]);
+    assert!(!acetone(&one, &["branch", "-d", "rescue"]).status.success());
+    run(&one, &["merge", "rescue"]);
+    let rows = run(
+        &one,
+        &[
+            "query",
+            "--format",
+            "csv",
+            "MATCH (h:H) RETURN h.n ORDER BY h.n",
+        ],
+    );
+    assert_eq!(
+        rows.split_whitespace().collect::<Vec<_>>(),
+        ["h.n", "1", "2", "3"]
+    );
 }

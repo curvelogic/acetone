@@ -17,14 +17,19 @@
 //!    consistent with its position — with **missing** chunks reported
 //!    distinctly from **corrupt** ones
 //!    ([`acetone_prolly::verify_reachable`]).
-//! 3. **Edge-map symmetry** (advisory): the forward and reverse edge maps
-//!    describe the same edge set. This invariant (spec §3.3) is maintained
-//!    by construction by the Phase 1 write path but not yet *enforced*
-//!    against hand-built or foreign repositories, so a violation is a
-//!    warning, not a hard failure (ADR-0012).
-//! 4. **Index consistency** (advisory): every declared `idx/<name>` map is
-//!    exactly what `nodes` implies (Invariant #5), and no declared index is
-//!    missing or stale. Repairable with `acetone reindex`.
+//!
+//!    Every object read, chunk or not, is hashed and compared with its
+//!    address, so one that is well formed but wrong is reported too.
+//! 3. **Reverse edges** (error): `edges_rev` is exactly the map `edges_fwd`
+//!    implies (spec §3.3, Invariant #5).
+//! 4. **Indexes** (error): every declared `idx/<name>` map is exactly the map
+//!    `nodes` implies (Invariant #5), every declared index is present,
+//!    and no undeclared one is.
+//!
+//!    Checks 3 and 4 work out the root the source map implies, in memory, and
+//!    compare roots, so a missing entry, a wrong value and a tree that is not
+//!    canonical are all caught. A query reads these maps, so a wrong one
+//!    gives wrong answers. `acetone reindex` rebuilds both kinds.
 //! 5. **History-independence spot-check** (error): the primary content maps
 //!    are the canonical prolly tree for their contents — rebuilding a map from
 //!    what it holds reproduces its root (Invariant #1). A mismatch is damage
@@ -47,7 +52,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use acetone_model::manifest::{Manifest, MapRoot};
-use acetone_prolly::{BatchOp, ChunkFaultKind, apply_batch, empty, scan, verify_reachable};
+use acetone_prolly::{ChunkFaultKind, ChunkParams, build_sorted, scan, verify_reachable};
 use acetone_store::{ChunkStore, CommitStore, GitStore, Hash, RefStore, StoreError};
 
 use crate::error::GraphError;
@@ -78,16 +83,20 @@ pub enum FindingKind {
     Commit,
     /// A map root transitively references a chunk absent from the store.
     MissingChunk,
-    /// A chunk exists but is not a valid prolly node at its position, or
-    /// the store could not return it.
+    /// A chunk exists but does not hash to its address, is not a valid prolly
+    /// node at its position, or could not be returned by the store.
     CorruptChunk,
     /// A map root records a height outside `1..=MAX_HEIGHT` (in practice
     /// unreachable via the strict decoder; kept so the walk stays total).
     MapRoot,
-    /// Advisory: the forward and reverse edge maps disagree.
+    /// The reverse edge map is not the one `edges_fwd` implies (a derived-map
+    /// divergence, Invariant #5), or an edge entry could not be decoded, so
+    /// they could not be compared. An advisory up to 0.7.0. Repairable with
+    /// `acetone reindex`.
     EdgeAsymmetry,
-    /// Advisory: a declared index map disagrees with what `nodes` implies (a
-    /// derived-map divergence, Invariant #5). Repairable with `acetone reindex`.
+    /// A declared index map is not the one `nodes` implies (a derived-map
+    /// divergence, Invariant #5), is missing, or has no declaration. An
+    /// advisory up to 0.7.0. Repairable with `acetone reindex`.
     IndexInconsistency,
     /// A map's stored prolly tree is not the canonical tree for its contents:
     /// rebuilding the map from what it holds yields a different root
@@ -123,10 +132,7 @@ pub enum FindingKind {
 impl FindingKind {
     fn severity(&self) -> Severity {
         match self {
-            FindingKind::EdgeAsymmetry
-            | FindingKind::IndexInconsistency
-            | FindingKind::Unverified
-            | FindingKind::ConstraintViolation => Severity::Advisory,
+            FindingKind::Unverified | FindingKind::ConstraintViolation => Severity::Advisory,
             _ => Severity::Error,
         }
     }
@@ -318,12 +324,11 @@ struct Verified {
     /// the first origin that reaches it — an under-attribution of the same
     /// fault across origins, never a missed fault.
     manifests: BTreeSet<Hash>,
-    /// `(edges_fwd, edges_rev)` root pairs whose symmetry advisory has
-    /// already run: the check's outcome is a pure function of the two maps'
-    /// contents, so an unchanged pair is not re-materialised for every
-    /// commit that shares it (the deep-history amplification of
-    /// acetone-7fe).
-    edge_symmetry: BTreeSet<(RootKey, RootKey)>,
+    /// `(edges_fwd, edges_rev)` root pairs, with the chunk parameters, whose
+    /// comparison has already run: its outcome is a pure function of those
+    /// inputs, so an unchanged pair is not re-materialised for every commit
+    /// that shares it (the deep-history amplification of acetone-7fe).
+    edge_symmetry: BTreeSet<(RootKey, RootKey, ChunkParams)>,
     /// `(nodes, edges_fwd)` root pairs whose referential-integrity check
     /// has already run — it too materialises both maps in full.
     referential: BTreeSet<(RootKey, RootKey)>,
@@ -332,11 +337,11 @@ struct Verified {
     /// tree for the same contents differs under different parameters, and
     /// parameters live in the manifest, so a hostile manifest pairing a
     /// known root with different parameters must still be rebuilt.
-    canonical: BTreeSet<(RootKey, acetone_prolly::ChunkParams)>,
+    canonical: BTreeSet<(RootKey, ChunkParams)>,
     /// Index consistency inputs already checked: the check is a pure
-    /// function of the schema (index definitions), the nodes map, and the
-    /// named index map.
-    indexes: BTreeSet<(RootKey, RootKey, RootKey, String)>,
+    /// function of the schema (index definitions), the nodes map, the named
+    /// index map and the chunk parameters.
+    indexes: BTreeSet<(RootKey, RootKey, RootKey, String, ChunkParams)>,
     /// `(schema, nodes)` root pairs whose declared-constraint advisory has
     /// already run — a pure function of those two maps' contents
     /// (acetone-9gw).
@@ -485,6 +490,8 @@ fn check_store(
     workspace_ref: &str,
     legacy_workspace_ref: Option<&str>,
 ) -> Result<FsckReport, GraphError> {
+    // Every object body read below is compared with its address.
+    let store = &store.verifying_reads();
     let mut report = FsckReport::default();
     let mut verified = Verified::default();
     check_workspaces(
@@ -1068,18 +1075,17 @@ fn check_manifest(
         );
     }
 
-    // Only run the edge-symmetry advisory when both edge maps are
-    // structurally sound — otherwise verify_map has already reported the
-    // real (error-severity) corruption, and a "could not check symmetry"
-    // advisory would just be noise. Memoised by the (edges_fwd, edges_rev)
-    // root pair (acetone-7fe): the outcome is a pure function of the two
-    // maps' contents, so a pair shared across versions is materialised and
-    // compared once, attributed to the first origin that reaches it.
+    // Only compare the edge maps when both are structurally sound: otherwise
+    // verify_map has already reported the damage. Memoised by the inputs
+    // (acetone-7fe), so a pair shared across versions is compared once and
+    // attributed to the first origin that reaches it.
     if fwd_ok
         && rev_ok
-        && verified
-            .edge_symmetry
-            .insert((root_key(&manifest.edges_fwd), root_key(&manifest.edges_rev)))
+        && verified.edge_symmetry.insert((
+            root_key(&manifest.edges_fwd),
+            root_key(&manifest.edges_rev),
+            manifest.chunk_params,
+        ))
     {
         check_edge_symmetry(store, origin, &manifest, report);
     }
@@ -1113,14 +1119,13 @@ fn check_manifest(
                         FindingKind::IndexInconsistency,
                         origin,
                         Some(MapId::Index(name.clone())),
-                        format!("index {name:?} is declared but has no map; run `acetone reindex`"),
+                        format!("index {name:?} is declared but has no map; {REINDEX_HINT}"),
                     );
                 }
             }
         }
         for name in &sound_indexes {
-            // Memoised by (schema, nodes, index map, name): the check is a
-            // pure function of those inputs (acetone-7fe).
+            // Memoised by everything the check is a function of (acetone-7fe).
             let Some(index_root) = manifest.indexes.get(name) else {
                 continue;
             };
@@ -1129,6 +1134,7 @@ fn check_manifest(
                 root_key(&manifest.nodes),
                 root_key(index_root),
                 name.clone(),
+                manifest.chunk_params,
             )) {
                 check_index_consistency(store, origin, &manifest, name, report);
             }
@@ -1179,14 +1185,20 @@ fn check_manifest(
     }
 }
 
+/// What to do about a derived map that is wrong. `reindex` saves to the
+/// workspace; a committed version keeps its map until history is rewritten.
+const REINDEX_HINT: &str = "run `acetone reindex` (and `acetone migrate` for committed versions)";
+
 /// Verify a map's stored root is the canonical prolly tree for its contents:
-/// scan what it holds, rebuild it from scratch, and compare roots. A mismatch
-/// is a history-independence violation (Invariant #1) — the tree was not built
-/// canonically (damage or a foreign writer). Returns silently on a read error
-/// (verify_map has already reported the structural fault).
+/// scan what it holds, work out the root a fresh build would have, and
+/// compare. A mismatch is a history-independence violation (Invariant #1) —
+/// the tree was not built canonically (damage or a foreign writer). Returns
+/// silently on a read error (verify_map has already reported the structural
+/// fault). Nothing is written, and nothing but the current chunk of each
+/// level is held.
 fn check_canonical(
     store: &GitStore,
-    params: acetone_prolly::ChunkParams,
+    params: ChunkParams,
     map_root: &MapRoot,
     map_id: MapId,
     origin: &Origin,
@@ -1195,45 +1207,11 @@ fn check_canonical(
     let Ok(root) = map_root.to_root(params) else {
         return;
     };
-    // Stream the rebuild in bounded batches folded over the growing
-    // tree (acetone-6g5.10): history independence (Invariant #1)
-    // guarantees the folded root equals the one-shot build, so the
-    // check's verdict is unchanged while THIS pass's resident memory
-    // drops from O(map) to O(batch + tree cache). (Other fsck passes
-    // still hold O(map) state; peak RSS is bounded by them, not here.
-    // A mid-scan read error abandons the partial rebuild — its already-
-    // written chunks are harmless unreachable loose objects.)
-    const REBUILD_BATCH: usize = 8192;
-    let Ok(empty_root) = empty(store, params) else {
+    let Ok(rebuilt) =
+        scan(store, &root, ..).and_then(|items| build_sorted(&store.chunk_hasher(), params, items))
+    else {
         return;
     };
-    let mut rebuilt = empty_root;
-    let mut ops: Vec<BatchOp> = Vec::with_capacity(REBUILD_BATCH);
-    match scan(store, &root, ..) {
-        Ok(items) => {
-            for item in items {
-                match item {
-                    Ok((key, value)) => {
-                        ops.push(BatchOp::Put(key.to_vec(), value.to_vec()));
-                        if ops.len() >= REBUILD_BATCH {
-                            match apply_batch(store, &rebuilt, std::mem::take(&mut ops)) {
-                                Ok(next) => rebuilt = next,
-                                Err(_) => return,
-                            }
-                        }
-                    }
-                    Err(_) => return,
-                }
-            }
-        }
-        Err(_) => return,
-    }
-    if !ops.is_empty() {
-        match apply_batch(store, &rebuilt, ops) {
-            Ok(next) => rebuilt = next,
-            Err(_) => return,
-        }
-    }
     if rebuilt.hash() != root.hash() {
         report.push(
             FindingKind::HistoryIndependence,
@@ -1247,9 +1225,62 @@ fn check_canonical(
     }
 }
 
-/// Advisory check that a declared index map matches what `nodes` implies,
-/// using the exact same entry-key function the write path uses (so only a
-/// genuine divergence trips it). Repairable with `acetone reindex`.
+/// Compare a derived map with the entries its source implies (Invariant #5:
+/// a derived map is exactly reproducible from its source, root and all).
+/// Every derived map is key-only, so `expected` is the keys. Returns what is
+/// wrong, or `None` when the stored root is the one those entries give.
+fn derived_map_fault(
+    store: &GitStore,
+    params: ChunkParams,
+    stored: &MapRoot,
+    mut expected: Vec<Vec<u8>>,
+) -> Result<Option<String>, GraphError> {
+    expected.sort_unstable();
+    expected.dedup();
+    let implied = build_sorted(
+        &store.chunk_hasher(),
+        params,
+        expected.iter().map(|key| Ok((key, b""))),
+    )?;
+    if MapRoot::from_root(&implied) == *stored {
+        return Ok(None);
+    }
+
+    // The roots differ. Walk both key lists to say how.
+    let (mut missing, mut stale, mut valued) = (0usize, 0usize, 0usize);
+    let mut wanted = expected.iter().peekable();
+    for item in scan(store, &stored.to_root(params)?, ..)? {
+        let (key, value) = item?;
+        while wanted.next_if(|want| want.as_slice() < &key[..]).is_some() {
+            missing += 1;
+        }
+        if wanted.next_if(|want| want.as_slice() == &key[..]).is_none() {
+            stale += 1;
+        } else if !value.is_empty() {
+            valued += 1;
+        }
+    }
+    missing += wanted.count();
+    let mut parts = Vec::new();
+    for (count, what) in [
+        (missing, "missing"),
+        (stale, "stale"),
+        (valued, "with a value where none belongs"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{count} {what}"));
+        }
+    }
+    Ok(Some(if parts.is_empty() {
+        "the entries are right but the tree is not the canonical one for them".to_owned()
+    } else {
+        format!("entries: {}", parts.join(", "))
+    }))
+}
+
+/// Check that a declared index map is the one `nodes` implies, using the
+/// same entry-key function the write path uses (so only a genuine divergence
+/// trips it). Repairable with `acetone reindex`.
 fn check_index_consistency(
     store: &GitStore,
     origin: &Origin,
@@ -1263,19 +1294,25 @@ fn check_index_consistency(
         Err(_) => return, // schema decode issues are reported elsewhere
     };
     let (index_defs, label_keys) = crate::index::schema_index_info(&entries);
-    let Some((_, def)) = index_defs.iter().find(|(n, _)| n == name) else {
-        // A `idx/<name>` map with no declaring schema entry is stale.
+    let mut push = |detail: String| {
         report.push(
             FindingKind::IndexInconsistency,
             origin,
             Some(MapId::Index(name.to_owned())),
-            format!("index {name:?} has a map but no schema declaration; run `acetone reindex`"),
+            detail,
         );
+    };
+    let Some((_, def)) = index_defs.iter().find(|(n, _)| n == name) else {
+        // A `idx/<name>` map with no declaring schema entry is stale.
+        push(format!(
+            "index {name:?} has a map but no schema declaration; {REINDEX_HINT}"
+        ));
         return;
     };
-
-    // Expected entry keys, recomputed from nodes.
-    let expected: BTreeSet<Vec<u8>> = match snapshot.nodes() {
+    let Some(stored) = manifest.indexes.get(name) else {
+        return; // the caller names a declared index with no map
+    };
+    let expected: Vec<Vec<u8>> = match snapshot.nodes() {
         Ok(nodes) => nodes
             .iter()
             .filter_map(|(key, record)| {
@@ -1284,42 +1321,14 @@ fn check_index_consistency(
             .collect(),
         Err(_) => return,
     };
-    // Actual entry keys, from the index map.
-    let actual: BTreeSet<Vec<u8>> = match manifest.indexes.get(name) {
-        Some(root) => match root.to_root(manifest.chunk_params) {
-            Ok(root) => match acetone_prolly::scan(store, &root, ..) {
-                Ok(scan) => {
-                    let mut set = BTreeSet::new();
-                    for item in scan {
-                        match item {
-                            Ok((key, _)) => {
-                                set.insert(key.to_vec());
-                            }
-                            Err(_) => return,
-                        }
-                    }
-                    set
-                }
-                Err(_) => return,
-            },
-            Err(_) => return,
-        },
-        None => BTreeSet::new(),
-    };
-
-    let missing = expected.difference(&actual).count();
-    let extra = actual.difference(&expected).count();
-    if missing != 0 || extra != 0 {
-        report.push(
-            FindingKind::IndexInconsistency,
-            origin,
-            Some(MapId::Index(name.to_owned())),
-            format!(
-                "index {name:?} disagrees with nodes: {missing} missing, \
-                 {extra} stale entr{}; run `acetone reindex`",
-                if missing + extra == 1 { "y" } else { "ies" }
-            ),
-        );
+    match derived_map_fault(store, manifest.chunk_params, stored, expected) {
+        Ok(None) => {}
+        Ok(Some(fault)) => push(format!(
+            "index {name:?} disagrees with nodes: {fault}; {REINDEX_HINT}"
+        )),
+        Err(err) => push(format!(
+            "index {name:?} could not be compared with nodes: {err}"
+        )),
     }
 }
 
@@ -1502,18 +1511,6 @@ fn verify_map(
     false
 }
 
-/// Advisory check: the forward and reverse edge maps must describe the same
-/// edge set (spec §3.3). Each edge is identified by its canonical forward
-/// key, so a reverse entry is matched to the forward entry for the same
-/// edge regardless of which map it came from.
-///
-/// [`verify_map`] has already confirmed both edge maps are structurally
-/// sound *prolly trees*, but a structurally valid chunk can still hold a
-/// byte string that is not a valid edge key or record. Full semantic
-/// validation of map contents is a later-phase concern (ADR-0012), so when
-/// an edge entry fails to decode this surfaces it as a clearly-labelled
-/// advisory — "could not check symmetry" — rather than silently passing
-/// the repository as clean.
 /// Referential integrity (ADR-0028, Invariant #3): every edge in `edges_fwd`
 /// must have both endpoint nodes present in `nodes`. The write path now rejects
 /// dangling edges, but an older or foreign-written repository may carry one, and
@@ -1556,101 +1553,48 @@ fn check_referential_integrity(
     }
 }
 
+/// The reverse edge map must be the one `edges_fwd` implies (spec §3.3,
+/// Invariant #5): one key-only entry per forward edge.
+///
+/// [`verify_map`] has already confirmed both maps are structurally sound
+/// *prolly trees*, but a sound chunk can still hold bytes that are not a
+/// valid edge. That is reported here too, since the maps then cannot be
+/// compared.
 fn check_edge_symmetry(
     store: &GitStore,
     origin: &Origin,
     manifest: &Manifest,
     report: &mut FsckReport,
 ) {
-    let snapshot = Snapshot::new(store, manifest.clone());
-    let forward = match snapshot.edges() {
+    let mut push = |map: MapId, detail: String| {
+        report.push(FindingKind::EdgeAsymmetry, origin, Some(map), detail);
+    };
+    let forward = match Snapshot::new(store, manifest.clone()).edges() {
         Ok(forward) => forward,
         Err(err) => {
-            report.push(
-                FindingKind::EdgeAsymmetry,
-                origin,
-                Some(MapId::EdgesFwd),
+            push(
+                MapId::EdgesFwd,
                 format!(
-                    "forward edge entries could not be decoded as edges, so symmetry \
+                    "forward edge entries could not be decoded as edges, so edges_rev \
                      was not checked: {err}"
                 ),
             );
             return;
         }
     };
-    let reverse = match snapshot.reverse_edge_keys() {
-        Ok(reverse) => reverse,
-        Err(err) => {
-            report.push(
-                FindingKind::EdgeAsymmetry,
-                origin,
-                Some(MapId::EdgesRev),
-                format!(
-                    "reverse edge entries could not be decoded as edges, so symmetry \
-                     was not checked: {err}"
-                ),
-            );
-            return;
-        }
-    };
-
-    // Canonical identity of each edge, from either map. A key that decoded
-    // but will not re-encode is a contradiction in the model layer; surface
-    // it as an advisory rather than dropping it, which would understate the
-    // edge set and could hide a real asymmetry.
-    let mut reencode_failures = 0usize;
-    let mut forward_ids = BTreeSet::new();
-    for (key, _) in &forward {
-        match key.encode_fwd() {
-            Ok(id) => {
-                forward_ids.insert(id);
-            }
-            Err(_) => reencode_failures += 1,
-        }
-    }
-    let mut reverse_ids = BTreeSet::new();
-    for key in &reverse {
-        match key.encode_fwd() {
-            Ok(id) => {
-                reverse_ids.insert(id);
-            }
-            Err(_) => reencode_failures += 1,
-        }
-    }
-    if reencode_failures > 0 {
-        report.push(
-            FindingKind::EdgeAsymmetry,
-            origin,
-            None,
-            format!(
-                "{reencode_failures} edge key(s) decoded but did not re-encode, so the \
-                 symmetry comparison is incomplete"
-            ),
-        );
-    }
-
-    let missing_reverse = forward_ids.difference(&reverse_ids).count();
-    let missing_forward = reverse_ids.difference(&forward_ids).count();
-    if missing_reverse > 0 {
-        report.push(
-            FindingKind::EdgeAsymmetry,
-            origin,
-            Some(MapId::EdgesRev),
-            format!(
-                "{missing_reverse} forward edge(s) have no matching reverse entry \
-                 (edges_fwd and edges_rev must be symmetric, spec §3.3)"
-            ),
-        );
-    }
-    if missing_forward > 0 {
-        report.push(
-            FindingKind::EdgeAsymmetry,
-            origin,
-            Some(MapId::EdgesFwd),
-            format!(
-                "{missing_forward} reverse edge(s) have no matching forward entry \
-                 (edges_fwd and edges_rev must be symmetric, spec §3.3)"
-            ),
-        );
+    let expected: Result<Vec<_>, _> = forward.iter().map(|(key, _)| key.encode_rev()).collect();
+    let fault = expected.map_err(GraphError::from).and_then(|expected| {
+        derived_map_fault(store, manifest.chunk_params, &manifest.edges_rev, expected)
+    });
+    match fault {
+        Ok(None) => {}
+        Ok(Some(fault)) => push(
+            MapId::EdgesRev,
+            format!("edges_rev disagrees with edges_fwd: {fault}; {REINDEX_HINT}"),
+        ),
+        Err(err) => push(
+            MapId::EdgesRev,
+            format!("edges_rev could not be compared with edges_fwd: {err}"),
+        ),
     }
 }

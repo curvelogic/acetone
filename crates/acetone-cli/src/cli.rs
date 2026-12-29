@@ -185,7 +185,8 @@ pub enum Command {
         refspec: Option<String>,
         /// Delete branch NAME instead. Ref removal only — no commit or
         /// graph data is deleted, so the branch's commits stay reachable by
-        /// hash. Refuses to delete the checked-out branch.
+        /// hash. Refuses a branch that this or another worktree has checked
+        /// out.
         #[arg(
             short = 'd',
             long = "delete",
@@ -236,6 +237,9 @@ pub enum Command {
         json: bool,
     },
     /// Switch the checked-out branch.
+    ///
+    /// Refused while the workspace has uncommitted changes, and for a branch
+    /// another worktree has checked out.
     Checkout {
         /// Branch to switch to.
         branch: String,
@@ -284,9 +288,10 @@ pub enum Command {
     /// three-way merge writes a two-parent merge commit. Conflicts — cell-level
     /// (a key edited incompatibly) or graph-level (a dangling edge or broken
     /// schema constraint) — enter a merge-in-progress state: resolve cell
-    /// conflicts with `acetone resolve --all-ours|--all-theirs` or by writing
-    /// the entities, repair graph violations by editing the graph, then
-    /// `acetone commit` to complete (it re-validates first). `merge --abort`
+    /// conflicts with `acetone resolve --all-ours|--all-theirs` or by a `SET`
+    /// or `REMOVE` of each conflicted property, repair graph violations by
+    /// editing the graph, then `acetone commit` to complete (it re-validates
+    /// first). `merge --abort`
     /// discards the merge and restores the pre-merge branch tip.
     Merge {
         /// The version to merge in (a branch or tag short name, full ref
@@ -387,10 +392,14 @@ pub enum Command {
         #[arg(long = "property", required = true)]
         property: Vec<String>,
     },
-    /// Rebuild every declared index from the nodes map.
+    /// Rebuild every declared index and the reverse edge map.
     ///
-    /// Rebuilds every declared index (spec §3.3). A no-op when the indexes are
-    /// already consistent; repairs any divergence `fsck` reports.
+    /// Rebuilds the workspace's derived maps from their sources (spec §3.3):
+    /// every declared index from the nodes, and the reverse edge map from the
+    /// forward one. A no-op when they are already right. Repairs an index or
+    /// reverse edge map that `fsck` reports in the workspace; commit the
+    /// result. For one in a committed version, run `migrate`, which rebuilds
+    /// them throughout history. Refused during a merge.
     Reindex,
     /// Show the declared schema — labels and keys, relationship types and indexes.
     ///
@@ -568,10 +577,12 @@ pub enum Command {
     /// Verify repository integrity.
     ///
     /// Checks manifest decode, chunk reachability and prolly-tree structure for
-    /// every version reachable from workspaces, branches and tags; edge-map
-    /// symmetry and index consistency as advisories, and a history-independence
-    /// spot-check (a non-canonical map is an error). Exits non-zero when any
-    /// error-severity finding exists.
+    /// every version reachable from workspaces, branches and tags; that the
+    /// reverse edge map and every index are exactly what the edges and nodes
+    /// imply (repair with `reindex`); and that the node, edge, reverse edge
+    /// and index maps are stored in canonical form. Breaches of a declared
+    /// constraint are advisories. Exits non-zero when any error-severity
+    /// finding exists.
     Fsck,
     /// Consolidate the object store into a packfile.
     ///
@@ -592,7 +603,8 @@ pub enum Command {
     /// flag defaults to the repo's current value, so a no-flag `migrate`
     /// re-chunks under the same parameters (a repair: hashes come out
     /// unchanged by history-independence, except where a map was not stored
-    /// in canonical form); override a subset to re-chunk.
+    /// in canonical form, or an index or reverse edge map was wrong);
+    /// override a subset to re-chunk.
     Migrate {
         /// Target minimum chunk size in bytes (default: the repo's current value).
         #[arg(long)]

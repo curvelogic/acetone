@@ -18,6 +18,19 @@ fine.)
 
 ### Changed
 
+- **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
+  error and exits non-zero** (acetone-i0at.3). Queries answer from these
+  maps, so a wrong one gives wrong rows; until now it was only an advisory.
+  The check compares whole maps, so it also catches a wrong value or a tree
+  that is not in canonical form. A repository that used to pass may now
+  fail: `acetone reindex` repairs the workspace, now including the reverse
+  edge map, and a no-flag `acetone migrate` repairs versions already
+  committed. `reindex` is refused during a merge. Format impact: none.
+  Library: `FindingKind::EdgeAsymmetry` and `IndexInconsistency` now carry
+  `Severity::Error`, and an asymmetry is always reported against
+  `edges_rev`. New: `acetone_prolly::build_sorted`, and
+  `acetone_store::ChunkHasher` from `GitStore::chunk_hasher`.
+
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
   full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
   always the current head, and `refs/…` is always that exact path, whatever
@@ -65,6 +78,37 @@ fine.)
   so `format_version` stays 1, as it did for 0.5's `rel-wrong-type`.
   Library: `GraphViolation` gains a `StaleDiscriminator` variant, which
   breaks an exhaustive match.
+
+- **Breaking: a write during a merge resolves only the properties it
+  names** (ADR-0088). When a merge conflicted on two properties of one node or
+  relationship, fixing one with `SET` cleared the conflict on the other as
+  well. `status` said all conflicts were resolved, and the commit dropped
+  both sides' value of the second property. Now the second conflict stands,
+  and `commit` refuses until it is resolved. `SET`, `SET … +=` and `REMOVE`
+  resolve the properties they name. Replacing a relationship's whole map
+  (`SET r = {…}`), or deleting the node or relationship, resolves them all.
+  **Library users:** `Transaction::put_node` and `put_edge` resolve the
+  properties the record carries a value for; to resolve one by leaving it
+  out, name it with the new `Transaction::resolve_node` or `resolve_edge`,
+  which take the new `NamedProperties` (at the `acetone-core` root).
+  `conflicts::clear_written` is no longer public, and
+  `exec::WriteChanges` has two new fields. **What to do with an old merge:**
+  if a merge commit settled a conflict by hand, check the other properties
+  that merge listed for the same node.
+
+- **Breaking: two worktrees can no longer undo each other's commits**
+  (ADR-0089). `checkout` refuses a branch another worktree has checked out,
+  and so does `branch -d`. `commit` refuses when the branch has moved off the
+  commit the workspace started from, whatever moved it; it used to write the
+  old graph over the new commits. **What to do** when `commit` refuses:
+  `acetone discard` if there is nothing to keep, otherwise commit the changes
+  on a branch at the commit the message names, and merge it. The manual's
+  *Several worktrees* has the steps. Library: new `GraphError::BranchHeld` and
+  `BranchMoved` (daemon kinds `branch-held` and `branch-moved`), and in
+  `acetone_store`, `WorkspaceStart` and the `GitStore` methods that read and
+  write it, `other_worktrees_on` and `delete_ref_at`. A workspace now records
+  its starting commit; older versions ignore the record, and a workspace they
+  wrote commits as before. Format impact: none.
 
 - **Breaking (library behaviour): a caller-supplied author no longer
   also becomes the committer.** `Transaction::commit(.., Some(author))`,
@@ -127,6 +171,14 @@ fine.)
   writer holds the lock, during a merge, an abort and `gc`.
 
 ### Fixed
+
+- **`acetone fsck` and `acetone gc` compare every object with its hash**
+  (acetone-i0at.1). An object left well formed but wrong by bit rot or a disk
+  fault used to pass `fsck`, and `gc` packed it and deleted the original.
+  `fsck` now reports it as an error, and `gc` names it and stops before
+  it writes a pack or deletes any object. Both take roughly a quarter longer.
+  Queries still do not check. Format impact: none. Library: new
+  `GitStore::verifying_reads` and `StoreError::HashMismatch`.
 
 - **Deleting nearly everything at the start of a large map no longer gives
   it a different hash from a fresh build** (acetone-i0at.7). One batch that

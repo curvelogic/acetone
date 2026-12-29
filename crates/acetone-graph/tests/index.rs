@@ -456,12 +456,11 @@ fn fsck_passes_a_maintained_index_and_flags_a_stale_one() {
         .expect("ref");
 
     let report = fsck::check(&repo).expect("fsck");
-    let advisories: Vec<_> = report.advisories().collect();
     assert!(
-        advisories
-            .iter()
+        report
+            .errors()
             .any(|f| f.kind == FindingKind::IndexInconsistency),
-        "expected IndexInconsistency advisory, got {:?}",
+        "expected an IndexInconsistency error, got {:?}",
         report.findings
     );
 }
@@ -591,7 +590,7 @@ fn fsck_flags_an_index_map_with_no_schema_declaration() {
     let report = fsck::check(&repo).expect("fsck");
     assert!(
         report
-            .advisories()
+            .errors()
             .any(|f| f.kind == FindingKind::IndexInconsistency),
         "expected IndexInconsistency for a schema-less index map: {:?}",
         report.findings
@@ -626,7 +625,7 @@ fn fsck_flags_a_declared_index_with_no_map() {
     let report = fsck::check(&repo).expect("fsck");
     assert!(
         report
-            .advisories()
+            .errors()
             .any(|f| f.kind == FindingKind::IndexInconsistency),
         "expected IndexInconsistency for a declared index with no map: {:?}",
         report.findings
@@ -709,7 +708,7 @@ fn redeclaring_an_index_with_a_new_property_rebuilds_it() {
         vec![Value::String("z1".into())],
         "index must be rebuilt over the new property, not left stale on the old one"
     );
-    // And it is consistent with `nodes` under the new schema (no stale advisory).
+    // And it is consistent with `nodes` under the new schema (no stale-index error).
     let report = fsck::check(&repo).expect("fsck");
     assert!(
         report.is_clean(),

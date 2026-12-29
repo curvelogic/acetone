@@ -145,6 +145,10 @@ impl GitStore {
     /// partial run leaves the old representations intact, because pruning
     /// happens only after the new pack is durably `fsync`ed.
     ///
+    /// Every object is checked against its address as it is read, for the walk
+    /// and again for the pack. One that does not match fails the run with
+    /// [`StoreError::HashMismatch`] before anything is written or deleted.
+    ///
     /// Consolidations are **serialised** through a dedicated lock file
     /// (`<common-dir>/acetone-gc.lock`, the same `gix::lock` mechanism the ref
     /// writer uses) so two runs cannot race the sidecar pack-list
@@ -465,13 +469,12 @@ impl GitStore {
     /// the `.pack`.
     ///
     /// **Idempotent.** The stem is content-addressed (`pack-<trailer>`), so an
-    /// already-installed pack — both its `.pack` and its `.idx` present — is
-    /// byte-for-byte what this call would produce. Installing it again is a
-    /// no-op. This is not merely an optimisation: rewriting the `.pack` in place
-    /// would truncate a *live* pack, and once a prior run pruned the loose
-    /// sources those bytes are the only copy of their objects. A crash in the
-    /// truncate-then-rewrite window would then destroy the repository — so a
-    /// second `gc` must never reopen the live pack for writing.
+    /// already-installed pack should be byte-for-byte what this call would
+    /// produce. That is checked, not assumed from the name: the caller is about
+    /// to delete the other copies of these objects. A file that matches is left
+    /// alone. One that does not is damaged, and is replaced by the same atomic
+    /// rename as a fresh one. It is never opened for writing: that would
+    /// truncate a *live* pack, which may hold the only copy of its objects.
     ///
     /// **Atomic.** A fresh pack is written to a temp file, `fsync`ed, then
     /// published by an atomic rename, so the destination `.pack` is never a torn
@@ -490,10 +493,9 @@ impl GitStore {
         let pack_path = dir.join(format!("{stem}.pack"));
         let idx_path = dir.join(format!("{stem}.idx"));
         let keep_path = dir.join(format!("{stem}.keep"));
-        // Content-addressed: if this exact pack is already durably installed,
-        // do not touch it (truncating the only copy of pruned objects is fatal).
-        // Still ensure the `.keep` marker exists — a prior run may predate it.
-        if pack_path.exists() && idx_path.exists() {
+        // If this exact pack is already installed, do not touch it. Still
+        // ensure the `.keep` marker exists — a prior run may predate it.
+        if file_holds(&pack_path, pack)? && file_holds(&idx_path, idx)? {
             return ensure_keep(&dir, &keep_path);
         }
         std::fs::create_dir_all(&dir)
@@ -943,6 +945,32 @@ fn ensure_keep(dir: &std::path::Path, keep_path: &std::path::Path) -> Result<(),
         .map_err(|e| StoreError::backend("writing pack .keep", e))?;
     fsync_dir(dir)?;
     Ok(())
+}
+
+/// Whether the file at `path` exists and holds exactly `data`.
+fn file_holds(path: &std::path::Path, data: &[u8]) -> Result<bool, StoreError> {
+    use std::io::Read as _;
+
+    let err = |e| StoreError::backend("reading an installed pack", e);
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(err(e)),
+    };
+    if file.metadata().map_err(err)?.len() != data.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = vec![0; 64 * 1024];
+    for expected in data.chunks(buffer.len()) {
+        let read = &mut buffer[..expected.len()];
+        match file.read_exact(read) {
+            Ok(()) if read == expected => {}
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(err(e)),
+        }
+    }
+    Ok(true)
 }
 
 /// Write `data` to `path` and `fsync` it, so the bytes are on stable storage

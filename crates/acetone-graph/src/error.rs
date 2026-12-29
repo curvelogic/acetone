@@ -6,7 +6,7 @@ use acetone_model::records::{RecordDecodeError, RecordEncodeError};
 use acetone_model::schema::SchemaError;
 use acetone_model::values::ValueEncodeError;
 use acetone_prolly::ProllyError;
-use acetone_store::StoreError;
+use acetone_store::{Hash, StoreError};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -235,6 +235,34 @@ pub enum GraphError {
         /// Branch name.
         name: String,
     },
+    /// Another worktree has the branch checked out, so this one may neither
+    /// check it out nor delete it (ADR-0089).
+    #[error(
+        "branch {name:?} is checked out in the worktree at {worktree} — switch that \
+         worktree to another branch first (if its directory is gone, `git worktree prune` \
+         forgets it)",
+        worktree = worktree.display()
+    )]
+    BranchHeld {
+        /// Branch name.
+        name: String,
+        /// The other worktree.
+        worktree: std::path::PathBuf,
+    },
+    /// The branch no longer points at the commit the workspace started from,
+    /// so committing would overwrite what others changed (ADR-0089).
+    #[error("{}", branch_moved_message(name, started_from.as_ref(), tip.as_ref(), *merging))]
+    BranchMoved {
+        /// Branch name.
+        name: String,
+        /// The commit the workspace started from; `None` for a branch that
+        /// had no commits.
+        started_from: Option<Hash>,
+        /// Where the branch is now; `None` if it no longer exists.
+        tip: Option<Hash>,
+        /// Whether a merge is in progress, which changes the way out.
+        merging: bool,
+    },
     /// A node lookup supplied the wrong number of key values for the label's
     /// declared key tuple (e.g. `CALL acetone.blame` on a composite-key label
     /// with the CLI's single-column key plumbing). Without this guard the
@@ -423,7 +451,8 @@ pub enum GraphError {
         actual: &'static str,
     },
     /// A history rewrite (`acetone migrate`) hit an internal inconsistency
-    /// (a cycle in the commit graph, or a reachable commit that vanished).
+    /// (a cycle in the commit graph, or a reachable commit that vanished), or
+    /// a commit whose graph version it cannot rewrite.
     #[error("migrate: {0}")]
     Migrate(String),
     /// An import extractor failed, or a source record could not be mapped to
@@ -538,6 +567,49 @@ fn render_merge_violations(violations: &[crate::merge::GraphViolation]) -> Strin
         violations.len(),
         named.join("; "),
     )
+}
+
+fn branch_moved_message(
+    name: &str,
+    started_from: Option<&Hash>,
+    tip: Option<&Hash>,
+    merging: bool,
+) -> String {
+    let start = match started_from {
+        Some(start) => format!("started from {start}"),
+        None => "started before the branch had any commits".to_owned(),
+    };
+    let now = match tip {
+        Some(tip) => format!(
+            "is now at {tip}, but this workspace {start}, so the commit would overwrite whatever \
+             differs between the two"
+        ),
+        None => format!("does not exist, but this workspace {start}"),
+    };
+    // Each way out must be one that works from here. In a merge, `discard` and
+    // `checkout` refuse; with no branch, `merge --abort` refuses and `discard`
+    // would leave the empty graph.
+    let way_out = match (merging, tip) {
+        (true, Some(_)) => "run `acetone merge --abort`, then merge again".to_owned(),
+        (true, None) => "a merge is in progress: point HEAD back at the branch it began on, or \
+                         restore that branch, then commit"
+            .to_owned(),
+        (false, _) => {
+            let drop = match tip {
+                Some(_) => "to drop the workspace's changes, run `acetone discard`",
+                None => "if HEAD names the wrong branch, check out the right one",
+            };
+            let keep = match started_from {
+                Some(start) => format!(
+                    "run `acetone branch <new> {start}`, `acetone checkout <new>` and commit \
+                     there, then merge"
+                ),
+                None => "export them first".to_owned(),
+            };
+            format!("{drop}; to keep its changes, {keep}")
+        }
+    };
+    format!("cannot commit: branch {name:?} {now}; {way_out}")
 }
 
 #[cfg(test)]

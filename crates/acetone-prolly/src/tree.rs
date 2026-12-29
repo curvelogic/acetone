@@ -513,6 +513,128 @@ pub fn bulk_load<S: ChunkStore>(
     )
 }
 
+/// Build a map from entries already in strictly ascending key order,
+/// holding one unfinished chunk per level rather than the whole map.
+///
+/// The root is the one [`bulk_load`] gives for the same contents. Nothing
+/// is read back from `store`, so a store that only computes addresses will
+/// do when the root is all that is wanted. Keys out of order are an error,
+/// never a wrong root.
+pub fn build_sorted<S: ChunkStore, K: AsRef<[u8]>, V: AsRef<[u8]>>(
+    store: &S,
+    params: ChunkParams,
+    entries: impl IntoIterator<Item = Result<(K, V), ProllyError>>,
+) -> Result<Root, ProllyError> {
+    /// One level under construction. `first` holds back the level's first
+    /// chunk: if no second one follows, that chunk is the root and must not
+    /// be given a parent.
+    struct Level {
+        builder: LevelBuilder<'static>,
+        first: Option<NodeRef>,
+        chunks: usize,
+    }
+    fn new_level(level: usize, params: ChunkParams) -> Result<Level, ProllyError> {
+        match u8::try_from(level) {
+            Ok(tag) if u32::from(tag) < MAX_HEIGHT => Ok(Level {
+                builder: LevelBuilder::new(tag, params, None),
+                first: None,
+                chunks: 0,
+            }),
+            _ => Err(ProllyError::InvalidRoot {
+                reason: format!("tree exceeds the maximum height of {MAX_HEIGHT}"),
+            }),
+        }
+    }
+    /// Hand the chunks `level` has finished to the level above, and so on up
+    /// for as long as that finishes chunks there.
+    fn promote_finished<S: ChunkStore>(
+        store: &S,
+        params: ChunkParams,
+        levels: &mut Vec<Level>,
+        mut level: usize,
+    ) -> Result<(), ProllyError> {
+        loop {
+            let current = &mut levels[level];
+            let mut up: Vec<NodeRef> = Vec::new();
+            for item in std::mem::take(&mut current.builder.out) {
+                let OutItem::Chunk(node) = item else {
+                    unreachable!("only entries are pushed here, never subtrees")
+                };
+                current.chunks += 1;
+                if current.chunks == 1 {
+                    current.first = Some(node);
+                } else {
+                    up.extend(current.first.take());
+                    up.push(node);
+                }
+            }
+            if up.is_empty() {
+                return Ok(());
+            }
+            level += 1;
+            if level == levels.len() {
+                levels.push(new_level(level, params)?);
+            }
+            for node in up {
+                let entry = Entry::Inner {
+                    last_key: node.last_key,
+                    hash: node.hash,
+                };
+                levels[level].builder.push(store, &entry)?;
+            }
+        }
+    }
+
+    let mut levels = vec![new_level(0, params)?];
+    let mut last: Option<Vec<u8>> = None;
+    for item in entries {
+        let (key, value) = item?;
+        let (key, value) = (key.as_ref(), value.as_ref());
+        match &mut last {
+            Some(prev) if prev.as_slice() >= key => {
+                return Err(ProllyError::corrupt(
+                    "sorted build",
+                    "keys are not in strictly ascending order",
+                ));
+            }
+            Some(prev) => {
+                prev.clear();
+                prev.extend_from_slice(key);
+            }
+            None => last = Some(key.to_vec()),
+        }
+        let entry = Entry::Leaf {
+            key: Bytes::copy_from_slice(key),
+            value: Bytes::copy_from_slice(value),
+        };
+        levels[0].builder.push(store, &entry)?;
+        if !levels[0].builder.out.is_empty() {
+            promote_finished(store, params, &mut levels, 0)?;
+        }
+    }
+
+    // End of stream: close each level's last chunk, lowest first. The first
+    // level left with a single chunk is the top.
+    let mut level = 0;
+    loop {
+        let current = &mut levels[level];
+        // An empty map is one empty leaf.
+        let empty_map = level == 0 && current.chunks == 0;
+        if current.builder.count > 0 || empty_map {
+            current.builder.emit(store)?;
+            promote_finished(store, params, &mut levels, level)?;
+        }
+        if let Some(node) = levels[level].first.take() {
+            return Root::new(
+                node.hash,
+                u32::try_from(level + 1).expect("bounded by MAX_HEIGHT"),
+                params,
+            );
+        }
+        level += 1;
+    }
+}
+
 /// The canonical empty map: a single empty leaf chunk.
 pub fn empty<S: ChunkStore>(store: &S, params: ChunkParams) -> Result<Root, ProllyError> {
     bulk_load(store, params, Vec::new())

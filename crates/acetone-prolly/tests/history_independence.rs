@@ -39,7 +39,9 @@ use proptest::collection::{btree_map, vec};
 use proptest::option;
 use proptest::prelude::*;
 
-use acetone_prolly::{BatchOp, ChunkParams, Root, apply_batch, bulk_load, empty, scan};
+use acetone_prolly::{
+    BatchOp, ChunkParams, Root, apply_batch, build_sorted, bulk_load, empty, scan,
+};
 use common::{
     Map, MemStore, Rng, any_params, bulk_entries, fill_bytes, leaf_ends, params_and_size,
     shipped_params,
@@ -717,4 +719,37 @@ fn deleting_all_but_an_only_child_leaf_gives_a_leaf_root() {
         delete_range(shipped_params(), &map, &Cut::Entries(0), &Cut::Leaves(1));
     assert_eq!(fresh.height(), 1);
     assert_eq!(incremental, fresh);
+}
+
+// ---------------------------------------------------------------------------
+// Property 9 — the streaming build is the bulk load
+// ---------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(cases(96))]
+
+    /// `build_sorted` gives the root `bulk_load` does, and never reads.
+    #[test]
+    fn sorted_build_matches_bulk_load(
+        (params, n) in params_and_size(),
+        seed in any::<u64>(),
+        extra in small_map(),
+    ) {
+        let mut map = bulk_entries(n, seed);
+        map.extend(extra);
+        let store = MemStore::new();
+        let streamed = build_sorted(&store, params, map.iter().map(Ok)).expect("build_sorted");
+        prop_assert_eq!(store.reads(), 0);
+        let loaded = bulk_load(&store, params, map).expect("bulk_load");
+        prop_assert_eq!(streamed, loaded);
+    }
+}
+
+#[test]
+fn sorted_build_refuses_keys_out_of_order() {
+    let store = MemStore::new();
+    for keys in [["b", "a"], ["a", "a"]] {
+        let entries = keys.map(|k| Ok((k, "")));
+        assert!(build_sorted(&store, shipped_params(), entries).is_err());
+    }
 }

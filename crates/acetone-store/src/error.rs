@@ -53,6 +53,19 @@ pub enum StoreError {
         actual: String,
     },
 
+    /// The object stored under an address is not the one that hashes to it:
+    /// the bytes read are well formed but wrong, as bit rot or a disk fault
+    /// can leave them. Raised by a handle from
+    /// [`crate::GitStore::verifying_reads`], and by
+    /// [`crate::GitStore::consolidate`] before it writes or deletes anything.
+    #[error("object {expected} is damaged: its stored contents hash to {actual}")]
+    HashMismatch {
+        /// The address that was looked up.
+        expected: Hash,
+        /// What the stored contents hash to.
+        actual: Hash,
+    },
+
     /// A ref name failed git ref-format validation, or is outside the
     /// `refs/` namespace. Ref names arriving from remotes are untrusted
     /// strings; nothing is done with a name until it has passed this check,
