@@ -200,7 +200,10 @@ it, so a `nodes` or `schema` map full of garbage was clean.
 
 - `UndecodableRecord` (error) is a new kind: an entry of any map (`nodes`,
   `edges_fwd`, `schema`, `edges_rev`, an index, `conflicts`) that does not
-  decode. The first 20 in a map are named and the rest counted.
+  decode. The first 20 in a map are named and the rest counted. A conflict
+  entry holds the key of the record in conflict, and that must decode too. The
+  entry of a graph violation is a marker whose details nothing reads
+  (ADR-0058), so only its kind is checked.
 - Each map is decoded once per root and the checks share the result. A check
   that needs a map with a bad entry is skipped: the error is already reported,
   and comparing part of a map would report faults that are not there.
