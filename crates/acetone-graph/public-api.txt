@@ -483,6 +483,9 @@ pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::edge: alloc::st
 pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::error::GraphError::EmptyTagMessage
 pub acetone_graph::error::GraphError::ExistingAcetoneWorkspace
+pub acetone_graph::error::GraphError::GraphBranchesExist
+pub acetone_graph::error::GraphError::GraphBranchesExist::branch: alloc::string::String
+pub acetone_graph::error::GraphError::GraphBranchesExist::name: alloc::string::String
 pub acetone_graph::error::GraphError::GraphExists
 pub acetone_graph::error::GraphError::GraphExists::name: alloc::string::String
 pub acetone_graph::error::GraphError::GraphKey(acetone_model::graph_keys::GraphKeyError)
@@ -2431,6 +2434,9 @@ pub acetone_graph::GraphError::EdgePropertyTypeViolation::edge: alloc::string::S
 pub acetone_graph::GraphError::EdgePropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::GraphError::EmptyTagMessage
 pub acetone_graph::GraphError::ExistingAcetoneWorkspace
+pub acetone_graph::GraphError::GraphBranchesExist
+pub acetone_graph::GraphError::GraphBranchesExist::branch: alloc::string::String
+pub acetone_graph::GraphError::GraphBranchesExist::name: alloc::string::String
 pub acetone_graph::GraphError::GraphExists
 pub acetone_graph::GraphError::GraphExists::name: alloc::string::String
 pub acetone_graph::GraphError::GraphKey(acetone_model::graph_keys::GraphKeyError)
