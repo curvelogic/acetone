@@ -168,7 +168,7 @@ pub struct NoProcedures;
 impl ProcedureProvider for NoProcedures {
     fn call(&self, name: &str, _args: &[Value]) -> Result<Vec<Vec<Value>>, String> {
         Err(format!(
-            "procedure {name} needs a repository-backed provider; this query has none"
+            "procedure {name} reads a repository, and this query runs without one"
         ))
     }
 }

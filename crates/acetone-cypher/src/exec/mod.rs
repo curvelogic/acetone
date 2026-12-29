@@ -142,6 +142,106 @@ mod tests {
     }
 
     #[test]
+    fn numbers_at_the_edge_of_their_range() {
+        let ok = |expr: &str| single(&format!("RETURN {expr}")).format();
+        let fails = |query: &str| {
+            let err = run_query(query, &EmptyGraph, &BTreeMap::new()).unwrap_err();
+            assert!(matches!(err, QueryError::Exec(_)), "{query}: {err}");
+            err.to_string()
+        };
+        for (expr, expected) in [
+            ("toInteger(-9223372036854775808.0)", "-9223372036854775808"),
+            ("toInteger(9223372036854774784.0)", "9223372036854774784"),
+            ("toInteger(-1.9)", "-1"),
+            ("toInteger('1.9e1')", "19"),
+            ("toInteger('9223372036854775807')", "9223372036854775807"),
+            ("toInteger('-9223372036854775808')", "-9223372036854775808"),
+            ("toInteger(' +7 ')", "7"),
+            ("toInteger('-')", "null"),
+            // Words are not numbers.
+            ("toInteger('inf')", "null"),
+            ("toInteger('-Infinity')", "null"),
+            ("toInteger('nan')", "null"),
+            ("round(2.5)", "3"),
+            ("round(-2.5)", "-2"),
+            ("round(-1.5)", "-1"),
+            ("round(-2.51)", "-3"),
+            ("round(-2.49)", "-2"),
+            ("round(0.49999999999999994)", "0"),
+            ("round(4503599627370497.0)", "4503599627370497"),
+            ("round(7)", "7"),
+        ] {
+            assert_eq!(ok(expr), expected, "{expr}");
+        }
+        for value in [
+            "1e300",
+            "-1e300",
+            "9223372036854775808.0",
+            "1e999",
+            "0.0/0.0",
+        ] {
+            let message = fails(&format!("RETURN toInteger({value})"));
+            assert!(message.contains("toInteger() cannot convert"), "{message}");
+        }
+        for value in [
+            "1e300",
+            "9223372036854775808",
+            "-9223372036854775809",
+            "-9223372036854776832",
+            "1e999",
+        ] {
+            let message = fails(&format!("RETURN toInteger('{value}')"));
+            let expected = format!("toInteger() cannot convert \"{value}\"");
+            assert!(message.contains(&expected), "{message}");
+        }
+
+        let max = i64::MAX;
+        for list in [
+            format!("[1.0, {max}, {max}]"),
+            format!("[{max}, {max}, 1.0]"),
+        ] {
+            let sum = single(&format!("UNWIND {list} AS x RETURN sum(x)"));
+            assert!(
+                matches!(sum, Value::Float(x) if x == 2.0 * max as f64),
+                "{list}"
+            );
+        }
+        let sum = single(&format!("UNWIND [{max}, 1, -1] AS x RETURN sum(x)"));
+        assert!(matches!(sum, Value::Int(i64::MAX)));
+        let message = fails(&format!("UNWIND [{max}, 1] AS x RETURN sum(x)"));
+        assert_eq!(message, "integer overflow");
+    }
+
+    #[test]
+    fn and_and_or_stop_when_the_left_side_decides() {
+        for (query, expected) in [
+            ("RETURN false AND (1/0 = 1)", "false"),
+            ("RETURN true OR (1/0 = 1)", "true"),
+            (
+                "UNWIND [0, 2] AS x WITH x WHERE x = 0 OR 4/x = 2 RETURN count(x)",
+                "2",
+            ),
+        ] {
+            assert_eq!(single(query).format(), expected, "{query}");
+        }
+        for query in [
+            "RETURN true AND (1/0 = 1)",
+            "RETURN false OR (1/0 = 1)",
+            "RETURN null AND (1/0 = 1)",
+            "RETURN false XOR (1/0 = 1)",
+            "RETURN (1/0 = 1) AND false",
+            // Never a boolean, so a mistake whatever the left side is.
+            "RETURN false AND 1",
+            "RETURN true OR 'x'",
+            "RETURN false AND [true]",
+            "RETURN true OR {a: 1}",
+        ] {
+            let result = run_query(query, &EmptyGraph, &BTreeMap::new());
+            assert!(result.is_err(), "{query}");
+        }
+    }
+
+    #[test]
     fn quantifiers_with_three_valued_logic() {
         // any: at least one true.
         assert!(matches!(
@@ -329,6 +429,42 @@ mod tests {
     fn with_pipeline_and_where() {
         let result = run("UNWIND [1, 2, 3, 4] AS x WITH x WHERE x % 2 = 0 RETURN sum(x) AS total");
         assert!(matches!(result.rows[0][0], Value::Int(6)));
+    }
+
+    #[test]
+    fn where_after_grouping_filters_on_keys_and_aliases() {
+        let mut graph = MemoryGraph::new();
+        for (id, team) in [(1, "a"), (2, "a"), (3, "b")] {
+            graph.add_node(
+                ["P"],
+                BTreeMap::from([
+                    ("id".to_owned(), Value::Int(id)),
+                    ("team".to_owned(), Value::String(team.into())),
+                ]),
+            );
+        }
+        let run = |query: &str| run_query(query, &graph, &BTreeMap::new());
+        // It used to answer 3: the count over every node, kept because the
+        // first node of the group had the id.
+        let query = "MATCH (n:P) WITH count(*) AS c WHERE n.id = 1 RETURN c";
+        assert!(matches!(run(query), Err(QueryError::Bind(_))));
+        for (filter, expected) in [
+            ("team = 'a'", "\"a\" 2"),
+            ("n.team = 'a'", "\"a\" 2"),
+            ("c = 1", "\"b\" 1"),
+            ("n.team = 'a' AND c = 1", ""),
+        ] {
+            let query =
+                format!("MATCH (n:P) WITH n.team AS team, count(*) AS c WHERE {filter} RETURN *");
+            let rows = run(&query).expect("runs").rows;
+            let found: Vec<String> = rows
+                .iter()
+                .map(|row| format!("{} {}", row[1].format(), row[0].format()))
+                .collect();
+            assert_eq!(found.join("\n"), expected, "{filter}");
+        }
+        let query = "MATCH (n:P) WITH DISTINCT n.team AS team WHERE n.team <> 'a' RETURN team";
+        assert_eq!(run(query).expect("runs").rows.len(), 1);
     }
 
     #[test]

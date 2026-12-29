@@ -35,6 +35,21 @@ pub enum GraphError {
     /// A graph key failed to encode or decode.
     #[error(transparent)]
     GraphKey(#[from] GraphKeyError),
+    /// A node holds a value of an indexed property that no index entry can
+    /// hold, such as a list nested too deep. Leaving the node out would make
+    /// the index answer wrongly, so the write (or the index) is refused.
+    #[error(
+        "node {node} cannot be indexed on ({}): the value has no index entry",
+        properties.join(", ")
+    )]
+    Unindexable {
+        /// The node, as the CLI displays it.
+        node: String,
+        /// The index's properties, in declaration order.
+        properties: Vec<String>,
+        /// Why the entry has no encoding.
+        source: GraphKeyError,
+    },
     /// A record failed to encode.
     #[error(transparent)]
     RecordEncode(#[from] RecordEncodeError),
@@ -330,6 +345,26 @@ pub enum GraphError {
         /// The label whose key tuple the change would alter.
         label: String,
     },
+    /// A label's first key declaration disagrees with nodes already stored
+    /// under the label (ADR-0094): a record holds another value for a property
+    /// the key now holds, or a key has another number of values.
+    #[error("{}", key_declaration_message(.label, .nodes, *.total))]
+    KeyDeclarationContradicted {
+        /// The label being declared.
+        label: String,
+        /// The first few such nodes, each rendered with what is wrong.
+        nodes: Vec<String>,
+        /// How many there are in all.
+        total: usize,
+    },
+    /// A node was written whose record holds another value for a property its
+    /// label's key holds, or whose key has another number of values than the
+    /// label declares (ADR-0094).
+    #[error("cannot write a node that contradicts its label's key: {0}")]
+    NodeContradictsKey(
+        /// The node, rendered with what is wrong.
+        String,
+    ),
     /// A schema change would alter a relationship type's discriminator
     /// while relationships of that type exist (acetone-7qw.12) — the edge
     /// counterpart of [`GraphError::LabelKeyChanged`].
@@ -581,6 +616,24 @@ fn render_merge_violations(violations: &[crate::merge::GraphViolation]) -> Strin
          breach), then commit: {}{suffix}",
         violations.len(),
         named.join("; "),
+    )
+}
+
+fn key_declaration_message(label: &str, nodes: &[String], total: usize) -> String {
+    let more = match total.saturating_sub(nodes.len()) {
+        0 => String::new(),
+        more => format!("\n  … and {more} more"),
+    };
+    format!(
+        "cannot declare this key for label {label:?}: {total} existing node{} it; declare \
+         one name for each key value these nodes have, using names their records do not \
+         hold:\n  {}{more}",
+        if total == 1 {
+            " contradicts"
+        } else {
+            "s contradict"
+        },
+        nodes.join("\n  "),
     )
 }
 

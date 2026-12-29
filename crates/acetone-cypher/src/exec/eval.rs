@@ -122,18 +122,23 @@ pub struct Row {
     values_bytes: u64,
 }
 
-/// How many rows this thread has copied, for tests that a loop copies none.
+/// How many rows this thread has copied, and how many values they held, for
+/// tests of what a loop copies.
 #[cfg(test)]
 pub(crate) mod row_copies {
     thread_local! {
         pub(crate) static COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        pub(crate) static VALUES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 }
 
 impl Clone for Row {
     fn clone(&self) -> Row {
         #[cfg(test)]
-        row_copies::COUNT.with(|count| count.set(count.get() + 1));
+        {
+            row_copies::COUNT.with(|count| count.set(count.get() + 1));
+            row_copies::VALUES.with(|count| count.set(count.get() + self.slots.len() as u64));
+        }
         Row {
             slots: self.slots.clone(),
             values_bytes: self.values_bytes,
@@ -166,6 +171,16 @@ impl Row {
         self.values_bytes = self.values_bytes.saturating_add(value.heap_bytes());
         if let Some(old) = self.slots.insert(var.0, value) {
             self.values_bytes = self.values_bytes.saturating_sub(old.heap_bytes());
+        }
+    }
+
+    /// Unbind every variable but `vars`.
+    pub(crate) fn keep_only(&mut self, vars: impl Iterator<Item = VarId>) {
+        let mut old = std::mem::take(self);
+        for var in vars {
+            if let Some(value) = old.slots.remove(&var.0) {
+                self.set(var, value);
+            }
         }
     }
 
@@ -453,11 +468,21 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             unary(*op, value, *span)
         }
         BoundExpr::Binary { op, lhs, rhs, span } => {
-            // AND/OR/XOR need ternary short-circuit handling over both
-            // sides; everything else evaluates strictly.
+            // AND/OR/XOR work on ternary truth values, and AND and OR stop
+            // at a left side that decides them; everything else evaluates
+            // strictly.
             match op {
                 BinaryOp::And | BinaryOp::Or | BinaryOp::Xor => {
                     let a = truth(&eval_held(lhs, row, ctx)?, *span)?;
+                    let decided = matches!(
+                        (op, a),
+                        (BinaryOp::And, Some(false)) | (BinaryOp::Or, Some(true))
+                    );
+                    // A right side that can never be a boolean is a mistake
+                    // in the query, so it is still reported.
+                    if decided && !is_never_boolean(rhs) {
+                        return Ok(ternary_to_value(a));
+                    }
                     let b = truth(&eval_held(rhs, row, ctx)?, *span)?;
                     Ok(ternary_to_value(logic(*op, a, b)))
                 }
@@ -776,6 +801,16 @@ pub fn truth(value: &Value, span: Span) -> Result<Ternary, ExecError> {
             message: format!("expected a boolean, got {}", other.type_name()),
             span,
         }),
+    }
+}
+
+/// Whether an expression is written as a value of another type.
+fn is_never_boolean(expr: &BoundExpr) -> bool {
+    use crate::ast::Literal;
+    match expr {
+        BoundExpr::Literal { value, .. } => !matches!(value, Literal::Boolean(_) | Literal::Null),
+        BoundExpr::ListLiteral { .. } | BoundExpr::MapLiteral { .. } => true,
+        _ => false,
     }
 }
 

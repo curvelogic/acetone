@@ -10,9 +10,12 @@
 //! the index is consistent. `fsck` uses the same function to check that.
 //!
 //! Indexes are **null-blind and NaN-blind**: a node whose indexed property is
-//! absent, null, or an unencodable value (NaN, ADR-0004) contributes no entry.
+//! absent, null, or NaN (which a key cannot hold, ADR-0004) contributes no entry.
 //! This loses nothing for the predicates an index serves — openCypher equality
-//! and range comparisons are never true for null or NaN.
+//! and range comparisons are never true for null or NaN. Any other value a key
+//! cannot hold (a list nested almost as deep as a record allows, since the
+//! entry nests it once more) is an error: leaving the node out would make the
+//! index answer wrongly.
 //!
 //! Incremental maintenance only revisits the nodes a transaction touched, so it
 //! assumes a label's declared key tuple is stable across the index's lifetime
@@ -20,7 +23,7 @@
 //! drift, `fsck` recomputes with the current schema and flags the divergence,
 //! and `reindex` repairs it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acetone_model::Value;
 use acetone_model::graph_keys::{GraphKeyError, IndexEntry, NodeKey};
@@ -36,7 +39,7 @@ use crate::error::GraphError;
 /// A label → its declared key-property tuple. Used to source an indexed value
 /// that happens to be a key property (which lives in the node key, not the
 /// record, since records exclude key properties — Invariant #3).
-pub(crate) type LabelKeys = BTreeMap<String, Vec<String>>;
+pub type LabelKeys = BTreeMap<String, Vec<String>>;
 
 /// The declared indexes and label key tuples of a schema-entry set.
 pub(crate) fn schema_index_info(entries: &[SchemaEntry]) -> (Vec<(String, IndexDef)>, LabelKeys) {
@@ -56,19 +59,22 @@ pub(crate) fn schema_index_info(entries: &[SchemaEntry]) -> (Vec<(String, IndexD
 
 /// The `idx/<name>` map key a node contributes for one index in a given state,
 /// or `None` when it contributes nothing (absent node, does not bear the
-/// indexed label, property absent, or a null/unencodable value).
+/// indexed label, property absent, or a null/NaN value). A value that no key can
+/// hold is [`GraphError::Unindexable`].
 pub(crate) fn index_entry_key(
     node_key: &NodeKey,
     record: Option<&NodeRecord>,
     def: &IndexDef,
     label_keys: &LabelKeys,
-) -> Option<Vec<u8>> {
-    let record = record?;
+) -> Result<Option<Vec<u8>>, GraphError> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
     // Does the node bear the indexed label (as primary or secondary)?
     let bears = node_key.label() == def.label()
         || record.secondary_labels().iter().any(|l| l == def.label());
     if !bears {
-        return None;
+        return Ok(None);
     }
     // Gather every indexed property's value, in declaration order: a key
     // property lives in the node key (by position in the node's *primary* label
@@ -83,11 +89,11 @@ pub(crate) fn index_entry_key(
         {
             Some(pos) => node_key.key().get(pos).cloned(),
             None => record.properties().get(property).cloned(),
-        }?;
-        if matches!(value, Value::Null) {
-            return None;
+        };
+        match value {
+            None | Some(Value::Null) => return Ok(None),
+            Some(value) => values.push(value),
         }
-        values.push(value);
     }
     let entry = IndexEntry::new(
         def.label(),
@@ -97,20 +103,47 @@ pub(crate) fn index_entry_key(
     )
     .expect("index label and properties are non-empty (validated at declaration)");
     match entry.encode() {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) => Ok(Some(bytes)),
         // NaN-blind: NaN anywhere in the value — top-level or nested in a list —
         // is unencodable (ADR-0004) and intentionally skipped (NaN comparisons
         // are never true in openCypher).
-        Err(GraphKeyError::Encode(KeyEncodeError::NanNotPermitted)) => None,
-        Err(_e) => {
-            // Any *other* encode failure (temporal range, list depth) is
-            // unexpected — surface it in debug/test builds rather than silently
-            // dropping the node from the index (which would also fool fsck,
-            // since it shares this fn).
-            debug_assert!(false, "unexpected index-key encode failure: {_e}");
-            None
-        }
+        Err(GraphKeyError::Encode(KeyEncodeError::NanNotPermitted)) => Ok(None),
+        Err(source) => Err(GraphError::Unindexable {
+            node: acetone_model::display::format_node_key(node_key),
+            properties: def.properties().to_vec(),
+            source,
+        }),
     }
+}
+
+/// What one node's change does to one index: both `None` when its entry stays
+/// as it is.
+#[derive(Debug, Default)]
+pub struct EntryChange {
+    /// The key of the entry it loses.
+    pub removed: Option<Vec<u8>>,
+    /// The key of the entry it gains.
+    pub added: Option<Vec<u8>>,
+}
+
+/// The change to one index when a node's record goes from `before` to `after`.
+/// The save writes it, and a query's memory limit counts it (ADR-0087).
+pub fn changed_entries(
+    node_key: &NodeKey,
+    before: Option<&NodeRecord>,
+    after: Option<&NodeRecord>,
+    def: &IndexDef,
+    label_keys: &LabelKeys,
+) -> Result<EntryChange, GraphError> {
+    // A stored value no key can hold has no entry to delete. Failing on it
+    // would block the write that corrects it.
+    let removed = index_entry_key(node_key, before, def, label_keys).unwrap_or(None);
+    let added = index_entry_key(node_key, after, def, label_keys)?;
+    Ok(if removed == added {
+        EntryChange::default()
+    } else {
+        EntryChange { removed, added }
+    })
 }
 
 /// A node record read from a map root by its encoded key.
@@ -142,7 +175,7 @@ pub(crate) fn build_full<S: ChunkStore>(
         let (key, value) = item?;
         let node_key = NodeKey::decode(&key)?;
         let record = NodeRecord::decode(&value)?;
-        if let Some(entry) = index_entry_key(&node_key, Some(&record), def, label_keys) {
+        if let Some(entry) = index_entry_key(&node_key, Some(&record), def, label_keys)? {
             ops.push(BatchOp::Put(entry, Vec::new()));
         }
     }
@@ -208,53 +241,43 @@ pub(crate) fn maintain<S: ChunkStore>(
     index_defs: &[(String, IndexDef)],
     label_keys: &LabelKeys,
 ) -> Result<BTreeMap<String, MapRoot>, GraphError> {
-    // Read each touched node's before/after record once, decoding its key.
-    let mut keys: Vec<Vec<u8>> = touched.to_vec();
-    keys.sort();
-    keys.dedup();
-    let mut touched_states = Vec::with_capacity(keys.len());
-    for encoded in &keys {
-        let node_key = NodeKey::decode(encoded)?;
-        let before = record_at(store, params, base_nodes, encoded)?;
-        let after = record_at(store, params, new_nodes, encoded)?;
-        touched_states.push((node_key, before, after));
+    // One pass over the touched nodes, reading each one's records once and
+    // keeping only the entries they give: the records together can be far
+    // larger, and a query's memory limit counts the entries (ADR-0087).
+    let mut ops: Vec<Vec<BatchOp>> = index_defs.iter().map(|_| Vec::new()).collect();
+    if index_defs
+        .iter()
+        .any(|(name, _)| base_indexes.contains_key(name))
+    {
+        let keys: BTreeSet<&[u8]> = touched.iter().map(Vec::as_slice).collect();
+        for encoded in keys {
+            let node_key = NodeKey::decode(encoded)?;
+            let before = record_at(store, params, base_nodes, encoded)?;
+            let after = record_at(store, params, new_nodes, encoded)?;
+            for ((name, def), ops) in index_defs.iter().zip(&mut ops) {
+                if !base_indexes.contains_key(name) {
+                    continue;
+                }
+                let change =
+                    changed_entries(&node_key, before.as_ref(), after.as_ref(), def, label_keys)?;
+                ops.extend(change.removed.map(BatchOp::Delete));
+                ops.extend(change.added.map(|key| BatchOp::Put(key, Vec::new())));
+            }
+        }
     }
 
     let mut out = BTreeMap::new();
-    for (name, def) in index_defs {
-        match base_indexes.get(name) {
-            Some(base_root) => {
-                let mut ops = Vec::new();
-                for (node_key, before, after) in &touched_states {
-                    let old_entry = index_entry_key(node_key, before.as_ref(), def, label_keys);
-                    let new_entry = index_entry_key(node_key, after.as_ref(), def, label_keys);
-                    if old_entry != new_entry {
-                        if let Some(k) = old_entry {
-                            ops.push(BatchOp::Delete(k));
-                        }
-                        if let Some(k) = new_entry {
-                            ops.push(BatchOp::Put(k, Vec::new()));
-                        }
-                    }
-                }
-                let root = if ops.is_empty() {
-                    *base_root
-                } else {
-                    MapRoot::from_root(&acetone_prolly::apply_batch(
-                        store,
-                        &base_root.to_root(params)?,
-                        ops,
-                    )?)
-                };
-                out.insert(name.clone(), root);
-            }
-            None => {
-                out.insert(
-                    name.clone(),
-                    build_full(store, params, new_nodes, def, label_keys)?,
-                );
-            }
-        }
+    for ((name, def), ops) in index_defs.iter().zip(ops) {
+        let root = match base_indexes.get(name) {
+            Some(base_root) if ops.is_empty() => *base_root,
+            Some(base_root) => MapRoot::from_root(&acetone_prolly::apply_batch(
+                store,
+                &base_root.to_root(params)?,
+                ops,
+            )?),
+            None => build_full(store, params, new_nodes, def, label_keys)?,
+        };
+        out.insert(name.clone(), root);
     }
     Ok(out)
 }

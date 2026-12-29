@@ -336,7 +336,8 @@ Declare a property index `idx/<name>`. The index is built from the current
 nodes and maintained transactionally thereafter; it accelerates equality
 lookups. Repeat `--property`, in order, for a **composite** index — its key
 is the ordered tuple of those property values. Indexes are null- and
-NaN-blind.
+NaN-blind. A node whose indexed value no entry can hold (a list nested about
+128 deep) is refused, at declaration and at every later write.
 
 ### `acetone reindex`
 
@@ -545,8 +546,10 @@ else as a string.
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 
 Insert or replace a node. `--prop` sets a non-key property and may be
-repeated. Declared constraints (`--require`, `--unique`) are enforced as on
-the Cypher write path; a write to an undeclared label stays raw.
+repeated. The label must be declared, as in Cypher, with a key of one
+property; `--prop` cannot give that property a second value. Declared
+constraints (`--require`, `--unique`) are enforced as on the Cypher write
+path.
 
 ### `acetone get-node <LABEL> <KEY>`
 

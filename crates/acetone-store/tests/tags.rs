@@ -161,11 +161,9 @@ fn tag_with_block(
 
 #[test]
 fn ssh_and_x509_signed_tags_are_detected_and_refused() {
-    // gix 0.62's TagRef parses only OpenPGP blocks into `pgp_signature`;
-    // `gpg.format=ssh` and `gpg.format=x509` signatures stay inside the
-    // message. They must still read as signed — and refuse a rewrite —
-    // or migrate would fold a now-invalid signature into the rewritten
-    // tag's message.
+    // `gpg.format=ssh` and `gpg.format=x509` signatures must read as signed,
+    // with the block split off the message like a PGP one, and refuse a
+    // rewrite — or migrate would silently drop the signature.
     let (dir, store) = new_store();
     let repo = repo_path(&dir);
     let c1 = commit(&store, "first");
@@ -179,6 +177,7 @@ fn ssh_and_x509_signed_tags_are_detected_and_refused() {
         "-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n",
     );
     assert!(ssh.signed, "an SSH signature block must be detected");
+    assert_eq!(ssh.message, "msg", "the block is not part of the message");
     match store.rewrite_tag(&ssh, &c2) {
         Err(StoreError::SignedTag { name }) => assert_eq!(name, "ssh-sealed"),
         other => panic!("expected SignedTag for SSH, got {other:?}"),
@@ -195,6 +194,7 @@ fn ssh_and_x509_signed_tags_are_detected_and_refused() {
         x509.signed,
         "an X.509/S-MIME signature block must be detected"
     );
+    assert_eq!(x509.message, "msg", "the block is not part of the message");
     match store.rewrite_tag(&x509, &c2) {
         Err(StoreError::SignedTag { name }) => assert_eq!(name, "smime-sealed"),
         other => panic!("expected SignedTag for X.509, got {other:?}"),
@@ -204,6 +204,9 @@ fn ssh_and_x509_signed_tags_are_detected_and_refused() {
     // false` cannot smuggle a signature block through `rewrite_tag`.
     let mut smuggled = ssh.clone();
     smuggled.signed = false;
+    smuggled
+        .message
+        .push_str("\n-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n");
     match store.rewrite_tag(&smuggled, &c2) {
         Err(StoreError::SignedTag { name }) => assert_eq!(name, "ssh-sealed"),
         other => panic!("expected SignedTag for a smuggled block, got {other:?}"),

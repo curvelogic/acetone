@@ -2,14 +2,19 @@
 //! Invariant #5): transactional maintenance, `reindex` reproducing identical
 //! roots, and the null/NaN-blind rule.
 
+mod common;
+
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use acetone_graph::GraphError;
 use acetone_graph::fsck::{self, FindingKind};
+use acetone_graph::migrate::{Rechunk, rewrite_history};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
-use acetone_model::manifest::MapRoot;
+use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
 use acetone_store::{ChunkStore, RefStore};
@@ -402,16 +407,7 @@ fn composite_index_maintains_a_value_tuple_and_is_null_blind() {
     );
     assert!(root_before.is_some());
 
-    // fsck (which shares index_entry_key) verifies the composite index clean.
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        !report
-            .findings
-            .iter()
-            .any(|f| matches!(f.kind, FindingKind::IndexInconsistency)),
-        "composite index must be fsck-consistent: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -709,12 +705,7 @@ fn redeclaring_an_index_with_a_new_property_rebuilds_it() {
         "index must be rebuilt over the new property, not left stale on the old one"
     );
     // And it is consistent with `nodes` under the new schema (no stale-index error).
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        report.is_clean(),
-        "redeclared index must be consistent with nodes: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -751,12 +742,7 @@ fn redeclaring_a_composite_index_with_reordered_properties_rebuilds_it() {
     tx.commit("reorder composite index", &[], None)
         .expect("commit");
 
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        report.is_clean(),
-        "a reordered composite index must be rebuilt to match nodes: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -816,7 +802,7 @@ fn redeclaring_one_of_two_indexes_leaves_the_other_untouched() {
         vec![Value::String("z1".into())],
         "b_idx unchanged over `zone`"
     );
-    assert!(fsck::check(&repo).expect("fsck").is_clean());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -938,4 +924,147 @@ fn src_of(key: &acetone_model::graph_keys::EdgeKey) -> String {
         Value::String(s) => s.clone(),
         other => format!("{other:?}"),
     }
+}
+
+/// A record holds a list nested this deep. An index entry nests the value one
+/// level further, which is one too many.
+fn deep() -> Value {
+    (0..acetone_model::keys::MAX_DEPTH).fold(Value::List(Vec::new()), |v, _| Value::List(vec![v]))
+}
+
+fn assert_unindexable(result: Result<impl std::fmt::Debug, GraphError>) {
+    let err = result.expect_err("must be refused");
+    assert!(matches!(err, GraphError::Unindexable { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(text.contains("web1") && text.contains("region"), "{text}");
+}
+
+#[test]
+fn a_value_no_index_entry_can_hold_is_refused() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    declare_host_label(&repo);
+    declare_region_index(&repo);
+    let before = repo.workspace_manifest().expect("manifest");
+
+    let put = |property: &str| {
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(&node("Host", "web1"), &record(&[(property, deep())]))
+            .expect("put");
+        tx.commit("deep", &[], None)
+    };
+    assert_unindexable(put("region"));
+    assert_eq!(repo.workspace_manifest().expect("manifest"), before);
+
+    // The same value where nothing indexes it is fine, until something does.
+    put("other").expect("not indexed");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_schema(&SchemaEntry::Index {
+        name: "host_other".into(),
+        def: IndexDef::new("Host", vec!["other".into()]).expect("index"),
+    })
+    .expect("schema");
+    let err = tx.commit("index it", &[], None).expect_err("refused");
+    assert!(matches!(err, GraphError::Unindexable { .. }), "{err:?}");
+}
+
+/// Earlier versions left such a node out of its index and said nothing. `fsck`
+/// must say so, and the write that corrects the value must go through.
+#[test]
+fn a_node_an_earlier_version_left_out_is_reported_and_can_be_corrected() {
+    left_out_by_an_earlier_version(false);
+}
+
+#[test]
+fn a_commit_that_left_a_node_out_stays_reported_and_stops_migrate() {
+    left_out_by_an_earlier_version(true);
+}
+
+fn left_out_by_an_earlier_version(committed: bool) {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    declare_host_label(&repo);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node("Host", "web1"), &record(&[("region", deep())]))
+        .expect("put");
+    tx.commit("deep", &[], None).expect("commit");
+    let nodes = repo.workspace_manifest().expect("manifest").nodes;
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_node(&node("Host", "web1")).expect("delete");
+    tx.commit("delete", &[], None).expect("commit");
+    declare_region_index(&repo);
+
+    // The declared index, empty, beside the nodes map that holds the value.
+    let store = repo.store();
+    let manifest = Manifest {
+        nodes,
+        ..repo.workspace_manifest().expect("manifest")
+    };
+    let mut anchors = Vec::new();
+    for map in [
+        &manifest.schema,
+        &manifest.nodes,
+        &manifest.edges_fwd,
+        &manifest.edges_rev,
+    ]
+    .into_iter()
+    .chain(manifest.indexes.values())
+    {
+        let root = map.to_root(manifest.chunk_params).expect("root");
+        anchors.extend(acetone_prolly::reachable_chunks(store, &root).expect("chunks"));
+    }
+    let tree = store
+        .write_workspace_tree(&manifest.encode(), &anchors)
+        .expect("tree");
+    let name = "refs/worktree/acetone/workspace";
+    let current = store.read_ref(name).expect("read");
+    store
+        .write_ref(name, current.as_ref(), &tree)
+        .expect("write");
+
+    let report = fsck::check(&repo).expect("fsck");
+    let found: Vec<_> = report
+        .errors()
+        .filter(|e| e.kind == FindingKind::IndexInconsistency)
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", report.findings);
+    assert!(found[0].to_string().contains("web1"), "{}", found[0]);
+    assert!(found[0].to_string().contains("change the value"));
+    assert_unindexable(repo.begin_write().expect("begin").reindex());
+
+    // An unrelated commit takes the value into history.
+    if committed {
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(&node("Host", "web2"), &record(&[]))
+            .expect("put");
+        tx.commit("unrelated", &[], None).expect("commit");
+    }
+
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(
+        &node("Host", "web1"),
+        &record(&[("region", Value::String("eu".into()))]),
+    )
+    .expect("put");
+    tx.commit("correct it", &[], None).expect("commit");
+    assert_eq!(index_contents(&repo, "host_region").len(), 1);
+    repo.begin_write()
+        .expect("begin")
+        .reindex()
+        .expect("reindex");
+    let report = fsck::check(&repo).expect("fsck");
+    if !committed {
+        assert!(report.is_clean(), "{:?}", report.findings);
+        return;
+    }
+    // The commit keeps it (ADR-0027): fsck says so once, migrate refuses.
+    let errors: Vec<_> = report.errors().map(ToString::to_string).collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("a commit cannot be corrected"),
+        "{errors:?}"
+    );
+    let transform = Rechunk::new(repo.workspace_manifest().expect("manifest").chunk_params);
+    let err = rewrite_history(&repo, &transform).expect_err("must be refused");
+    assert!(err.to_string().contains("cannot be rewritten"), "{err}");
 }
