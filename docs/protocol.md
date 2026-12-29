@@ -27,6 +27,8 @@ only by ADR. History of note within major 1:
   (breaking; see "The change report").
 - **0.8**: `commit`, `import` and `merge` accept `author` (additive),
   with the `invalid-author` error kind.
+- **0.8**: `busy` can also answer a request, and a peer that stays too
+  slow is disconnected (ADR-0088; see "Keeping up").
 
 ## Transports and lifecycle
 
@@ -36,7 +38,8 @@ holds no auth code and trusts every connected peer, treating only their
 *data* as untrusted. On start the daemon prints exactly one readiness
 line to stdout — `{"ready": true, "pid": <n>, "protocol": 1}` — then
 serves. A socket path that is already served by a live daemon is
-refused; a dead daemon's leftover socket is reclaimed. On SIGTERM the
+refused, and so is a path that holds anything but a socket; a dead
+daemon's leftover socket is reclaimed. On SIGTERM the
 daemon drains: stops accepting, unlinks the socket, completes each
 connection's in-flight request, then exits 0 — waiting up to a grace
 period (default 30 s, `ACETONE_SERVE_DRAIN_GRACE_SECS`) for handlers,
@@ -61,8 +64,34 @@ refused at the framing layer; an oversized inbound frame closes the
 connection. Requests and responses are JSON objects; responses echo the
 request's `id` verbatim. Three error frames can arrive **without** an
 `id`: `busy` (sent in place of the hello by a daemon at its connection
-cap), `protocol-mismatch`, and a connection-setup `internal` error — a
+cap, or in answer to a large frame it has no room for),
+`protocol-mismatch`, and a connection-setup `internal` error — a
 client must tolerate an id-less error as its first frame.
+
+## Keeping up
+
+On the socket transport a peer must keep up. While the daemon waits for
+one message, it waits at most 30 seconds in all
+(`ACETONE_SERVE_IO_TIMEOUT_SECS`), and a second more for each 64 KiB that
+has arrived or been taken; past that it closes the connection. A message is
+one frame, one whole chunk stream, or one whole reply. The time the daemon
+spends working does not count.
+
+What connections share is bounded, each thing apart from the others
+(ADR-0088):
+
+| What | How many at one time |
+|---|---|
+| Open connections | 256 |
+| Requests executing | `--max-concurrent` (4) |
+| `status` and `schema` requests | 4 |
+| Payloads being received or applied (`schema-apply`, `import`) | 8 |
+| Frames over 128 KiB | 64 MiB of them in all |
+
+A payload takes its execution permit once it has arrived. A payload or a
+large frame that finds no place within the same 30 seconds is answered with
+`busy`, and the connection closes: connect again and retry. Send a payload
+as chunks of about 64 KiB, which count as small frames.
 
 ## Hello
 

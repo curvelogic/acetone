@@ -2885,3 +2885,91 @@ fn the_discard_verb_resets_the_shared_workspace_and_is_refused_mid_merge() {
     let d = verb(&mut b, serde_json::json!({"id": 24, "verb": "discard"}));
     assert_eq!(d["ok"]["discarded"], false, "{d}");
 }
+
+/// A client that has not finished sending its payload holds up nobody else,
+/// and `status` answers even while the last execution permit is taken.
+#[test]
+fn a_client_that_is_still_sending_holds_no_one_up() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon_args(&repo, &socket, &["--max-concurrent", "1"]);
+    let mut sending: Vec<UnixStream> = Vec::new();
+    for (verb, params) in [
+        ("schema-apply", serde_json::json!({})),
+        ("import", serde_json::json!({"format": "ndjson"})),
+    ] {
+        let mut s = hello(&socket);
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": verb, "params": params}),
+        );
+        write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": ""}));
+        sending.push(s);
+    }
+    let patience = Some(std::time::Duration::from_secs(10));
+    let mut s = hello(&socket);
+    s.set_read_timeout(patience).expect("timeout");
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 2, "verb": "query", "params": {"cypher": "RETURN 1 AS n"}}),
+    );
+    assert_eq!(read_frame(&mut s)["row"]["values"][0], 1);
+    assert_eq!(read_frame(&mut s)["ok"]["rows"], 1);
+
+    // This one takes the only execution permit, and does not read its rows.
+    let mut unread = hello(&socket);
+    write_frame(
+        &mut unread,
+        &serde_json::json!({"id": 3, "verb": "query",
+            "params": {"cypher": "UNWIND range(0, 90000) AS i RETURN i, 'xxxxxxxxxxxxxxxxxxxx' AS p"}}),
+    );
+    // Its first row has come, so it is running.
+    assert!(read_frame(&mut unread)["row"].is_object());
+    for verb in ["status", "schema"] {
+        write_frame(&mut s, &serde_json::json!({"id": 4, "verb": verb}));
+        assert!(read_frame(&mut s)["ok"].is_object(), "{verb}");
+    }
+}
+
+/// The payload waits inside the repository, not in the shared temporary
+/// directory, and leaves nothing behind.
+#[test]
+fn a_streamed_import_is_staged_in_the_repository() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let left = |repo: &Path| {
+        let git_dir = [repo.join(".git"), repo.to_path_buf()]
+            .into_iter()
+            .find(|dir| dir.join("HEAD").exists())
+            .expect("git dir");
+        git_dir.join("acetone-daemon-payloads")
+    };
+    // What a crashed daemon left is cleared at the next start.
+    std::fs::create_dir(left(&repo)).expect("dir");
+    std::fs::write(left(&repo).join("0"), "old").expect("write");
+    let socket = dir.path().join("acetone.sock");
+    let nowhere = dir.path().join("nowhere");
+    let _daemon = start_daemon_env(
+        &repo,
+        &socket,
+        &[],
+        &[("TMPDIR", nowhere.to_str().unwrap())],
+    );
+    assert!(!left(&repo).exists());
+    assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
+    let mut s = hello(&socket);
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "import",
+            "params": {"format": "ndjson", "label": "Doc"}}),
+    );
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "chunk": "{\"id\": \"d9\"}\n"}),
+    );
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
+    let ok = read_frame(&mut s);
+    assert_eq!(ok["ok"]["nodes"], 1, "{ok}");
+    assert_eq!(std::fs::read_dir(left(&repo)).expect("dir").count(), 0);
+}

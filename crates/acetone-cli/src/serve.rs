@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,8 +108,81 @@ fn is_anyhow_locked(e: &anyhow::Error) -> bool {
 /// The frame transport: any bidirectional byte stream. The frame protocol
 /// is transport-agnostic (ADR-0074); today's transports are the unix
 /// socket and the stdio pipe pair (acetone-zavr.2).
-trait Transport: Read + Write {}
-impl<T: Read + Write> Transport for T {}
+trait Transport: Read + Write {
+    /// A new message starts here: a frame, a payload or a reply. A transport
+    /// that times its peer starts again.
+    fn start_message(&mut self) {}
+}
+
+/// A unix socket whose peer must keep up (ADR-0088). The socket's own timeout
+/// bounds one read or write, so a peer that moves a byte at a time never
+/// meets it. This also bounds the time spent waiting for the peer over a whole
+/// message: [`io_timeout`], and a second more for each [`SLOWEST_PEER`] bytes
+/// moved.
+struct PacedSocket {
+    socket: UnixStream,
+    grace: std::time::Duration,
+    waited: std::time::Duration,
+    moved: u64,
+}
+
+/// Bytes a second below which a peer is too slow, once its grace is spent.
+const SLOWEST_PEER: u64 = 64 * 1024;
+
+impl PacedSocket {
+    fn new(socket: UnixStream, grace: std::time::Duration) -> Self {
+        PacedSocket {
+            socket,
+            grace,
+            waited: std::time::Duration::ZERO,
+            moved: 0,
+        }
+    }
+
+    fn paced(
+        &mut self,
+        step: impl FnOnce(&mut UnixStream) -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        let allowed = self.grace.saturating_add(std::time::Duration::from_millis(
+            self.moved.saturating_mul(1000) / SLOWEST_PEER,
+        ));
+        if self.waited > allowed {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the peer is too slow",
+            ));
+        }
+        let start = std::time::Instant::now();
+        let result = step(&mut self.socket);
+        self.waited = self.waited.saturating_add(start.elapsed());
+        if let Ok(n) = &result {
+            self.moved = self.moved.saturating_add(*n as u64);
+        }
+        result
+    }
+}
+
+impl Read for PacedSocket {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.paced(|socket| socket.read(buf))
+    }
+}
+
+impl Write for PacedSocket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.paced(|socket| socket.write(buf))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+impl Transport for PacedSocket {
+    fn start_message(&mut self) {
+        self.waited = std::time::Duration::ZERO;
+        self.moved = 0;
+    }
+}
 
 /// The stdio transport (acetone-zavr.2, ADR-0076's companion): stdin and
 /// stdout combined into one bidirectional frame stream — the LSP
@@ -138,9 +211,52 @@ impl Write for StdioStream {
     }
 }
 
+impl Transport for StdioStream {}
+
 /// Frames above this are refused at the framing layer, before any parse
 /// (ADR-0074 §2 — the import-bound precedent applied to the wire).
 const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
+
+/// A frame up to this size is read at once. A larger one first takes its size
+/// from [`FRAME_BUDGET_BYTES`]: parsed, a frame can need ten times its size,
+/// and every connection may send one (ADR-0088).
+const SMALL_FRAME_BYTES: usize = 128 * 1024;
+
+/// The larger frames held at one time, over all connections.
+const FRAME_BUDGET_BYTES: usize = 4 * MAX_FRAME_BYTES as usize;
+
+/// Payloads (`schema-apply`, `import`) being received or applied at one time.
+/// Their own bound, so that a client still sending one does not hold a permit
+/// that a query needs.
+const MAX_PAYLOADS: usize = 8;
+
+/// `status` and `schema` answered at one time. Apart from `--max-concurrent`,
+/// so that they answer while queries run.
+const MAX_LOOKUPS: usize = 4;
+
+/// What the connections share: a bound on each thing they use up (ADR-0088).
+struct Bounds {
+    /// Requests executing: `--max-concurrent`.
+    execution: Semaphore,
+    lookups: Semaphore,
+    payloads: Semaphore,
+    /// Bytes, not requests.
+    frames: Semaphore,
+    /// How long to wait for a place among the payloads or the frames.
+    patience: std::time::Duration,
+}
+
+impl Bounds {
+    fn new(max_concurrent: usize) -> Self {
+        Bounds {
+            execution: Semaphore::new(max_concurrent),
+            lookups: Semaphore::new(MAX_LOOKUPS),
+            payloads: Semaphore::new(MAX_PAYLOADS),
+            frames: Semaphore::new(FRAME_BUDGET_BYTES),
+            patience: io_timeout(),
+        }
+    }
+}
 
 /// The protocol major this build speaks (changes only by ADR).
 const PROTOCOL: u64 = 1;
@@ -209,26 +325,11 @@ pub fn serve(
     // a refused daemon leaves no socket behind.
     let _daemon_lock =
         DaemonLock::acquire(probe.store().git_dir()).context("starting the daemon")?;
+    clear_staged_payloads(probe.store().git_dir());
     drop(probe);
     let repo_path = repo_path.to_path_buf();
 
-    // Reclaim a stale socket: if the path exists but nothing accepts on
-    // it (a crashed daemon's leftover — the ADR §8 crash-loop, arriving
-    // via §7), unlink and rebind. A LIVE daemon is refused, so two never
-    // serve one path (PR #259 review major 5). The host owns the socket
-    // path (ADR-0074 §7), so a *non-socket* file there is the host's
-    // mistake to make; reclaim still refuses to remove one that another
-    // process is serving, and only unlinks a genuinely dead endpoint.
-    if socket.exists() {
-        match UnixStream::connect(socket) {
-            Ok(_) => bail!(
-                "socket path {} is already served by a live daemon",
-                socket.display()
-            ),
-            Err(_) => std::fs::remove_file(socket)
-                .with_context(|| format!("removing the stale socket {}", socket.display()))?,
-        }
-    }
+    reclaim_stale_socket(socket)?;
 
     // Bind inside a private 0700 staging directory, then atomically
     // rename the socket into place — so the socket is NEVER
@@ -239,12 +340,7 @@ pub fn serve(
     // from the instant of bind, whatever the umask, with no FFI.
     // `rename` within a filesystem is atomic, and the daemon has not
     // begun accepting, so no peer can connect to the temp path either.
-    let staging_dir = socket.with_extension(format!("staging.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging_dir);
-    std::fs::create_dir(&staging_dir)
-        .with_context(|| format!("creating the staging dir {}", staging_dir.display()))?;
-    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700))
-        .context("restricting the staging dir to 0700")?;
+    let staging_dir = private_staging_dir(socket)?;
     let staging = staging_dir.join("s");
     let listener =
         UnixListener::bind(&staging).with_context(|| format!("binding {}", staging.display()))?;
@@ -254,13 +350,13 @@ pub fn serve(
     let published = std::fs::rename(&staging, socket);
     let _ = std::fs::remove_dir_all(&staging_dir);
     published.with_context(|| format!("publishing the socket at {}", socket.display()))?;
-    let mut socket_guard = SocketGuard(Some(socket.to_path_buf()));
+    let mut socket_guard = SocketGuard(Some(PublishedSocket::at(socket)?));
 
     // `--max-concurrent` bounds simultaneous query EXECUTION (summed
     // per-query budgets in one address space, ADR-0074 §6);
     // `MAX_CONNECTIONS` separately bounds open connections so an idle
     // peer cannot exhaust threads (PR #259 review majors 2/3).
-    let query_permits = Arc::new(Semaphore::new(max_concurrent));
+    let bounds = Arc::new(Bounds::new(max_concurrent));
     let conn_permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
 
     // Graceful SIGTERM drain (ADR-0074 §7, acetone-zavr.5): the handler
@@ -314,7 +410,7 @@ pub fn serve(
             break;
         }
         let mut stream = match stream {
-            Ok(s) => s,
+            Ok(s) => PacedSocket::new(s, io_timeout()),
             // EMFILE and friends: at the fd limit. Back off rather than
             // spin, and never die on a transient accept error — but honour
             // a drain first: this arm can be what consumed the SIGTERM
@@ -342,7 +438,7 @@ pub fn serve(
             );
             continue;
         };
-        let query_permits = Arc::clone(&query_permits);
+        let bounds = Arc::clone(&bounds);
         let draining = Arc::clone(&draining);
         let repo_path = repo_path.clone();
         // A spawn failure must not unwind the accept loop: drop the
@@ -356,10 +452,11 @@ pub fn serve(
             // timeout is the half that stops the slow-reader permit
             // starvation, since result frames go out under the query
             // permit.
-            let timeout = io_timeout();
-            let deadlines = stream
-                .set_read_timeout(Some(timeout))
-                .and(stream.set_write_timeout(Some(timeout)));
+            let timeout = Some(stream.grace);
+            let socket = &stream.socket;
+            let deadlines = socket
+                .set_read_timeout(timeout)
+                .and(socket.set_write_timeout(timeout));
             if deadlines.is_err() {
                 let _ = write_frame(
                     &mut stream,
@@ -385,7 +482,7 @@ pub fn serve(
                 &mut stream,
                 &repo,
                 &repo_path,
-                &query_permits,
+                &bounds,
                 &draining,
                 timeout_secs,
             ) {
@@ -407,10 +504,9 @@ pub fn serve(
     // Unlink before dropping the listener so there is no instant in which
     // the path is free while this daemon still exists — a restarting host's
     // reclaim can never race into the gap (PR #276 review, SF-2 residue).
-    // The drain owns this unlink; the guard must not repeat it at process
+    // Emptying the guard is what unlinks: it must not happen again at process
     // exit, by which time the path may hold a new daemon's socket (SF-2).
-    let _ = std::fs::remove_file(socket);
-    socket_guard.disarm();
+    drop(socket_guard.0.take());
     drop(listener);
     eprintln!("draining: stopped accepting; waiting for in-flight connections");
     let deadline = std::time::Instant::now() + drain_grace();
@@ -449,7 +545,8 @@ pub fn serve_stdio(repo_path: &Path, max_concurrent: usize, timeout_secs: u64) -
     // applies to it identically (ADR-0077; PR #278 review).
     let _daemon_lock =
         DaemonLock::acquire(repo.store().git_dir()).context("starting the daemon")?;
-    let permits = Semaphore::new(max_concurrent);
+    clear_staged_payloads(repo.store().git_dir());
+    let bounds = Bounds::new(max_concurrent);
     let draining = AtomicBool::new(false);
     let mut stream = StdioStream {
         input: std::io::stdin(),
@@ -459,36 +556,104 @@ pub fn serve_stdio(repo_path: &Path, max_concurrent: usize, timeout_secs: u64) -
         &mut stream,
         &repo,
         repo_path,
-        &permits,
+        &bounds,
         &draining,
         timeout_secs,
     )
 }
 
-/// Best-effort unlink on shutdown paths that drop the listener. Disarmed
-/// once the drain has done its own unlink: between that unlink and process
-/// exit (up to the grace period) the host may already have bound a NEW
-/// daemon at the path, and an unconditional drop-time unlink here would
-/// sever that daemon's live socket (PR #276 review SF-2).
-struct SocketGuard(Option<PathBuf>);
-impl SocketGuard {
-    fn disarm(&mut self) {
-        self.0 = None;
+/// Make way for a new socket at `path`. A crashed daemon's leftover is
+/// removed (the ADR-0074 §8 crash-loop, arriving via §7). Anything else is
+/// left as it is and refused: a socket something is serving (PR #259 review
+/// major 5), one that cannot be tested, and a file that is not a socket.
+fn reclaim_stale_socket(path: &Path) -> Result<()> {
+    let found = match std::fs::symlink_metadata(path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(e).with_context(|| format!("reading the socket path {}", path.display()));
+        }
+    };
+    if !found.file_type().is_socket() {
+        bail!(
+            "{} exists and is not a socket; move it away or choose another --socket path",
+            path.display()
+        );
+    }
+    match UnixStream::connect(path) {
+        Ok(_) => bail!(
+            "socket path {} is already served by a live daemon",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => std::fs::remove_file(path)
+            .with_context(|| format!("removing the stale socket {}", path.display())),
+        Err(e) => Err(e).with_context(|| {
+            format!(
+                "socket path {} is in use, or cannot be tested",
+                path.display()
+            )
+        }),
     }
 }
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            let _ = std::fs::remove_file(path);
+
+/// A new `0700` directory beside `socket`. It has that mode from the start,
+/// and one that is already there is left alone.
+fn private_staging_dir(socket: &Path) -> Result<PathBuf> {
+    let mut attempt = 0;
+    loop {
+        let dir = socket.with_extension(format!("staging.{}.{attempt}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => {
+                attempt += 1;
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("creating the staging dir {}", dir.display()));
+            }
         }
     }
 }
+
+/// The socket this daemon published, unlinked on drop if it is still the one
+/// at its path.
+struct PublishedSocket {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+impl PublishedSocket {
+    fn at(path: &Path) -> Result<Self> {
+        let found = std::fs::symlink_metadata(path)
+            .with_context(|| format!("reading the published socket {}", path.display()))?;
+        Ok(PublishedSocket {
+            path: path.to_path_buf(),
+            identity: (found.dev(), found.ino()),
+        })
+    }
+}
+
+impl Drop for PublishedSocket {
+    fn drop(&mut self) {
+        let ours = std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|found| (found.dev(), found.ino()) == self.identity);
+        if ours {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Unlinks the socket on shutdown paths that drop the listener. The drain
+/// empties it early: between that unlink and process exit (up to the grace
+/// period) the host may already have bound a NEW daemon at the path, and an
+/// unlink at exit would sever that daemon's live socket (PR #276 review SF-2).
+struct SocketGuard(Option<PublishedSocket>);
 
 fn connection(
     stream: &mut dyn Transport,
     repo: &Repository,
     repo_path: &Path,
-    permits: &Semaphore,
+    bounds: &Bounds,
     draining: &AtomicBool,
     timeout_secs: u64,
 ) -> Result<()> {
@@ -498,7 +663,9 @@ fn connection(
         stream,
         &json!({"acetone": {"protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION")}}),
     )?;
-    let hello = read_frame(stream)?.context("peer closed before hello")?;
+    let hello = read_frame(stream, bounds)?
+        .context("peer closed before hello")?
+        .json;
     let peer_protocol = hello
         .pointer("/acetone/protocol")
         .and_then(Json::as_u64)
@@ -516,28 +683,35 @@ fn connection(
 
     // Request loop: one request at a time per connection (a client wanting
     // parallelism opens connections; admission is the host's business).
-    while let Some(request) = read_frame(stream)? {
+    loop {
+        stream.start_message();
+        // Its share of the frame budget is given back when it has been served.
+        let Some(frame) = read_frame(stream, bounds)? else {
+            return Ok(());
+        };
+        let request = &frame.json;
+        stream.start_message(); // the reply
         let id = request.get("id").cloned().unwrap_or(Json::Null);
         let verb = request.get("verb").and_then(Json::as_str).unwrap_or("");
         match verb {
             "query" => {
-                let _permit = permits.acquire();
-                run_query(stream, repo, &request, &id, timeout_secs)?;
+                let _permit = bounds.execution.acquire();
+                run_query(stream, repo, request, &id, timeout_secs)?;
             }
             // A read-only snapshot of the workspace state — the same
             // document `acetone status --json` prints (acetone-pz0k.4,
-            // acetone-sye1). Cheap; still takes a query permit so a burst
-            // of `status` cannot bypass the concurrency bound.
+            // acetone-sye1). Cheap; bounded apart from queries, so that it
+            // answers while they run.
             "status" => {
-                let _permit = permits.acquire();
+                let _permit = bounds.lookups.acquire();
                 run_status(stream, repo, &id)?;
             }
             // The declared schema as `acetone schema --json`'s document —
             // the read half of the socket's read-modify-apply loop with
             // schema-apply (acetone-ezyj).
             "schema" => {
-                let _permit = permits.acquire();
-                run_schema(stream, repo, &request, &id)?;
+                let _permit = bounds.lookups.acquire();
+                run_schema(stream, repo, request, &id)?;
             }
             // The first payload verb (acetone-pz0k.3): the schema document
             // arrives as a stream of `chunk` text frames after the request —
@@ -545,16 +719,14 @@ fn connection(
             // any socket peer read anything the daemon's uid can. `import`
             // (bytes) follows the same protocol in its own unit.
             "schema-apply" => {
-                let _permit = permits.acquire();
-                run_schema_apply(stream, repo, &request, &id)?;
+                run_schema_apply(stream, repo, request, &id, bounds)?;
             }
             // Streamed import (acetone-pz0k.4): the source bytes arrive as
             // chunk frames — NO path over the wire — and are staged to a
             // daemon-private temp file the peer never names, then run
             // through the same import path as the CLI.
             "import" => {
-                let _permit = permits.acquire();
-                run_import(stream, repo, &request, &id)?;
+                run_import(stream, repo, request, &id, bounds)?;
             }
             // The ref-advancing verbs (acetone-pz0k.5). The owner's decision: a
             // connection is a view onto the ONE shared per-worktree workspace,
@@ -566,30 +738,30 @@ fn connection(
             // matter of which workspace ref a connection resolves, not a
             // protocol change.) All take a query permit.
             "commit" => {
-                let _permit = permits.acquire();
-                run_commit(stream, repo, &request, &id)?;
+                let _permit = bounds.execution.acquire();
+                run_commit(stream, repo, request, &id)?;
             }
             "branch" => {
-                let _permit = permits.acquire();
-                run_branch(stream, repo, &request, &id)?;
+                let _permit = bounds.execution.acquire();
+                run_branch(stream, repo, request, &id)?;
             }
             "checkout" => {
-                let _permit = permits.acquire();
-                run_checkout(stream, repo, &request, &id)?;
+                let _permit = bounds.execution.acquire();
+                run_checkout(stream, repo, request, &id)?;
             }
             "merge" => {
-                let _permit = permits.acquire();
-                run_merge(stream, repo, &request, &id)?;
+                let _permit = bounds.execution.acquire();
+                run_merge(stream, repo, request, &id)?;
             }
             "resolve" => {
-                let _permit = permits.acquire();
-                run_resolve(stream, repo, &request, &id)?;
+                let _permit = bounds.execution.acquire();
+                run_resolve(stream, repo, request, &id)?;
             }
             // Discard the shared workspace's uncommitted changes
             // (acetone-omk): every connection's staged writes, not only
             // this one's, under the shared-workspace model above.
             "discard" => {
-                let _permit = permits.acquire();
+                let _permit = bounds.execution.acquire();
                 run_discard(stream, repo, &id)?;
             }
             // Read-only projections at CLI parity (acetone-zavr.4): the
@@ -598,18 +770,18 @@ fn connection(
             // paths over the wire (ADR-0074 §4): the peer receives bytes
             // and names its own files. fsck streams findings as frames.
             "export" => {
-                let _permit = permits.acquire();
-                run_export(stream, repo, &request, &id)?;
+                let _permit = bounds.execution.acquire();
+                run_export(stream, repo, request, &id)?;
             }
             "fsck" => {
-                let _permit = permits.acquire();
+                let _permit = bounds.execution.acquire();
                 run_fsck(stream, repo_path, &id)?;
             }
             // The change report (acetone-zavr.7): the same document/markdown
             // the CLI produces, streamed as chunk frames.
             "report" => {
-                let _permit = permits.acquire();
-                run_report(stream, repo, &request, &id)?;
+                let _permit = bounds.execution.acquire();
+                run_report(stream, repo, request, &id)?;
             }
             other => {
                 write_frame(
@@ -633,7 +805,6 @@ fn connection(
             return Ok(());
         }
     }
-    Ok(())
 }
 
 fn run_query(
@@ -1231,9 +1402,14 @@ fn payload_cap(default: usize) -> usize {
 /// Read a streamed text payload into a `String` (for schema-apply, which
 /// parses it in memory). Bounded by `cap`; see [`read_payload_to_writer`]
 /// for the framing/violation contract.
-fn read_payload(stream: &mut dyn Transport, id: &Json, cap: usize) -> Result<String> {
+fn read_payload(
+    stream: &mut dyn Transport,
+    id: &Json,
+    cap: usize,
+    bounds: &Bounds,
+) -> Result<String> {
     let mut buf: Vec<u8> = Vec::new();
-    read_payload_to_writer(stream, id, cap, &mut buf)?;
+    read_payload_to_writer(stream, id, cap, bounds, &mut buf)?;
     // The chunks are JSON string values, hence already valid UTF-8; the
     // conversion cannot realistically fail, but check rather than assume.
     String::from_utf8(buf).context("streamed payload was not valid UTF-8")
@@ -1243,7 +1419,7 @@ fn read_payload(stream: &mut dyn Transport, id: &Json, cap: usize) -> Result<Str
 /// `{"chunk_end": true}` frame (ADR-0074 §4 — the peer streams the bytes; NO
 /// path ever crosses the wire) — writing each chunk to `sink` as it arrives,
 /// so a large import stays O(1) in daemon memory. The cumulative size is
-/// capped at `cap`. On a protocol violation (over the cap, a frame that is
+/// capped at `cap`, and what carries it at sixteen times that. On a protocol violation (over the cap, a frame that is
 /// neither `chunk` nor `chunk_end`, or EOF before `chunk_end`) it sends a
 /// typed error frame and returns `Err`, which closes the connection: the
 /// chunk stream is then desynced and must not be read as the next request.
@@ -1251,11 +1427,15 @@ fn read_payload_to_writer(
     stream: &mut dyn Transport,
     id: &Json,
     cap: usize,
+    bounds: &Bounds,
     sink: &mut impl Write,
 ) -> Result<()> {
+    let wire_cap = cap.saturating_mul(16).saturating_add(1024 * 1024);
     let mut total: usize = 0;
+    let mut wire: usize = 0;
+    stream.start_message();
     loop {
-        let Some(frame) = read_frame(stream)? else {
+        let Some(frame) = read_frame(stream, bounds)? else {
             let _ = write_frame(
                 stream,
                 &json!({"id": id, "error": {
@@ -1265,13 +1445,16 @@ fn read_payload_to_writer(
             );
             bail!("payload stream closed before chunk_end");
         };
+        wire = wire.saturating_add(frame.bytes);
+        let frame = &frame.json;
         if frame.get("chunk_end").and_then(Json::as_bool) == Some(true) {
+            stream.start_message(); // the reply
             return Ok(());
         }
         match frame.pointer("/chunk").and_then(Json::as_str) {
             Some(chunk) => {
                 total = total.saturating_add(chunk.len());
-                if total > cap {
+                if total > cap || wire > wire_cap {
                     let _ = write_frame(
                         stream,
                         &json!({"id": id, "error": {
@@ -1298,6 +1481,27 @@ fn read_payload_to_writer(
     }
 }
 
+/// A place among the payloads received at one time. If there is none in time
+/// the client is told, and the error closes the connection, since the chunks
+/// it sends next are not requests.
+fn payload_place<'b>(
+    stream: &mut dyn Transport,
+    id: &Json,
+    bounds: &'b Bounds,
+) -> Result<Permit<'b>> {
+    if let Some(place) = bounds.payloads.acquire_within(1, bounds.patience) {
+        return Ok(place);
+    }
+    write_frame(
+        stream,
+        &json!({"id": id, "error": {
+            "kind": "busy",
+            "message": "the daemon is receiving as many payloads as it can; retry",
+        }}),
+    )?;
+    bail!("no place for another payload");
+}
+
 /// Serve the `schema-apply` verb: apply a schema document streamed as chunk
 /// frames (acetone-pz0k.3). Plan lines stream as advisories; the terminal
 /// `ok` reports what was applied. A malformed document is a typed
@@ -1308,12 +1512,17 @@ fn run_schema_apply(
     repo: &Repository,
     request: &Json,
     id: &Json,
+    bounds: &Bounds,
 ) -> Result<()> {
     let dry_run = request
         .pointer("/params/dry_run")
         .and_then(Json::as_bool)
         .unwrap_or(false);
-    let text = read_payload(stream, id, payload_cap(SCHEMA_APPLY_MAX_BYTES))?;
+    let _place = payload_place(stream, id, bounds)?;
+    let cap = payload_cap(SCHEMA_APPLY_MAX_BYTES);
+    let text = read_payload(stream, id, cap, bounds)?;
+    // Only now, so that a client still sending holds no other request up.
+    let _permit = bounds.execution.acquire();
     let mut plan = Vec::new();
     // Stale-lock recovery on the payload write path too (acetone-pz0k.7):
     // a lock failure precedes any write, and a retry re-runs the whole
@@ -1344,33 +1553,47 @@ fn run_schema_apply(
     }
 }
 
-/// Removes its directory (recursively) on drop — so a streamed import's
-/// staging directory is cleaned up however `run_import` returns (success,
-/// error, or a `?` early-out).
-struct DirGuard(PathBuf);
-impl Drop for DirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+/// Where streamed imports wait on disk, inside the git directory: on the
+/// repository's own disk, and where no other user can put anything first.
+const STAGED_PAYLOADS_DIR: &str = "acetone-daemon-payloads";
+
+/// Remove what a daemon that crashed left staged. Only for the holder of the
+/// `DaemonLock`: no other daemon has payloads here.
+fn clear_staged_payloads(git_dir: &Path) {
+    let _ = std::fs::remove_dir_all(git_dir.join(STAGED_PAYLOADS_DIR));
+}
+
+/// A streamed import's source file, removed on drop, however `run_import`
+/// returns.
+struct StagedPayload(PathBuf);
+
+impl StagedPayload {
+    /// A new file that only this user can read, in a directory only this user
+    /// can enter (acetone-pz0k.4).
+    fn create(git_dir: &Path) -> Result<(Self, std::fs::File)> {
+        use std::sync::atomic::AtomicU64;
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = git_dir.join(STAGED_PAYLOADS_DIR);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("creating the payload dir {}", dir.display()))?;
+        let path = dir.join(COUNTER.fetch_add(1, Ordering::Relaxed).to_string());
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("creating the payload file {}", path.display()))?;
+        Ok((StagedPayload(path), file))
     }
 }
 
-/// A fresh private (`0700`) directory for one streamed import's source file
-/// (acetone-pz0k.4). Named by pid + a process-lifetime counter so concurrent
-/// imports never collide; a crashed prior run's leftover at the same name is
-/// cleared first, then the directory is created exclusively and locked to
-/// `0700` — the same staging pattern `serve` uses for the socket, so the
-/// file is unreachable to other users whatever the temp dir's own mode.
-fn import_staging_dir() -> Result<PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("acetone-import.{}.{}", std::process::id(), n));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir)
-        .with_context(|| format!("creating import staging dir {}", dir.display()))?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-        .context("restricting the import staging dir to 0700")?;
-    Ok(dir)
+impl Drop for StagedPayload {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Serve the `import` verb: stream the source bytes into a daemon-private
@@ -1384,6 +1607,7 @@ fn run_import(
     repo: &Repository,
     request: &Json,
     id: &Json,
+    bounds: &Bounds,
 ) -> Result<()> {
     let param = |k: &str| {
         request
@@ -1404,18 +1628,14 @@ fn run_import(
         .and_then(Json::as_u64)
         .map(|n| n as usize);
 
-    // Stage the streamed source to a private temp file (removed on return).
-    let dir = import_staging_dir()?;
-    let _guard = DirGuard(dir.clone());
-    let source = dir.join("source");
-    {
-        let mut file =
-            std::fs::File::create(&source).context("creating the import staging file")?;
-        // A protocol violation here closes the connection (`?`); the guard
-        // still removes the staging dir on the way out.
-        read_payload_to_writer(stream, id, payload_cap(IMPORT_MAX_BYTES), &mut file)?;
-        file.flush().ok();
-    }
+    // Stage the streamed source to a private file (removed on return).
+    let _place = payload_place(stream, id, bounds)?;
+    let (staged, mut file) = StagedPayload::create(repo.store().git_dir())?;
+    // A protocol violation here closes the connection (`?`); the staged file
+    // is still removed on the way out.
+    let cap = payload_cap(IMPORT_MAX_BYTES);
+    read_payload_to_writer(stream, id, cap, bounds, &mut file)?;
+    drop(file);
     // The author is checked after the payload is drained, so a refusal
     // leaves the connection in sync (the chunks are not misread as
     // requests), and before any import work.
@@ -1423,6 +1643,8 @@ fn run_import(
         Ok(author) => author,
         Err(e) => return author_error_frame(stream, id, e),
     };
+    // Only now, so that a client still sending holds no other request up.
+    let _permit = bounds.execution.acquire();
 
     // Stale-lock recovery on the streamed import too (acetone-pz0k.7): a
     // lock failure precedes any write, and the staged file persists, so a
@@ -1431,7 +1653,7 @@ fn run_import(
         crate::import::import_core(
             repo,
             format,
-            &source,
+            &staged.0,
             "(streamed over the acetone daemon socket)",
             param("label"),
             param("edge"),
@@ -1444,6 +1666,7 @@ fn run_import(
             batch_size,
         )
     });
+    drop(staged);
     match outcome {
         Ok(acetone_core::graph::import::ImportOutcome::NoChange) => {
             write_frame(stream, &json!({"id": id, "ok": {"imported": false}}))
@@ -1824,8 +2047,16 @@ fn write_frame(stream: &mut dyn Transport, value: &Json) -> Result<()> {
     Ok(())
 }
 
+/// A frame as it arrived, with its share of the frame budget.
+struct Frame<'b> {
+    json: Json,
+    /// Its size as sent.
+    bytes: usize,
+    _share: Option<Permit<'b>>,
+}
+
 /// `Ok(None)` is a clean EOF between frames.
-fn read_frame(stream: &mut dyn Transport) -> Result<Option<Json>> {
+fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Option<Frame<'b>>> {
     let mut len_bytes = [0u8; 4];
     match stream.read_exact(&mut len_bytes) {
         Ok(()) => {}
@@ -1838,14 +2069,31 @@ fn read_frame(stream: &mut dyn Transport) -> Result<Option<Json>> {
         // header cannot commit up to 16 MiB (review major 4).
         bail!("peer sent a frame of {len} bytes, over the {MAX_FRAME_BYTES}-byte cap");
     }
-    let mut buf = vec![0u8; len as usize];
+    let bytes = len as usize;
+    let share = if bytes <= SMALL_FRAME_BYTES {
+        None
+    } else if let Some(share) = bounds.frames.acquire_within(bytes, bounds.patience) {
+        Some(share)
+    } else {
+        write_frame(
+            stream,
+            &json!({"error": {
+                "kind": "busy",
+                "message": "the daemon is holding as many large frames as it can; retry",
+            }}),
+        )?;
+        bail!("no room for a frame of {bytes} bytes");
+    };
+    let mut buf = vec![0u8; bytes];
     // A read timeout fires as WouldBlock/TimedOut: a truncated or
     // slow-loris body ends the connection rather than parking the thread
     // (review majors 2/4).
     stream.read_exact(&mut buf)?;
-    Ok(Some(
-        serde_json::from_slice(&buf).context("parsing frame JSON")?,
-    ))
+    Ok(Some(Frame {
+        json: serde_json::from_slice(&buf).context("parsing frame JSON")?,
+        bytes,
+        _share: share,
+    }))
 }
 
 // --- a minimal counting semaphore over std ----------------------------------
@@ -1872,15 +2120,29 @@ impl Semaphore {
         }
     }
 
-    /// Block for a permit borrowed for the caller's scope (the query
-    /// semaphore, used within one connection).
+    /// Block for a permit borrowed for the caller's scope, within one
+    /// connection.
     fn acquire(&self) -> Permit<'_> {
         let mut count = lock_count(&self.count);
         while *count == 0 {
             count = self.cv.wait(count).unwrap_or_else(|e| e.into_inner());
         }
         *count -= 1;
-        Permit(self)
+        Permit(self, 1)
+    }
+
+    /// Block for `n` permits at once, for at most `limit`. `n` must not be
+    /// more than there are in all.
+    fn acquire_within(&self, n: usize, limit: std::time::Duration) -> Option<Permit<'_>> {
+        let (mut count, waited) = self
+            .cv
+            .wait_timeout_while(lock_count(&self.count), limit, |count| *count < n)
+            .unwrap_or_else(|e| e.into_inner());
+        if waited.timed_out() && *count < n {
+            return None;
+        }
+        *count -= n;
+        Some(Permit(self, n))
     }
 
     /// Currently-free permits — the drain uses this to see when every
@@ -1900,22 +2162,208 @@ impl Semaphore {
         Some(OwnedPermit(Arc::clone(self)))
     }
 
-    fn release(&self) {
-        *lock_count(&self.count) += 1;
-        self.cv.notify_one();
+    fn release(&self, n: usize) {
+        *lock_count(&self.count) += n;
+        // All: the first to wake may need more than there is.
+        self.cv.notify_all();
     }
 }
 
-struct Permit<'s>(&'s Semaphore);
+struct Permit<'s>(&'s Semaphore, usize);
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        self.0.release();
+        self.0.release(self.1);
     }
 }
 
 struct OwnedPermit(Arc<Semaphore>);
 impl Drop for OwnedPermit {
     fn drop(&mut self) {
-        self.0.release();
+        self.0.release(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn bounds() -> Bounds {
+        Bounds {
+            patience: Duration::from_millis(100),
+            ..Bounds::new(1)
+        }
+    }
+
+    fn pair() -> (PacedSocket, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let grace = Duration::from_millis(300);
+        ours.set_read_timeout(Some(grace)).expect("timeout");
+        ours.set_write_timeout(Some(grace)).expect("timeout");
+        (PacedSocket::new(ours, grace), theirs)
+    }
+
+    fn send(to: &mut UnixStream, body: &[u8]) {
+        to.write_all(&(body.len() as u32).to_be_bytes())
+            .expect("length");
+        to.write_all(body).expect("body");
+    }
+
+    fn reply(from: &mut UnixStream) -> Json {
+        let mut len = [0; 4];
+        from.read_exact(&mut len).expect("length");
+        let mut body = vec![0; u32::from_be_bytes(len) as usize];
+        from.read_exact(&mut body).expect("body");
+        serde_json::from_slice(&body).expect("json")
+    }
+
+    #[test]
+    fn a_large_frame_waits_for_room_and_is_refused_without_it() {
+        let bounds = bounds();
+        let large = vec![b' '; SMALL_FRAME_BYTES + 1];
+        let held = bounds
+            .frames
+            .acquire_within(FRAME_BUDGET_BYTES - 1, Duration::ZERO)
+            .expect("all but one byte");
+        let (mut ours, mut theirs) = pair();
+        theirs
+            .write_all(&(large.len() as u32).to_be_bytes())
+            .expect("length");
+        assert!(read_frame(&mut ours, &bounds).is_err());
+        assert_eq!(reply(&mut theirs)["error"]["kind"], "busy");
+        // A small one needs none, and a large one is read once there is room.
+        let (mut ours, mut theirs) = pair();
+        send(&mut theirs, b"{}");
+        assert!(read_frame(&mut ours, &bounds).expect("small").is_some());
+        drop(held);
+        let sender = std::thread::spawn(move || {
+            let mut large = large;
+            large[..2].copy_from_slice(b"{}");
+            send(&mut theirs, &large);
+        });
+        let frame = read_frame(&mut ours, &bounds).expect("large");
+        sender.join().expect("sent");
+        let room = || lock_count(&bounds.frames.count).to_owned();
+        assert_eq!(room(), FRAME_BUDGET_BYTES - SMALL_FRAME_BYTES - 1);
+        drop(frame);
+        assert_eq!(room(), FRAME_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn a_payload_past_the_last_place_is_refused() {
+        let bounds = bounds();
+        let places: Vec<_> = (0..MAX_PAYLOADS)
+            .map(|_| bounds.payloads.acquire())
+            .collect();
+        let (mut ours, mut theirs) = pair();
+        assert!(payload_place(&mut ours, &json!(7), &bounds).is_err());
+        let refusal = reply(&mut theirs);
+        assert_eq!(refusal["error"]["kind"], "busy");
+        assert_eq!(refusal["id"], 7);
+        drop(places);
+        assert!(payload_place(&mut ours, &json!(7), &bounds).is_ok());
+    }
+
+    /// The whole payload is timed, not each read of it.
+    #[test]
+    fn a_payload_that_trickles_in_is_ended() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            for _ in 0..100 {
+                let sent = theirs
+                    .write_all(&12u32.to_be_bytes())
+                    .and_then(|()| theirs.write_all(br#"{"chunk":""}"#));
+                if sent.is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let read = read_payload(&mut ours, &json!(1), 1000, &bounds());
+        assert!(read.is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        drop(ours);
+        sender.join().expect("sender");
+    }
+
+    /// Chunks with nothing in them still count for what they take to send.
+    #[test]
+    fn a_payload_of_empty_chunks_is_refused() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            let mut empty = br#"{"chunk":""}"#.to_vec();
+            empty.resize(SMALL_FRAME_BYTES, b' ');
+            for _ in 0..200 {
+                let sent = theirs
+                    .write_all(&(empty.len() as u32).to_be_bytes())
+                    .and_then(|()| theirs.write_all(&empty));
+                if sent.is_err() {
+                    return true;
+                }
+            }
+            false
+        });
+        assert!(read_payload(&mut ours, &json!(1), 1000, &bounds()).is_err());
+        drop(ours);
+        assert!(sender.join().expect("sender"), "all of them were read");
+    }
+
+    /// The same for a reply: a little read at a time does not keep it going.
+    #[test]
+    fn a_reply_read_a_little_at_a_time_is_ended() {
+        let (mut ours, mut theirs) = pair();
+        let reader = std::thread::spawn(move || {
+            let mut some = [0; 512];
+            while theirs.read(&mut some).is_ok_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let row = json!({"row": "x".repeat(4096)});
+        let start = Instant::now();
+        let ended = (0..10_000).any(|_| write_frame(&mut ours, &row).is_err());
+        assert!(ended && start.elapsed() < Duration::from_secs(20));
+        ours.socket
+            .shutdown(std::net::Shutdown::Both)
+            .expect("shutdown");
+        reader.join().expect("reader");
+    }
+
+    #[test]
+    fn only_a_dead_socket_is_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s");
+        reclaim_stale_socket(&path).expect("nothing there");
+        std::fs::write(&path, "notes").expect("write");
+        assert!(reclaim_stale_socket(&path).is_err());
+        assert_eq!(std::fs::read(&path).expect("kept"), b"notes");
+        std::fs::remove_file(&path).expect("remove");
+        // A link, even to a dead socket, is not a socket.
+        let dead = dir.path().join("dead");
+        drop(UnixListener::bind(&dead).expect("bind"));
+        std::os::unix::fs::symlink(&dead, &path).expect("link");
+        assert!(reclaim_stale_socket(&path).is_err());
+        assert!(std::fs::symlink_metadata(&path).is_ok());
+        let live = UnixListener::bind(dir.path().join("live")).expect("bind");
+        assert!(reclaim_stale_socket(&dir.path().join("live")).is_err());
+        assert!(dir.path().join("live").exists());
+        drop(live);
+        reclaim_stale_socket(&dead).expect("a dead one");
+        assert!(!dead.exists());
+    }
+
+    #[test]
+    fn a_daemon_unlinks_only_its_own_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s");
+        let _listener = UnixListener::bind(&path).expect("bind");
+        drop(PublishedSocket::at(&path).expect("published"));
+        assert!(!path.exists());
+        let _listener = UnixListener::bind(&path).expect("bind");
+        let published = PublishedSocket::at(&path).expect("published");
+        std::fs::rename(&path, dir.path().join("moved")).expect("move");
+        std::fs::write(&path, "another's").expect("write");
+        drop(published);
+        assert!(path.exists());
     }
 }
