@@ -137,7 +137,7 @@ fn control_query_mismatch_is_a_failure() {
     let plans = scenario::load_all(dir.path()).expect("synthetic corpus loads");
     assert_eq!(plans.len(), 1);
     match classify(&plans[0]) {
-        Verdict::Failed { reason } => {
+        Verdict::Failed { reason, .. } => {
             assert!(
                 reason.contains("control"),
                 "reason names the control query: {reason}"

@@ -55,6 +55,13 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **The conformance figure counts more disagreements as failures**
+  (ADR-0098). A query that the openCypher TCK refuses at compile time and
+  acetone accepts is now a failure, as is a valid write that acetone refuses;
+  both were reported as unsupported. The engine has not changed. The figure
+  goes from no failures to more than 200, and `docs/conformance.md` breaks
+  them down. The manual now shows that page instead of an older one of its own.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 

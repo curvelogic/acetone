@@ -1,217 +1,192 @@
-# openCypher conformance statement
+# openCypher conformance
 
-acetone implements a subset of [openCypher][opencypher] and publishes its
-conformance against the [openCypher TCK][tck] on every commit (spec §5.1). This
-statement records the pass rate, how it is measured, what the measurement does
-**not** verify, and the known gaps.
+acetone's query language is a subset of [openCypher][opencypher]. This page
+says how large a subset, measured against the [openCypher TCK][tck] (Technology
+Compatibility Kit), a corpus of executable scenarios. The tables are generated
+from a run of the whole corpus, and CI fails when they are out of date.
 
-> Measured against TCK commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`. The
-> live number is produced by the CI job "openCypher TCK conformance report"
-> (`cargo run --release -p acetone-tck --bin tck_runner`); this document is
-> refreshed at each release. Last refreshed 2026-08-04 (Phase 10,
-> acetone-1qj) by running the runner on `main` and on the branch that
-> enforces the ORDER BY/aggregation grouping-key rules; the branch
-> figures below were additionally reproduced by an independent reviewer.
+## The figure
 
-## Pass rate
+<!-- generated:figure -->
 
-**2218 / 3897 scenarios pass (56.92%). 0 / 3897 fail.**
+**2,223 of 3,897 scenarios pass (57.04%), 217 fail and 1,457 are unsupported.**
 
-Percentages are shown to 2dp and never rounded up to clear a bar: 2218/3897 is
-56.9156%, published as 56.92%. The discipline exists because a rounded number
-once read as "55.0%" while the exact fraction (2142/3897 = 54.9654%) sat below
-the 55% bar (PR #200) — so the fraction, not the rendering, is the claim.
+TCK commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`.
 
-| Area | Scenarios | Passing | Rate |
-|------|-----------|---------|------|
-| expressions | 2616 | 1241 | 47.44% |
-| clauses | 1251 | 966 | 77.22% |
-| useCases | 30 | 11 | 36.67% |
+| Outcome | Scenarios | Share | Meaning |
+|---|---|---|---|
+| passed, by running the query | 1,916 | 49.17% | the rows, the side effects and any control query matched |
+| passed, by refusing the query | 307 | 7.88% | the TCK demands a compile-time error, and acetone gave it |
+| **failed**, accepted | 209 | 5.36% | the TCK demands a compile-time error, and acetone accepted the query |
+| **failed**, refused | 7 | 0.18% | the query is valid, and acetone refused it |
+| **failed**, wrong result | 1 | 0.03% | wrong rows, wrong side effects, or an error when run |
+| unsupported, deferred syntax | 1,125 | 28.87% | acetone refused syntax or a function it does not claim to support |
+| unsupported, different error | 65 | 1.67% | acetone refused the query, as the TCK demands, with a different error |
+| unsupported, not run | 267 | 6.85% | the harness cannot run or check the scenario, or acetone declined it when run |
 
-The full outcome breakdown:
+<!-- /generated:figure -->
 
-| Outcome | Count | Meaning |
-|---------|-------|---------|
-| **passed** | 2218 | executed and matched the TCK-expected result — or correctly refused a query the TCK required to be refused (307 of the 2218; see disclosures) |
-| unsupported (deferred syntax) | 1138 | a feature acetone declines by design — mostly at *bind* time, not parse: 1114 of the 1138 parse fine |
-| unsupported (compile classification) | 274 | a compile-time error the TCK expects that acetone classifies differently |
-| unsupported (executor) | 267 | parsed and planned, but the executor lacks the operator |
-| **failed** | 0 | acetone rejects a query the TCK requires to be valid, or returns a wrong result |
+By area of the corpus:
 
-Parser coverage over the queries under test: **3846 / 3897 parse**. Every one
-of the 51 residual rejections is accounted for below — the exit criterion for
-this phase required each to be individually listed and justified, so the runner
-emits them by name (`parse.rejections` in the JSON report) rather than as a
-bare count. By verdict those 51 split 27 **passed** (the TCK demanded a syntax
-error and got one) and 24 **unsupported**; none is a failure.
+<!-- generated:areas -->
 
-"Unsupported" outcomes are **honest declines**, not wrong answers: acetone
-reports a typed "not supported" rather than mis-executing. **Zero failures**
-means no scenario in the corpus makes acetone return a wrong result. It does
-not mean nothing is wrong: two scenarios (Set1 [3]/[4]) reject a query the TCK
-requires to be valid, and the harness's write-query escape files them as
-deferrals rather than failures — see the disclosures below.
+| Area | Scenarios | Passed | Failed | Unsupported | Pass rate |
+|---|---|---|---|---|---|
+| clauses | 1,251 | 966 | 48 | 237 | 77.22% |
+| expressions | 2,616 | 1,246 | 169 | 1,201 | 47.63% |
+| useCases | 30 | 11 | 0 | 19 | 36.67% |
 
-## Every residual parse rejection, justified
+<!-- /generated:areas -->
 
-**27 of the 51 are correct rejections**: the scenario's own name begins "Fail
-on…"/"Fail when…"/"Failing on…" — the TCK asks for a syntax error there, and
-acetone produces one. They are rejections *because the query is invalid*.
+## What it runs against
 
-| Family | Count | What acetone rejects |
-|--------|-------|---------------------|
-| `expressions/literals` Literals8 | 8 | malformed map literals (numeric/symbol/dotted keys, missing keys, unmatched braces) |
-| `expressions/literals` Literals3 | 5 | malformed hexadecimal integers (incomplete, invalid digits, out of range) |
-| `expressions/literals` Literals2 | 4 | malformed decimal integers (out of range, alphabetic or symbol characters) |
-| `expressions/literals` Literals7 | 3 | malformed list literals (stray comma, unmatched brackets, missing commas) |
-| `expressions/literals` Literals4 | 2 | out-of-range octal integers |
-| `expressions/literals` Literals6 | 1 | a truncated unicode escape |
-| `clauses/match` Match4 | 2 | malformed variable-length bounds (missing asterisk, negative bound) |
-| `clauses/call` Call5 | 1 | `YIELD *` in a mid-query `CALL` (legal only in a standalone `CALL`) |
-| `expressions/mathematical` Mathematical3 | 1 | a Unicode en-dash used as a subtraction operator |
+Each scenario builds its graph in memory, with **no schema**, and runs its
+query on that. It is not run against a repository. The same parser, binder and
+executor serve both, but three things a repository adds are outside the figure:
 
-**22 are whole features acetone does not parse by design**, each declining
-cleanly:
+- **The schema.** A repository that declares a schema refuses a label or
+  relationship type it does not declare, and needs a key on every node it
+  stores. The TCK's graphs have neither, so many of its queries need a
+  declaration first when run through `acetone query`.
+- **Storage and indexes.** Reading through an index, and saving a change to
+  the store, are covered by acetone's own tests.
+- **The extensions**: `AT <version>` and the `CALL acetone.*` procedures, which
+  openCypher does not have.
 
-| Feature | Count | Scenarios |
-|---------|-------|-----------|
-| `UNION` / `UNION ALL` | 12 | Union1 [1]–[5], Union2 [1]–[5], Union3 [1]–[2] |
-| Existential subqueries (`EXISTS { … }`) | 10 | ExistentialSubquery1 [1]–[4], 2 [1]–[3], 3 [1]–[3] |
+## What counts as what
 
-**2 are genuine parser gaps** — the only entries on this list that represent
-work acetone owes, and they are *mis-bucketed in acetone's favour*: both are
-write queries, so the harness's write-query escape (described below) files them
-as deliberate deferrals rather than failures.
+- A scenario **passes** when the rows, the side effects and any control query
+  match what the TCK expects. Side effects are taken from the graph before and
+  after, not from acetone's own counters. Where the TCK expects a compile-time
+  error, the scenario passes when acetone gives it.
+- A scenario **fails** when acetone and the TCK disagree. acetone accepted a
+  query that the TCK refuses at compile time, refused a query that is valid, or
+  gave a wrong result. A query that acetone accepts and that would then fail
+  when run still counts as failed: whether the error comes depends on the data.
+- A scenario is **unsupported** when acetone declines something it does not
+  claim to support, when it rightly refuses a query but names a different
+  error, or when the harness cannot run or check the scenario.
 
-| Scenario | Query shape | Bead |
-|----------|-------------|------|
-| `clauses/set` Set1 [3] | `SET (n).name = 'neo4j'` — a parenthesised expression as a `SET` target | `acetone-2ck.12` |
-| `clauses/set` Set1 [4] | the same shape on a relationship | `acetone-2ck.12` |
+No scenario is treated by name: there is no list of expected failures. The
+rules are in `tck/src/classify.rs`.
 
-So of 3897 queries under test, **two** are rejected by a parser limitation
-acetone intends to fix; the rest of the residue is either correct rejection of
-invalid syntax or deliberate deferral.
+## Failures
 
-## What the measurement does not verify
+Most failures are queries with a type error, which openCypher refuses before
+running them. acetone has no type checker. It finds the error when it evaluates
+the expression, so the same query gives an error on some graphs and an empty
+result on others.
 
-A pass rate is only as honest as its harness. These are the ways this one is
-weaker than the number alone suggests. **Three of them can, in principle, turn
-a defect into a pass**; they are listed first, because those are the ones that
-matter.
+<!-- generated:failures -->
 
-### Can convert a defect into a pass
+| Error the TCK demands, for a query acetone accepts | Scenarios |
+|---|---|
+| `SyntaxError: InvalidArgumentType` | 149 |
+| `SyntaxError: VariableTypeConflict` | 17 |
+| `TypeError: InvalidArgumentType` | 12 |
+| `SyntaxError: UnexpectedSyntax` | 11 |
+| `SyntaxError: InvalidParameterUse` | 4 |
+| `SyntaxError: NegativeIntegerArgument` | 4 |
+| `SyntaxError: NonConstantExpression` | 3 |
+| `SyntaxError: InvalidDelete` | 2 |
+| `SyntaxError: UndefinedVariable` | 2 |
+| `SyntaxError: VariableAlreadyBound` | 2 |
+| `SyntaxError: AmbiguousAggregationExpression` | 1 |
+| `SyntaxError: FloatingPointOverflow` | 1 |
+| `SyntaxError: RelationshipUniquenessViolation` | 1 |
 
-- **307 of the 2218 passes (13.8%) never execute the query.** They are credited
-  on a front-end rejection where the TCK expected a compile-time error. 280 of
-  those are *binder* rejections matched on both the error class and the TCK's
-  detail string — a genuinely strong check. The other **27 are parse rejections
-  where the rejection reason is not verified at all**: any parse error
-  whatsoever earns the pass, because the parser cannot know which error the TCK
-  meant (`tck/src/classify.rs`, the `ParseRejected … SyntaxError` arm). A query
-  rejected for the wrong reason still passes.
-- **Entity comparison is structural, not identity-based.** Expected nodes and
-  relationships are compared by label-set/type and properties; the TCK's entity
-  identity is never consulted. If acetone returns the *wrong* entity and it is
-  structurally identical to the right one, the comparator credits a pass.
-- **A write-query escape hatch reclassifies would-be failures as deferrals.**
-  Any front-end rejection of a query containing a `CREATE`/`MERGE`/`SET`/
-  `REMOVE`/`DELETE` token is bucketed as deferred syntax rather than failed,
-  whether or not the construct is genuinely deferred — the token test is on raw
-  text, not on a bound plan. The live example is `SET (n).name = 'neo4j'`
-  (Set1 [3]/[4]) above: plain openCypher, a real parser gap, counted as a
-  deliberate deferral. This directly props up the "zero failures" headline.
-  Tracked as `acetone-s1j` (gate the test on the bound plan, not raw tokens).
+| Other failure | Scenario |
+|---|---|
+| refused | `clauses/create/Create3` [2] WITH-CREATE |
+| refused | `clauses/create/Create3` [3] MATCH-CREATE-WITH-CREATE |
+| refused | `clauses/merge/Merge5` [11] Use outgoing direction when unspecified |
+| refused | `clauses/merge/Merge5` [12] Match outgoing relationship when direction unspecified |
+| refused | `clauses/merge/Merge5` [13] Match both incoming and outgoing relationships when direction unspecified |
+| refused | `clauses/set/Set1` [3] Set a property by selecting the node using a simple expression |
+| refused | `clauses/set/Set1` [4] Set a property by selecting the relationship using a simple expression |
+| wrong result | `expressions/graph/Graph8` [8] Using `keys()` and `IN` to check property existence |
 
-### Conservative — can leave a defect uncounted, never inflate the count
+<!-- /generated:failures -->
 
-- **Undirected path-step notation in expected values is unsupported** — such
-  scenarios classify as unsupported rather than being verified.
-- **`lists_unordered` expectations are unsupported**, so scenarios whose
-  expected list order is explicitly free are not verified.
-- **Control expectations of `Error` and `None` are not verified** against the
-  specific error the TCK names.
-- **Setup failures bucket as unsupported.** If a scenario's `Given`/setup steps
-  cannot be built, the scenario is unsupported rather than failed — which can
-  hide an engine defect behind a setup limitation.
+## Unsupported features
 
-## How the number is kept honest
+- **Temporal types and functions** (`date`, `time`, `localtime`, `datetime`,
+  `localdatetime`, `duration`) are about nine in ten of the deferred
+  scenarios, and the largest gap in acetone's conformance.
+- **Other functions**: `rand`, `percentileCont` and `percentileDisc`.
+- **`UNION`**, and **`EXISTS`** as a function or a subquery.
+- **`FOREACH`, `CALL {}` subqueries, shortest-path functions and map
+  projections** are deferred by the specification too. The corpus has no
+  scenarios for them, so they do not affect the figure.
 
-The Phase 9 bar was: no TCK scenario fails at parse, every residual rejection
-individually listed and justified (above), and a published pass rate ≥ 55%,
-gaming-resistant. Gaming resistance rests on three properties a reader can
-check in this repository:
+Such a query is refused with an error. It is never run as something else.
 
-- **CI gates on completing, never on the rate.** An unreadable corpus or an
-  unknown step vocabulary fails the build; the pass rate itself is reported,
-  not enforced. There is no incentive to tune the number rather than the
-  engine.
-- **Classification is by outcome, with no scenario-name-keyed logic anywhere.**
-  No allow-list, no expected-failure file, no scenario skipped by name; the
-  keyword lists in `tck/src/classify.rs` route only *away* from `Passed`. This
-  is the strongest structural claim here and it is verifiable by reading that
-  one file. It is not a blanket reassurance: the write-query token test
-  disclosed above routes away from `Failed`, which is the flattering
-  direction.
-- **Every pass-rate-moving change is reviewed adversarially** by a fresh
-  reviewer with no implementation context, briefed to hunt over-crediting. The
-  record of those reviews lives in the bead trail and PR descriptions, not in
-  committed tests — a reader can read the reasoning but cannot re-run it, which
-  is a weaker guarantee than the two properties above.
+## What the parser refuses
 
-The 13.8% of passes credited without executing (see the disclosures above) is
-the standing caveat on all of this: the rate measures conformance *including*
-correctly-refused invalid queries, which is what the TCK asks for, but it is
-not 2218 successfully executed queries.
+<!-- generated:parse-rejections -->
 
-## What is solid
+The parser accepts 3,846 of the 3,897 queries under test and refuses 51.
 
-The passing core is the workbench's daily surface: `MATCH`/`WHERE`/`RETURN`
-over node and relationship patterns, property access and comparison, the
-openCypher null three-valued logic (TCK-verified), `ORDER BY`/`SKIP`/`LIMIT`
-(with `WITH`'s sub-clause order matching openCypher exactly), list and map
-literals and indexing, arithmetic and string/list functions, pattern
-comprehensions, label predicates in expression position, `CALL … YIELD`
-aliasing, chained comparisons, `CREATE`/`SET`/`MERGE`/`DELETE` write semantics,
-and `WITH` pipelines. Null semantics in particular follow openCypher exactly
-rather than approximately.
+| Outcome | Feature | Count | Scenarios |
+|---|---|---|---|
+| passed | `clauses/call/Call5` | 1 | 7 |
+| passed | `clauses/match/Match4` | 2 | 9, 10 |
+| passed | `expressions/literals/Literals2` | 4 | 9, 10, 11, 12 |
+| passed | `expressions/literals/Literals3` | 5 | 12, 13, 14, 16, 17 |
+| passed | `expressions/literals/Literals4` | 2 | 9, 10 |
+| passed | `expressions/literals/Literals6` | 1 | 13 |
+| passed | `expressions/literals/Literals7` | 3 | 19, 20, 21 |
+| passed | `expressions/literals/Literals8` | 8 | 19, 20, 21, 23, 24, 25, 26, 27 |
+| passed | `expressions/mathematical/Mathematical3` | 1 | 1 |
+| **failed** | `clauses/set/Set1` | 2 | 3, 4 |
+| unsupported | `clauses/union/Union1` | 5 | 1, 2, 3, 4, 5 |
+| unsupported | `clauses/union/Union2` | 5 | 1, 2, 3, 4, 5 |
+| unsupported | `clauses/union/Union3` | 2 | 1, 2 |
+| unsupported | `expressions/existentialSubqueries/ExistentialSubquery1` | 4 | 1, 2, 3, 4 |
+| unsupported | `expressions/existentialSubqueries/ExistentialSubquery2` | 3 | 1, 2, 3 |
+| unsupported | `expressions/existentialSubqueries/ExistentialSubquery3` | 3 | 1, 2, 3 |
 
-## Known gaps
+<!-- /generated:parse-rejections -->
 
-The gaps are whole feature families rather than individual defects — the
-per-scenario failure backlog is empty. The families are not what the bucket
-names suggest, so they are given here by what the queries actually contain.
+- **Passed**: the query is malformed, and the TCK demands a syntax error. These
+  are bad numbers, unclosed brackets, bad map keys and escapes, bad
+  variable-length bounds, an en dash for a minus, and `YIELD *` in the middle
+  of a query.
+- **Unsupported**: `UNION`, and existential subqueries (`EXISTS { … }`).
+- **Failed**: valid queries that acetone's parser does not accept.
 
-| Gap family | Bucket | Scale | Bead |
-|-----------|--------|-------|------|
-| **Temporal types and functions** (`datetime`, `localdatetime`, `duration`, `date`, `time`, `localtime`) | deferred syntax | ~1025 scenarios — 90% of that bucket | `acetone-hi8` |
-| Other unimplemented functions (`rand`, `percentileDisc`/`percentileCont`) | deferred syntax | ~78 scenarios | — |
-| `UNION` / `UNION ALL` and existential subqueries | deferred syntax | 22 scenarios | — |
-| Assorted remainder of that bucket (the two Set1 write-escape scenarios, six that parse but carry a deferred token, five other bind rejections) | deferred syntax | 13 scenarios | — |
-| Compile-time error **classification** differences: acetone raises a typed error, but a different class or detail than the TCK names | compile classification | 274 scenarios | — |
-| Executor operators not yet implemented | executor | 267 scenarios (expressions 130, clauses 118, useCases 19) | — |
+## What the figure does not verify
 
-Two corrections to the impression the bucket names give. First, "deferred
-syntax" is mostly a *bind-time* decline on unimplemented functions, not a
-parsing gap: 1114 of its 1138 scenarios parse without complaint. Second,
-temporal support — not subquery or CSV syntax — is by a wide margin acetone's
-largest single conformance gap. `CALL {}` and `FOREACH` — headline items in
-spec §5.1's deferral list — plus `LOAD CSV`, which is simply outside the v0.1
-subset, appear in **zero** files in this corpus, so they cost nothing here.
+These can count a fault as a pass:
 
-Of these families, §5.1 explicitly defers only full temporal *arithmetic*; the
-temporal type constructors (`date()`, `datetime()`, …) that account for most of
-those 1025 scenarios are unimplemented rather than deferred by design.
-The compile-classification and executor buckets are not design decisions: the
-first is a genuine conformance divergence (right to reject, wrong error class),
-the second is simply unimplemented.
+- **The reason for a parse error.** The parser does not say which of the TCK's
+  errors it found, so any parse error passes a scenario that expects a syntax
+  error. Errors after parsing are compared by name.
+- **Which node or relationship came back.** Expected ones are compared by
+  labels, type and properties. A wrong one that looks the same passes.
 
-## How to read a regression
+These can leave a fault uncounted, as unsupported:
 
-A drop in `passed` with a rise in `failed` is a **regression**. A rise in
-`unsupported_*` with no `failed` change is a **scope decision**, not a bug.
-Because the corpus currently has zero failures, any non-zero `failed` count in a
-future report is a regression by definition and should block the change that
-caused it.
+- a scenario that expects an error when the query runs;
+- a scenario that needs query parameters, a named graph or a stub procedure;
+- a scenario whose expected lists may come in any order, or whose expected path
+  has a relationship with no direction;
+- a scenario whose own set-up queries acetone cannot run.
+
+## Reading a change
+
+More failures or fewer passes is a regression unless the change says why.
+Passes that turn into unsupported scenarios are a regression too, even though
+the failures stay the same.
+
+To run the corpus and update the tables on this page:
+
+```bash
+cargo run --release -p acetone-tck --bin tck_runner -- --bless-page docs/conformance.md
+```
+
+CI also runs the corpus on every commit, in the job "openCypher TCK
+conformance report", and publishes the full report, which names each failure.
 
 [opencypher]: https://opencypher.org/
 [tck]: https://github.com/opencypher/openCypher/tree/master/tck
