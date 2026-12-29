@@ -243,7 +243,10 @@ the change list's own shape, and `property`, `base`, `ours` and
 `theirs` (a JSON object: rely on the names, not their order):
 
 - a node (`cell` on a node, `missing-required`, `wrong-type`,
-  `unique`): `label` and `key`, matching that node's `nodes[]` entry;
+  `stale-key`, `unique`): `label` and `key`, matching that node's `nodes[]`
+  entry. For `stale-key`, `base` and `ours` are arrays of property names, the
+  key the merged schema declares and the one the node was written under, or
+  null for no declaration;
 - a relationship (`cell` on an edge, `dangling-edge`,
   `rel-wrong-type`, `rel-stale-discriminator`): `rel_type`, `src`, `dst` and `disc`, matching
   its `edges[]` entry;
