@@ -909,12 +909,9 @@ mod tests {
         assert!(matches!(err, BindError::SetKeyProperty { .. }));
         let err = bind_strict("MATCH (h:Host) REMOVE h.hostname RETURN h").unwrap_err();
         assert!(matches!(err, BindError::SetKeyProperty { .. }));
-        // Replacing the whole map would wipe the key: also rejected.
-        let err = bind_strict("MATCH (h:Host) SET h = {os: 'x'} RETURN h").unwrap_err();
-        assert!(matches!(err, BindError::SetKeyProperty { .. }));
-        // A `+=` naming the key is rejected; one that does not is fine.
-        let err = bind_strict("MATCH (h:Host) SET h += {hostname: 'x'} RETURN h").unwrap_err();
-        assert!(matches!(err, BindError::SetKeyProperty { .. }));
+        // A whole map is judged by its value, when the change is saved.
+        assert!(bind_strict("MATCH (h:Host) SET h = {os: 'x'} RETURN h").is_ok());
+        assert!(bind_strict("MATCH (h:Host) SET h += {hostname: 'x'} RETURN h").is_ok());
         assert!(bind_strict("MATCH (h:Host) SET h.os = 'debian' RETURN h").is_ok());
         assert!(bind_strict("MATCH (h:Host) SET h += {os: 'debian'} RETURN h").is_ok());
         // Lenient mode (schema-free) has no keys, so nothing is rejected.
@@ -935,6 +932,81 @@ mod tests {
             bind_strict("MERGE (h:Host {hostname: 'x'}) ON MATCH SET h.hostname = 'y' RETURN h")
                 .unwrap_err();
         assert!(matches!(err, BindError::SetKeyProperty { .. }));
+    }
+
+    #[test]
+    fn a_pattern_cannot_read_what_it_has_not_created() {
+        for (query, variable) in [
+            ("CREATE (a:P {id: 73, name: a.name})", "a"),
+            ("CREATE (a {x: size([(a)-->(b) | b])})", "a"),
+            ("CREATE (a)-[r:R {x: size([()-[r]->(b) | b])}]->(c)", "r"),
+            ("CREATE (a)-[:R]->(b {x: b.y})", "b"),
+            ("CREATE (a)-[r:R {x: r.y}]->(b)", "r"),
+            ("CREATE (a)-[r:R]->(b {x: r.y})", "r"),
+            ("CREATE p = (a {x: length(p)})", "p"),
+            ("CREATE p = (a)-[:R {x: length(p)}]->(b)", "p"),
+            ("MERGE (a:P {id: a.x})", "a"),
+            ("MERGE (a)-[r:R]->(b {x: r.y})", "r"),
+        ] {
+            let err = bind_lenient(query).unwrap_err();
+            assert!(
+                matches!(&err, BindError::VariableNotYetCreated { name, .. } if name == variable),
+                "{query}: {err}"
+            );
+            assert_eq!(err.tck_detail(), Some("UndefinedVariable"));
+        }
+        for query in [
+            // What is created by then can be read, in this pattern or a
+            // later one.
+            "CREATE (a {x: 1})-[r:R {x: a.x}]->(b {x: a.x})-[:R {x: r.x}]->(c {x: r.x})",
+            "CREATE (a {x: 1}), (b {x: a.x})",
+            "CREATE p = (a {x: 1}), (b {x: length(p)})",
+            "MERGE (a {x: 1})-[:R]->(b {x: a.x})",
+            "MERGE (a {x: 1}) ON CREATE SET a.y = a.x",
+            // A name the map itself introduces is its own.
+            "CREATE (a {x: [a IN [1, 2] | a + 1]})",
+            "CREATE ({x: [y IN [1, 2] | y + 1]})",
+            "MATCH (a) CREATE (a)-[:R]->(b {x: a.x})",
+            "MATCH (a {x: a.y}) RETURN a",
+        ] {
+            if let Err(e) = bind_lenient(query) {
+                panic!("should bind: {query}\n  error: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn skip_and_limit_cannot_read_a_row() {
+        for query in [
+            "MATCH (n) RETURN n LIMIT n.id",
+            "MATCH (n) RETURN n SKIP n.id",
+            "MATCH (n) WITH n LIMIT n.id RETURN n",
+            "MATCH (n) RETURN n SKIP 1 LIMIT n.id",
+            "MATCH (n) RETURN n LIMIT size([x IN [1] | n.id])",
+            "MATCH (n) RETURN n LIMIT size([(n)-->(b) | b])",
+            "MATCH ()-[n]->() RETURN n LIMIT size([()-[n]->(b) | b])",
+        ] {
+            let err = bind_lenient(query).unwrap_err();
+            assert!(
+                matches!(&err, BindError::RowVariableInSkipOrLimit { name, .. } if name == "n"),
+                "{query}: {err}"
+            );
+            assert_eq!(err.tck_detail(), Some("NonConstantExpression"));
+        }
+        let err = bind_lenient("MATCH (n) RETURN n.id AS k LIMIT k").unwrap_err();
+        assert!(matches!(err, BindError::UndefinedVariable { .. }), "{err}");
+        for query in [
+            "MATCH (n) RETURN n SKIP $s LIMIT 1 + $l",
+            "MATCH (n) RETURN n LIMIT size([n IN [1, 2] WHERE n > 1])",
+            "MATCH (n) RETURN n LIMIT reduce(n = 0, x IN [1, 2] | n + x)",
+            // The rows stay readable everywhere else.
+            "MATCH (n) RETURN n.id AS i ORDER BY n.x LIMIT 2",
+            "MATCH (n) WITH n.id AS i SKIP 1 WHERE n.x = 1 RETURN i",
+        ] {
+            if let Err(e) = bind_lenient(query) {
+                panic!("should bind: {query}\n  error: {e}");
+            }
+        }
     }
 
     #[test]
