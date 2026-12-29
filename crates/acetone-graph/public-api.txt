@@ -451,6 +451,14 @@ pub acetone_graph::error::GraphError::BranchConflict
 pub acetone_graph::error::GraphError::BranchConflict::name: alloc::string::String
 pub acetone_graph::error::GraphError::BranchExists
 pub acetone_graph::error::GraphError::BranchExists::name: alloc::string::String
+pub acetone_graph::error::GraphError::BranchHeld
+pub acetone_graph::error::GraphError::BranchHeld::name: alloc::string::String
+pub acetone_graph::error::GraphError::BranchHeld::worktree: std::path::PathBuf
+pub acetone_graph::error::GraphError::BranchMoved
+pub acetone_graph::error::GraphError::BranchMoved::merging: bool
+pub acetone_graph::error::GraphError::BranchMoved::name: alloc::string::String
+pub acetone_graph::error::GraphError::BranchMoved::started_from: core::option::Option<acetone_store::hash::Hash>
+pub acetone_graph::error::GraphError::BranchMoved::tip: core::option::Option<acetone_store::hash::Hash>
 pub acetone_graph::error::GraphError::ChunkParamsMismatch
 pub acetone_graph::error::GraphError::ChunkParamsMismatch::actual: alloc::string::String
 pub acetone_graph::error::GraphError::ChunkParamsMismatch::expected: alloc::string::String
@@ -2339,6 +2347,14 @@ pub acetone_graph::GraphError::BranchConflict
 pub acetone_graph::GraphError::BranchConflict::name: alloc::string::String
 pub acetone_graph::GraphError::BranchExists
 pub acetone_graph::GraphError::BranchExists::name: alloc::string::String
+pub acetone_graph::GraphError::BranchHeld
+pub acetone_graph::GraphError::BranchHeld::name: alloc::string::String
+pub acetone_graph::GraphError::BranchHeld::worktree: std::path::PathBuf
+pub acetone_graph::GraphError::BranchMoved
+pub acetone_graph::GraphError::BranchMoved::merging: bool
+pub acetone_graph::GraphError::BranchMoved::name: alloc::string::String
+pub acetone_graph::GraphError::BranchMoved::started_from: core::option::Option<acetone_store::hash::Hash>
+pub acetone_graph::GraphError::BranchMoved::tip: core::option::Option<acetone_store::hash::Hash>
 pub acetone_graph::GraphError::ChunkParamsMismatch
 pub acetone_graph::GraphError::ChunkParamsMismatch::actual: alloc::string::String
 pub acetone_graph::GraphError::ChunkParamsMismatch::expected: alloc::string::String

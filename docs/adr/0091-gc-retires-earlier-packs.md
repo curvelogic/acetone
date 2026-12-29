@@ -1,4 +1,4 @@
-# ADR-0087: `gc` retires its earlier packs, and writes out what nothing reaches
+# ADR-0091: `gc` retires its earlier packs, and writes out what nothing reaches
 
 *Status: accepted (Phase 14, `acetone-i0at.5`) · Date: 2026-12-29 · Amends ADR-0011 (decision 4) and ADR-0053*
 
@@ -29,7 +29,8 @@ After installing the new pack, `gc` looks at each earlier pack it wrote:
    index first.
 3. If one of those objects cannot be read back intact, the pack stays. So does
    a pack whose index is missing, when the walk of the graph found objects
-   missing: the pack may be the only copy.
+   missing: the pack may be the only copy. If nothing is missing, a pack
+   without an index is deleted as the remains of an interrupted run.
 
 A pack that stays is still tracked and is tried again next time. `gc` says how
 many objects it unpacked and how many packs it kept. Packs acetone did not
@@ -38,8 +39,10 @@ write are git's business, as before.
 ## Consequences
 
 - One `gc` leaves one pack for each graph, however many ran before it.
-- `gc` still never deletes the last copy of an object. Unreachable objects
-  accumulate loose, as those that were never packed already did. Deleting them
+- `gc` still never deletes the last copy of an object, with one exception: a
+  pack that lost its index some other way than an interrupted run may hold
+  unreachable objects, and they go with it. Unreachable objects accumulate
+  loose, as those that were never packed already did. Deleting them
   after a grace period is `acetone-i0at.6`; until then git's own `gc` does it.
 - Unpacking stores whole what the pack may have held as a delta. After a
   history rewrite this can be most of the old history, so the store can grow

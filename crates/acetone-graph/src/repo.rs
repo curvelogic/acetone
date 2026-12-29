@@ -63,6 +63,7 @@ use acetone_prolly::{BatchOp, ChunkParams, Root, collect_reachable_chunks};
 use acetone_store::{
     ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats, GitStore,
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
+    WorkspaceStart,
 };
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::Bound;
@@ -653,12 +654,104 @@ impl Repository {
     /// Build the workspace tree (`{manifest, chunks/}`, huo) for the manifest
     /// blob `manifest_hash`, anchoring its complete chunk set. Returns the
     /// tree hash the workspace ref should point at.
-    pub(crate) fn workspace_tree_for(&self, manifest_hash: &Hash) -> Result<Hash, GraphError> {
+    ///
+    /// `start` is the commit the workspace's changes will be changes to
+    /// (ADR-0089): the commit whose manifest this is, or for a partial merge
+    /// `ours`.
+    pub(crate) fn workspace_tree_for(
+        &self,
+        manifest_hash: &Hash,
+        start: Option<&WorkspaceStart>,
+    ) -> Result<Hash, GraphError> {
         let manifest = read_manifest_chunk(&self.store, manifest_hash)?;
         let anchors = manifest_chunk_set(&self.store, &manifest)?;
         Ok(self
             .store
-            .write_workspace_tree(&manifest.encode(), &anchors)?)
+            .write_workspace_tree_from(&manifest.encode(), &anchors, start)?)
+    }
+
+    /// The workspace's manifest blob and what it started from (ADR-0089).
+    ///
+    /// A workspace equal to the checked-out commit holds no changes, so it
+    /// starts from that commit whatever it recorded. Any other workspace
+    /// starts from what it recorded. `None`, not known, comes only from a
+    /// stored workspace written before the record existed: `commit` lets that
+    /// one through, so nothing else may produce it.
+    fn workspace_state(&self) -> Result<(Hash, Option<WorkspaceStart>), GraphError> {
+        let Some(target) = self.workspace_ref_target()? else {
+            // Content and start must come from one read of the tip: another
+            // worktree may move it between two.
+            let (commit, manifest_hash) = self.virtual_workspace()?;
+            return Ok((manifest_hash, Some(WorkspaceStart::Commit(commit))));
+        };
+        let manifest_hash = self.store.workspace_manifest_hash(&target)?;
+        let start = match self.store.head_commit_id(self.namespace.head_ref())? {
+            Some(tip) if self.commit_manifest_hash(&tip)? == manifest_hash => {
+                Some(WorkspaceStart::Commit(tip))
+            }
+            None if is_blank(
+                &self.store,
+                &read_manifest_chunk(&self.store, &manifest_hash)?,
+            )? =>
+            {
+                Some(WorkspaceStart::Unborn)
+            }
+            _ => self.store.workspace_start(&target)?,
+        };
+        Ok((manifest_hash, start))
+    }
+
+    /// What a virtual workspace (one with no ref, see
+    /// [`workspace_manifest_hash`](Self::workspace_manifest_hash)) stands for:
+    /// the checked-out commit and its manifest blob.
+    fn virtual_workspace(&self) -> Result<(Hash, Hash), GraphError> {
+        let commit = self
+            .store
+            .head_commit_id(self.namespace.head_ref())?
+            .ok_or_else(|| GraphError::NoWorkspace {
+                name: self.workspace.clone(),
+            })?;
+        Ok((commit, self.commit_manifest_hash(&commit)?))
+    }
+
+    /// Record that the workspace, whose content is already right, now starts
+    /// from `commit`. Best effort, called after the commit that made it so has
+    /// landed: without the record the workspace still equals that commit, and
+    /// if the branch then moves elsewhere the older record is refused all the
+    /// same.
+    fn restart_workspace_at(&self, commit: &Hash) {
+        let restart = || -> Result<(), GraphError> {
+            let Some(current) = self.workspace_ref_value()? else {
+                return Ok(());
+            };
+            let start = WorkspaceStart::Commit(*commit);
+            match self.store.restart_workspace_tree(&current, &start)? {
+                Some(tree) if tree != current => self.cas_workspace(Some(&current), &tree),
+                _ => Ok(()),
+            }
+        };
+        let _ = restart();
+    }
+
+    /// Refuse to use branch `full` while another worktree has it checked out
+    /// (git's own rule). A co-tenant graph has one `HEAD` for all worktrees,
+    /// so there it is never held by one of them alone.
+    fn check_branch_not_held(&self, full: &str) -> Result<(), GraphError> {
+        if self.namespace.head_ref() != "HEAD" {
+            return Ok(());
+        }
+        match self
+            .store
+            .other_worktrees_on(full, self.namespace.workspace_ref())?
+            .into_iter()
+            .next()
+        {
+            None => Ok(()),
+            Some(worktree) => Err(GraphError::BranchHeld {
+                name: self.namespace.branch_name(full).unwrap_or(full).to_owned(),
+                worktree,
+            }),
+        }
     }
 
     /// The underlying store (for layers building on the plumbing, e.g.
@@ -749,12 +842,7 @@ impl Repository {
         if let Some(target) = self.workspace_ref_target()? {
             return Ok(self.store.workspace_manifest_hash(&target)?);
         }
-        match self.store.head_commit_id(self.namespace.head_ref())? {
-            Some(commit) => self.commit_manifest_hash(&commit),
-            None => Err(GraphError::NoWorkspace {
-                name: self.workspace.clone(),
-            }),
-        }
+        Ok(self.virtual_workspace()?.1)
     }
 
     /// The current workspace manifest (decoded and validated).
@@ -872,8 +960,11 @@ impl Repository {
     }
 
     /// Delete branch `name`, returning the commit it pointed at. Refuses to
-    /// delete the checked-out branch ([`GraphError::BranchCheckedOut`]) —
-    /// that would leave `HEAD` naming a branch that does not exist.
+    /// delete the checked-out branch ([`GraphError::BranchCheckedOut`]) or one
+    /// another worktree has checked out ([`GraphError::BranchHeld`]) — either
+    /// would leave a `HEAD` naming a branch that does not exist. Deletes only
+    /// the commit it returns: a branch that moves meanwhile is left alone
+    /// ([`GraphError::BranchConflict`]).
     ///
     /// Deletion is ref plumbing only: no object is removed, so the deleted
     /// branch's commits remain reachable by hash (and recoverable by
@@ -892,8 +983,14 @@ impl Repository {
             .ok_or_else(|| GraphError::NoSuchBranch {
                 name: name.to_owned(),
             })?;
-        self.store.delete_ref(&full)?;
-        Ok(target)
+        self.check_branch_not_held(&full)?;
+        match self.store.delete_ref_at(&full, &target) {
+            Ok(()) => Ok(target),
+            Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchConflict {
+                name: name.to_owned(),
+            }),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// All tags, as `(short name, ref target)` pairs in name order — the
@@ -1004,6 +1101,11 @@ impl Repository {
     /// can be discarded and only the checked-out ref moves. Takes the
     /// single-writer lock (the workspace moves).
     ///
+    /// Refuses a branch another worktree has checked out
+    /// ([`GraphError::BranchHeld`]). Carries uncommitted changes along in one
+    /// case only: the current branch has moved off the commit they started
+    /// from, and `name` is at that commit (ADR-0089).
+    ///
     /// # Ordering contract and crash recovery (acetone-tqd)
     ///
     /// A checkout is two ref updates, in this fixed order: (1) the workspace
@@ -1015,9 +1117,10 @@ impl Repository {
     /// checkout**: it finds the workspace already at the target's manifest
     /// and idempotently completes step (2). (Precondition: the target branch
     /// has not advanced in the crash window; if it has, the retry safely
-    /// degrades to an ordinary [`GraphError::DirtyWorkspace`] refusal.) (Committing from the interrupted
-    /// state also stays safe — it records the target's committed content onto
-    /// the *old* branch, an explicit commit with correct parentage.) Checking
+    /// degrades to an ordinary [`GraphError::DirtyWorkspace`] refusal.)
+    /// Committing from the interrupted state is refused
+    /// ([`GraphError::BranchMoved`]): the workspace starts from the target's
+    /// commit, not the old branch's, unless the two are the same. Checking
     /// out any *other* branch from that state still refuses with
     /// [`GraphError::DirtyWorkspace`].
     ///
@@ -1031,6 +1134,13 @@ impl Repository {
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         let full = self.namespace.branch_ref(name);
         let target = self.store.read_ref(&full)?;
+        // Two worktrees on one branch overwrite each other's commits
+        // (ADR-0089). Staying on the branch this worktree is already on
+        // changes nothing, so that is not refused.
+        let current_branch = self.current_branch()?;
+        if target.is_some() && current_branch.as_deref() != Some(full.as_str()) {
+            self.check_branch_not_held(&full)?;
+        }
         // Fast path and crash recovery in one: when the branch exists and the
         // per-worktree workspace ref already resolves to exactly its committed
         // manifest, the workspace step is complete (either a no-op checkout
@@ -1046,6 +1156,7 @@ impl Repository {
             let manifest_hash = self.commit_manifest_hash(target)?;
             if current == Some(manifest_hash) {
                 self.store.set_head(self.namespace.head_ref(), &full)?;
+                self.restart_workspace_at(target);
                 return Ok(());
             }
         }
@@ -1053,20 +1164,42 @@ impl Repository {
         // applies, and — preserving the established precedence — it is
         // checked before a missing branch is reported.
         if self.is_dirty()? {
+            // The way out for changes stranded by a branch that moved: they
+            // cannot be committed there, but on a branch at the commit they
+            // started from they are exactly what they were. So take them.
+            if let Some(target) = target
+                && self.workspace_is_stranded_from(&target)?
+            {
+                self.store.set_head(self.namespace.head_ref(), &full)?;
+                return Ok(());
+            }
             return Err(GraphError::DirtyWorkspace);
         }
         let target = target.ok_or_else(|| GraphError::NoSuchBranch {
             name: name.to_owned(),
         })?;
         let manifest_hash = self.commit_manifest_hash(&target)?;
+        let start = WorkspaceStart::Commit(target);
         // Reset the workspace to the branch's manifest. CAS the per-worktree
         // ref against its own current value (None when this is the first
         // write after an ADR-0014 migration or in a fresh worktree reading a
         // virtual workspace — the CAS then creates it).
-        let tree = self.workspace_tree_for(&manifest_hash)?;
+        let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         self.cas_workspace(expected.as_ref(), &tree)?;
         self.store.set_head(self.namespace.head_ref(), &full)?;
         Ok(())
+    }
+
+    /// Whether the workspace holds changes to `commit` that the current branch
+    /// can no longer take, because it has moved off that commit. Never true
+    /// during a merge, which belongs to its branch.
+    fn workspace_is_stranded_from(&self, commit: &Hash) -> Result<bool, GraphError> {
+        if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
+            return Ok(false);
+        }
+        let (_, start) = self.workspace_state()?;
+        let tip = self.store.head_commit_id(self.namespace.head_ref())?;
+        Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
     }
 
     /// Rekey a node: change its identity from `old` to `new`. A key change
@@ -1378,6 +1511,7 @@ impl Repository {
         let base_manifest = self.manifest_at_commit(&base)?;
         let ours_manifest = self.manifest_at_commit(&ours)?;
         let theirs_manifest = self.manifest_at_commit(&theirs)?;
+        let start = WorkspaceStart::Commit(ours);
 
         match merge_manifests(
             &self.store,
@@ -1410,7 +1544,7 @@ impl Repository {
                 )?;
                 merged.conflicts = Some(MapRoot::from_root(&map));
                 let manifest_hash = self.store.put(&merged.encode())?;
-                let tree = self.workspace_tree_for(&manifest_hash)?;
+                let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
                 let expected = self.workspace_ref_value()?;
                 self.cas_workspace(expected.as_ref(), &tree)?;
                 // Record the other side for `commit` to complete the merge.
@@ -1432,7 +1566,7 @@ impl Repository {
                 // two-parent merge commit and advance the branch — the same
                 // workspace-then-branch order as `Transaction::commit`.
                 let manifest_hash = self.store.put(&manifest.encode())?;
-                let tree = self.workspace_tree_for(&manifest_hash)?;
+                let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
                 let expected = self.workspace_ref_value()?;
                 self.cas_workspace(expected.as_ref(), &tree)?;
 
@@ -1445,6 +1579,7 @@ impl Repository {
                         // acetone-mws) so a later ordinary commit is not turned
                         // into a spurious merge commit.
                         self.delete_merge_head()?;
+                        self.restart_workspace_at(&commit);
                         Ok(MergeOutcome::Merged(commit))
                     }
                     Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchConflict {
@@ -1500,7 +1635,8 @@ impl Repository {
         //    map are dropped). This is the "merge over" signal.
         let ours_manifest = self.manifest_at_commit(&ours)?;
         let manifest_hash = self.store.put(&ours_manifest.encode())?;
-        let tree = self.workspace_tree_for(&manifest_hash)?;
+        let start = WorkspaceStart::Commit(ours);
+        let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         let expected = self.workspace_ref_value()?;
         self.cas_workspace(expected.as_ref(), &tree)
     }
@@ -1510,11 +1646,12 @@ impl Repository {
     /// without `MERGE_HEAD` (`abort_merge`'s first step). Caller holds the
     /// [`WriteLock`].
     fn mark_workspace_merge_in_progress(&self) -> Result<(), GraphError> {
+        let (_, start) = self.workspace_state()?;
         let mut marked = self.workspace_manifest()?;
         let empty = acetone_prolly::empty(&self.store, marked.chunk_params)?;
         marked.conflicts = Some(MapRoot::from_root(&empty));
         let manifest_hash = self.store.put(&marked.encode())?;
-        let tree = self.workspace_tree_for(&manifest_hash)?;
+        let tree = self.workspace_tree_for(&manifest_hash, start.as_ref())?;
         let expected = self.workspace_ref_value()?;
         self.cas_workspace(expected.as_ref(), &tree)
     }
@@ -1562,7 +1699,9 @@ impl Repository {
     /// [`Repository::is_dirty`] resolves it, so a detached worktree resets
     /// to its checked-out commit rather than to the empty graph.
     fn reset_workspace_to_head_locked(&self) -> Result<(), GraphError> {
-        let manifest = match self.store.head_commit_id(self.namespace.head_ref())? {
+        let head = self.store.head_commit_id(self.namespace.head_ref())?;
+        let start = head.map_or(WorkspaceStart::Unborn, WorkspaceStart::Commit);
+        let manifest = match head {
             Some(head) => self.manifest_at_commit(&head)?,
             None => {
                 // Unborn branch: back to the init blank, preserving the
@@ -1581,7 +1720,7 @@ impl Repository {
             }
         };
         let manifest_hash = self.store.put(&manifest.encode())?;
-        let tree = self.workspace_tree_for(&manifest_hash)?;
+        let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         let expected = self.workspace_ref_value()?;
         self.cas_workspace(expected.as_ref(), &tree)
     }
@@ -1922,13 +2061,14 @@ impl Repository {
         // this. `base_hash` is the effective manifest, legacy fallback and
         // all, so reads see the current workspace.
         let base_ref_value = self.workspace_ref_value()?;
-        let base_hash = self.workspace_manifest_hash()?;
+        let (base_hash, start) = self.workspace_state()?;
         let manifest = read_manifest_chunk(&self.store, &base_hash)?;
         Ok(Transaction {
             repo: self,
             _lock: lock,
             base_ref_value,
             base_hash,
+            start,
             manifest,
             schema: Vec::new(),
             nodes: Vec::new(),
@@ -1949,7 +2089,7 @@ impl Repository {
     /// Consolidate the object store into a self-contained packfile, deltaing
     /// rewritten chunks against the predecessors chosen at write time (ADR-0011,
     /// spec §3.1) and pruning the superseded loose objects and packs. An object
-    /// in a superseded pack that nothing reaches is kept, loose (ADR-0087).
+    /// in a superseded pack that nothing reaches is kept, loose (ADR-0091).
     /// This is acetone's own periodic maintenance — representation-only,
     /// preserving every object's bytes and address exactly. Takes the single-writer lock
     /// so a concurrent write's fresh loose object cannot be pruned mid-run.
@@ -2018,7 +2158,7 @@ impl Repository {
         // A worktree appearing during consolidation itself loses nothing:
         // pruning only ever removes a loose copy of an object already in the
         // durably installed pack, and a prior pack only once every object it
-        // indexes is in the new pack or written out loose (ADR-0087) — so no
+        // indexes is in the new pack or written out loose (ADR-0091) — so no
         // step here deletes the last copy of anything a late worktree
         // references. Chunks it writes are new
         // loose objects outside the packed set, untouched by pruning.
@@ -2202,7 +2342,8 @@ impl Repository {
         target: &Hash,
     ) -> Result<Hash, GraphError> {
         let manifest_hash = self.commit_manifest_hash(target)?;
-        let tree = self.workspace_tree_for(&manifest_hash)?;
+        let start = WorkspaceStart::Commit(*target);
+        let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         let ws_expected = self.workspace_ref_value()?;
         self.cas_workspace(ws_expected.as_ref(), &tree)?;
         match self.store.write_ref(branch, expected, target) {
@@ -3013,7 +3154,11 @@ fn provision_empty_workspace(
     // chunk set, so uncommitted state survives a foreign gc (huo). For the
     // empty graph that is just the empty prolly root.
     let anchors = manifest_chunk_set(store, &manifest)?;
-    let tree = store.write_workspace_tree(&manifest.encode(), &anchors)?;
+    let tree = store.write_workspace_tree_from(
+        &manifest.encode(),
+        &anchors,
+        Some(&WorkspaceStart::Unborn),
+    )?;
     store.write_ref(workspace_ref, None, &tree)?;
     Ok(())
 }
@@ -3174,6 +3319,8 @@ pub struct Transaction<'r> {
     /// `None` while migrating from the legacy ref).
     base_ref_value: Option<Hash>,
     base_hash: Hash,
+    /// What the workspace started from (ADR-0089), `None` if not known.
+    start: Option<WorkspaceStart>,
     manifest: Manifest,
     schema: Vec<BatchOp>,
     nodes: Vec<BatchOp>,
@@ -3684,7 +3831,8 @@ impl<'r> Transaction<'r> {
         // (i.e. not a pending pre-huo/migration write).
         if new_manifest_hash != self.base_hash || self.base_ref_value.is_none() {
             let anchors = manifest_chunk_set(store, &manifest)?;
-            let tree = store.write_workspace_tree(&manifest_bytes, &anchors)?;
+            let tree =
+                store.write_workspace_tree_from(&manifest_bytes, &anchors, self.start.as_ref())?;
             self.repo
                 .cas_workspace(self.base_ref_value.as_ref(), &tree)?;
             self.base_ref_value = Some(tree);
@@ -3784,7 +3932,30 @@ impl<'r> Transaction<'r> {
         // Checked before applying staged writes, so a mismatched
         // transaction fails cleanly without mutating the workspace. The
         // first commit on an unborn branch has no parent to agree with.
-        if let Some(parent) = repo.store.read_ref(&branch)? {
+        let parent = repo.store.read_ref(&branch)?;
+        // The workspace's changes are changes to the commit it started from.
+        // On any other tip the commit would undo what others changed, so the
+        // branch must still be there (ADR-0089).
+        let tip = parent.map_or(WorkspaceStart::Unborn, WorkspaceStart::Commit);
+        if let Some(start) = self.start
+            && start != tip
+        {
+            let commit = |at: WorkspaceStart| match at {
+                WorkspaceStart::Commit(hash) => Some(hash),
+                WorkspaceStart::Unborn => None,
+            };
+            return Err(GraphError::BranchMoved {
+                name: repo
+                    .namespace
+                    .branch_name(&branch)
+                    .unwrap_or(&branch)
+                    .to_owned(),
+                started_from: commit(start),
+                tip: commit(tip),
+                merging: repo.merge_head()?.is_some() || self.manifest.conflicts.is_some(),
+            });
+        }
+        if let Some(parent) = parent {
             let parent_params = repo.manifest_at_commit(&parent)?.chunk_params;
             if parent_params != self.manifest.chunk_params {
                 return Err(GraphError::ChunkParamsMismatch {
@@ -3800,8 +3971,6 @@ impl<'r> Transaction<'r> {
         // (14c.4c) before the unresolved-conflicts check.
         let merge_head = repo.merge_head()?;
         self.save_in_place()?;
-
-        let parent = repo.store.read_ref(&branch)?;
 
         // Defensive (acetone-mws, m2): a MERGE_HEAD already in the branch tip's
         // history is stale — a prior completion whose `delete_ref` failed. Do
@@ -3922,6 +4091,7 @@ impl<'r> Transaction<'r> {
                 if merge_head.is_some() {
                     repo.delete_merge_head()?;
                 }
+                repo.restart_workspace_at(&commit_id);
                 Ok(commit_id)
             }
             Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchConflict {

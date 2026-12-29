@@ -762,3 +762,73 @@ fn a_pack_without_an_index_is_kept_while_reachable_objects_are_missing() {
         assert_eq!(got.as_ref(), data.as_slice());
     }
 }
+
+/// An unreachable object whose contents do not match its address is as good as
+/// unreadable: writing it out would lose the evidence, so its pack stays.
+#[test]
+fn a_pack_holding_an_object_under_the_wrong_address_is_kept() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let pack = pack_files(&repo).pop().expect("one pack");
+    let idx = pack.with_extension("idx");
+    let mut bytes = std::fs::read(&idx).expect("read");
+    // The first address follows the 8-byte header and the 1,024-byte fan-out
+    // table. Change its last byte, which leaves the table sorted.
+    bytes[8 + 1024 + 19] ^= 0x01;
+    std::fs::remove_file(&idx).expect("remove");
+    std::fs::write(&idx, &bytes).expect("damage");
+
+    let store = GitStore::open(&repo).expect("reopen");
+    start_afresh(&store, "refs/heads/main", 50);
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+    assert!(pack.exists());
+}
+
+/// A run that fails while it unpacks (a full disk, say) leaves nothing behind
+/// that a later run cannot retire: its own new pack is tracked already.
+#[test]
+fn a_run_that_fails_while_unpacking_leaves_its_new_pack_tracked() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let old = all_object_oids(&repo);
+    start_afresh(&store, "refs/heads/main", 50);
+
+    // Files where the loose objects' directories should be.
+    let new = all_object_oids(&repo);
+    let mut blocked = Vec::new();
+    for oid in &old {
+        let shard = store.git_dir().join("objects").join(&oid[..2]);
+        if !new.difference(&old).any(|o| o[..2] == oid[..2]) && !shard.is_file() {
+            let _ = std::fs::remove_dir(&shard);
+            std::fs::write(&shard, b"").expect("block");
+            blocked.push(shard);
+        }
+    }
+    assert!(!blocked.is_empty());
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect_err("cannot unpack");
+    assert_eq!(pack_count(&repo), 2, "the old pack must stay");
+    for shard in blocked {
+        std::fs::remove_file(shard).expect("unblock");
+    }
+
+    start_afresh(&store, "refs/heads/main", 51);
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (2, 0));
+    assert_eq!(pack_count(&repo), 1);
+    assert!(old.is_subset(&all_object_oids(&repo)));
+}

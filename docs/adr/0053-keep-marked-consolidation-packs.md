@@ -1,6 +1,6 @@
 # ADR-0053: `.keep`-mark acetone's consolidation pack so a foreign `git gc` cannot degrade it
 
-*Status: accepted — ratified by Greg at the Phase 8 / 0.3 boundary (2026-07-22); how kept packs are retired is amended by ADR-0087 · Date: 2026-07-22 · Bead: acetone-5cw*
+*Status: accepted — ratified by Greg at the Phase 8 / 0.3 boundary (2026-07-22); how kept packs are retired is amended by ADR-0091 · Date: 2026-07-22 · Bead: acetone-5cw*
 
 ## Context
 

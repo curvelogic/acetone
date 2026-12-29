@@ -64,7 +64,7 @@ pub struct ConsolidateOptions {
     pub prune_loose: bool,
     /// Delete earlier consolidation packs this store wrote. Everything
     /// reachable in them is in the new pack; anything else is written out as a
-    /// loose object first (ADR-0087).
+    /// loose object first (ADR-0091).
     pub prune_superseded_packs: bool,
 }
 
@@ -96,7 +96,8 @@ pub struct ConsolidateStats {
     /// Unreachable objects written out as loose objects from the packs deleted.
     pub unpacked: usize,
     /// Prior consolidation packs kept: a ref outside the graph needs an object
-    /// the new pack does not have, or an object could not be read back intact.
+    /// the new pack does not have, an object could not be read back intact, or
+    /// the pack has no index and reachable objects are missing.
     pub kept_packs: usize,
 }
 
@@ -251,6 +252,9 @@ impl GitStore {
 
         let stem = format!("pack-{}", pack.trailer);
         self.install_pack(&stem, &pack.bytes, &idx)?;
+        // Track it at once: if a later step fails (a full disk, say), an
+        // untracked pack with a `.keep` would never be retired.
+        self.record_pack_stem(&stem)?;
 
         let pruned_loose = if options.prune_loose {
             self.prune_loose(&packed, &guard)?
@@ -260,7 +264,6 @@ impl GitStore {
         let retired = if options.prune_superseded_packs {
             self.supersede_packs(&stem, &packed, &guard, graph_complete && guard_complete)?
         } else {
-            self.record_pack_stem(&stem)?;
             Retired::default()
         };
 
@@ -570,7 +573,7 @@ impl GitStore {
     }
 
     /// Delete prior consolidation packs, then record the new pack as the
-    /// current one (ADR-0087).
+    /// current one (ADR-0091).
     ///
     /// The new pack holds everything the graph reaches. What else a prior pack
     /// holds is either reachable from a ref outside the graph (`guard`), and
@@ -582,6 +585,8 @@ impl GitStore {
     ///
     /// `complete` is whether every reachable object was found. If not, a pack
     /// that has lost its index stays: it may hold what is missing.
+    /// Otherwise such a pack goes, as the remains of an interrupted run, whose
+    /// unreachable objects were written out before its index was removed.
     fn supersede_packs(
         &self,
         new_stem: &str,
@@ -679,8 +684,7 @@ impl GitStore {
         Ok(Some(oids.len()))
     }
 
-    /// Append a pack stem to the sidecar list (when pack pruning is off, we
-    /// still track our packs so a later run can supersede them).
+    /// Append a pack stem to the sidecar list, so a later run can supersede it.
     fn record_pack_stem(&self, stem: &str) -> Result<(), StoreError> {
         let mut stems = self.read_pack_stems()?;
         if !stems.iter().any(|s| s == stem) {
