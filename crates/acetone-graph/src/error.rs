@@ -596,7 +596,8 @@ fn key_declaration_message(label: &str, nodes: &[String], total: usize) -> Strin
     };
     format!(
         "cannot declare this key for label {label:?}: {total} existing node{} it; declare \
-         names for the key values that these records do not use:\n  {}{more}",
+         one name for each key value these nodes have, using names their records do not \
+         hold:\n  {}{more}",
         if total == 1 {
             " contradicts"
         } else {

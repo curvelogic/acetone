@@ -22,9 +22,11 @@ nothing, so adding one over stored data is a change, and is judged.
 
 ## Decision
 
-1. **A record may not contradict its key.** It may repeat a key property, or
-   hold null for it, but not give it another value; and a key has as many
-   values as its label declares.
+1. **A record may not contradict its key.** It may repeat a key property but
+   not give it another value, null included: a read takes what the record
+   holds, so a null would hide the key's value. A key has as many values as its
+   label declares. `rekey` drops a repeated key property from the record it
+   moves, so the node reads as its new key.
 2. **The save checks it**, where every route passes: over each node the save
    writes under a declared label (`GraphError::NodeContradictsKey`), and over
    every stored node of a label the save declares for the first time
@@ -40,13 +42,19 @@ nothing, so adding one over stored data is a change, and is judged.
 
 ## Consequences
 
-- A refused declaration always has a way on: name the key something the
-  records do not use. The values they hold stay ordinary properties.
+- The way on from a refused declaration is a key with one name for each key
+  value the nodes have, using names their records do not hold. Those values
+  stay ordinary properties. Nodes under one label with keys of different
+  lengths, which only the library could write, fit no declaration: rewrite or
+  delete the odd ones, in the same save if need be.
 - A script that used `put-node` alone must declare its labels first.
-- A repository may already hold such a node. It still opens and reads as
-  before. A write that keeps the disagreement is refused; `put-node` replaces
-  the whole record, so it can remove it. `acetone reindex` repairs an index that an earlier
-  declaration left wrong.
+- A repository may already hold such a node under a declared label. It still
+  opens and reads as before, and nothing reports it yet (`acetone-dxhx.13` adds
+  that to `fsck`). A write that keeps the disagreement is refused. `put-node`
+  can remove it, as it replaces the whole record, but only for a key of one
+  property, and the node's secondary labels go too; the library has neither
+  limit.
+- `acetone reindex` repairs an index that an earlier declaration left wrong.
 - Every node written under a declared label is now decoded at save. That was
   so only where a label declared property types.
 - A merge can still pair one branch's declaration with another's nodes;

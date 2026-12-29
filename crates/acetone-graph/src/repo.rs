@@ -1218,12 +1218,24 @@ impl Repository {
         let mut txn = self.begin_write()?;
         // Read the workspace this transaction locked.
         let snapshot = self.workspace_snapshot()?;
-        let record = snapshot
+        let mut record = snapshot
             .get_node(old)?
             .ok_or_else(|| GraphError::NoSuchNode {
                 label: old.label().to_string(),
                 key: render_node_key(old),
             })?;
+        // A record may repeat a key property (ADR-0094). The repeat goes with
+        // the old key; any other value there is left for the save to refuse.
+        let keys = crate::index::schema_index_info(&snapshot.schema_entries()?).1;
+        if let Some(names) = keys.get(old.label()) {
+            let mut properties = record.properties().clone();
+            for (name, value) in names.iter().zip(old.key()) {
+                if properties.get(name) == Some(value) {
+                    properties.remove(name);
+                }
+            }
+            record = NodeRecord::new(record.secondary_labels().iter().cloned(), properties);
+        }
         if snapshot.get_node(new)?.is_some() {
             return Err(GraphError::RekeyConflict {
                 label: new.label().to_string(),

@@ -4472,4 +4472,24 @@ fn put_node_and_key_declarations_keep_records_and_keys_in_step() {
         "{}",
         stderr(&out)
     );
+
+    // A record may repeat its key; a rekey must not leave the old value behind.
+    for args in [
+        &["put-node", "L", "2", "--prop", "id=2"][..],
+        &["commit", "-m", "seed"],
+        &["rekey", "L", "2", "3", "-m", "rekey"],
+    ] {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    }
+    let out = acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH (n:L {id: 3}) RETURN n.id",
+            "--format",
+            "csv",
+        ],
+    );
+    assert_eq!(stdout(&out).trim(), "n.id\n3", "{}", stderr(&out));
 }

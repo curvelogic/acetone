@@ -156,8 +156,8 @@ pub type NodeSet = BTreeMap<Vec<u8>, (NodeKey, NodeRecord)>;
 
 /// How one node contradicts the key its label declares (ADR-0094), rendered
 /// for an error message, or `None` if it does not. The key holds the key
-/// properties, so a record may repeat one of them, or hold null for it, but not
-/// say otherwise.
+/// properties, so a record may repeat one of them but not say otherwise. A null
+/// says otherwise: reads take what the record holds, so it would hide the key.
 pub(crate) fn key_contradiction(
     node: &NodeKey,
     record: &NodeRecord,
@@ -178,7 +178,7 @@ pub(crate) fn key_contradiction(
     }
     names.iter().zip(values).find_map(|(name, value)| {
         let held = record.properties().get(name)?;
-        (held != value && !matches!(held, Value::Null)).then(|| {
+        (held != value).then(|| {
             format!(
                 "{} holds {} = {} beside it",
                 format_node_key(node),

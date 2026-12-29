@@ -112,17 +112,27 @@ fn a_declaration_the_records_contradict_is_refused_and_lists_them() {
             total,
         } => {
             assert_eq!(label, "L");
-            assert_eq!(total, 25, "a repeated or null value is no contradiction");
+            assert_eq!(total, 26, "a repeated value is no contradiction, a null is");
             assert_eq!(nodes.len(), 20);
             assert_eq!(nodes[0], r#""L" [0] holds "p" = 1 beside it"#);
         }
         other => panic!("wrong refusal: {other:?}"),
     }
-    assert!(message.contains("… and 5 more"), "{message}");
+    assert!(message.contains("… and 6 more"), "{message}");
     assert_eq!(manifest(&repo), before, "a refused save changes nothing");
 
     // The way on that the message names.
     save(&repo, &[label(&["id"])], &[]);
+
+    // A null alone is enough: reads would take it over the key's value.
+    let (_dir, repo) = new_repo();
+    save(&repo, &[], &[(node(1), record(&[], &[("p", Value::Null)]))]);
+    match try_save(&repo, &[label(&["p"])], &[]) {
+        Err(GraphError::KeyDeclarationContradicted { nodes, .. }) => {
+            assert_eq!(nodes, [r#""L" [1] holds "p" = null beside it"#]);
+        }
+        other => panic!("a null for a key property must refuse: {other:?}"),
+    }
 
     // A key of another length is a contradiction too.
     let (_dir, repo) = new_repo();
@@ -198,8 +208,35 @@ fn a_write_that_contradicts_a_declared_key_is_refused() {
         Err(GraphError::NodeContradictsKey(why)) => assert!(why.contains("2 key values"), "{why}"),
         other => panic!("a key of the wrong length must refuse: {other:?}"),
     }
+    match try_save(&repo, &[], &[(node(1), record(&[], &[("p", Value::Null)]))]) {
+        Err(GraphError::NodeContradictsKey(why)) => assert!(why.contains(r#""p" = null"#), "{why}"),
+        other => panic!("a null for a key property must refuse: {other:?}"),
+    }
     let same = [(node(5), record(&[], &[("p", Value::Int(5))]))];
     save(&repo, &[], &same);
+}
+
+/// A rekey drops a repeat of the old key from the record, so the node reads as
+/// its new key, and keeps everything else.
+#[test]
+fn a_rekey_drops_what_the_record_repeats_of_the_old_key() {
+    let (_dir, repo) = new_repo();
+    let props = |p: i64| [("p", Value::Int(p)), ("q", Value::Int(9))];
+    save(
+        &repo,
+        &[label(&["p"]), index("ix", "L", &["p"])],
+        &[(node(1), record(&["M"], &props(1)))],
+    );
+    let tx = repo.begin_write().expect("begin");
+    tx.commit("seed", &[], None).expect("commit");
+    repo.rekey(&node(1), &node(2), "rekey").expect("rekey");
+    let snapshot = repo.workspace_snapshot().expect("snap");
+    assert_eq!(snapshot.get_node(&node(1)).expect("get"), None);
+    assert_eq!(
+        snapshot.get_node(&node(2)).expect("get"),
+        Some(record(&["M"], &[("q", Value::Int(9))]))
+    );
+    assert_indexes_match_a_rebuild(&repo);
 }
 
 /// What a stored node holds for `p`: nothing, null, or a number.
@@ -250,7 +287,9 @@ proptest! {
                 }
             }
         }
-        let agrees = end.iter().all(|(k, v)| !matches!(v, Some(Some(p)) if p != k));
+        let agrees = end
+            .iter()
+            .all(|(k, v)| v.is_none_or(|held| held == Some(*k)));
         let saved = tx.save();
         prop_assert_eq!(saved.is_ok(), agrees, "{:?}", saved.err());
         assert_indexes_match_a_rebuild(&repo);
