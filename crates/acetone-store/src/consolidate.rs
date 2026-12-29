@@ -34,7 +34,7 @@ use std::path::PathBuf;
 
 use gix::ObjectId;
 
-use crate::error::StoreError;
+use crate::error::{StoreError, reason};
 use crate::git::GitStore;
 use crate::hash::Hash;
 use crate::pack::{self, PackEntry};
@@ -202,6 +202,7 @@ impl GitStore {
             self.repo().common_dir().join("acetone-gc"),
             gix::lock::acquire::Fail::AfterDurationWithBackoff(std::time::Duration::from_secs(5)),
             None,
+            0,
         )
         .map_err(|e| StoreError::backend("locking for consolidation", e))?;
 
@@ -300,8 +301,8 @@ impl GitStore {
         let mut pack_roots: Vec<ObjectId> = Vec::new();
         let mut guard_roots: Vec<ObjectId> = Vec::new();
         for reference in all {
-            let mut reference = reference
-                .map_err(|e| StoreError::corrupt("ref for consolidation", e.to_string()))?;
+            let mut reference =
+                reference.map_err(|e| StoreError::corrupt("ref for consolidation", reason(&e)))?;
             let name = reference.name().as_bstr().to_string();
             if let Ok(id) = reference.follow_to_object() {
                 let oid = id.detach();
@@ -357,7 +358,7 @@ impl GitStore {
                 .map_err(|e| StoreError::backend("iterating worktree refs", e))?;
             for reference in private {
                 let mut reference =
-                    reference.map_err(|e| StoreError::corrupt("worktree ref", e.to_string()))?;
+                    reference.map_err(|e| StoreError::corrupt("worktree ref", reason(&e)))?;
                 let name = reference.name().as_bstr().to_string();
                 if let Ok(id) = reference.follow_to_object() {
                     roots.push((name, id.detach()));
@@ -424,17 +425,14 @@ impl GitStore {
             };
             match kind {
                 Kind::Commit => {
-                    let commit =
-                        gix::objs::CommitRef::from_bytes(&data, oid.kind()).map_err(|e| {
-                            StoreError::corrupt("commit for consolidation", e.to_string())
-                        })?;
+                    let commit = gix::objs::CommitRef::from_bytes(&data, oid.kind())
+                        .map_err(|e| StoreError::corrupt("commit for consolidation", reason(&e)))?;
                     stack.push(commit.tree());
                     stack.extend(commit.parents());
                 }
                 Kind::Tree => {
-                    let tree = gix::objs::TreeRef::from_bytes(&data, oid.kind()).map_err(|e| {
-                        StoreError::corrupt("tree for consolidation", e.to_string())
-                    })?;
+                    let tree = gix::objs::TreeRef::from_bytes(&data, oid.kind())
+                        .map_err(|e| StoreError::corrupt("tree for consolidation", reason(&e)))?;
                     for entry in tree.entries {
                         // A submodule's commit lives in another repository.
                         if !entry.mode.is_commit() {
@@ -444,7 +442,7 @@ impl GitStore {
                 }
                 Kind::Tag => {
                     let tag = gix::objs::TagRef::from_bytes(&data, oid.kind())
-                        .map_err(|e| StoreError::corrupt("tag for consolidation", e.to_string()))?;
+                        .map_err(|e| StoreError::corrupt("tag for consolidation", reason(&e)))?;
                     stack.push(tag.target());
                 }
                 Kind::Blob => {}
@@ -666,7 +664,7 @@ impl GitStore {
         use gix::objs::Write as _;
 
         let objects_dir = self.repo().common_dir().join("objects");
-        let loose = gix::odb::loose::Store::at(&objects_dir, self.object_hash(), None);
+        let loose = gix::odb::loose::Store::at(&objects_dir, self.object_hash());
         let err = |e| StoreError::backend("syncing an unpacked object", e);
         let oids: Vec<&ObjectId> = oids.iter().filter(|oid| !written.contains(*oid)).collect();
         // Check them all before writing any: a pack that stays would otherwise
@@ -683,10 +681,7 @@ impl GitStore {
             };
             loose
                 .write_buf(kind, &data)
-                .map_err(|e| StoreError::Backend {
-                    context: "unpacking an object",
-                    cause: e,
-                })?;
+                .map_err(|e| StoreError::backend("unpacking an object", e))?;
             let path = loose.object_path(oid);
             std::fs::File::open(&path)
                 .and_then(|file| file.sync_all())

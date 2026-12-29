@@ -9,15 +9,15 @@ from a run of the whole corpus, and CI fails when they are out of date.
 
 <!-- generated:figure -->
 
-**2,223 of 3,897 scenarios pass (57.04%), 217 fail and 1,457 are unsupported.**
+**2,227 of 3,897 scenarios pass (57.15%), 213 fail and 1,457 are unsupported.**
 
 TCK commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`.
 
 | Outcome | Scenarios | Share | Meaning |
 |---|---|---|---|
 | passed, by running the query | 1,916 | 49.17% | the rows, the side effects and any control query matched |
-| passed, by refusing the query | 307 | 7.88% | the TCK demands a compile-time error, and acetone gave it |
-| **failed**, accepted | 209 | 5.36% | the TCK demands a compile-time error, and acetone accepted the query |
+| passed, by refusing the query | 311 | 7.98% | the TCK demands a compile-time error, and acetone gave it |
+| **failed**, accepted | 205 | 5.26% | the TCK demands a compile-time error, and acetone accepted the query |
 | **failed**, refused | 7 | 0.18% | the query is valid, and acetone refused it |
 | **failed**, wrong result | 1 | 0.03% | wrong rows, wrong side effects, or an error when run |
 | unsupported, deferred syntax | 1,125 | 28.87% | acetone refused syntax or a function it does not claim to support |
@@ -32,7 +32,7 @@ By area of the corpus:
 
 | Area | Scenarios | Passed | Failed | Unsupported | Pass rate |
 |---|---|---|---|---|---|
-| clauses | 1,251 | 966 | 48 | 237 | 77.22% |
+| clauses | 1,251 | 970 | 44 | 237 | 77.54% |
 | expressions | 2,616 | 1,246 | 169 | 1,201 | 47.63% |
 | useCases | 30 | 11 | 0 | 19 | 36.67% |
 
@@ -87,11 +87,9 @@ result on others.
 | `SyntaxError: UnexpectedSyntax` | 11 |
 | `SyntaxError: InvalidParameterUse` | 4 |
 | `SyntaxError: NegativeIntegerArgument` | 4 |
-| `SyntaxError: NonConstantExpression` | 3 |
 | `SyntaxError: InvalidDelete` | 2 |
 | `SyntaxError: UndefinedVariable` | 2 |
 | `SyntaxError: VariableAlreadyBound` | 2 |
-| `SyntaxError: AmbiguousAggregationExpression` | 1 |
 | `SyntaxError: FloatingPointOverflow` | 1 |
 | `SyntaxError: RelationshipUniquenessViolation` | 1 |
 

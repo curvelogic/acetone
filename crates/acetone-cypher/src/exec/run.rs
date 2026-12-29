@@ -451,11 +451,25 @@ fn run_versioned(
     // The last clause has no next one to read the clock for it.
     governor.poll_clock()?;
     // A trailing `CALL p YIELD cols` with no RETURN projects its yielded
-    // columns as the result (openCypher's implicit projection).
+    // columns as the result (openCypher's implicit projection), after those of
+    // the CALLs before it. A WITH ends what the clauses before it named.
     if result.is_none()
-        && let Some(BoundClause::Call { yields, .. }) = query.clauses.last()
-        && !yields.is_empty()
+        && let Some(BoundClause::Call { yields: last, .. }) = query.clauses.last()
+        && !last.is_empty()
     {
+        let since = query
+            .clauses
+            .iter()
+            .rposition(|clause| matches!(clause, BoundClause::With(_)))
+            .map_or(0, |with| with + 1);
+        let yields: Vec<_> = query.clauses[since..]
+            .iter()
+            .filter_map(|clause| match clause {
+                BoundClause::Call { yields, .. } => Some(yields),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         result = Some(QueryResult {
             columns: yields.iter().map(|y| y.name.clone()).collect(),
             rows: std::mem::take(&mut rows)
@@ -1984,8 +1998,11 @@ fn project(
         .map(|item| item.name.clone())
         .collect();
 
-    // Rows carrying the projected values (and, merged, the pre-projection
-    // slots so ORDER BY / WITH..WHERE can see the union scope).
+    // Rows carrying the projected values, and for ORDER BY / WITH..WHERE,
+    // which read the union scope, the pre-projection slots too. Those are
+    // dropped before the rows leave this clause: a later clause must not pay
+    // for variables that went out of scope (acetone-7qw.24).
+    let keep_scope = !projection.order_by.is_empty() || projection.where_clause.is_some();
     let mut merged: Vec<Row> = Vec::new();
 
     if projection.aggregating {
@@ -2027,14 +2044,15 @@ fn project(
         if groups.is_empty() && projection.grouping_items.is_empty() {
             groups.push(Vec::new());
         }
+        let no_row = Row::default();
         for group in groups {
             let mark = ctx.governor.held();
             let group_bytes: u64 = group.iter().map(Row::held_bytes).sum();
-            let representative = group.first().cloned().unwrap_or_default();
-            let mut out = representative.clone();
-            ctx.governor.hold(out.held_bytes().saturating_mul(2))?;
+            let representative = group.first().unwrap_or(&no_row);
+            let mut out = output_row(representative, keep_scope);
+            ctx.governor.hold(out.held_bytes())?;
             for item in &projection.items {
-                let value = eval_with_group(&item.expr, &group, &representative, ctx)?;
+                let value = eval_with_group(&item.expr, &group, representative, ctx)?;
                 out.set(item.var, value);
             }
             ctx.governor.row(merged.len())?;
@@ -2045,7 +2063,7 @@ fn project(
     } else {
         for row in rows {
             let mark = ctx.governor.held();
-            let mut out = row.clone();
+            let mut out = output_row(&row, keep_scope);
             ctx.governor.hold(out.held_bytes())?;
             for item in &projection.items {
                 let value = eval_held(&item.expr, &row, ctx)?;
@@ -2126,11 +2144,9 @@ fn project(
     // WITH ... WHERE filters in the union scope, LAST — openCypher's
     // sub-clause order is ORDER BY -> SKIP -> LIMIT -> WHERE, i.e. the
     // predicate sees the truncated result (acetone-2ck.9; previously it
-    // ran before SKIP/LIMIT, a recorded divergence). Under DISTINCT the
-    // predicate therefore sees first-seen representative rows only —
-    // visible solely for pre-scope variables the binder over-accepts in
-    // this position (conceded limit, acetone-1qj; real openCypher
-    // rejects those queries outright).
+    // ran before SKIP/LIMIT, a recorded divergence). After DISTINCT or an
+    // aggregation the row's old slots are those of one row of the group; the
+    // binder admits only expressions that are the same for all of them.
     if is_with && let Some(predicate) = &projection.where_clause {
         let mut kept = Vec::new();
         for row in merged {
@@ -2141,7 +2157,26 @@ fn project(
         merged = kept;
     }
 
+    if keep_scope {
+        for row in &mut merged {
+            let before = row.held_bytes();
+            row.keep_only(projection.items.iter().map(|item| item.var));
+            ctx.governor
+                .release(before.saturating_sub(row.held_bytes()));
+        }
+    }
+
     Ok((columns, merged))
+}
+
+/// The row a projection fills in: empty, or with `row`'s slots for the
+/// sub-clauses that read them.
+fn output_row(row: &Row, keep_scope: bool) -> Row {
+    if keep_scope {
+        row.clone()
+    } else {
+        Row::default()
+    }
 }
 
 /// The row bound a following `WITH` imposes on an UNWIND's
@@ -2503,6 +2538,33 @@ mod tests {
             let copies = COPIES.with(|count| count.get()) - before;
             // The first pattern of the second case starts from every leaf.
             assert!(copies < 40, "{cypher}: {copies} copies");
+        }
+    }
+
+    /// Variables that went out of scope are gone from the rows, so a clause
+    /// costs the same however many went before it.
+    #[test]
+    fn a_projection_copies_no_dropped_variable() {
+        use crate::exec::eval::row_copies::VALUES;
+        let copied = |with: &str, clauses: usize| {
+            let cypher = format!(
+                "UNWIND range(1, 20) AS x {}RETURN count(*)",
+                with.repeat(clauses)
+            );
+            let before = VALUES.with(|count| count.get());
+            run(&cypher, &EmptyGraph, QueryLimits::default()).expect("runs");
+            VALUES.with(|count| count.get()) - before
+        };
+        for with in [
+            "WITH x + 1 AS x ",
+            "WITH x + 1 AS x WHERE x > 0 ",
+            "WITH x + 1 AS x ORDER BY x ",
+            "WITH DISTINCT x + 1 AS x WHERE x > 0 ",
+            "WITH x + 1 AS x, count(*) AS c ",
+            "WITH x + 1 AS x, count(*) AS c ORDER BY x ",
+        ] {
+            let (ten, twenty, forty) = (copied(with, 10), copied(with, 20), copied(with, 40));
+            assert_eq!(forty - twenty, 2 * (twenty - ten), "{with}");
         }
     }
 
