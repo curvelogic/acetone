@@ -1935,9 +1935,16 @@ fn migrate(
 fn gc(repo_path: &Path, graph: Option<&str>) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let stats = repo.gc().context("consolidating the object store")?;
+    let mut notes = String::new();
+    if stats.unpacked > 0 {
+        notes += &format!("; unpacked {} unreachable object(s)", stats.unpacked);
+    }
+    if stats.kept_packs > 0 {
+        notes += &format!("; kept {} earlier pack(s)", stats.kept_packs);
+    }
     outln!(
         "gc: packed {} object(s) ({} delta, {} whole) into {} bytes; \
-         pruned {} loose object(s), {} superseded pack(s)",
+         pruned {} loose object(s), {} superseded pack(s){notes}",
         stats.objects,
         stats.deltas,
         stats.whole,
