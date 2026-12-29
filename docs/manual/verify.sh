@@ -348,6 +348,7 @@ assert_contains "$OUT" '1 property set' "SET settles owner"
 OUT="$("$ACETONE" status)"
 assert_contains "$OUT" 'merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`' "tier is still in conflict"
 expect_error "$ACETONE" commit -m "merge handover"
+assert_contains "$ERR_OUT" 'cannot commit: 1 unresolved conflict(s)' "commit refuses while tier is in conflict"
 OUT="$("$ACETONE" query 'MATCH (s:Service {name: "search"}) SET s.tier = "critical"')"
 assert_contains "$OUT" '1 property set' "SET settles tier"
 OUT="$("$ACETONE" commit -m "merge handover")"
@@ -363,6 +364,7 @@ expect_error "$ACETONE" checkout main
 assert_contains "$ERR_OUT" 'branch "main" is checked out in the worktree at ' "a branch checked out elsewhere is refused"
 assert_contains "$ERR_OUT" 'switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)' "and the way on is named"
 expect_error "$ACETONE" branch -d main
+assert_contains "$ERR_OUT" 'branch "main" is checked out in the worktree at ' "nor can it be deleted from here"
 "$ACETONE" checkout handover > /dev/null
 "$ACETONE" query "CREATE (:Service {name: 'mail'})" > /dev/null
 "$ACETONE" commit -m "Add mail" > /dev/null
