@@ -39,7 +39,7 @@ repository = "https://github.com/curvelogic/acetone"
 # Gate A). >= 0.85 required (RUSTSEC-2025-0140 in older gix-date).
 # Feature-minimised: object/ref plumbing only — no network transports, no
 # attributes/filters, no `command` support, so gix cannot spawn processes.
-gix = { version = "0.85", default-features = false, features = [
+gix = { version = "0.90", default-features = false, features = [
     "sha1",
     "sha256",
 ] }
