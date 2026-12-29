@@ -127,7 +127,7 @@ known parser gap:
 
 ```console
 $ acetone query 'MATCH (n) WHERE n:Service RETURN n.name'
-error: line 1, column 18: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, SET, REMOVE, DELETE or DETACH DELETE), found ':'
+error: line 1, column 18: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, MERGE, SET, REMOVE, DELETE or DETACH DELETE), found ':'
 ```
 
 The alternative is simply to put the label in the pattern —
