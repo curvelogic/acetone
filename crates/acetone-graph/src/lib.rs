@@ -36,6 +36,7 @@ pub mod index;
 pub mod lock;
 pub mod merge;
 pub mod migrate;
+mod names;
 pub mod refns;
 pub mod repo;
 
