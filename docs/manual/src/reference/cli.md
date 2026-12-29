@@ -329,8 +329,12 @@ NaN-blind.
 
 ### `acetone reindex`
 
-Rebuild every declared index from the nodes map. A no-op when the indexes are
-already consistent; repairs any divergence `fsck` reports.
+Rebuild the workspace's derived maps from their sources: every declared index
+from the nodes map, and the reverse edge map from the forward one. A no-op
+when they are already right. Repairs an index or reverse edge map that `fsck`
+reports in the workspace; commit the result. For one in a committed version,
+run [`acetone migrate`](#acetone-migrate---min-bytes-n---mask-bits-n---max-bytes-n).
+Refused during a merge.
 
 ### `acetone schema [--at <REF>]`
 
@@ -477,10 +481,11 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 
 Verify repository integrity: manifest decode, chunk reachability and
 prolly-tree structure for every version reachable from workspaces, branches
-and tags; edge-map symmetry, index consistency and declared-constraint
-breaches as advisories; and a history-independence spot-check (a
-non-canonical map is an error). Exits non-zero when any error-severity
-finding exists. See the [recovery runbook](../recovery/runbook.md).
+and tags; that the reverse edge map and every index are exactly what the
+edges and nodes imply; and that the node, edge, reverse edge and index maps
+are stored in canonical form. All of those are errors. Declared-constraint
+breaches are advisories. Exits non-zero when any error-severity finding
+exists. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc`
 
@@ -493,12 +498,14 @@ after churn to reclaim space.
 
 Rewrite all history under new chunk parameters, producing new hashes
 (ADR-0025). A version-preserving re-chunk — `format_version` is unchanged —
-that re-encodes every version and rebuilds the commit graph, preserving each
+that re-encodes every version, rebuilding its indexes and reverse edge map
+from the nodes and edges, and rebuilds the commit graph, preserving each
 commit's message, author and committer. Each flag defaults to the
 repository's current value, so a no-flag `migrate` re-chunks under the same
 parameters (a repair: hashes come out unchanged, by history-independence,
 except where a map was
-[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)).
+[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
+or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
 head.
 

@@ -19,21 +19,21 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **chunk reachability** — every chunk each prolly tree references is present
   in the object store;
 - **prolly-tree structure** — trees are well-formed, and a
-  history-independence spot-check confirms each map is in canonical form (a
-  non-canonical map is an error: it would break the identical-content ⇒
-  identical-hash invariant);
+  history-independence check confirms the node, edge, reverse edge and index
+  maps are in canonical form (a non-canonical map is an error: it would break
+  the identical-content ⇒ identical-hash invariant);
 - **graph consistency** — no dangling edges (you saw this catch a real one
   mid-merge in the [history chapter](history-branch-merge.md), where it
   named the exact edge the commit error would not);
-- **derived-data consistency** — edge-map symmetry (`edges_rev` mirrors
-  `edges_fwd`) and index agreement with the nodes map;
+- **derived data** — the reverse edge map is exactly the one `edges_fwd`
+  implies, and each index exactly the one the nodes map implies;
 - **schema constraints** — nodes breaching a declared `--require` or
   `--unique` constraint are named, per version.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
-exit status is non-zero. **Advisories** cover the derived-data and
-constraint checks — index divergence is repairable in place by
-[`acetone reindex`](schema-and-indexes.md), and a constraint breach (possible
+exit status is non-zero. That includes a wrong index or reverse edge map,
+because queries answer from them; [`acetone reindex`](schema-and-indexes.md)
+rebuilds both. **Advisories** cover the constraint checks: a breach (possible
 in repositories written before writes, imports and declarations all enforced
 constraints) is a data problem to fix with ordinary writes, not a corruption
 of record. A healthy repository is one word:
@@ -245,10 +245,11 @@ new chunk-size parameters (a future format-version bump plugs into the same
 engine). Run with no flags it re-chunks under the repository's *current*
 parameters — and here the history-independence invariant makes a quietly
 spectacular guarantee: rebuilding every tree from scratch reproduces
-byte-identical roots, so every commit hash comes out **unchanged**. (The one
-exception is what the repair is for: a map
+byte-identical roots, so every commit hash comes out **unchanged**. (The
+exceptions are what the repair is for, and `fsck` reports both as errors: a map
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
-which `fsck` reports as an error.) A no-flag migrate is therefore a safe
+and [a wrong index or reverse edge map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map).)
+A no-flag migrate is therefore a safe
 repair pass:
 
 ```console

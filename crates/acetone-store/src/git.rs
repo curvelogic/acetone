@@ -1362,6 +1362,53 @@ impl ChunkStore for GitStore {
     }
 }
 
+/// A [`ChunkStore`] that addresses chunks as its [`GitStore`] would and
+/// keeps none of them.
+///
+/// For working out what root some contents *would* have without writing
+/// anything: a verifier must not add objects to the repository it checks,
+/// and must work on read-only media. `get` finds nothing, so only
+/// operations that never read back what they put can use it
+/// (`acetone_prolly::build_sorted`).
+#[derive(Debug, Clone, Copy)]
+pub struct ChunkHasher {
+    kind: gix::hash::Kind,
+    max_chunk_size: u64,
+}
+
+impl GitStore {
+    /// A [`ChunkHasher`] with this store's hash function and size cap.
+    pub fn chunk_hasher(&self) -> ChunkHasher {
+        ChunkHasher {
+            kind: self.object_hash(),
+            max_chunk_size: self.max_chunk_size,
+        }
+    }
+}
+
+impl ChunkStore for ChunkHasher {
+    fn put(&self, data: &[u8]) -> Result<Hash, StoreError> {
+        let size = data.len() as u64;
+        if size > self.max_chunk_size {
+            return Err(StoreError::ObjectTooLarge {
+                size,
+                limit: self.max_chunk_size,
+            });
+        }
+        gix::objs::compute_hash(self.kind, gix::object::Kind::Blob, data)
+            .map(Hash::from_oid)
+            .map_err(|e| StoreError::backend("hashing chunk", e))
+    }
+
+    fn get(&self, _hash: &Hash) -> Result<Option<Bytes>, StoreError> {
+        Ok(None)
+    }
+
+    fn max_chunk_size(&self) -> u64 {
+        self.max_chunk_size
+    }
+}
+
 /// Whether a tag message carries a signature block that gix does **not**
 /// parse out of the message. gix 0.62 recognises only OpenPGP blocks (its
 /// `pgp_signature` field); tags signed with `gpg.format=ssh` end their

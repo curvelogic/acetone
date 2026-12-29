@@ -604,7 +604,7 @@ fn encode_opt_value(value: Option<&acetone_model::Value>) -> Result<Option<Vec<u
 /// Rebuild the reverse edge map from a forward edge map: one key-only entry
 /// per forward edge, re-encoded in reverse order. The reverse map mirrors
 /// the forward map exactly (Invariant #5; the same relation `fsck` checks).
-fn rebuild_reverse<S: ChunkStore>(
+pub(crate) fn rebuild_reverse<S: ChunkStore>(
     store: &S,
     edges_fwd: &Root,
     params: ChunkParams,
@@ -962,7 +962,10 @@ fn stale_discriminators<S: ChunkStore>(
 /// Read the label definitions of a `schema` map root, keyed by label name.
 /// Every schema entry in a schema map, decoded (labels, indexes, rel types) —
 /// used to rebuild the derived index maps for a merged manifest.
-fn schema_entries<S: ChunkStore>(store: &S, schema: &Root) -> Result<Vec<SchemaEntry>, GraphError> {
+pub(crate) fn schema_entries<S: ChunkStore>(
+    store: &S,
+    schema: &Root,
+) -> Result<Vec<SchemaEntry>, GraphError> {
     let mut out = Vec::new();
     for item in scan(store, schema, ..)? {
         let (key, value) = item?;

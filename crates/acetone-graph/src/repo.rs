@@ -1936,9 +1936,10 @@ impl Repository {
         })
     }
 
-    /// Rebuild every declared index map from the workspace `nodes`, to
-    /// identical roots (spec §3.3, Invariant #5). A no-op when the indexes are
-    /// already consistent. Takes the single-writer lock.
+    /// Rebuild every derived map of the workspace, the declared indexes and
+    /// `edges_rev`, to identical roots (spec §3.3, Invariant #5). A no-op
+    /// when they are already right; refused during a merge. Takes the
+    /// single-writer lock. See [`Transaction::reindex`].
     pub fn reindex(&self) -> Result<(), GraphError> {
         self.begin_write()?.reindex()
     }
@@ -3659,18 +3660,18 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
-    /// Rebuild every declared index map from the workspace `nodes` and persist
-    /// the result (spec §3.3, Invariant #5: `reindex` reproduces identical
-    /// roots). A no-op — same manifest hash — when the indexes are already
-    /// consistent.
+    /// Rebuild every derived map of the workspace and persist the result:
+    /// each declared index from `nodes`, and `edges_rev` from `edges_fwd`
+    /// (spec §3.3, Invariant #5: `reindex` reproduces identical roots). A
+    /// no-op — same manifest hash — when they are already right.
+    ///
+    /// Refuses with [`GraphError::MergeInProgress`] while a merge is in
+    /// progress.
     pub fn reindex(mut self) -> Result<(), GraphError> {
-        let store = &self.repo.store;
-        let entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
-        let indexes = crate::index::rebuild_all(store, &self.manifest, &entries)?;
-        let manifest = Manifest {
-            indexes,
-            ..self.manifest.clone()
-        };
+        if self.repo.workspace_snapshot()?.merge_in_progress() {
+            return Err(GraphError::MergeInProgress);
+        }
+        let manifest = crate::index::rebuild_derived(&self.repo.store, self.manifest.clone())?;
         self.persist_manifest(manifest)
     }
 
