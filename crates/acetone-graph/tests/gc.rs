@@ -98,6 +98,62 @@ fn gc_reclaims_space_after_churn() {
     assert_eq!(snapshot.nodes().expect("nodes").len(), 500);
 }
 
+/// The everyday sequence that used to add a pack per run: the workspace saved
+/// before the first gc is unreachable once it is committed, and that kept the
+/// first pack for ever (acetone-i0at.5).
+#[test]
+fn repeated_gc_keeps_one_pack_and_does_not_grow_the_store() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    let write = |ids: std::ops::Range<i64>, value: i64, commit: bool| {
+        let mut tx = repo.begin_write().expect("begin");
+        for i in ids {
+            let key = NodeKey::new("N", vec![Value::Int(i)]).expect("k");
+            let v = BTreeMap::from([("v".to_owned(), Value::Int(i * value))]);
+            tx.put_node(&key, &NodeRecord::new([], v)).expect("n");
+        }
+        if commit {
+            tx.commit("write", &[], None).expect("commit");
+        } else {
+            tx.save().expect("save");
+        }
+    };
+    write(0..2000, 7, true);
+    let git_dir = repo.store().git_dir().to_path_buf();
+    let mut old_workspaces = Vec::new();
+    for round in 1..=4 {
+        write(round * 100..round * 100 + 1, 11, false);
+        old_workspaces.push(
+            repo.store()
+                .read_ref("refs/worktree/acetone/workspace")
+                .expect("read")
+                .expect("workspace"),
+        );
+        repo.gc().expect("gc with the workspace dirty");
+        write(round * 100..round * 100 + 1, 13, true);
+
+        let before = dir_size(&git_dir);
+        let stats = repo.gc().expect("gc");
+        assert_eq!((stats.pruned_packs, stats.kept_packs), (1, 0));
+        assert!(stats.unpacked > 0, "the old workspace is unreachable");
+        let packs = std::fs::read_dir(git_dir.join("objects/pack"))
+            .expect("read_dir")
+            .filter(|e| e.as_ref().expect("entry").path().extension() == Some("pack".as_ref()));
+        assert_eq!(packs.count(), 1);
+        // The few unreachable objects are now whole where the old pack may have
+        // held a delta, so allow for that. Keeping both packs added over 13%.
+        let after = dir_size(&git_dir);
+        assert!(
+            after <= before + before / 20,
+            "round {round}: {before} to {after} bytes"
+        );
+    }
+    for tree in old_workspaces {
+        assert!(repo.store().contains_object(&tree).expect("lookup"));
+    }
+    assert!(acetone_graph::fsck(&repo).expect("fsck").is_clean());
+}
+
 #[test]
 fn gc_preserves_uncommitted_workspace_state() {
     // The highest-stakes gc safety property: consolidation must treat the
