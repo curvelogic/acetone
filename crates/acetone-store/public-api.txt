@@ -330,7 +330,7 @@ pub type acetone_store::ConsolidateOptions::Output = T
 #[non_exhaustive] pub struct acetone_store::ConsolidateStats
 pub acetone_store::ConsolidateStats::deltas: usize
 pub acetone_store::ConsolidateStats::expired: usize
-pub acetone_store::ConsolidateStats::expiry_skipped: bool
+pub acetone_store::ConsolidateStats::expiry_skipped: core::option::Option<&'static str>
 pub acetone_store::ConsolidateStats::kept_packs: usize
 pub acetone_store::ConsolidateStats::objects: usize
 pub acetone_store::ConsolidateStats::pack_bytes: u64
@@ -404,6 +404,7 @@ pub fn acetone_store::GitStore::other_worktrees_on(&self, &str, &str) -> core::r
 pub fn acetone_store::GitStore::overwrite_ref(&self, &str, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::peel_tag(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::read_tag(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<acetone_store::TagObject>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::remote_names(&self) -> alloc::vec::Vec<alloc::string::String>
 pub fn acetone_store::GitStore::resolve_symref(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::restart_workspace_tree(&self, &acetone_store::Hash, &acetone_store::WorkspaceStart) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::rewrite_commit(&self, &acetone_store::RewriteCommit<'_>) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>

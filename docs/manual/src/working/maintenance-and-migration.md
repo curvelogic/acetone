@@ -106,8 +106,10 @@ What to know about its behaviour:
   days have passed since then and since it was last written. `--grace-days`
   sets another period, and `--keep-unreachable` deletes nothing. Do not use
   `--grace-days 0` while anything else reads or writes the repository. Whatever
-  a reflog, a git index or an unfinished rebase still names is kept too. If an
-  object that a ref needs is missing, gc deletes nothing and says so.
+  a reflog, a git index, an unfinished rebase or git's commit-graph still names
+  is kept too, and so is whatever an object that stays refers to. If an object
+  that a ref needs is missing, a pack's index is damaged, or the repository sets
+  `extensions.preciousObjects`, gc deletes nothing and says so.
 - **One pack.** Each run replaces the pack before it. Objects in the old pack
   that nothing reaches any more are written out as loose objects first, and the
   output counts them. An earlier pack stays if another graph or a code branch

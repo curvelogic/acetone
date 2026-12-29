@@ -180,7 +180,7 @@ fn the_grace_period_can_be_changed_or_the_deletion_turned_off() {
 #[test]
 fn whatever_git_still_names_is_kept() {
     type Leave = fn(&Path, &str);
-    let cases: [(&str, Leave); 7] = [
+    let cases: [(&str, Leave); 9] = [
         ("nothing", |_, _| {}),
         ("a reflog", |repo, hash| {
             let null = "0".repeat(40);
@@ -214,6 +214,14 @@ fn whatever_git_still_names_is_kept() {
             let line = format!("{hash} {hash} A <a@example.invalid> 1 +0000\tmoved\n");
             std::fs::write(logs.join("HEAD"), line).expect("write");
         }),
+        ("a commit-graph", |repo, hash| {
+            let write = ["commit-graph", "write", "--stdin-commits"];
+            git_stdin(repo, &write, format!("{hash}\n").as_bytes());
+        }),
+        ("a split commit-graph", |repo, hash| {
+            let write = ["commit-graph", "write", "--split", "--stdin-commits"];
+            git_stdin(repo, &write, format!("{hash}\n").as_bytes());
+        }),
     ];
     for (place, leave) in cases {
         let (dir, store) = new_store();
@@ -223,8 +231,10 @@ fn whatever_git_still_names_is_kept() {
         gc(&store);
         leave(&repo, &dropped.to_hex());
         pass_time(&repo, 15 * DAY);
-        let expired = gc(&store).expired;
-        assert_eq!(expired > 0, place == "nothing", "{place}");
+        let stats = gc(&store);
+        assert_eq!(stats.expired > 0, place == "nothing", "{place}");
+        // Named, so not on the list either: its grace period has not begun.
+        assert_eq!(stats.unexpired, 0, "{place}");
         let there = GitStore::open(&repo)
             .expect("open")
             .get(&chunk)
@@ -355,6 +365,37 @@ fn what_a_young_object_refers_to_is_kept() {
     git(&repo, &["fsck", "--strict"]);
 }
 
+/// git's own `gc` moves unreachable objects into a cruft pack, where they last
+/// for its own grace period. What they refer to must last as long.
+#[test]
+fn what_a_packed_unreachable_object_refers_to_is_kept() {
+    for co_tenant in [false, true] {
+        let run = if co_tenant { co_tenant_gc } else { gc };
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        let (shared, _) = commit(&store, "refs/heads/graph", "shared");
+        run(&store);
+        let mut new = NewCommit::new(b"b", "summary\n", "b");
+        let anchors = [shared, store.put(b"other").expect("put")];
+        new.anchors = &anchors;
+        let dropped = store.create_commit(&new).expect("commit").to_hex();
+        commit(&store, "refs/heads/graph", "base");
+        git(&repo, &["gc", "--cruft"]);
+        assert!(!loose_path(&repo, &dropped).exists());
+        let packed = git(&repo, &["cat-file", "-t", &dropped]);
+        assert_eq!(packed.trim(), "commit");
+
+        // Retires the pack that holds the chunk, which is then loose.
+        assert!(run(&store).unpacked > 0);
+        assert!(loose_path(&repo, &shared.to_hex()).exists());
+        pass_time(&repo, 15 * DAY);
+        assert!(run(&store).expired > 0, "the first commit goes");
+        git(&repo, &["update-ref", "refs/heads/back", &dropped]);
+        git(&repo, &["fsck", "--strict"]);
+        assert!(store.get(&shared).expect("get").is_some());
+    }
+}
+
 #[test]
 fn storing_an_object_again_starts_its_grace_period_again() {
     let (dir, store) = new_store();
@@ -407,9 +448,29 @@ fn nothing_is_deleted_while_a_needed_object_is_missing() {
     let mut options = ConsolidateOptions::default();
     options.expire_unreachable = Some(Duration::ZERO);
     let stats = store.consolidate(options).expect("gc");
-    assert!(stats.expiry_skipped);
+    assert!(stats.expiry_skipped.expect("skipped").contains("missing"));
     assert_eq!(stats.expired, 0);
     assert!(loose_path(&repo, &chunk.to_hex()).exists());
+}
+
+/// What a pack holds, and so what it needs, cannot be told from a bad index.
+#[test]
+fn nothing_is_deleted_while_a_pack_has_a_damaged_index() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    commit(&store, "refs/heads/main", "base");
+    store.put(b"unreachable").expect("put");
+    let pack = repo.join("objects/pack");
+    let stem = format!("pack-{}", "0".repeat(40));
+    std::fs::write(pack.join(format!("{stem}.idx")), "not an index").expect("write");
+    let mut options = ConsolidateOptions::default();
+    options.expire_unreachable = Some(Duration::ZERO);
+    let stats = store.consolidate(options.clone()).expect("gc");
+    let why = stats.expiry_skipped.expect("skipped");
+    assert!(why.contains("index of a pack"), "{why}");
+    assert_eq!(stats.expired, 0);
+    std::fs::remove_file(pack.join(format!("{stem}.idx"))).expect("remove");
+    assert_eq!(store.consolidate(options).expect("gc").expired, 1);
 }
 
 #[test]
@@ -422,7 +483,10 @@ fn a_repository_whose_objects_are_precious_loses_none() {
     let store = GitStore::open(&repo).expect("reopen");
     let mut options = ConsolidateOptions::default();
     options.expire_unreachable = Some(Duration::ZERO);
-    assert_eq!(store.consolidate(options).expect("gc").expired, 0);
+    let stats = store.consolidate(options).expect("gc");
+    let why = stats.expiry_skipped.expect("skipped");
+    assert!(why.contains("preciousObjects"), "{why}");
+    assert_eq!(stats.expired, 0);
     assert_eq!(loose(&repo).len(), 1);
 }
 

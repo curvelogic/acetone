@@ -4430,6 +4430,48 @@ fn gc_deletes_unreachable_objects_when_told_to() {
     assert!(!both.status.success());
 }
 
+/// acetone-dxhx.6: both commands commit only their own rewrite, and a rekey
+/// under a key of several properties says that it cannot be done here.
+#[test]
+fn rekey_and_rename_rel_type_refuse_other_work_and_composite_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let refused = |args: &[&str], expected: &str| {
+        let out = acetone(&repo, args);
+        assert!(!out.status.success(), "{args:?} must refuse");
+        assert!(
+            stderr(&out).contains(expected),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    };
+    ok(&["declare-label", "H", "--key", "name"]);
+    ok(&["declare-label", "P", "--key", "x", "--key", "y"]);
+    ok(&["declare-rel-type", "OLD"]);
+    ok(&[
+        "query",
+        "CREATE (:H {name: 'a'})-[:OLD]->(:H {name: 'b'}), (:P {x: 1, y: 2})",
+    ]);
+
+    let rekey = ["rekey", "H", "a", "z", "-m", "r"];
+    let rename = ["rename-rel-type", "OLD", "NEW", "-m", "r"];
+    refused(&rekey, "uncommitted changes");
+    refused(&rename, "uncommitted changes");
+    ok(&["commit", "-m", "seed"]);
+    refused(&["rekey", "H", "a", "a", "-m", "r"], "to the same key");
+    refused(
+        &["rekey", "P", "1", "3", "-m", "r"],
+        "this command takes a key of one property, and the label's key is (\"x\", \"y\")",
+    );
+    ok(&rekey);
+    ok(&rename);
+}
+
 /// ADR-0094: `put-node` takes only declared labels, and every way to declare a
 /// key over nodes that contradict it is refused with the nodes listed.
 #[test]

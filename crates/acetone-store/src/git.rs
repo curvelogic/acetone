@@ -391,6 +391,25 @@ impl GitStore {
         self.repo.path()
     }
 
+    /// The names of the remotes the repository's configuration holds. A name
+    /// may contain `/`, so a remote-tracking ref does not say by itself where
+    /// its remote's name ends.
+    ///
+    /// Read past the trust filter, which hides a repository's own remotes at
+    /// the reduced trust acetone opens with. Compare the names with ref names
+    /// and do nothing else with them: the configuration is untrusted.
+    pub fn remote_names(&self) -> Vec<String> {
+        self.repo
+            .config_snapshot()
+            .plumbing()
+            .sections_by_name("remote")
+            .into_iter()
+            .flatten()
+            .filter_map(|section| section.header().subsection_name())
+            .map(|name| name.to_string())
+            .collect()
+    }
+
     /// The commit the current-branch `pointer` resolves to, whether it is on a
     /// branch (its tip) or **detached** (the commit directly). `None` only when
     /// there is no such commit — an unborn branch, or an absent pointer. Unlike
@@ -987,13 +1006,7 @@ impl GitStore {
             .map_err(|e| StoreError::backend(what, e))?;
         let oid = gix::objs::compute_hash(self.object_hash(), kind, &data)
             .map_err(|e| StoreError::backend(what, e))?;
-        // The file is looked up again after the touch: `gc` may have set it aside
-        // between the open and the touch, and then not have seen the touch.
-        let path = self.loose_path(&oid);
-        let touched = std::fs::File::open(&path)
-            .and_then(|file| file.set_modified(std::time::SystemTime::now()))
-            .and_then(|()| std::fs::metadata(&path).map(|_| ()));
-        let refused = match touched {
+        let refused = match crate::expire::touch(&self.loose_path(&oid), || {}) {
             Ok(()) => return Ok(oid),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if self.is_packed_now(&oid)? {
