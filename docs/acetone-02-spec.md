@@ -38,7 +38,7 @@ A graph version is a **manifest**: a small canonical record listing the root has
 
 `schema` — label definitions, key declarations, constraints, index declarations. `nodes` — node key → node record (secondary labels, properties). `edges_fwd` — (src key, type, dst key, disc) → edge record (properties). `edges_rev` — (dst key, type, src key, disc) → empty. `idx/<name>` — declared property indexes, `(label, [property names], [encoded values], node key)` → empty; a **composite** index over more than one property keys on the ordered value tuple, a single-property index on a one-element tuple (ADR-0027). `conflicts` — present only in a merge-in-progress workspace; see §6.
 
-`edges_rev` MUST be maintained transactionally with `edges_fwd`; indexes MUST be consistent with `nodes` in every committed manifest. Both are derived data: `fsck` MUST report one whose root is not exactly the root its source implies as an error, and `acetone reindex` rebuilds both, which MUST reproduce identical roots.
+`edges_rev` MUST be maintained transactionally with `edges_fwd`; indexes MUST be consistent with `nodes` in every committed manifest. Both are derived data: `fsck` MUST report one whose root is not exactly the root its source implies as an error, and `acetone reindex` rebuilds both, which MUST reproduce identical roots. An index has no entry for a node whose indexed value is absent, null or NaN; any other value that an index entry cannot encode MUST be refused, never left out.
 
 ### 3.4 Encodings
 

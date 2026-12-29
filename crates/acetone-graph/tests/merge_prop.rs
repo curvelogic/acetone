@@ -8,12 +8,14 @@
 //! (`commit_allow_empty` — plain `commit` refuses no-change commits,
 //! acetone-k78).
 
+use acetone_graph::GraphError;
 use acetone_graph::merge::{ManifestMerge, MergeConflict, merge_manifests};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::manifest::Manifest;
 use acetone_model::records::NodeRecord;
+use acetone_prolly::{ChunkParams, ProllyError};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -221,6 +223,26 @@ fn edge_merge_rebuilds_the_reverse_map_to_match_a_direct_build() {
         oracle.encode(),
         "merged manifest (incl. rebuilt edges_rev) must equal a direct build"
     );
+}
+
+/// The merged roots would otherwise be read and written with the base's
+/// parameters, which is a different tree for the same contents.
+#[test]
+fn sides_with_other_chunk_parameters_are_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+    let manifest = apply_and_commit(&repo, &Edits::from([(1, Some(1))]), "one");
+    let odd = Manifest {
+        chunk_params: ChunkParams::new(256, 8, 4096).expect("params"),
+        ..manifest.clone()
+    };
+    for (ours, theirs) in [(&odd, &manifest), (&manifest, &odd)] {
+        let err = merge_manifests(repo.store(), &manifest, ours, theirs).expect_err("refused");
+        assert!(
+            matches!(err, GraphError::Prolly(ProllyError::ParamsMismatch)),
+            "{err:?}"
+        );
+    }
 }
 
 proptest! {

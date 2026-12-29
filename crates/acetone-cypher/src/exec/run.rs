@@ -451,11 +451,25 @@ fn run_versioned(
     // The last clause has no next one to read the clock for it.
     governor.poll_clock()?;
     // A trailing `CALL p YIELD cols` with no RETURN projects its yielded
-    // columns as the result (openCypher's implicit projection).
+    // columns as the result (openCypher's implicit projection), after those of
+    // the CALLs before it. A WITH ends what the clauses before it named.
     if result.is_none()
-        && let Some(BoundClause::Call { yields, .. }) = query.clauses.last()
-        && !yields.is_empty()
+        && let Some(BoundClause::Call { yields: last, .. }) = query.clauses.last()
+        && !last.is_empty()
     {
+        let since = query
+            .clauses
+            .iter()
+            .rposition(|clause| matches!(clause, BoundClause::With(_)))
+            .map_or(0, |with| with + 1);
+        let yields: Vec<_> = query.clauses[since..]
+            .iter()
+            .filter_map(|clause| match clause {
+                BoundClause::Call { yields, .. } => Some(yields),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         result = Some(QueryResult {
             columns: yields.iter().map(|y| y.name.clone()).collect(),
             rows: std::mem::take(&mut rows)
@@ -2396,16 +2410,14 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
             Ok(Value::List(values))
         }
         "sum" => {
-            let mut int_sum = 0i64;
+            // Wide enough for any number of rows, so whether the sum fits is
+            // judged once, at the end, whatever order the rows come in.
+            let mut int_sum = 0i128;
             let mut float_sum = 0.0f64;
             let mut is_float = false;
             for value in &values {
                 match value {
-                    Value::Int(n) => {
-                        int_sum = int_sum
-                            .checked_add(*n)
-                            .ok_or(ExecError::Overflow { span: *span })?;
-                    }
+                    Value::Int(n) => int_sum += i128::from(*n),
                     Value::Float(x) => {
                         is_float = true;
                         float_sum += x;
@@ -2421,7 +2433,9 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
             if is_float {
                 Ok(Value::Float(float_sum + int_sum as f64))
             } else {
-                Ok(Value::Int(int_sum))
+                i64::try_from(int_sum)
+                    .map(Value::Int)
+                    .map_err(|_| ExecError::Overflow { span: *span })
             }
         }
         "avg" => {

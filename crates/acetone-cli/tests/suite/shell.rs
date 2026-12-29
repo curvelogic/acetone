@@ -3,54 +3,14 @@
 //! meta-command logic as the interactive rustyline path, minus the terminal
 //! editing that needs a PTY.
 
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
-
-fn init(repo: &Path) {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let ok = Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-        .status
-        .success();
-    assert!(ok, "init");
-}
-
-/// Pipe `input` into `acetone shell` and return its output.
-fn shell(repo: &Path, input: &str) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .expect("write stdin");
-    child.wait_with_output().expect("wait shell")
-}
-
-fn out(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn err(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
-}
+use crate::common::{init, shell, stderr, stdout};
 
 #[test]
 fn a_query_runs_in_the_shell() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), "RETURN 1 + 1 AS two;\n:quit\n");
-    let s = out(&o);
+    let s = stdout(&o);
     assert!(s.contains("two"), "should show the column: {s}");
     assert!(s.contains('2'), "should show the value: {s}");
 }
@@ -66,7 +26,7 @@ fn declare_then_query_in_the_same_session() {
          MATCH (h:Host) RETURN h.hostname;\n\
          :quit\n",
     );
-    let s = out(&o);
+    let s = stdout(&o);
     // The freshly declared label is picked up by the later query in the same
     // session (no stale catalogue), and the create + match both work.
     assert!(
@@ -91,7 +51,7 @@ fn commit_and_status_in_the_shell() {
          :status\n\
          :quit\n",
     );
-    let s = out(&o);
+    let s = stdout(&o);
     assert!(s.contains("committed "), "commit should report a hash: {s}");
     assert!(s.contains("On branch main"), ":status should run: {s}");
     assert!(s.contains("workspace: clean"), "clean after commit: {s}");
@@ -109,7 +69,7 @@ fn schema_meta_command_shows_declarations() {
          :schema\n\
          :quit\n",
     );
-    let s = out(&o);
+    let s = stdout(&o);
     assert!(s.contains("Labels"), "{s}");
     assert!(s.contains("Host"), "{s}");
     assert!(s.contains("RUNS"), "{s}");
@@ -121,7 +81,7 @@ fn unknown_meta_command_does_not_end_the_session() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), ":nope\nRETURN 42 AS answer;\n:quit\n");
-    let s = out(&o);
+    let s = stdout(&o);
     assert!(s.contains("unknown command ':nope'"), "{s}");
     // The session survived the bad command and ran the following query.
     assert!(
@@ -137,7 +97,7 @@ fn unterminated_final_statement_runs_at_eof() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), "RETURN 7 AS lucky");
-    let s = out(&o);
+    let s = stdout(&o);
     assert!(s.contains("lucky"), "column: {s}");
     assert!(s.contains('7'), "value: {s}");
 }
@@ -149,8 +109,8 @@ fn shell_query_errors_go_to_stderr_not_stdout() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), "RETURN;\n:quit\n");
-    let stdout = out(&o);
-    let stderr = err(&o);
+    let stdout = stdout(&o);
+    let stderr = stderr(&o);
     assert!(
         stderr.contains("error:"),
         "the error should be on stderr: stderr={stderr:?} stdout={stdout:?}"
@@ -168,8 +128,8 @@ fn shell_meta_command_errors_go_to_stderr() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), ":commit\n:nope\n:quit\n");
-    let stdout = out(&o);
-    let stderr = err(&o);
+    let stdout = stdout(&o);
+    let stderr = stderr(&o);
     assert!(
         stderr.contains("error:") && stderr.contains("usage: :commit"),
         "the :commit usage error should be on stderr: {stderr:?}"
@@ -192,7 +152,7 @@ fn shell_null_and_string_null_render_distinctly() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), "RETURN null AS a, 'null' AS b;\n:quit\n");
-    let s = out(&o);
+    let s = stdout(&o);
     assert!(s.contains("NULL"), "genuine NULL should show as NULL: {s}");
     assert!(
         s.contains("null"),
@@ -207,7 +167,7 @@ fn shell_caps_large_result_and_reports_true_total() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), "UNWIND range(1, 1500) AS n RETURN n;\n:quit\n");
-    let s = out(&o);
+    let s = stdout(&o);
     assert!(
         s.contains("more rows (showing first 1000"),
         "the cap notice should appear: {s}"
@@ -227,7 +187,7 @@ fn shell_wide_char_table_borders_align() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), "RETURN '你好世界' AS name;\n:quit\n");
-    let s = out(&o);
+    let s = stdout(&o);
     let border = s
         .lines()
         .find(|l| l.starts_with('┌'))
@@ -248,7 +208,7 @@ fn help_lists_the_meta_commands() {
     let dir = tempfile::tempdir().unwrap();
     init(dir.path());
     let o = shell(dir.path(), ":help\n:quit\n");
-    let s = out(&o);
+    let s = stdout(&o);
     for expected in [":commit", ":status", ":schema", ":declare-label", ":cancel"] {
         assert!(s.contains(expected), "help should list {expected}: {s}");
     }

@@ -453,11 +453,21 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             unary(*op, value, *span)
         }
         BoundExpr::Binary { op, lhs, rhs, span } => {
-            // AND/OR/XOR need ternary short-circuit handling over both
-            // sides; everything else evaluates strictly.
+            // AND/OR/XOR work on ternary truth values, and AND and OR stop
+            // at a left side that decides them; everything else evaluates
+            // strictly.
             match op {
                 BinaryOp::And | BinaryOp::Or | BinaryOp::Xor => {
                     let a = truth(&eval_held(lhs, row, ctx)?, *span)?;
+                    let decided = matches!(
+                        (op, a),
+                        (BinaryOp::And, Some(false)) | (BinaryOp::Or, Some(true))
+                    );
+                    // A right side that can never be a boolean is a mistake
+                    // in the query, so it is still reported.
+                    if decided && !is_never_boolean(rhs) {
+                        return Ok(ternary_to_value(a));
+                    }
                     let b = truth(&eval_held(rhs, row, ctx)?, *span)?;
                     Ok(ternary_to_value(logic(*op, a, b)))
                 }
@@ -776,6 +786,16 @@ pub fn truth(value: &Value, span: Span) -> Result<Ternary, ExecError> {
             message: format!("expected a boolean, got {}", other.type_name()),
             span,
         }),
+    }
+}
+
+/// Whether an expression is written as a value of another type.
+fn is_never_boolean(expr: &BoundExpr) -> bool {
+    use crate::ast::Literal;
+    match expr {
+        BoundExpr::Literal { value, .. } => !matches!(value, Literal::Boolean(_) | Literal::Null),
+        BoundExpr::ListLiteral { .. } | BoundExpr::MapLiteral { .. } => true,
+        _ => false,
     }
 }
 

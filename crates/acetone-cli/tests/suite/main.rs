@@ -1,0 +1,20 @@
+//! The CLI's integration tests, driving the shipped binary. They are one test
+//! binary, so that they share `common` and an unused helper is a warning. Add
+//! a new file here as a module.
+
+mod common;
+
+mod authorship;
+mod autodeclare;
+mod export;
+mod import;
+mod index;
+mod parallel_edges;
+mod params;
+mod property_types;
+mod scheduled_import;
+mod schema_apply;
+mod shell;
+mod surrogate_mint;
+mod trojan_source;
+mod zero_width;

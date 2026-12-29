@@ -18,11 +18,11 @@
 
 use std::collections::BTreeSet;
 
-use acetone_store::{Bytes, ChunkStore, Hash};
+use acetone_store::{ChunkStore, Hash};
 
 use crate::Root;
 use crate::error::ProllyError;
-use crate::node::{Node, read_node};
+use crate::node::{Located, Node};
 
 /// Estimate how many entries a tree holds, by sampling each level
 /// (acetone-2ck.2).
@@ -58,18 +58,18 @@ pub fn estimate_entries<S: ChunkStore>(store: &S, root: &Root) -> Result<usize, 
     const LEVEL_SAMPLES: usize = 8;
 
     let mut level = root.top_level();
-    // (hash, parent's last-key claim) of the nodes sampled at `level`, and
-    // how many nodes that level is estimated to hold in total.
-    let mut frontier: Vec<(Hash, Option<Bytes>)> = vec![(root.hash(), None)];
+    // The nodes sampled at `level`, and how many nodes that level is
+    // estimated to hold in total.
+    let mut frontier = vec![Located::root(root)];
     let mut level_width: f64 = 1.0;
 
     while level > 0 {
         let mut fanout_total = 0usize;
         let mut sampled = 0usize;
-        let mut children: Vec<(Hash, Option<Bytes>)> = Vec::new();
-        for (hash, claim) in &frontier {
-            let Node::Inner(refs) = read_node(store, hash, level, claim.as_deref(), None)? else {
-                unreachable!("level > 0 is checked by read_node")
+        let mut children: Vec<Located> = Vec::new();
+        for node in &frontier {
+            let Node::Inner(refs) = node.read(store)? else {
+                unreachable!("level > 0 is checked by the read")
             };
             if refs.is_empty() {
                 return Ok(0);
@@ -80,7 +80,7 @@ pub fn estimate_entries<S: ChunkStore>(store: &S, root: &Root) -> Result<usize, 
             // the next level's sample is spread across the whole tree
             // rather than clustered under one parent.
             for i in spread(refs.len(), LEVEL_SAMPLES.div_ceil(frontier.len())) {
-                children.push((refs[i].hash, Some(refs[i].last_key.clone())));
+                children.push(node.child(&refs, i));
             }
         }
         level_width *= fanout_total as f64 / sampled.max(1) as f64;
@@ -92,8 +92,8 @@ pub fn estimate_entries<S: ChunkStore>(store: &S, root: &Root) -> Result<usize, 
     // `frontier` is now leaves, and `level_width` their estimated count.
     let mut entries_total = 0usize;
     let mut sampled = 0usize;
-    for (hash, claim) in &frontier {
-        let Node::Leaf(entries) = read_node(store, hash, 0, claim.as_deref(), None)? else {
+    for node in &frontier {
+        let Node::Leaf(entries) = node.read(store)? else {
             unreachable!("level 0 is a leaf")
         };
         entries_total += entries.len();
@@ -147,20 +147,18 @@ pub fn collect_reachable_chunks<S: ChunkStore>(
     if !out.insert(root.hash) {
         return Ok(());
     }
-    // (hash, level, parent's last-key claim) frontier of internal nodes
-    // still to read. The root has no parent claim.
-    let mut frontier: Vec<(Hash, u8, Option<Bytes>)> = Vec::new();
+    // The internal nodes still to read.
+    let mut frontier: Vec<Located> = Vec::new();
     if root.top_level() > 0 {
-        frontier.push((root.hash, root.top_level(), None));
+        frontier.push(Located::root(root));
     }
-    while let Some((hash, level, claim)) = frontier.pop() {
-        let node = read_node(store, &hash, level, claim.as_deref(), None)?;
-        let Node::Inner(refs) = node else {
-            unreachable!("level > 0 checked by read_node")
+    while let Some(node) = frontier.pop() {
+        let Node::Inner(refs) = node.read(store)? else {
+            unreachable!("level > 0 checked by the read")
         };
-        for r in refs {
-            if out.insert(r.hash) && level > 1 {
-                frontier.push((r.hash, level - 1, Some(r.last_key)));
+        for (i, r) in refs.iter().enumerate() {
+            if out.insert(r.hash) && node.level > 1 {
+                frontier.push(node.child(&refs, i));
             }
         }
     }
