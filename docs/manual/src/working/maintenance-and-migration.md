@@ -235,7 +235,12 @@ commit graph — preserving each commit's message, author and committer
 for every commit**. Sharing the result means a force-push. It exists for the
 standalone repository that *is* the graph — no code co-tenant, no fetched
 clones to diverge — and wants a single-format history, or wants to retune
-storage. It refuses a dirty or mid-merge workspace. Annotated tags come
+storage. It refuses a dirty or mid-merge workspace. It compares every object it
+reads with its hash, and if one does not match it names it and stops before it
+moves any branch or tag
+([recovery](../recovery/runbook.md#a-corrupt-object)). It does not read the old
+indexes or reverse edge maps, which it rebuilds, so to check the old history
+itself, run `fsck` first. Annotated tags come
 along faithfully — each tag object is rewritten preserving its name, tagger
 and message, pointing at the rewritten commit. The one tag migrate cannot
 carry is a **signed** one (made with `git tag -s`; `acetone tag` never
