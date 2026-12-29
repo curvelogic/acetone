@@ -1226,10 +1226,10 @@ pub(crate) fn match_path(
     let shared: std::rc::Rc<Vec<NodeValue>>;
     let anchors: &[NodeValue] = match pattern.start.var {
         // Bound variable: pinned (bound null or non-node matches nothing).
-        Some(var) if state.row.contains(var) => match state.row.get(var) {
+        Some(var) if state.row.contains(var) => match state.row.get_ref(var) {
             Value::Node(node) => {
                 pinned = true;
-                owned = vec![node];
+                owned = vec![node.clone()];
                 &owned
             }
             _ => return Ok(Vec::new()),
@@ -1635,32 +1635,26 @@ fn walk_steps(
                 if !node_satisfies(neighbour, node_pattern, &state.row, ctx)? {
                     continue;
                 }
+                // Before the row is copied, so that an edge that does not
+                // match costs no more than the unit it is charged.
+                if !rel_is_the_bound_one(rel, rel_pattern.var, &state.row) {
+                    continue;
+                }
                 let mut next = MatchState {
                     row: state.row.clone(),
                     used_rels: state.used_rels.clone(),
                 };
                 next.used_rels.insert(rel.id.clone());
-                if let Some(var) = rel_pattern.var {
-                    if next.row.contains(var) {
-                        // Bound: an equality constraint (bound null or a
-                        // non-relationship matches nothing).
-                        match next.row.get(var) {
-                            Value::Relationship(bound) if bound.id == rel.id => {}
-                            _ => continue,
-                        }
-                    } else {
-                        next.row.set(var, Value::Relationship(rel.clone()));
-                    }
+                if let Some(var) = rel_pattern.var
+                    && !next.row.contains(var)
+                {
+                    next.row.set(var, Value::Relationship(rel.clone()));
                 }
-                if let Some(var) = node_pattern.var {
-                    if next.row.contains(var) {
-                        match next.row.get(var) {
-                            Value::Node(bound) if bound.id == neighbour.id => {}
-                            _ => continue,
-                        }
-                    } else {
-                        next.row.set(var, Value::Node(neighbour.clone()));
-                    }
+                // One already bound is this neighbour: `node_satisfies`.
+                if let Some(var) = node_pattern.var
+                    && !next.row.contains(var)
+                {
+                    next.row.set(var, Value::Node(neighbour.clone()));
                 }
                 let mut next_path = path.clone();
                 next_path.push(rel, neighbour);
@@ -1749,10 +1743,10 @@ fn expand_var_length(
     // hop sequence (openCypher bound relationships, TCK Match4 [8]): the
     // pattern matches only the path traversing that list, in order.
     let pinned: Option<Vec<EntityId>> = match rel_pattern.var {
-        Some(var) if state.row.contains(var) => match state.row.get(var) {
+        Some(var) if state.row.contains(var) => match state.row.get_ref(var) {
             Value::List(items) => {
                 let mut ids = Vec::with_capacity(items.len());
-                for item in &items {
+                for item in items {
                     match item {
                         Value::Relationship(rel) => ids.push(rel.id.clone()),
                         // A non-relationship element matches nothing.
@@ -1806,7 +1800,7 @@ fn expand_var_length(
             }
             let target_ok = match node_pattern.var {
                 Some(var) if next.row.contains(var) => {
-                    matches!(next.row.get(var), Value::Node(bound) if bound.id == from.id)
+                    matches!(next.row.get_ref(var), Value::Node(bound) if bound.id == from.id)
                 }
                 Some(var) => {
                     next.row.set(var, Value::Node(from.clone()));
@@ -1902,12 +1896,23 @@ fn node_satisfies(
     if let Some(var) = pattern.var
         && row.contains(var)
     {
-        match row.get(var) {
+        match row.get_ref(var) {
             Value::Node(bound) if bound.id == node.id => {}
             _ => return Ok(false),
         }
     }
     properties_satisfy(&pattern.properties, &node.properties, row, ctx)
+}
+
+/// Does `rel` agree with `var`, if the row already binds it? Null, or a value
+/// that is not a relationship, matches nothing.
+fn rel_is_the_bound_one(rel: &RelValue, var: Option<VarId>, row: &Row) -> bool {
+    match var {
+        Some(var) if row.contains(var) => {
+            matches!(row.get_ref(var), Value::Relationship(bound) if bound.id == rel.id)
+        }
+        _ => true,
+    }
 }
 
 fn rel_satisfies(
@@ -2003,9 +2008,11 @@ fn project(
                 let value = eval(&projection.items[index].expr, &row, ctx)?;
                 key.extend(value.distinct_key());
             }
-            ctx.governor.hold(key.len() as u64)?;
+            let key_bytes = key.len() as u64;
+            ctx.governor.hold(key_bytes)?;
             match group_index.entry(key) {
                 std::collections::hash_map::Entry::Occupied(entry) => {
+                    ctx.governor.release(key_bytes);
                     groups[*entry.get()].push(row);
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -2065,11 +2072,13 @@ fn project(
             for item in &projection.items {
                 key.extend(row.get_ref(item.var).distinct_key());
             }
-            ctx.governor.hold(key.len() as u64)?;
+            let key_bytes = key.len() as u64;
+            ctx.governor.hold(key_bytes)?;
             if seen.insert(key) {
                 ctx.governor.row(kept.len())?;
                 kept.push(row);
             } else {
+                ctx.governor.release(key_bytes);
                 ctx.governor.release(row.held_bytes());
             }
         }
@@ -2360,10 +2369,14 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
         let mut unique: Vec<Value> = Vec::new();
         for value in values {
             let key = value.distinct_key();
-            ctx.governor.hold(key.len() as u64)?;
+            let key_bytes = key.len() as u64;
+            ctx.governor.hold(key_bytes)?;
             if seen.insert(key) {
                 ctx.governor.collection_push(unique.len())?;
                 unique.push(value);
+            } else {
+                ctx.governor.release(key_bytes);
+                ctx.governor.release(value.held_bytes());
             }
         }
         values = unique;
@@ -2451,8 +2464,81 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::source::EmptyGraph;
+    use crate::ast::Direction;
+    use crate::exec::eval::row_copies::COUNT as COPIES;
+    use crate::exec::source::{EmptyGraph, MemoryGraph};
     use std::time::Duration;
+
+    fn run(
+        cypher: &str,
+        graph: &dyn GraphSource,
+        limits: QueryLimits,
+    ) -> Result<QueryResult, ExecError> {
+        let ast = crate::parser::parse(cypher).expect("parses");
+        let catalogue = crate::bind::Catalogue::empty();
+        let mode = crate::bind::BindMode::Lenient;
+        let query = crate::bind::bind(cypher, &ast, &catalogue, mode).expect("binds");
+        execute_with_limits(&query, graph, &BTreeMap::new(), &limits)
+    }
+
+    /// An edge that does not match is charged one unit, so it must not cost a
+    /// copy of the row, whatever the row holds.
+    #[test]
+    fn an_edge_that_does_not_match_copies_no_row() {
+        let mut graph = MemoryGraph::new();
+        let hub = graph.add_node(["H"], BTreeMap::new());
+        let n = 500;
+        for i in 0..n {
+            let leaf = graph.add_node(["L"], BTreeMap::from([("i".to_owned(), Value::Int(i))]));
+            graph.add_rel(&hub, "R", &leaf, BTreeMap::new());
+        }
+        for (first, second) in [
+            ("MATCH (:H)-[r]->(:L {i: 0}) WITH r", "(:H)-[r]->(x)"),
+            ("MATCH (l:L {i: 0}) WITH l", "(:H)-->(l)"),
+        ] {
+            let before = COPIES.with(|count| count.get());
+            let cypher = format!("{first} MATCH {second} RETURN count(*)");
+            let result = run(&cypher, &graph, QueryLimits::default()).expect("runs");
+            assert!(matches!(result.rows[0][..], [Value::Int(1)]), "{cypher}");
+            let copies = COPIES.with(|count| count.get()) - before;
+            // The first pattern of the second case starts from every leaf.
+            assert!(copies < 40, "{cypher}: {copies} copies");
+        }
+    }
+
+    /// A graph whose reads take a while and find nothing.
+    struct Slow(Duration);
+
+    impl GraphSource for Slow {
+        fn all_nodes(&self) -> Vec<NodeValue> {
+            std::thread::sleep(self.0);
+            Vec::new()
+        }
+
+        fn expand(&self, _: &EntityId, _: Direction, _: &[String]) -> Vec<(RelValue, NodeValue)> {
+            Vec::new()
+        }
+
+        fn node(&self, _: &EntityId) -> Option<NodeValue> {
+            None
+        }
+    }
+
+    /// Nothing follows the last clause to read the clock for it.
+    #[test]
+    fn the_end_of_a_query_reads_the_clock() {
+        let limits = |ms| QueryLimits::default().with_wall_clock(Some(Duration::from_millis(ms)));
+        let graph = Slow(Duration::from_millis(400));
+        let cypher = "RETURN size([(a)-->() | 1])";
+        assert!(matches!(
+            run(cypher, &graph, limits(200)),
+            Err(ExecError::ResourceExceeded {
+                limit: ResourceLimit::WallClock,
+                ..
+            })
+        ));
+        assert!(run(cypher, &graph, limits(600_000)).is_ok());
+    }
 
     /// Each assignment copies the entity, so each one reads the clock.
     #[test]

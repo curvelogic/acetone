@@ -18,14 +18,17 @@ pending changes hold *at one moment*.
 - **An estimate from fixed sizes, not a measurement.** A value is 96 bytes
   plus its text or contents; a map is charged by the nodes it needs. So a
   query meets the limit at the same point on every machine, which is what
-  ADR-0036 asks of a limit. On the queries tried, peak memory came to at most
-  1.25 times the limit.
+  ADR-0036 asks of a limit. On the queries tried whose data was their own,
+  peak memory came to at most 1.25 times the limit. A single large value can
+  pass it by more, up to twice, because some copies are counted just after
+  they are made.
 - **What is alive, not a running total.** An expression counts its operands
   until its result replaces them, a clause counts each row until it has used
   it, and each clause starts again from the size of its rows. A total of
   everything ever built would refuse a long query that never holds much.
 - **What the store returns for a scan is not counted**, since the graph
-  bounds it. The per-clause memos of scans and expansions, which do outlive
+  bounds it; nor are the stored keys that a write reads back to change or
+  delete what they name. The per-clause memos of scans and expansions, which do outlive
   one step, keep at most 512 MiB, or the memory limit if that is less. Past
   it they stop keeping results, as at their existing caps.
 
@@ -47,7 +50,9 @@ whole or not at all, and one sort, which the memory limit bounds.
   million rows with single small nodes comes to about 2.6 GiB.
 - `Mutation`, `MutableGraph::into_log` and the log behind them are gone. No
   caller read the log, and it held a second copy of every change.
-- A write counts its changes and then the records made from them, so it may
-  save about half the limit in one statement.
+- A write counts its changes, the records made from them, and each copy of a
+  key, those the save makes included. So it may save about half the limit in
+  one statement, and less where keys are long: a relationship's key holds the
+  keys of both its ends, and is copied six times.
 - Tried and rejected: measuring the allocator, which differs by machine and
   build and counts other threads; and a limit on the total ever built, above.

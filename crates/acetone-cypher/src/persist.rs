@@ -193,6 +193,10 @@ pub(crate) fn persist_changes_within(
     // deleted must not count as a live collision, so a single-statement
     // delete-plus-create (the sanctioned rekey path) is not falsely
     // rejected. A base node's id is exactly its encoded key.
+    for id in &changes.deleted_nodes {
+        // Kept in `deleted_keys` and the staged delete.
+        governor.hold(key_bytes(&id.0).saturating_mul(2))?;
+    }
     let deleted_keys: HashSet<Vec<u8>> = changes
         .deleted_nodes
         .iter()
@@ -236,7 +240,11 @@ pub(crate) fn persist_changes_within(
                 }
             }
         }
-        if !written_keys.insert(key.encode()?) {
+        let encoded = key.encode()?;
+        // Kept in `node_records`, `entity_to_key`, `written_keys` and the
+        // staged put.
+        governor.hold(key_bytes(&encoded).saturating_mul(4))?;
+        if !written_keys.insert(encoded) {
             return Err(PersistError::DuplicateKeyInStatement {
                 label: key.label().to_string(),
                 key: format_key_tuple(key.key()),
@@ -262,6 +270,8 @@ pub(crate) fn persist_changes_within(
     for rel in &changes.deleted_rels {
         governor.poll_clock()?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
+        // Kept in both staged deletes and `deleted_edge_keys`.
+        governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(3))?;
         txn.delete_edge(&edge)?;
     }
     for id in &changes.deleted_nodes {
@@ -285,27 +295,17 @@ pub(crate) fn persist_changes_within(
         for rel in &changes.deleted_rels {
             deleted_edge_keys.insert(bound_edge_key(rel, &entity_to_key)?.encode_fwd()?);
         }
-        // `existing` starts as the base edge keys (minus those freed by a delete
-        // this statement) and grows with each created edge, so a collision with
-        // either base or an earlier create fails the insert.
-        let mut existing: HashSet<Vec<u8>> = HashSet::new();
-        for (key, _) in base.edges()? {
-            governor.poll_clock()?;
-            let enc = key.encode_fwd()?;
-            if !deleted_edge_keys.contains(&enc) {
-                existing.insert(enc);
-            }
-        }
+        let mut created_edge_keys: HashSet<Vec<u8>> = HashSet::new();
         for rel in &changes.created_rels {
             governor.poll_clock()?;
             governor.hold(rel.held_bytes())?;
             let edge = created_edge_key(rel, &entity_to_key, catalogue)?;
-            if !existing.insert(edge.encode_fwd()?) {
-                return Err(PersistError::DuplicateEdge {
-                    rtype: edge.rtype().to_string(),
-                    src: format_node_identity(edge.src().label(), edge.src().key()),
-                    dst: format_node_identity(edge.dst().label(), edge.dst().key()),
-                });
+            let encoded = edge.encode_fwd()?;
+            // Kept in `created_edge_keys` and both staged puts, and then by the
+            // save.
+            governor.hold(key_bytes(&encoded).saturating_mul(3 + SAVED_KEY_COPIES))?;
+            if !created_edge_keys.insert(encoded) {
+                return Err(duplicate_edge(&edge));
             }
             let record = EdgeRecord::new(record_without_disc(
                 convert_map(&rel.properties)?,
@@ -315,11 +315,21 @@ pub(crate) fn persist_changes_within(
             check_rel_types(catalogue, &edge, &record)?;
             txn.put_edge(&edge, &record)?;
         }
+        // Looked up among the created keys, so that the base's are not copied.
+        for (key, _) in base.edges()? {
+            governor.poll_clock()?;
+            let encoded = key.encode_fwd()?;
+            if created_edge_keys.contains(&encoded) && !deleted_edge_keys.contains(&encoded) {
+                return Err(duplicate_edge(&key));
+            }
+        }
     }
     for rel in &changes.modified_rels {
         governor.poll_clock()?;
         governor.hold(rel.held_bytes())?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
+        // Kept in both staged puts, and then by the save.
+        governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2 + SAVED_KEY_COPIES))?;
         let mut properties = convert_map(&rel.properties)?;
         // The discriminator is identity (spec §2): a SET that changes it
         // is refused exactly as a node-key SET is, compared against the
@@ -353,6 +363,27 @@ pub(crate) fn persist_changes_within(
         txn.put_edge(&edge, &record)?;
     }
     Ok(())
+}
+
+/// How many more copies of a relationship's key the save makes, at most, while
+/// it holds the staged ones: the entry it writes to a leaf, and where keys are
+/// long enough to fill a chunk each, one at every level above. A node's key
+/// needs none of its own, as the copies this module makes of it are gone by
+/// then.
+const SAVED_KEY_COPIES: u64 = 3;
+
+/// Estimated bytes of one copy of a key, encoded or not (ADR-0087): its
+/// encoding, which is at least as long as the text in it, and what holds it.
+fn key_bytes(encoded: &[u8]) -> u64 {
+    128u64.saturating_add(encoded.len() as u64)
+}
+
+fn duplicate_edge(edge: &EdgeKey) -> PersistError {
+    PersistError::DuplicateEdge {
+        rtype: edge.rtype().to_string(),
+        src: format_node_identity(edge.src().label(), edge.src().key()),
+        dst: format_node_identity(edge.dst().label(), edge.dst().key()),
+    }
 }
 
 /// The relationship counterpart of the node declared-type check above
@@ -606,6 +637,7 @@ impl<'a> UniqueChecker<'a> {
             // nothing). Using CBOR here admitted a signed-zero breach
             // and falsely rejected NaN pairs (PR #208 review).
             if let Ok(value_enc) = acetone_model::keys::encode_key(std::slice::from_ref(value)) {
+                self.governor.hold(key_bytes(&value_enc))?;
                 let claim = (key.label().to_owned(), (*property).to_owned(), value_enc);
                 if !self.statement_claims.insert(claim) {
                     return Err(PersistError::UniqueViolation {

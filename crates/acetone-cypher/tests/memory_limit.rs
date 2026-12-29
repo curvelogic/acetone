@@ -121,6 +121,9 @@ fn what_a_query_has_finished_with_is_not_counted() {
         "UNWIND range(1, 70) AS i WITH $text + i AS t WITH t AS u RETURN count(u)",
         "WITH range(1, 20000) AS l RETURN size([i IN l | size([x IN [i] | x])])",
         "UNWIND range(1, 90) AS i WITH $text + i AS t RETURN DISTINCT size(t)",
+        // The key of a row that joins a group, or repeats a value.
+        "UNWIND range(1, 2000) AS i RETURN $text AS t, count(*)",
+        "UNWIND range(1, 90) AS i RETURN count(DISTINCT $text)",
         "MATCH (n:N) WITH n WITH n WITH n WITH n WITH n WITH n RETURN count(n)",
     ] {
         run(&graph, cypher, 16).unwrap_or_else(|error| panic!("{cypher}: {error}"));
@@ -240,6 +243,43 @@ fn a_write_is_held_to_the_memory_limit_and_changes_nothing() {
         )
         .expect("one node");
     assert_eq!(count(&repo), "Int(1)");
+}
+
+/// A key is copied for each relationship at its node, and the statement holds
+/// far less text than those copies.
+#[test]
+fn the_keys_a_write_copies_are_counted() {
+    let (_dir, repo) = repo();
+    let rel = SchemaEntry::RelType {
+        name: "R".into(),
+        def: RelTypeDef::new(None, BTreeMap::new(), []).expect("def"),
+    };
+    declare(&repo, &[label("N", BTreeMap::new()), rel]);
+    let parameters = BTreeMap::from([("text".to_owned(), Value::String("x".repeat(100_000)))]);
+    let session = Session::new(&repo);
+    let run = |cypher: &str, mib: u64| {
+        let limits = QueryLimits::default().with_max_memory_bytes(mib * MIB);
+        session.run_with(cypher, &parameters, &limits)
+    };
+    let star: String = (0..100)
+        .map(|i| format!(", (a)-[:R]->(:N {{id: {i}}})"))
+        .collect();
+    let star = format!("CREATE (a:N {{id: $text}}){star}");
+    // Each 10 MB of keys, in several copies.
+    let nodes = "UNWIND range(1, 100) AS i CREATE (:N {id: $text + i})";
+    for cypher in [&star, nodes] {
+        let error = run(cypher, 25).expect_err("too many copies");
+        assert!(error.to_string().contains("memory"), "{error}");
+        assert_eq!(count(&repo), "Int(0)");
+        run(cypher, 100).expect("it fits");
+        if cypher == star {
+            let set = "MATCH (:N)-[r:R]->(:N) SET r.a = 1";
+            assert!(run(set, 25).is_err(), "changed relationships");
+        }
+        let delete = "MATCH (n:N) DETACH DELETE n";
+        assert!(run(delete, 16).is_err(), "deleted keys");
+        run(delete, 100).expect("it fits");
+    }
 }
 
 /// The clock is read while the statement runs and again before it is saved,

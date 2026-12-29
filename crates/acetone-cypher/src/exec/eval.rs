@@ -115,11 +115,30 @@ impl ExecError {
 }
 
 /// One result row: values indexed by VarId.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Row {
     slots: BTreeMap<u32, Value>,
     /// Estimated heap bytes of the values, kept as they change.
     values_bytes: u64,
+}
+
+/// How many rows this thread has copied, for tests that a loop copies none.
+#[cfg(test)]
+pub(crate) mod row_copies {
+    thread_local! {
+        pub(crate) static COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+}
+
+impl Clone for Row {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        row_copies::COUNT.with(|count| count.set(count.get() + 1));
+        Row {
+            slots: self.slots.clone(),
+            values_bytes: self.values_bytes,
+        }
+    }
 }
 
 impl Row {
@@ -1140,9 +1159,9 @@ fn pattern_exists(pattern: &BoundPathPattern, row: &Row, ctx: &EvalCtx) -> Resul
     let pinned: Vec<NodeValue>;
     let scanned: std::rc::Rc<Vec<NodeValue>>;
     let starts: &[NodeValue] = match &pattern.start.var {
-        Some(var) => match row.get(*var) {
+        Some(var) => match row.get_ref(*var) {
             Value::Node(node) => {
-                pinned = vec![node];
+                pinned = vec![node.clone()];
                 &pinned
             }
             Value::Null => return Ok(false),
@@ -1210,7 +1229,7 @@ fn probe_steps(
         ctx.governor.hop()?;
         // A bound relationship variable pins the exact relationship.
         if let Some(var) = rel.var {
-            match row.get(var) {
+            match row.get_ref(var) {
                 Value::Relationship(bound) if bound.id == rel_value.id => {}
                 Value::Relationship(_) => continue,
                 _ => continue,
@@ -1218,7 +1237,7 @@ fn probe_steps(
         }
         // A bound node variable pins the neighbour.
         if let Some(var) = node.var {
-            match row.get(var) {
+            match row.get_ref(var) {
                 Value::Node(bound) if bound.id == neighbour.id => {}
                 _ => continue,
             }
