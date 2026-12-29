@@ -18,6 +18,21 @@ fine.)
 
 ### Changed
 
+- **Breaking: the form of a refspec decides what it means** (ADR-0085). A
+  full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
+  always the current head, and `refs/…` is always that exact path, whatever
+  refs a repository holds. A short name that is both a tag and a branch is
+  refused, naming the two full paths; it used to mean the tag. **What to
+  do:** where a script uses such a name, write `refs/tags/<name>` or
+  `refs/heads/<name>`.
+
+- **Breaking: some names are refused for new branches, tags and co-tenant
+  graphs.** None may be `HEAD`, `@`, another git `*_HEAD` word or a full
+  hash, or start with `-` or `refs/`; a graph also may not take a word
+  acetone uses for its own refs, such as `graphs` or `workspace`. Refs and
+  graphs that already have such names keep working, and the manual shows how
+  to rename them.
+
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
   verb) is now `report_version` 2: each `conflicts.items[]` entry names
@@ -101,6 +116,9 @@ fine.)
   writer holds the lock, during a merge, an abort and `gc`.
 
 ### Fixed
+
+- Creating a branch `a/b` beside a branch `a`, or a tag likewise, says which
+  existing name is in the way instead of reporting a git backend error.
 
 - **A commit or tag author is stored exactly as given, within a size
   limit.** A name or email that starts or ends with whitespace is now

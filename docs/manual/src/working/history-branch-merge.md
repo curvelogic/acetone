@@ -478,12 +478,29 @@ tags cannot be rewritten by `acetone migrate` (the rewritten bytes would
 invalidate the signature), so a signed tag blocks history migration until
 you re-tag or delete it.
 
-Refspecs resolve in git's own order (the first match wins): an exact
-`refs/…` path, then `refs/tags/<name>`, then `refs/heads/<name>`, then a
-commit hash. So in the unlikely event that one name is both a tag and a
-branch, the **tag** wins — just as it would for `git rev-parse` — and the
-full ref name (`refs/heads/<name>`) always reaches the branch
-unambiguously.
+The form of a refspec decides what it means. A full commit hash is always
+that commit, `HEAD` (or `@`) is always the current head, and `refs/…` is
+always that exact path. Anything else is the short name of a tag or a branch.
+If one name is both, acetone refuses it and prints the two full names to
+choose from (`refs/tags/<name>`, `refs/heads/<name>`).
+
+So that a name never looks like one of the other forms, a new branch or tag
+cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full hash, and
+cannot start with `-` or `refs/`. Git stores refs as paths, so `a` and `a/b`
+cannot both be branches, or both be tags.
+
+A repository may already hold such a name, made by plain git or an earlier
+acetone. To rename a branch, create the new one from the old one's full name,
+then delete the old one (`--` lets a name start with `-`; delete with
+`--delete=<name>`):
+
+```sh
+acetone branch better-name refs/heads/HEAD
+acetone branch --delete=HEAD
+```
+
+`acetone tag` works the same way, from `refs/tags/<name>`. If the old branch
+is checked out, check out the new one before deleting it.
 
 Git ancestry suffixes apply on top of any of those: `main~2` is two
 first-parent steps back from `main`, `HEAD^` is the current branch's

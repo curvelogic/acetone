@@ -115,6 +115,36 @@ When to run it: after churn — a large import, a long editing session, a
 history rewrite — or periodically. Between times, loose objects cost disk,
 never correctness.
 
+## Renaming a co-tenant graph
+
+There is no rename command, but a few git commands do it. You may want this
+for a graph whose name `init --co-tenant` no longer accepts, such as `graphs`
+or `workspace`: it still opens, but its name is also one acetone uses for its
+own refs.
+
+Commit your work first, because uncommitted changes do not move. Then, to
+rename `old` to `new`, copy its branches and tags to the new name and attach
+the copy:
+
+```sh
+git fetch --no-tags . 'refs/heads/acetone/old/*:refs/remotes/rename/acetone/new/*'
+git fetch --no-tags . 'refs/tags/acetone/old/*:refs/tags/acetone/new/*'
+acetone --graph new attach
+```
+
+Check the copy with `acetone --graph new log`, then remove the old name:
+
+```sh
+git symbolic-ref --delete refs/acetone/old/HEAD
+git for-each-ref --format='delete %(refname)' refs/heads/acetone/old/ \
+    refs/tags/acetone/old/ refs/worktree/acetone/old/ refs/remotes/rename/ \
+    | git update-ref --stdin
+git update-ref -d refs/acetone/graphs/old
+```
+
+If the graph is shared, push the new branches and tags, delete the old ones
+on the remote, and have each clone run `acetone --graph new attach`.
+
 ## The writer lock
 
 acetone is single-writer per repository: every ref update is serialised

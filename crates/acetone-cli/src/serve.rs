@@ -790,6 +790,7 @@ fn run_query(
                 // lock conflict from a permanent graph error consistently
                 // across verbs (PR #270 review M-2).
                 QueryError::Graph(GraphError::Locked { .. }) => "locked",
+                QueryError::Graph(GraphError::AmbiguousRefspec { .. }) => "ambiguous-ref",
                 QueryError::Graph(_) => "graph",
                 QueryError::WriteAtVersion => "write-at-version",
             };
@@ -965,10 +966,7 @@ fn run_schema(
             stream,
             &json!({"id": id, "ok": crate::commands::schema_document(&entries)}),
         ),
-        Err(e) => write_frame(
-            stream,
-            &json!({"id": id, "error": {"kind": "graph", "message": e.to_string()}}),
-        ),
+        Err(e) => graph_error_frame(stream, id, &e),
     }
 }
 
@@ -1535,6 +1533,7 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
         GraphError::NoSuchBranch { .. } => "no-such-branch",
         GraphError::BranchExists { .. } => "branch-exists",
         GraphError::NoCurrentBranch => "no-current-branch",
+        GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
         GraphError::NothingToCommit => "nothing-to-commit",
         GraphError::MergeInProgress | GraphError::DiscardDuringMerge => "merge-in-progress",
         GraphError::Store(StoreError::InvalidSignature { .. }) => "invalid-author",
