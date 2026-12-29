@@ -88,6 +88,20 @@ fine.)
   do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
   A long chain of `WITH` clauses also no longer slows down with each clause.
 
+- **A match starts from its cheapest node, and lookups take values from
+  earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
+  the pattern written from `b`, where it used to read every node. A key or
+  index lookup serves joins, `IN`, computed values, and batches such as
+  `UNWIND $rows AS r MATCH (n:N {id: r.id})`; and it serves a composite key
+  or index whose values are partly in the pattern and partly in the `WHERE`.
+  Rows without an `ORDER BY` may come in another order. A key that is not
+  there still costs a scan of its label, for one key or for one in an `IN`
+  list. Lookup by key does not see a node that bears the label as a secondary
+  one, which only the library can write (acetone-ujss.11); that now holds for
+  joins and `IN` too. Library
+  (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
+  `GraphSource` has a new method, `seek_budget`, with a default.
+
 - **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
   these are refused where the variable is not projected: in `ORDER BY` after
   `DISTINCT` or an aggregation, as in `RETURN DISTINCT m.x AS x ORDER BY
@@ -319,6 +333,12 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
+  `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,
+  whatever its `id`, and the properties of its relationships were ignored too.
+  Such a pattern now also takes each relationship only once, as `MATCH` does.
+  A query with one may return fewer rows than before.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.
@@ -340,6 +360,24 @@ fine.)
   `whole_repository`; `ConsolidateStats` gains `expired`, `unexpired` and
   `expiry_skipped`; new `DEFAULT_EXPIRY` and
   `GraphRefNamespace::owns_whole_repo`.
+
+- **Breaking: `acetone migrate` keeps a way back and strands no worktree**
+  (ADR-0097, acetone-dxhx.4). It moved every branch and tag but only its own
+  worktree's workspace, so work in another worktree could never be committed
+  after a change of chunk parameters. It now refuses while another worktree has a
+  workspace, and names it. The branches and tags it moves are kept under
+  `refs/acetone/migrate-backups/<n>/`, where nothing kept the old history before,
+  and the manual says how to go back and how to delete them. In a repository
+  shared with code, the graph's own workspace was left behind; it now moves. The
+  output counts only what changed. `migrate` also refuses a merge whose conflicts
+  were all resolved to this branch's side, which it used to leave impossible to
+  finish. **What to do:** commit or discard
+  the changes in other worktrees, then delete their workspace refs as the refusal
+  says; delete the backups when you no longer need them, as the repository holds
+  both histories until then. Format impact: none.
+  Library: `FormatTransform` needs a `describe` method, `MigrateReport`
+  gains `backup_prefix` and `recovered`, `MigrateJournal` gains `transform`, and
+  `GraphError::OtherWorkspaces` and `GraphError::AfterRecovery` are new.
 
 - **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
   ADR-0093). An earlier pack used to stay whenever it held one unreachable

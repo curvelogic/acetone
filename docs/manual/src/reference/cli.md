@@ -535,7 +535,10 @@ except where a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
 or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
-head. If an object it reads does not match its hash, it names the object and
+head, and refuses while another worktree has a workspace. It keeps each branch
+and tag it moves under `refs/acetone/migrate-backups/<n>/`
+([going back](../working/maintenance-and-migration.md#going-back-and-letting-go)),
+and reports only what changed. If an object it reads does not match its hash, it names the object and
 stops, and no branch or tag moves. (If an earlier `migrate` was interrupted, it
 finishes moving that run's branches and tags first.)
 

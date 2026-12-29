@@ -617,7 +617,9 @@ pub enum Command {
     /// each commit's message, author and committer (identity and timestamp).
     /// This is the generic history-rewrite engine; a future `format_version`
     /// bump plugs into the same command. Requires a clean, non-merging
-    /// workspace, which it resets to the rewritten head. Each chunk-parameter
+    /// workspace, which it resets to the rewritten head, and no other worktree
+    /// with a workspace. The branches and tags it moves are kept under
+    /// `refs/acetone/migrate-backups/`. Each chunk-parameter
     /// flag defaults to the repo's current value, so a no-flag `migrate`
     /// re-chunks under the same parameters (a repair: hashes come out
     /// unchanged by history-independence, except where a map was not stored

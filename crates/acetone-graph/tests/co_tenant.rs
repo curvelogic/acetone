@@ -478,7 +478,21 @@ fn migrate_rewrites_only_graph_refs_leaving_code_untouched() {
 
     // Re-chunk migrate: version-preserving but rewrites every graph commit hash.
     let new_params = ChunkParams::new(2048, 13, 131072).expect("params");
-    rewrite_history(&graph, &Rechunk::new(new_params)).expect("migrate");
+    let report = rewrite_history(&graph, &Rechunk::new(new_params)).expect("migrate");
+    assert_eq!(
+        report.backup_prefix.as_deref(),
+        Some("refs/acetone/g/migrate-backups/1/")
+    );
+    assert_eq!(
+        graph
+            .store()
+            .read_ref("refs/acetone/g/migrate-backups/1/heads/main")
+            .expect("read"),
+        Some(graph_branch_before)
+    );
+    // The graph's own workspace followed: it can be written and committed.
+    assert!(!graph.is_dirty().expect("dirty"), "the workspace moved too");
+    seed_graph(&graph, 51);
 
     // The graph's branch was rewritten...
     let graph_branch_after = graph
@@ -751,6 +765,7 @@ fn migrate_recovery_refuses_a_journal_naming_the_code_branch() {
     // head, and hang it off the graph's private journal ref exactly as a real
     // interrupted migration would.
     let journal = MigrateJournal {
+        transform: None,
         swings: vec![RefSwing {
             name: "refs/heads/main".into(),
             expected: Some(code_main),
@@ -894,6 +909,7 @@ fn migrate_recovery_refuses_a_journal_naming_worktree_merge_state() {
         .expect("graph branch exists");
 
     let journal = MigrateJournal {
+        transform: None,
         swings: vec![RefSwing {
             name: "refs/worktree/acetone/merge-head".into(),
             expected: None,

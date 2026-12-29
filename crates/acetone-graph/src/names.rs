@@ -12,9 +12,10 @@ use crate::error::GraphError;
 /// `refs/worktree/acetone/`, where a co-tenant graph's own name also sits
 /// ([`crate::refns`]). A graph with one of these names would share a path
 /// with them.
-const GRAPH_REF_WORDS: [&str; 7] = [
+const GRAPH_REF_WORDS: [&str; 8] = [
     "graphs",
     "merge-head",
+    "migrate-backups",
     "migrate-journal",
     "workspace",
     "workspaces",

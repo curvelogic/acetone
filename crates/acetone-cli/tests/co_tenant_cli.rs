@@ -372,6 +372,7 @@ fn init_refuses_graph_names_acetone_uses_for_its_own_refs() {
         "worktree-graph-anchors",
         "merge-head",
         "migrate-journal",
+        "migrate-backups",
         "HEAD",
         "@",
         "0123456789abcdef0123456789abcdef01234567",
