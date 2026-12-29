@@ -1,10 +1,6 @@
 //! What the CLI tests share: running the shipped binary, reading its output,
 //! and driving a daemon over its socket.
 
-// Each integration-test binary compiles this module separately and uses a
-// different subset of it.
-#![allow(dead_code)]
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -55,6 +51,7 @@ pub fn shell(repo: &Path, input: &str) -> Output {
 }
 
 /// Create a repository at `repo`, which must succeed.
+#[track_caller]
 pub fn init(repo: &Path) {
     let out = Command::new(BIN)
         .arg("init")
@@ -104,13 +101,9 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Start a daemon and wait until it is ready.
-    pub fn start(repo: &Path, socket: &Path) -> Self {
-        Daemon::start_with(repo, socket, &[], &[])
-    }
-
-    /// As [`Daemon::start`], with more arguments and environment variables.
-    pub fn start_with(repo: &Path, socket: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
+    /// Start a daemon with extra arguments and environment variables, and wait
+    /// until it is ready.
+    pub fn start(repo: &Path, socket: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
         let mut child = command(repo, &["serve", "--socket"])
             .arg(socket)
             .args(args)

@@ -3,9 +3,7 @@
 //! predicate on demand, the coined type round-trips through `schema`, and
 //! the default path still refuses — the criterion-3 CLI round-trip.
 
-mod common;
-
-use common::{acetone, init, shell, stderr, stdout};
+use crate::common::{acetone, init, shell, stderr, stdout};
 
 /// A repository with an `Entity` label and two nodes, built through the CLI.
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {

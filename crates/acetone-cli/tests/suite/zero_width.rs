@@ -6,11 +6,9 @@
 //! identically. **Value** output is exempt: emoji ZWJ sequences are
 //! legitimate property data and must render untouched.
 
-mod common;
-
 use std::process::Output;
 
-use common::{acetone, init, stdout};
+use crate::common::{acetone, init, stdout};
 
 #[test]
 fn zero_width_in_identifiers_is_escaped_but_values_keep_emoji() {

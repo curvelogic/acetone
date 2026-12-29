@@ -3,9 +3,7 @@
 //! reach the executor as `$name`, malformed bindings fail loudly naming the
 //! parameter, and `--param` composes with `--at` time travel.
 
-mod common;
-
-use common::{acetone, init, ok, shell, stderr, stdout};
+use crate::common::{acetone, init, ok, shell, stderr, stdout};
 
 /// A repo with a declared `Service` label and two committed nodes.
 fn seeded_repo() -> tempfile::TempDir {

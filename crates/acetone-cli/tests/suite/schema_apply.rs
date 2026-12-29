@@ -3,11 +3,9 @@
 //! shipped binary — define/import/export closed with acetone's own JSON as
 //! the interchange format.
 
-mod common;
-
 use std::path::Path;
 
-use common::{acetone, acetone_with_stdin, init, ok, stderr, stdout};
+use crate::common::{acetone, acetone_with_stdin, init, ok, stderr, stdout};
 
 /// Build a schema with every feature the document carries. The surrogate
 /// label goes in via `apply` itself — the CLI has no imperative surrogate

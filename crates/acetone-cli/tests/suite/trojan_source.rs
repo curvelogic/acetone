@@ -5,11 +5,9 @@
 //! or the `status`/`branch`-list branch-name paths — so it cannot visually
 //! reorder what the user sees. The escaped forms round-trip.
 
-mod common;
-
 use std::path::Path;
 
-use common::{acetone, init, stdout};
+use crate::common::{acetone, init, stdout};
 
 /// A repository with one Host node whose `os` property hides a right-to-left
 /// override between two visible runs.

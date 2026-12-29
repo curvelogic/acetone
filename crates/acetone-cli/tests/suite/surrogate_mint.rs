@@ -2,9 +2,7 @@
 //! (`acetone-yx1o.4`): declare via `schema apply`, create through Cypher
 //! with the ULID minted, survive fsck.
 
-mod common;
-
-use common::{acetone, init, ok};
+use crate::common::{acetone, init, ok};
 
 #[test]
 fn surrogate_declare_create_and_fsck_through_the_binary() {

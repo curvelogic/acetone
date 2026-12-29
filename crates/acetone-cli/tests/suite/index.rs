@@ -1,8 +1,6 @@
 //! End-to-end `acetone declare-index` / `reindex` tests over the real binary.
 
-mod common;
-
-use common::{acetone, init, stderr, stdout};
+use crate::common::{acetone, init, stderr, stdout};
 
 #[test]
 fn declare_index_reindex_and_fsck() {

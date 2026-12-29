@@ -7,15 +7,15 @@
 //! reads an ambient identity: a commit without `params.author` is neutral
 //! even when the daemon's own environment carries `GIT_AUTHOR_*`.
 
-mod common;
-
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::{Value as Json, json};
 
-use common::{Daemon, acetone, command, hello, init, ok, refused, terminal, verb, write_frame};
+use crate::common::{
+    Daemon, acetone, command, hello, init, ok, refused, terminal, verb, write_frame,
+};
 
 const NEUTRAL_NAME: &str = "acetone";
 const NEUTRAL_EMAIL: &str = "acetone@acetone.invalid";
@@ -321,7 +321,7 @@ fn cli_tag_author_round_trips() {
 /// Start `acetone serve` with `GIT_AUTHOR_*` set in ITS environment: the
 /// daemon must never stamp its launcher's identity on a client's commit.
 fn start_daemon(repo: &Path, socket: &Path) -> Daemon {
-    Daemon::start_with(
+    Daemon::start(
         repo,
         socket,
         &[],

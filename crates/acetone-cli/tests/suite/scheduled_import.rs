@@ -3,12 +3,10 @@
 //! snapshot is a detected no-op; the `diff` between two runs is the change
 //! report. Ties together import provenance, no-op detection and diff.
 
-mod common;
-
 use std::fs;
 use std::path::Path;
 
-use common::{acetone, init, stderr, stdout};
+use crate::common::{acetone, init, stderr, stdout};
 
 /// Import a snapshot and return the committed hash, or `None` for a no-op.
 fn import_snapshot(repo: &Path, dir: &Path, name: &str, body: &str) -> Option<String> {

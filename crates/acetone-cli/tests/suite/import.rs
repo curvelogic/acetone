@@ -2,12 +2,10 @@
 //! JSON/NDJSON, edge and branch-isolated imports, asserting provenance
 //! trailers and no-op detection (spec §7, ADR-0021).
 
-mod common;
-
 use std::fs;
 use std::path::Path;
 
-use common::{acetone, init, stderr, stdout};
+use crate::common::{acetone, init, stderr, stdout};
 
 /// Declare a label (staged) and commit it, so the import has a schema and a
 /// non-unborn branch.

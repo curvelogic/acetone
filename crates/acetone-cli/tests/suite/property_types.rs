@@ -11,9 +11,7 @@
 //! something the seek guard may rely on, and the reachability corollary: the
 //! whole path exercised through the binary, not the library.
 
-mod common;
-
-use common::{acetone, init, shell, stderr, stdout};
+use crate::common::{acetone, init, shell, stderr, stdout};
 
 /// A repository with `Host` declared, keyed on `hostname`.
 fn repo_with_host(dir: &tempfile::TempDir, types: &[&str]) -> std::path::PathBuf {

@@ -3,9 +3,7 @@
 //! meta-command logic as the interactive rustyline path, minus the terminal
 //! editing that needs a PTY.
 
-mod common;
-
-use common::{init, shell, stderr, stdout};
+use crate::common::{init, shell, stderr, stdout};
 
 #[test]
 fn a_query_runs_in_the_shell() {

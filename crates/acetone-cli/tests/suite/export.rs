@@ -2,15 +2,13 @@
 //! graph exported and re-imported into a fresh repo reproduces identical map
 //! roots (Invariant #1: identical content → identical roots).
 
-mod common;
-
 use std::fs;
 use std::path::Path;
 use std::process::Output;
 
 use acetone_core::graph::repo::Repository;
 
-use common::{acetone, init, stderr};
+use crate::common::{acetone, init, stderr};
 
 fn ok(o: Output, what: &str) {
     assert!(o.status.success(), "{what}: {}", stderr(&o));

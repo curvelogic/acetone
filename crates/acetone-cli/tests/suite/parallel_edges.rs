@@ -2,9 +2,7 @@
 //! (`acetone-z093.5`): declare a discriminated type via `schema apply`,
 //! create parallel edges through Cypher, read them back, survive fsck.
 
-mod common;
-
-use common::{acetone, init, ok, stderr, stdout};
+use crate::common::{acetone, init, ok, stderr, stdout};
 
 #[test]
 fn discriminated_type_parallel_edges_through_the_binary() {
