@@ -137,6 +137,10 @@ const DIAGNOSTICS: &[(&str, &str)] = &[
         "bind/shortest-path-function",
         "MATCH (a), (b) RETURN shortestPath((a)-[*]-(b))",
     ),
+    (
+        "bind/all-shortest-paths-function",
+        "MATCH (a), (b) RETURN allShortestPaths((a)-[*]-(b))",
+    ),
     ("bind/create-undirected", "CREATE (:A)-[:R]-(:B)"),
     ("bind/merge-variable-length", "MERGE (:A)-[:R*2]->(:B)"),
     (

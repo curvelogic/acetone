@@ -110,6 +110,10 @@ error:  line 1, column 17: exists() is not supported: test a property with `IS N
 input:  MATCH (a), (b) RETURN shortestPath((a)-[*]-(b))
 error:  line 1, column 23: shortestPath() is not supported: match a variable-length path, then `ORDER BY length(p) LIMIT 1`
 
+### bind/all-shortest-paths-function
+input:  MATCH (a), (b) RETURN allShortestPaths((a)-[*]-(b))
+error:  line 1, column 23: allShortestPaths() is not supported: match a variable-length path with `ORDER BY length(p)`, then keep the paths as short as the first
+
 ### bind/create-undirected
 input:  CREATE (:A)-[:R]-(:B)
 error:  line 1, column 12: CREATE requires a directed relationship

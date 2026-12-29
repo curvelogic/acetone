@@ -98,6 +98,10 @@ const RESERVED: &[&str] = &[
     "YIELD",
 ];
 
+/// What to do without allShortestPaths().
+pub(crate) const ALL_SHORTEST_PATHS_INSTEAD: &str = "match a variable-length path with \
+     `ORDER BY length(p)`, then keep the paths as short as the first";
+
 /// What to do without shortestPath().
 pub(crate) const SHORTEST_PATH_INSTEAD: &str =
     "match a variable-length path, then `ORDER BY length(p) LIMIT 1`";
@@ -697,7 +701,9 @@ impl Parser<'_> {
             instead: "name the node or relationship with WITH, then write to that name",
             span: start,
         });
-        if open > 0 && !matches!(self.peek().kind, TokenKind::Ident { .. }) {
+        // `(CASE)` is a reserved word used as a name; a longer CASE is not.
+        let case = self.at_kw("CASE") && self.peek_at(1).kind != TokenKind::RParen;
+        if open > 0 && (case || !matches!(self.peek().kind, TokenKind::Ident { .. })) {
             return expression;
         }
         let (name, _) = self.binding_name("a variable", usage)?;
@@ -1009,10 +1015,17 @@ impl Parser<'_> {
         } else {
             None
         };
-        if (self.at_kw("shortestPath") || self.at_kw("allShortestPaths"))
-            && self.peek_at(1).kind == TokenKind::LParen
-        {
-            return self.unsupported("shortestPath()", SHORTEST_PATH_INSTEAD);
+        for (function, construct, instead) in [
+            ("shortestPath", "shortestPath()", SHORTEST_PATH_INSTEAD),
+            (
+                "allShortestPaths",
+                "allShortestPaths()",
+                ALL_SHORTEST_PATHS_INSTEAD,
+            ),
+        ] {
+            if self.at_kw(function) && self.peek_at(1).kind == TokenKind::LParen {
+                return self.unsupported(construct, instead);
+            }
         }
         let start_span = self.peek().span;
         let start = self.node_pattern()?;
@@ -2575,13 +2588,18 @@ mod tests {
             ),
             (
                 "MATCH allShortestPaths((a)-[*]-(b)) RETURN a",
-                "shortestPath",
+                "allShortestPaths() is not supported: match a variable-length path with",
                 "allShortest",
             ),
             (
                 "MATCH (n) SET (n + 1).x = 1",
                 "writing to an expression",
                 "(n + 1)",
+            ),
+            (
+                "MATCH (n) SET (CASE WHEN true THEN n END).x = 1",
+                "writing to an expression",
+                "(CASE",
             ),
             (
                 "MATCH (n) REMOVE (n.m).x",

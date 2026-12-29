@@ -31,7 +31,7 @@ pub enum ParseError {
     /// More operators applied one on another than the limit, as a long flat
     /// `a AND b AND …` is.
     #[error(
-        "this expression chains more than {limit} operators: test a list with IN or any(), add \
+        "this expression chains too many operators (the limit is {limit} levels): test a list with IN or any(), add \
          one up with reduce(), or work in steps through WITH"
     )]
     ExpressionTooLong { limit: usize, span: Span },

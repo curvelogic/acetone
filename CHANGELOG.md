@@ -245,8 +245,8 @@ fine.)
   `UNION`, `FOREACH`, `LOAD CSV`, `shortestPath()`, `exists()` and the `CALL`,
   `EXISTS`, `COUNT` and `COLLECT` subqueries each say so where they stand, with
   what to write instead. So does a misplaced `ORDER BY`, `SKIP`, `LIMIT` or
-  `WHERE`. A chain of more than 256 operators is refused for its length, and
-  an error about a `CALL` points at the procedure or the yielded column.
+  `WHERE`. A chain of too many operators is refused for its length, and an
+  error about a `CALL` points at the procedure or the yielded column.
   Library: new `ParseError::Unsupported` and `ExpressionTooLong` (a long chain
   used to give `RecursionLimit`) and `BindError::UnsupportedFunction`;
   `CallClause` has a `name_span` and `YieldItem` a `span`.

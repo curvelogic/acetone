@@ -12,7 +12,7 @@ use crate::bind::bound::*;
 use crate::bind::catalogue::Catalogue;
 use crate::bind::error::{BindError, Suggestion};
 use crate::bind::hints;
-use crate::parser::SHORTEST_PATH_INSTEAD;
+use crate::parser::{ALL_SHORTEST_PATHS_INSTEAD, SHORTEST_PATH_INSTEAD};
 use crate::span::Span;
 use crate::suggest::nearest;
 
@@ -1498,7 +1498,7 @@ impl<'a> Binder<'a> {
 
         for (unsupported, instead) in [
             ("shortestPath", SHORTEST_PATH_INSTEAD),
-            ("allShortestPaths", SHORTEST_PATH_INSTEAD),
+            ("allShortestPaths", ALL_SHORTEST_PATHS_INSTEAD),
             (
                 "exists",
                 "test a property with `IS NOT NULL`, and a pattern by writing it in the WHERE",
