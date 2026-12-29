@@ -8,7 +8,8 @@ name: Release
 # GitHub creates it when you publish the draft release, with you as the actor
 # (which satisfies the tag-protection ruleset). There is no manual tagging.
 #
-# Run this from the Actions tab (workflow_dispatch) when a candidate is wanted;
+# Run this from the Actions tab (workflow_dispatch), on main, when a candidate
+# is wanted and CI has passed on main's latest commit;
 # review the draft's binaries; publish when happy. The release body is the
 # curated `## [<version>]` section of CHANGELOG.md (not an auto commit list), so
 # that section must exist before cutting a release. Publishing the draft
@@ -41,10 +42,32 @@ jobs:
   prepare:
     name: Resolve version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # read the CI result of the commit
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
+      - name: Check that this is a commit of main with green CI
+        # A candidate is built only from reviewed code that CI has passed.
+        # Homebrew's bump checks the same from the other side: it verifies
+        # that the archives were attested by this workflow on main.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "releases are built from main only, not from $GITHUB_REF" >&2
+            exit 1
+          fi
+          conclusion=$(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f branch=main -f event=push \
+            --jq '.workflow_runs[0] | .conclusion // .status // "missing"')
+          if [ "$conclusion" != success ]; then
+            echo "CI on $GITHUB_SHA: ${conclusion:-missing}; it must have succeeded" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: v
         # The workspace version is the first top-level `version = "…"` in the

@@ -17,6 +17,10 @@ name: Homebrew bump
 # step; every other step runs with the read-only default token. Until the
 # secret exists the workflow fails loudly at that step (by design).
 #
+# A pre-release does not bump the formula. Before the formula is generated the
+# archives themselves are downloaded, hashed against their `.sha256` assets, and
+# checked to carry this repository's build attestation from release.yml on main.
+#
 # `workflow_dispatch` with a tag input allows manual runs — re-running a failed
 # bump or testing against an existing published release.
 on:
@@ -39,9 +43,11 @@ concurrency:
 jobs:
   bump:
     name: Open tap PR
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     permissions:
       contents: read # checkout the script; download release assets
+      attestations: read # verify where the archives were built
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,14 +72,22 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           echo "Bumping Homebrew formula to $TAG"
-      - name: Download release checksum assets
+      - name: Download the release archives and their checksums
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
         run: |
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern '*.tar.gz.sha256' --dir sha256
+            --pattern 'acetone-*.tar.gz' --pattern 'acetone-*.tar.gz.sha256' \
+            --dir sha256
           ls -l sha256
+      - name: Verify the archives
+        # Each archive must match its checksum asset, and must have been built
+        # by the Release workflow on main. The formula script then requires all
+        # four checksums, so an archive that is missing also fails.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify-release-archives.sh sha256 "$GITHUB_REPOSITORY"
       - name: Generate formula
         # Fails (producing nothing) unless all four per-target checksums are
         # present and well-formed.
@@ -85,8 +99,9 @@ jobs:
           cat acetone.rb
       - name: Open PR against curvelogic/homebrew-tap
         # The ONLY step that sees HOMEBREW_TAP_TOKEN. The tap is public, so the
-        # clone is anonymous; the token is supplied on the push URL and to `gh`
-        # only, and is never written into git config (no credential persist).
+        # clone is anonymous; the token reaches `git push` through a credential
+        # helper that reads the environment, and `gh`; it is never on a command
+        # line and never written into git config.
         # Idempotent on re-run: the branch is force-pushed and PR creation is
         # skipped if an open PR for it already exists.
         env:
@@ -116,7 +131,12 @@ jobs:
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -m "acetone ${VERSION}"
-          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${tap}.git" "HEAD:refs/heads/${branch}"
+          # Single quotes: the helper's own shell reads the token, from its
+          # environment.
+          # shellcheck disable=SC2016
+          git -c credential.helper= \
+              -c credential.helper='!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f' \
+              push --force "https://github.com/${tap}.git" "HEAD:refs/heads/${branch}"
           if [ -n "$(gh pr list --repo "$tap" --head "$branch" --state open --json number --jq '.[].number')" ]; then
             echo "Open PR for ${branch} already exists; branch updated."
             exit 0

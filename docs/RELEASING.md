@@ -26,7 +26,8 @@ The flow:
    human-readable, summarised changelog, not a commit dump. Add new entries
    under `[Unreleased]` as PRs merge so this step is just a rename.
 2. **Build the candidate.** Run the **Release** workflow from the Actions tab
-   (`workflow_dispatch`). It builds `--release` (the workspace
+   (`workflow_dispatch`), on `main`, once CI has passed on `main`'s latest
+   commit; it refuses any other branch or commit. It builds `--release` (the workspace
    `[profile.release]`: `strip`, `lto`, one codegen unit) for each target and
    attaches a `.tar.gz` + `.sha256` to a **draft** release named `v<version>`,
    targeting the exact commit it built:
@@ -87,7 +88,9 @@ The bump is automated: publishing a release triggers
 `.github/workflows/homebrew-bump.yml`, which regenerates `Formula/acetone.rb`
 from the release's four `.sha256` assets (via
 `scripts/generate-homebrew-formula.sh`, runnable locally against downloaded
-assets) and opens a PR on the tap for review. It can also be run manually from
+assets) and opens a PR on the tap for review. It first checks each archive
+against its checksum and its build attestation
+(`scripts/verify-release-archives.sh`). A pre-release does not bump the tap. It can also be run manually from
 the Actions tab with a tag input (e.g. to retry a failed bump).
 
 Cross-repo write needs a dedicated secret, since the default `GITHUB_TOKEN`
