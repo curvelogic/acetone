@@ -339,6 +339,12 @@ fine.)
   Such a pattern now also takes each relationship only once, as `MATCH` does.
   A query with one may return fewer rows than before.
 
+- **`fsck` names a node that contradicts its label's key** (ADR-0094,
+  acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
+  property a second time with another value, or have a key of another length
+  than its label declares, and `fsck` said clean. The manual says how to repair
+  one. Format impact: none.
+
 - **A relationship added and deleted in one transaction no longer needs its
   ends** (acetone-dxhx.14). Such a transaction, which only the library can
   write, was refused with `DanglingEdge` if it also deleted one of the ends,

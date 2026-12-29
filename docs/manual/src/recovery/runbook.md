@@ -54,7 +54,8 @@ severities:
 - **`[error]`** — the version is damaged: some data cannot be read back
   faithfully. `fsck` exits non-zero.
 - **`[advisory]`** — a consistency property is violated but the data is
-  structurally intact (for example, a node breaching a declared constraint,
+  structurally intact (for example, a node breaching a declared constraint
+  or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
   or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
 Error findings you may meet, and where this chapter handles them: a manifest

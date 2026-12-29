@@ -301,6 +301,40 @@ not declare a property type at all until the same release that added
 enforcement, so a graph you built with `acetone` commands has never been able
 to reach this state. Neither can any graph written since, whatever built it.
 
+### A node that contradicts its key
+
+A node's key values live in its key, and its other properties beside it. Up to
+0.7.0, `put-node` followed by `declare-label` could leave a node that held one
+of its key properties a second time, with another value. Such a node answers to
+two names: `h.name` reads the value held beside the key, and `h` in a
+relationship or `get-node` goes by the key. A write that keeps the disagreement
+is now refused, and `fsck` names the nodes that have it:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / nodes: node contradicts its label's key: "Host" ["db1"] holds "name" = "db01" beside it; replace the node
+fsck: 0 error(s), 1 advisory(ies)
+```
+
+A null counts as another value, since it hides the key. So does a key with more
+or fewer values than the label declares.
+
+If the label's key is one property, and the node's key one value, `put-node`
+replaces the node and keeps its relationships. Give it every property the node
+should have, as it also drops those you leave out and the node's secondary
+labels:
+
+```console
+$ acetone put-node Host db1 --prop os=linux
+```
+
+Otherwise delete the node in a query, then create it and its relationships
+again. A query finds it by what `fsck` says it holds, not by its key:
+`h.name = "db01"` here, or `IS NULL` for a null. Another node may really have
+that name, so `RETURN h` before you `DETACH DELETE h`, and if there are two,
+tell them apart by another property. A commit that holds such a node keeps it,
+and `fsck` goes on naming that commit.
+
 ## Changing schema on a populated graph
 
 Schema declarations are ordinary workspace writes: they take effect

@@ -49,8 +49,9 @@ nothing, so adding one over stored data is a change, and is judged.
   delete the odd ones, in the same save if need be.
 - A script that used `put-node` alone must declare its labels first.
 - A repository may already hold such a node under a declared label. It still
-  opens and reads as before, and nothing reports it yet (`acetone-dxhx.13` adds
-  that to `fsck`). A write that keeps the disagreement is refused. `put-node`
+  opens and reads as before, and `fsck` names it (`acetone-dxhx.13`), as an
+  advisory like a constraint breach: the data is intact, and a commit that
+  holds one cannot be corrected. A write that keeps the disagreement is refused. `put-node`
   can remove it, as it replaces the whole record, but only for a key of one
   property, and the node's secondary labels go too; the library has neither
   limit.
