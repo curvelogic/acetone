@@ -190,7 +190,7 @@ answer exists:
 $ acetone merge bump-identity -m "merge bump-identity"
 merge produced 1 conflict(s):
   node "Service" ["identity"] property "version"
-resolve with `acetone resolve --all-ours|--all-theirs` (or write the conflicted entities), then `acetone commit` to complete — or `acetone merge --abort` to back out
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
 error: merge conflicts remain
 ```
 
@@ -205,7 +205,7 @@ $ acetone status
 On branch main
 HEAD: bce960e3498f2360d5e808b31288eb0ae7f245e0
 workspace: dirty
-merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or write the conflicted entities directly), or `acetone merge --abort`
+merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`
 nodes: 12, edges: 15, schema entries: 7
 ```
 
@@ -255,16 +255,49 @@ reproduces exactly the same result, conflict included:
 $ acetone merge bump-identity -m "merge bump-identity"
 merge produced 1 conflict(s):
   node "Service" ["identity"] property "version"
-resolve with `acetone resolve --all-ours|--all-theirs` (or write the conflicted entities), then `acetone commit` to complete — or `acetone merge --abort` to back out
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
 error: merge conflicts remain
 ```
 
 ## Resolving
 
-Cell conflicts are resolved either by **ordinary writes** (just `SET` the
-value you want on the conflicted entity) or wholesale with `acetone resolve`,
-taking every conflicted value from one side. Identity 2.5.0 genuinely
-shipped, so take the incoming side:
+Cell conflicts are resolved either by **ordinary writes** (`SET` the value
+you want on each conflicted property, or `REMOVE` it) or wholesale with
+`acetone resolve`, taking every conflicted value from one side. The two mix:
+`resolve` takes a side only for what is still conflicted.
+
+A write resolves only the properties it names. Say a merge conflicts on both
+`owner` and `tier` of one service, because each branch changed both:
+
+```console
+$ acetone merge handover -m "merge handover"
+merge produced 2 conflict(s):
+  node "Service" ["search"] property "owner"
+  node "Service" ["search"] property "tier"
+…
+```
+
+Until it is resolved, a conflicted property has no value in the workspace.
+Setting `owner` leaves `tier` in conflict, and `commit` refuses until that is
+decided too:
+
+```console
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s.owner = "discovery"'
+1 property set
+$ acetone status
+…
+merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`
+…
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s.tier = "critical"'
+1 property set
+$ acetone commit -m "merge handover"
+committed 9a7018f3aa1a13f360f6b6773f1be175b6dba959
+```
+
+Deleting the node or relationship resolves all its conflicts.
+
+Back in the registry, there is only `version` to settle. Identity 2.5.0
+genuinely shipped, so take the incoming side:
 
 ```console
 $ acetone resolve --all-theirs
@@ -386,6 +419,70 @@ $ git log --oneline --graph --all
 |/
 * 4e04e05 asset registry: initial inventory
 ```
+
+## Several worktrees
+
+`git worktree add` gives a repository a second working copy, with its own
+checked-out branch and its own workspace. Two of them must not work on the same
+branch: each would commit a graph that lacks the other's changes. So acetone,
+like git, refuses to check out a branch that another worktree has, and names
+that worktree:
+
+```console
+$ git worktree add --detach ../review
+$ cd ../review
+$ acetone checkout main
+error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)
+```
+
+`acetone branch -d` refuses such a branch too, since the other worktree's next
+commit would have no parent.
+
+(A co-tenant graph has one checked-out branch for the whole repository, so
+there every worktree is always on the same one. The next check is what protects
+it.)
+
+A branch can still move under a workspace: a forced `git worktree add`, a
+`git fetch` or `git push` into the branch, or a `git reset`. The workspace
+remembers the commit it started from, and `commit` refuses when the branch is
+no longer there:
+
+```console
+$ acetone commit -m "add db3"
+error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e4d131de35f7e4236896d0ece19a3, but this workspace started from 2c036be29e1303d7513de63996b9fd3327832f92, so the commit would overwrite whatever differs between the two; to drop the workspace's changes, run `acetone discard`; to keep its changes, run `acetone branch <new> 2c036be29e1303d7513de63996b9fd3327832f92`, `acetone checkout <new>` and commit there, then merge
+```
+
+Until then the workspace still shows the graph as it was, so `status` calls it
+dirty even if you changed nothing. If you have nothing to keep, `acetone
+discard` brings it up to the branch's current commit. To keep your changes, put
+them on a branch at the commit they started from and merge that. This is the
+one case where `checkout` takes uncommitted changes with it:
+
+```console
+$ acetone branch rescue 2c036be29e1303d7513de63996b9fd3327832f92
+created branch "rescue" at 2c036be29e1303d7513de63996b9fd3327832f92
+$ acetone checkout rescue
+switched to branch "rescue"
+$ acetone commit -m "add db3"
+committed 2694e132d29b58f6301802546510832a8e4e8d1f
+```
+
+Then, in the worktree that has `main`:
+
+```console
+$ acetone merge rescue -m "merge rescue"
+merge commit 0309d830ecd12edee6928c6ea96e3d9524fc591f
+```
+
+If a merge was in progress when its branch moved, `acetone merge --abort` and
+merge again.
+
+Do this before a `git gc`. Nothing but your workspace remembers the commit it
+started from, so if the branch was moved *back* and `git gc` has since deleted
+that commit, `acetone branch` cannot resolve it. (Git's reflog normally keeps
+it for some weeks, but a bare repository has none by default.) The workspace
+itself is safe: `acetone export` its tables, `acetone discard`, and `acetone
+import` them. Import adds and updates, so make any deletions again.
 
 ## Time travel
 

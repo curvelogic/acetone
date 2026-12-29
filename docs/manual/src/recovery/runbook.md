@@ -63,7 +63,8 @@ acetone commit ([damaged refs](#damaged-refs)), a chunk that is absent
 ([missing object](#a-missing-object)) or unreadable
 ([corrupt object](#a-corrupt-object)), a map whose stored tree is not the
 canonical tree for its contents
-([a map not in canonical form](#a-map-not-in-canonical-form)), and an edge
+([a map not in canonical form](#a-map-not-in-canonical-form)), a record that
+[does not decode](#a-record-that-does-not-decode), and an edge
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
@@ -166,11 +167,20 @@ error: unable to unpack header of ./objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b
 error: 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: object corrupt or missing: ./objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298
 ```
 
+An object can also be well formed but wrong: it inflates, but its contents
+are not the ones its name is the hash of. Queries do not check for this, so
+they answer from it without an error. `fsck` hashes every object it reads and
+reports `object <id> is damaged: its stored contents hash to <other id>`.
+`acetone gc` checks too, and stops with the same message before it writes a
+pack or deletes any object. `acetone migrate` stops with it before it moves any
+branch or tag.
+
 **Recovery.** Corruption cannot be repaired in place — the bytes are gone.
 But every object is content-addressed, so an intact copy of the same object
 from **any** clone or backup is, provably, the right bytes. If you have a
-backup (see [Backup and restore](#backup-and-restore)), restore the one
-object:
+backup (see [Backup and restore](#backup-and-restore)) and `fsck` calls the
+damaged object a chunk with a file of its own under `objects/`, restore the
+one object:
 
 ```console
 $ git -C /srv/registry-backup.git cat-file blob 6cc09bd53ab9d19e9d7792961a58dc10a4b60298 > /tmp/chunk.bin
@@ -183,9 +193,15 @@ fsck: clean
 
 Note `hash-object -w` printed the id we needed — content addressing means
 writing the right bytes *is* writing the right object; there is nothing
-else to fix up. If many objects are damaged (a failing disk), do not repair
-object by object: re-clone from the backup instead, as in the
-[next section](#a-missing-object), and retire the disk.
+else to fix up.
+
+This does not work for an object inside a pack, which is where `acetone gc`
+puts them: there is no file to remove, and `hash-object -w` prints the id but
+writes nothing, because git finds the id in the pack. For a packed object, or
+a damaged commit, tree or tag, re-clone from the backup as in the
+[next section](#a-missing-object). If many objects are damaged (a failing
+disk), do not repair object by object: re-clone in the same way, and retire
+the disk.
 
 **Prevention.** Backups (below), and `acetone fsck` on a schedule — it is
 cheap on repositories of this scale and turns silent damage into a named,
@@ -255,6 +271,29 @@ fsck: clean
 `migrate` gives new hashes to the commits that held such a tree and to
 every commit after them, so treat it like any other history rewrite if you
 have pushed the branch. The rest of history keeps its hashes.
+
+## A record that does not decode
+
+**Symptom.** `acetone fsck` reports an error saying that a node, a
+relationship, or a schema, index, reverse edge or conflict entry "does not
+decode". Queries that reach the record fail.
+
+**Cause.** The object holding the record is intact, so this is not disk
+damage: whatever wrote the record wrote it wrongly. That is another tool, or a
+fault in acetone.
+
+**Fix.** For an index or reverse edge entry the message says to run
+`acetone reindex`: see
+[the next section](#a-wrong-index-or-reverse-edge-map). In any other map the
+record cannot be rebuilt, and a version without it is the way back. `fsck`
+reports a map once, for the first version it finds holding it, and checks the
+workspace first, so an error that names the workspace may be in commits too.
+If you can do without the uncommitted changes, run `acetone discard` and then
+`fsck` again: if it is clean, only the workspace was damaged. During a merge,
+which is when there are conflict entries, use `acetone merge --abort` instead:
+`discard` refuses. If `fsck` still reports the error, branch
+from the last commit whose data `acetone query --at <commit>` can still read,
+or restore from a [backup](#backup-and-restore).
 
 ## A wrong index or reverse edge map
 
@@ -376,10 +415,11 @@ nodes: 12, edges: 15, schema entries: 7
 
 Nothing is lost: `main` and all its history are intact; HEAD just points at
 a branch name with no commits. The workspace (still holding your real data)
-now differs from that unborn branch's nothing, hence `dirty`. This state has
-a trap: **a `commit` here would create the misspelled branch** with your
-whole graph as a parentless first commit. Diagnose with git if in doubt —
-`git symbolic-ref HEAD` prints where HEAD really points (`refs/heads/mian`).
+now differs from that unborn branch's nothing, hence `dirty`. `commit` refuses
+here, because the workspace started from a commit this branch does not have.
+Do not run `discard`: it would reset the workspace to the unborn branch's empty
+graph. Diagnose with git if in doubt — `git symbolic-ref HEAD` prints where
+HEAD really points (`refs/heads/mian`).
 
 **Recovery.** Check out the branch you meant. The dirty guard measures
 *content*, not the dirty flag — and the workspace content here *is* `main`'s
@@ -395,9 +435,10 @@ workspace: clean
 nodes: 12, edges: 15, schema entries: 7
 ```
 
-(If the workspace had also held real uncommitted changes, checkout would
-refuse as usual; the escape is then `git symbolic-ref HEAD refs/heads/main`
-— pointing HEAD back by hand, which is exactly what the typo mispointed.)
+If the workspace also holds real uncommitted changes, the same `checkout main`
+keeps them, because `main` is still at the commit they started from. If `main`
+has moved since, see
+[Several worktrees](../working/history-branch-merge.md#several-worktrees).
 
 ## An interrupted checkout
 
@@ -461,9 +502,8 @@ fsck: clean
 Checking out any branch whose content differs still refuses, as the symptom
 showed — the guard narrows only when it can prove nothing is lost.
 
-Note the ordering is itself a safety property: from the interrupted state, a
-`commit` would have recorded the target's committed content onto the old
-branch — explicit and recoverable history, never silent data loss.
+Nor can a `commit` do harm from the interrupted state: it refuses, because the
+workspace started from the target's commit and not from the old branch's.
 
 ## Undoing changes: the happy side of the runbook
 
@@ -483,8 +523,10 @@ workspace: dirty
 nodes: 12, edges: 15, schema entries: 7
 ```
 
-There is no `discard` command, and `checkout` deliberately refuses to throw
-work away:
+`acetone discard` drops the changes for good and leaves the workspace at the
+branch's commit. If that is what you want, stop here. If you might want them
+back, take the longer way below. `checkout` is not a way to drop them: it
+deliberately refuses to throw work away:
 
 ```console
 $ acetone branch parked
@@ -493,7 +535,7 @@ $ acetone checkout parked
 error: checking out branch "parked": workspace has uncommitted changes; commit them first
 ```
 
-So the discard route is: **commit the unwanted state, then wind the branch
+The longer way is: **commit the unwanted state, then wind the branch
 back**. The unwanted work becomes an ordinary (unreferenced) commit — which
 also means the "discard" is itself undoable until it is garbage-collected.
 

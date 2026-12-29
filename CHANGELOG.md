@@ -16,6 +16,14 @@ fine.)
 
 ## [Unreleased]
 
+### Added
+
+- **A limit on the memory a query holds** (ADR-0087):
+  `QueryLimits::max_memory_bytes`, 4 GiB by default, with
+  `with_max_memory_bytes` to change it. It counts what the query's rows,
+  values and pending changes hold at one moment, by a fixed estimate, so a
+  query meets it at the same point on every machine.
+
 ### Changed
 
 - **The daemon serves others while a client is still sending a payload**
@@ -62,6 +70,23 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
+  which the limit does not count.
+
+- **The time limit covers the whole statement.** `--timeout` and
+  `QueryLimits::wall_clock` now start before parsing, and also bound working
+  out what a write will save. A write that runs out of time changes nothing.
+
+- **Creating many nodes in one statement takes time in proportion to their
+  number**, where it grew with the square of it (acetone-yljb.1).
+
+- **Breaking (library, `acetone-cypher`):** `Mutation` and
+  `MutableGraph::into_log` are gone, as nothing read the log they exposed.
+  `MutableGraph::changes` is now `into_changes` and takes the graph; its
+  lists come in id order. `PersistError` has a new variant, `Limit`, for a
+  write that meets a limit while its changes are checked. **What to do:** add
+  a match arm for it, and call `into_changes` last.
+
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
   verb) is now `report_version` 2: each `conflicts.items[]` entry names
@@ -93,6 +118,37 @@ fine.)
   so `format_version` stays 1, as it did for 0.5's `rel-wrong-type`.
   Library: `GraphViolation` gains a `StaleDiscriminator` variant, which
   breaks an exhaustive match.
+
+- **Breaking: a write during a merge resolves only the properties it
+  names** (ADR-0088). When a merge conflicted on two properties of one node or
+  relationship, fixing one with `SET` cleared the conflict on the other as
+  well. `status` said all conflicts were resolved, and the commit dropped
+  both sides' value of the second property. Now the second conflict stands,
+  and `commit` refuses until it is resolved. `SET`, `SET … +=` and `REMOVE`
+  resolve the properties they name. Replacing a relationship's whole map
+  (`SET r = {…}`), or deleting the node or relationship, resolves them all.
+  **Library users:** `Transaction::put_node` and `put_edge` resolve the
+  properties the record carries a value for; to resolve one by leaving it
+  out, name it with the new `Transaction::resolve_node` or `resolve_edge`,
+  which take the new `NamedProperties` (at the `acetone-core` root).
+  `conflicts::clear_written` is no longer public, and
+  `exec::WriteChanges` has two new fields. **What to do with an old merge:**
+  if a merge commit settled a conflict by hand, check the other properties
+  that merge listed for the same node.
+
+- **Breaking: two worktrees can no longer undo each other's commits**
+  (ADR-0089). `checkout` refuses a branch another worktree has checked out,
+  and so does `branch -d`. `commit` refuses when the branch has moved off the
+  commit the workspace started from, whatever moved it; it used to write the
+  old graph over the new commits. **What to do** when `commit` refuses:
+  `acetone discard` if there is nothing to keep, otherwise commit the changes
+  on a branch at the commit the message names, and merge it. The manual's
+  *Several worktrees* has the steps. Library: new `GraphError::BranchHeld` and
+  `BranchMoved` (daemon kinds `branch-held` and `branch-moved`), and in
+  `acetone_store`, `WorkspaceStart` and the `GitStore` methods that read and
+  write it, `other_worktrees_on` and `delete_ref_at`. A workspace now records
+  its starting commit; older versions ignore the record, and a workspace they
+  wrote commits as before. Format impact: none.
 
 - **Breaking (library behaviour): a caller-supplied author no longer
   also becomes the committer.** `Transaction::commit(.., Some(author))`,
@@ -145,6 +201,41 @@ fine.)
   writer holds the lock, during a merge, an abort and `gc`.
 
 ### Fixed
+
+- **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
+  well-formed object with the wrong contents, left by bit rot or a disk fault,
+  used to be rewritten under a new, valid hash, after which `fsck` said clean.
+  `migrate` now compares every object it reads with its hash, names one that
+  does not match and stops before it moves any branch or tag. If it does, see
+  "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
+- **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
+  ADR-0093). An earlier pack used to stay whenever it held one unreachable
+  object, and it nearly always did, so every run added a pack. Now `gc` writes
+  any unreachable objects out as loose objects and deletes the pack. The first
+  run on an existing repository clears the packs that have built up. A pack
+  stays if another graph or a code branch needs it, if an object in it cannot
+  be read back intact, or if its index is damaged, or is missing along with
+  objects the graph needs; the output says so. Format impact: none.
+  Library: `ConsolidateStats` gains `unpacked` and `kept_packs`.
+
+- **`acetone fsck` reports every record that does not decode**
+  (acetone-i0at.2). Garbage in the nodes, schema or conflicts map used to pass
+  as clean. An unreadable entry in any map is now an error naming the map and
+  the entry; after 20 in one map the rest are counted. `fsck` also checks the
+  declared property types of relationships in every version, where it used to
+  skip one in which only the relationships had changed. A repository that used
+  to pass may now fail: see "A record that does not decode" in the manual's
+  recovery chapter. Format impact: none. Library: new
+  `FindingKind::UndecodableRecord`, which an exhaustive `match` must handle.
+
+- **`acetone fsck` and `acetone gc` compare every object with its hash**
+  (acetone-i0at.1). An object left well formed but wrong by bit rot or a disk
+  fault used to pass `fsck`, and `gc` packed it and deleted the original.
+  `fsck` now reports it as an error, and `gc` names it and stops before
+  it writes a pack or deletes any object. Both take roughly a quarter longer.
+  Queries still do not check. Format impact: none. Library: new
+  `GitStore::verifying_reads` and `StoreError::HashMismatch`.
 
 - **Deleting nearly everything at the start of a large map no longer gives
   it a different hash from a fresh build** (acetone-i0at.7). One batch that

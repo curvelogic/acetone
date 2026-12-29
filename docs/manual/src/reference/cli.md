@@ -122,7 +122,9 @@ Turn the workspace's staged changes into a commit. Refuses when the workspace
 has no changes since HEAD — including, on a brand-new repository, an empty
 root commit; there is no `--allow-empty` yet. `--trailer` adds a `KEY=VALUE`
 commit trailer and may be repeated. During a merge, `commit` re-validates and
-completes the merge.
+completes the merge. Refused when the branch has moved off the commit the
+workspace started from, because the commit would overwrite what others changed (see
+[Several worktrees](../working/history-branch-merge.md#several-worktrees)).
 
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone
 uses `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` when both are set (one alone is
@@ -156,7 +158,8 @@ current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
 `--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
 commit or graph data is deleted, so the branch's commits stay reachable by
-hash — and the checked-out branch is refused. Takes `--json`.
+hash. A branch that this or another worktree has checked out is refused.
+Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
 commit hash, start with `-` or `refs/`, or be a path prefix of an existing
@@ -182,7 +185,8 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 
 ### `acetone checkout <BRANCH>`
 
-Switch the checked-out branch.
+Switch the checked-out branch. Refused while the workspace has uncommitted
+changes, and for a branch another worktree has checked out.
 
 ### `acetone discard`
 
@@ -206,7 +210,8 @@ and a branch checked out; fast-forwards when possible, otherwise a clean
 three-way merge writes a two-parent merge commit. Conflicts — cell-level (a
 key edited incompatibly) or graph-level (a dangling edge or broken schema
 constraint) — enter a merge-in-progress state: resolve cell conflicts with
-`acetone resolve --all-ours|--all-theirs` or by writing the entities, repair
+`acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
+conflicted property (a write resolves only the properties it names), repair
 graph violations by editing the graph, then `acetone commit` to complete (it
 re-validates first). `merge --abort` discards the merge and restores the
 pre-merge branch tip; `REF` may be omitted only with `--abort`. `--author`
@@ -398,11 +403,19 @@ diagnostics, e.g. a match on an undeclared label) go to stderr and never
 affect rows or exit status.
 
 `--timeout <SECONDS>` sets the query's wall-clock budget — **60 seconds by
-default**, `0` disables it. The deterministic resource caps (the resource
-governor) apply regardless; the timeout bounds how long they may take to be
-reached on a large stored graph, and a query it cuts off fails with a typed
-error naming the flag. The library API sets no timeout by default — this is
+default**, `0` disables it. It covers the whole statement, up to the moment a
+write is saved; a write it cuts off changes nothing. The deterministic
+resource caps (the resource governor) apply regardless; the timeout bounds how
+long they may take to be reached on a large stored graph, and a query it cuts
+off fails with a typed error naming the flag. The library API sets no timeout by default — this is
 a CLI-surface backstop (ADR-0069).
+
+Two of those caps concern size. The query text may be at most 1 MiB: pass bulk
+data as parameters. And the query's rows and values may hold at most 4 GiB at
+once, by acetone's own estimate. A query that fails with `query exceeded the
+memory resource limit` is usually collecting or returning whole nodes where a
+few properties would do, or creating too much in one statement: return less,
+or do it in batches.
 
 `--autodeclare` opts this invocation into **relationship-type autodeclare**
 (ADR-0060, off by default): a write may use a relationship type the schema
@@ -479,20 +492,24 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 
 ### `acetone fsck`
 
-Verify repository integrity: manifest decode, chunk reachability and
-prolly-tree structure for every version reachable from workspaces, branches
-and tags; that the reverse edge map and every index are exactly what the
-edges and nodes imply; and that the node, edge, reverse edge and index maps
-are stored in canonical form. All of those are errors. Declared-constraint
+Verify repository integrity: that every object read hashes to its name,
+manifest decode, chunk reachability and prolly-tree structure for every
+version reachable from workspaces, branches and tags; that every record
+decodes; that the reverse edge map and every index are exactly what the edges
+and nodes imply; and that the node, edge, reverse edge and index maps are
+stored in canonical form. All of those are errors. Declared-constraint
 breaches are advisories. Exits non-zero when any error-severity finding
 exists. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
-chunks against their predecessors and prune superseded loose objects and
-packs. Representation-only — preserves every object exactly. Run periodically
-after churn to reclaim space.
+chunks against their predecessors and prune the loose copies and earlier packs
+it replaces. Representation-only — preserves every object exactly: one that
+nothing reaches is left as a loose object. Each object is compared with its
+hash first: if a reachable one is damaged, gc names it and stops, with no pack
+written and no object deleted. Run periodically after churn to
+reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`
 
@@ -507,7 +524,9 @@ except where a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
 or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
-head.
+head. If an object it reads does not match its hash, it names the object and
+stops, and no branch or tag moves. (If an earlier `migrate` was interrupted, it
+finishes moving that run's branches and tags first.)
 
 ## Plumbing commands
 

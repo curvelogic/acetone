@@ -21,6 +21,10 @@ use crate::span::Span;
 /// debug builds, where frames are at their fattest.
 pub const MAX_DEPTH: usize = 64;
 
+/// The longest query text [`parse`] accepts: 1 MiB (ADR-0087). Bulk data
+/// belongs in parameters, which this does not count.
+pub const MAX_QUERY_BYTES: usize = 1 << 20;
+
 /// Maximum total AST depth [`parse`] will return, enforced by an
 /// iterative post-parse measurement ([`Query::depth`]). Loop-folded
 /// operator chains (`a + b + ...`, `NOT NOT ...`, `x.a.b...`) nest the
@@ -101,9 +105,22 @@ fn is_reserved(word: &str) -> bool {
 /// Parse a single openCypher query into a spanned AST.
 ///
 /// Guarantees, whatever the input: no panics, bounded parse-time
-/// recursion ([`MAX_DEPTH`]), and any returned `Query` has expression
-/// nesting no deeper than [`MAX_AST_DEPTH`].
+/// recursion ([`MAX_DEPTH`]), nothing longer than [`MAX_QUERY_BYTES`]
+/// accepted, and any returned `Query` has expression nesting no deeper than
+/// [`MAX_AST_DEPTH`].
 pub fn parse(input: &str) -> Result<Query, ParseError> {
+    // Before lexing, because tokens and the tree take many times the size of
+    // the text.
+    if input.len() > MAX_QUERY_BYTES {
+        return Err(ParseError::QueryStructure {
+            message: format!(
+                "the query text is {} bytes, over the limit of {MAX_QUERY_BYTES}; \
+                 pass large values as parameters",
+                input.len()
+            ),
+            span: Span::new(0, 0),
+        });
+    }
     let tokens = lex(input)?;
     let mut parser = Parser {
         source: input,

@@ -38,8 +38,8 @@ use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::PropertyType;
 
 use crate::bind::Catalogue;
-use crate::exec::WriteChanges;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
+use crate::exec::{ExecError, Governor, QueryLimits, WriteChanges};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PersistError {
@@ -150,6 +150,10 @@ pub enum PersistError {
     Key(#[from] GraphKeyError),
     #[error(transparent)]
     Graph(#[from] GraphError),
+    /// The statement met a limit on time or memory while its changes were
+    /// being worked out.
+    #[error(transparent)]
+    Limit(#[from] ExecError),
 }
 
 /// Replay `changes` into `txn`, deriving storage identities against
@@ -162,6 +166,19 @@ pub fn persist_changes(
     txn: &mut Transaction<'_>,
     catalogue: &Catalogue,
     base: &Snapshot<'_>,
+) -> Result<(), PersistError> {
+    let governor = Governor::new(QueryLimits::unbounded());
+    persist_changes_within(changes, txn, catalogue, base, &governor)
+}
+
+/// As [`persist_changes`], stopping at `governor`'s limits on time and memory. Nothing
+/// is saved then: the caller drops the transaction.
+pub(crate) fn persist_changes_within(
+    changes: &WriteChanges,
+    txn: &mut Transaction<'_>,
+    catalogue: &Catalogue,
+    base: &Snapshot<'_>,
+    governor: &Governor,
 ) -> Result<(), PersistError> {
     // Derive every upserted node's key first (so relationship endpoints
     // that reference a freshly-created node resolve), checking identity
@@ -176,6 +193,10 @@ pub fn persist_changes(
     // deleted must not count as a live collision, so a single-statement
     // delete-plus-create (the sanctioned rekey path) is not falsely
     // rejected. A base node's id is exactly its encoded key.
+    for id in &changes.deleted_nodes {
+        // Kept in `deleted_keys` and the staged delete.
+        governor.hold(key_bytes(&id.0).saturating_mul(2))?;
+    }
     let deleted_keys: HashSet<Vec<u8>> = changes
         .deleted_nodes
         .iter()
@@ -183,12 +204,15 @@ pub fn persist_changes(
         .collect();
 
     for node in &changes.upserted_nodes {
+        governor.poll_clock()?;
         // A created node carries an overlay id (its key does not decode); a
         // modified base node carries its storage id (which decodes back to its
         // original, immutable key). Unchanged deferred-typed properties survive
         // write-back because the read adapter carries them as `Value::Stored`
         // (ADR-0038), so no base-record re-read is needed.
         let decoded_id = NodeKey::decode(node.id.0.as_ref());
+        // The record, and then its encoding, which replaces it.
+        governor.hold(node.held_bytes())?;
         let (key, record) = node_key_and_record(node, catalogue)?;
 
         match &decoded_id {
@@ -216,7 +240,11 @@ pub fn persist_changes(
                 }
             }
         }
-        if !written_keys.insert(key.encode()?) {
+        let encoded = key.encode()?;
+        // Kept in `node_records`, `entity_to_key`, `written_keys` and the
+        // staged put.
+        governor.hold(key_bytes(&encoded).saturating_mul(4))?;
+        if !written_keys.insert(encoded) {
             return Err(PersistError::DuplicateKeyInStatement {
                 label: key.label().to_string(),
                 key: format_key_tuple(key.key()),
@@ -231,7 +259,7 @@ pub fn persist_changes(
     // unique value freed by a SET is claimable in the same statement)
     // and the in-statement claims can catch two NEW nodes colliding
     // (acetone-ryg).
-    let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys);
+    let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys, governor);
     for (node, (key, _)) in changes.upserted_nodes.iter().zip(&node_records) {
         checker.check(node, key)?;
     }
@@ -240,16 +268,26 @@ pub fn persist_changes(
     // key (the rekey path) nets to the create rather than the delete
     // clobbering it: staged ops apply in order per map.
     for rel in &changes.deleted_rels {
+        governor.poll_clock()?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
+        // Kept in both staged deletes and `deleted_edge_keys`.
+        governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(3))?;
         txn.delete_edge(&edge)?;
     }
     for id in &changes.deleted_nodes {
+        governor.poll_clock()?;
         // A deleted base node's id is the memcomparable node-key encoding.
         let key = NodeKey::decode(id.0.as_ref())?;
         txn.delete_node(&key)?;
     }
-    for (key, record) in &node_records {
-        txn.put_node(key, record)?;
+    for (node, (key, record)) in changes.upserted_nodes.iter().zip(node_records) {
+        governor.poll_clock()?;
+        txn.put_node(&key, &record)?;
+        if let Some(named) = changes.named_node_properties.get(&node.id) {
+            // Kept by the transaction, and then by the save.
+            governor.hold(key_bytes(&key.encode()?).saturating_mul(2))?;
+            txn.resolve_node(&key, named.clone())?;
+        }
     }
     // A CREATE cannot make a duplicate/parallel edge: acetone v0.1 has no
     // query-reachable discriminator, so two edges with the same (src, type, dst)
@@ -262,24 +300,17 @@ pub fn persist_changes(
         for rel in &changes.deleted_rels {
             deleted_edge_keys.insert(bound_edge_key(rel, &entity_to_key)?.encode_fwd()?);
         }
-        // `existing` starts as the base edge keys (minus those freed by a delete
-        // this statement) and grows with each created edge, so a collision with
-        // either base or an earlier create fails the insert.
-        let mut existing: HashSet<Vec<u8>> = HashSet::new();
-        for (key, _) in base.edges()? {
-            let enc = key.encode_fwd()?;
-            if !deleted_edge_keys.contains(&enc) {
-                existing.insert(enc);
-            }
-        }
+        let mut created_edge_keys: HashSet<Vec<u8>> = HashSet::new();
         for rel in &changes.created_rels {
+            governor.poll_clock()?;
+            governor.hold(rel.held_bytes())?;
             let edge = created_edge_key(rel, &entity_to_key, catalogue)?;
-            if !existing.insert(edge.encode_fwd()?) {
-                return Err(PersistError::DuplicateEdge {
-                    rtype: edge.rtype().to_string(),
-                    src: format_node_identity(edge.src().label(), edge.src().key()),
-                    dst: format_node_identity(edge.dst().label(), edge.dst().key()),
-                });
+            let encoded = edge.encode_fwd()?;
+            // Kept in `created_edge_keys` and both staged puts, and then by the
+            // save.
+            governor.hold(key_bytes(&encoded).saturating_mul(3 + SAVED_KEY_COPIES))?;
+            if !created_edge_keys.insert(encoded) {
+                return Err(duplicate_edge(&edge));
             }
             let record = EdgeRecord::new(record_without_disc(
                 convert_map(&rel.properties)?,
@@ -289,9 +320,21 @@ pub fn persist_changes(
             check_rel_types(catalogue, &edge, &record)?;
             txn.put_edge(&edge, &record)?;
         }
+        // Looked up among the created keys, so that the base's are not copied.
+        for (key, _) in base.edges()? {
+            governor.poll_clock()?;
+            let encoded = key.encode_fwd()?;
+            if created_edge_keys.contains(&encoded) && !deleted_edge_keys.contains(&encoded) {
+                return Err(duplicate_edge(&key));
+            }
+        }
     }
     for rel in &changes.modified_rels {
+        governor.poll_clock()?;
+        governor.hold(rel.held_bytes())?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
+        // Kept in both staged puts, and then by the save.
+        governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2 + SAVED_KEY_COPIES))?;
         let mut properties = convert_map(&rel.properties)?;
         // The discriminator is identity (spec §2): a SET that changes it
         // is refused exactly as a node-key SET is, compared against the
@@ -323,8 +366,33 @@ pub fn persist_changes(
         let record = EdgeRecord::new(properties);
         check_rel_types(catalogue, &edge, &record)?;
         txn.put_edge(&edge, &record)?;
+        if let Some(named) = changes.named_rel_properties.get(&rel.id) {
+            governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2))?;
+            txn.resolve_edge(&edge, named.clone())?;
+        }
     }
     Ok(())
+}
+
+/// How many more copies of a relationship's key the save makes, at most, while
+/// it holds the staged ones: the entry it writes to a leaf, and where keys are
+/// long enough to fill a chunk each, one at every level above. A node's key
+/// needs none of its own, as the copies this module makes of it are gone by
+/// then.
+const SAVED_KEY_COPIES: u64 = 3;
+
+/// Estimated bytes of one copy of a key, encoded or not (ADR-0087): its
+/// encoding, which is at least as long as the text in it, and what holds it.
+fn key_bytes(encoded: &[u8]) -> u64 {
+    128u64.saturating_add(encoded.len() as u64)
+}
+
+fn duplicate_edge(edge: &EdgeKey) -> PersistError {
+    PersistError::DuplicateEdge {
+        rtype: edge.rtype().to_string(),
+        src: format_node_identity(edge.src().label(), edge.src().key()),
+        dst: format_node_identity(edge.dst().label(), edge.dst().key()),
+    }
 }
 
 /// The relationship counterpart of the node declared-type check above
@@ -483,6 +551,7 @@ struct UniqueChecker<'a> {
     base: &'a Snapshot<'a>,
     written_keys: &'a HashSet<Vec<u8>>,
     deleted_keys: &'a HashSet<Vec<u8>>,
+    governor: &'a Governor,
     /// `(label, property, canonical value encoding)` claimed so far this
     /// statement.
     statement_claims: HashSet<(String, String, Vec<u8>)>,
@@ -494,12 +563,14 @@ impl<'a> UniqueChecker<'a> {
         base: &'a Snapshot<'a>,
         written_keys: &'a HashSet<Vec<u8>>,
         deleted_keys: &'a HashSet<Vec<u8>>,
+        governor: &'a Governor,
     ) -> Self {
         UniqueChecker {
             catalogue,
             base,
             written_keys,
             deleted_keys,
+            governor,
             statement_claims: HashSet::new(),
         }
     }
@@ -575,6 +646,7 @@ impl<'a> UniqueChecker<'a> {
             // nothing). Using CBOR here admitted a signed-zero breach
             // and falsely rejected NaN pairs (PR #208 review).
             if let Ok(value_enc) = acetone_model::keys::encode_key(std::slice::from_ref(value)) {
+                self.governor.hold(key_bytes(&value_enc))?;
                 let claim = (key.label().to_owned(), (*property).to_owned(), value_enc);
                 if !self.statement_claims.insert(claim) {
                     return Err(PersistError::UniqueViolation {
@@ -647,6 +719,7 @@ impl<'a> UniqueChecker<'a> {
     ) -> Result<Vec<NodeKey>, PersistError> {
         let mut out = Vec::new();
         for (other_key, other_record) in self.base.nodes()? {
+            self.governor.poll_clock()?;
             if other_key.label() == label && other_record.properties().get(property) == Some(value)
             {
                 out.push(other_key);
@@ -1181,6 +1254,53 @@ mod tests {
             if let Value::List(items) = value {
                 stack.extend(items);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod time_limit_tests {
+    use super::*;
+    use crate::exec::catalogue_from_schema;
+    use acetone_graph::repo::{InitOptions, Repository};
+    use acetone_model::schema::{LabelDef, SchemaEntry};
+
+    /// Working out what to save is held to the time limit by itself, not only
+    /// by the checks before and after it.
+    #[test]
+    fn persisting_stops_when_time_runs_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+        let schema = [SchemaEntry::Label {
+            name: "N".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        }];
+        let changes = WriteChanges {
+            upserted_nodes: vec![NodeValue {
+                id: EntityId::from_bytes([crate::exec::write::OVERLAY_ID_TAG, 1]),
+                labels: vec!["N".into()],
+                properties: BTreeMap::from([("id".to_owned(), Value::Int(1))]),
+            }],
+            deleted_nodes: Vec::new(),
+            created_rels: Vec::new(),
+            modified_rels: Vec::new(),
+            deleted_rels: Vec::new(),
+            named_node_properties: HashMap::new(),
+            named_rel_properties: HashMap::new(),
+        };
+        let catalogue = catalogue_from_schema(schema.to_vec());
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        for (clock, in_time) in [
+            (std::time::Duration::ZERO, false),
+            (std::time::Duration::MAX, true),
+        ] {
+            let mut txn = repo.begin_write().expect("begin");
+            let governor = Governor::new(QueryLimits::default().with_wall_clock(Some(clock)));
+            let result =
+                persist_changes_within(&changes, &mut txn, &catalogue, &snapshot, &governor);
+            assert_eq!(result.is_ok(), in_time, "{result:?}");
+            assert!(in_time || matches!(result, Err(PersistError::Limit(_))));
         }
     }
 }

@@ -24,7 +24,8 @@ to identical bytes. Any change to it is a `format_version` bump.
 **cell conflict** — a three-way merge conflict on a single cell: the same key
 was edited incompatibly on both sides. Cell conflicts are data, not errors —
 they are recorded in the `conflicts` map and resolved with `acetone resolve
---all-ours|--all-theirs` or by writing the entities.
+--all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
+conflicted property.
 
 **chunk** — the unit of storage: a content-addressed block (mean size about
 4 KiB, configurable per repository at init) holding a piece of a prolly
@@ -113,7 +114,7 @@ share unchanged subtrees. The structure behind every acetone map, and what
 makes diff and merge fast.
 
 **resource governor** — the per-query budget (`QueryLimits`) the query
-engine enforces — caps on result rows and other resources — so a runaway
+engine enforces — caps on result rows, memory and other resources — so a runaway
 query fails with a typed error instead of exhausting the process. The caps
 are deterministic *work* bounds; the CLI additionally arms a 60-second
 wall-clock backstop by default (`--timeout`), which the library does not

@@ -313,8 +313,10 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 ["Keeping up"](#keeping-up) is reached; retry on a new connection), `internal`, and the ref-verb refusals mapped from typed graph
 errors: `dirty-workspace`, `no-such-branch`, `branch-exists`,
 `no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
-branch; send the full ref path), `nothing-to-commit`, `merge-in-progress`,
-`concurrent-modification`, and `invalid-author` (a `params.author` git
+branch; send the full ref path), `branch-held` (another worktree has it
+checked out), `branch-moved` (the workspace started from an older commit of
+its branch; retrying does not help), `nothing-to-commit`,
+`merge-in-progress`, `concurrent-modification`, and `invalid-author` (a `params.author` git
 cannot store). New kinds may be added; clients should treat
 unknown kinds as terminal errors.
 
@@ -327,7 +329,7 @@ typed refusal leaves the connection usable.
 ## Budgets and bounds
 
 Per-query budgets are the CLI's (wall-clock via `--timeout`, the
-governed scan budgets); the daemon additionally caps result rows at
+governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps result rows at
 100,000 (it materialises results before streaming, and the peak sums
 across `--max-concurrent`, default 4). A separate cap bounds open
 connections (256, socket transport); on the socket transport,

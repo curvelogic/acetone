@@ -3,6 +3,7 @@
 //! state; `resolve_all` picks a side; `commit` completes the merge as a
 //! two-parent commit and clears the state.
 
+use acetone_graph::conflicts::{NamedProperties, WorkspaceConflict};
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{InitOptions, Repository, ResolveSide};
 use acetone_graph::{GraphError, fsck};
@@ -326,4 +327,149 @@ fn resolve_with_no_merge_in_progress_errors() {
         .resolve_all(ResolveSide::Ours)
         .expect_err("no merge to resolve");
     assert!(matches!(err, GraphError::MergeState(_)), "got {err:?}");
+}
+
+fn two_props(a: Option<&str>, b: Option<&str>) -> BTreeMap<String, Value> {
+    [("a", a), ("b", b)]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_string(), Value::String(v?.to_string()))))
+        .collect()
+}
+
+/// Node 1 and edge (1)-[R]->(2), each conflicted on both `a` and `b`.
+fn two_property_conflicts(repo: &Repository) {
+    let write = |side: &str| {
+        let (a, b) = (format!("{side}-a"), format!("{side}-b"));
+        let props = two_props(Some(&a), Some(&b));
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(&node(1), &NodeRecord::new([], props.clone()))
+            .expect("put");
+        tx.put_node(&node(2), &record(0)).expect("put");
+        tx.put_edge(&edge(1, 2), &EdgeRecord::new(props))
+            .expect("edge");
+        tx.commit(side, &[], None).expect("commit")
+    };
+    let base = write("base");
+    repo.create_branch("other", Some(&base.to_hex()))
+        .expect("branch");
+    repo.checkout_branch("other").expect("checkout");
+    write("theirs");
+    repo.checkout_branch("main").expect("checkout");
+    write("ours");
+    match repo.merge("other", "merge other").expect("merge") {
+        MergeOutcome::Conflicts(c) => assert_eq!(c.len(), 4),
+        other => panic!("expected Conflicts, got {other:?}"),
+    }
+}
+
+/// The outstanding conflicts as `node.a`, `edge.b` and so on.
+fn outstanding(repo: &Repository) -> Vec<String> {
+    let node_key = node(1).encode().expect("encode");
+    repo.conflicts()
+        .expect("conflicts")
+        .into_iter()
+        .map(|c| match c {
+            WorkspaceConflict::Cell { key, property, .. } => format!(
+                "{}.{}",
+                if key == node_key { "node" } else { "edge" },
+                property.expect("a property conflict")
+            ),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_put_resolves_only_the_properties_its_record_carries() {
+    // acetone-dxhx.1: writing `a` used to clear the conflict on `b` too, and
+    // the commit then lost both sides' value of `b`.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    two_property_conflicts(&repo);
+
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(
+        &node(1),
+        &NodeRecord::new([], two_props(Some("fixed"), None)),
+    )
+    .expect("put");
+    tx.save().expect("save");
+    assert_eq!(outstanding(&repo), ["node.b", "edge.a", "edge.b"]);
+
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_edge(
+        &edge(1, 2),
+        &EdgeRecord::new(two_props(None, Some("fixed"))),
+    )
+    .expect("edge");
+    tx.save().expect("save");
+    assert_eq!(outstanding(&repo), ["node.b", "edge.a"]);
+
+    let refused = repo.begin_write().expect("begin").commit("no", &[], None);
+    assert!(matches!(refused, Err(GraphError::MergeState(_))));
+
+    // Picking a side settles what is left and keeps what was written.
+    assert_eq!(repo.resolve_all(ResolveSide::Theirs).expect("resolve"), 2);
+    let txn = repo.begin_write().expect("begin");
+    txn.commit("done", &[], None).expect("commit");
+    let snap = repo.workspace_snapshot().expect("snapshot");
+    assert_eq!(
+        snap.get_node(&node(1)).expect("get").unwrap().properties(),
+        &two_props(Some("fixed"), Some("theirs-b"))
+    );
+    assert_eq!(
+        snap.edges().expect("edges")[0].1.properties(),
+        &two_props(Some("theirs-a"), Some("fixed"))
+    );
+}
+
+#[test]
+fn naming_a_property_resolves_it_without_a_value() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    two_property_conflicts(&repo);
+
+    // The merged records already lack `a` and `b`, so only the names say that
+    // their removal is meant.
+    let mut only_a = NamedProperties::none();
+    only_a.name("a");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.resolve_node(&node(1), only_a).expect("name");
+    tx.resolve_edge(&edge(1, 2), NamedProperties::All)
+        .expect("name");
+    assert!(tx.is_dirty());
+    tx.save().expect("save");
+    assert_eq!(outstanding(&repo), ["node.b"]);
+}
+
+#[test]
+fn deleting_an_entity_resolves_all_its_conflicts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    two_property_conflicts(&repo);
+
+    // Also when it is re-created in the same save: the delete-plus-create
+    // replaces the entity.
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_edge(&edge(1, 2)).expect("delete");
+    tx.delete_node(&node(1)).expect("delete");
+    tx.put_node(&node(1), &NodeRecord::new([], BTreeMap::new()))
+        .expect("put");
+    tx.save().expect("save");
+    assert!(repo.conflicts().expect("conflicts").is_empty());
+}
+
+#[test]
+fn the_last_put_of_a_save_decides_what_it_carries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    two_property_conflicts(&repo);
+
+    let mut tx = repo.begin_write().expect("begin");
+    for props in [two_props(Some("x"), None), two_props(None, Some("y"))] {
+        tx.put_node(&node(1), &NodeRecord::new([], props))
+            .expect("put");
+    }
+    tx.save().expect("save");
+    assert_eq!(outstanding(&repo), ["node.a", "edge.a", "edge.b"]);
 }
