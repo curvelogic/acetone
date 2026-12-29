@@ -664,6 +664,10 @@ impl GraphSource for MutableGraph<'_> {
         self.base.seek_count(probe)
     }
 
+    fn seek_budget(&self) -> usize {
+        self.base.seek_budget()
+    }
+
     fn nodes_by_index(
         &self,
         name: &str,

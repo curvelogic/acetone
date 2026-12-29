@@ -152,6 +152,9 @@ pub struct GitStore {
     verify_reads: bool,
     /// Chunks already read; see [`GitStore::remembering_reads`].
     read_cache: Option<RefCell<ReadCache>>,
+    /// The handle `is_packed_now` asks, and the time the pack directory had
+    /// changed last when it was opened.
+    packs: std::cell::RefCell<Option<(Option<std::time::SystemTime>, gix::odb::Handle)>>,
 }
 
 impl std::fmt::Debug for GitStore {
@@ -253,6 +256,7 @@ impl GitStore {
             max_chunk_size: options.max_chunk_size,
             verify_reads: false,
             read_cache: None,
+            packs: Default::default(),
         })
     }
 
@@ -271,6 +275,7 @@ impl GitStore {
             max_chunk_size: self.max_chunk_size,
             verify_reads: true,
             read_cache: None,
+            packs: Default::default(),
         }
     }
 
@@ -632,23 +637,19 @@ impl GitStore {
     ) -> Result<Hash, StoreError> {
         use gix::objs::tree::{Entry, EntryKind};
 
-        let acetone_oid = self
-            .repo
-            .write_object(&gix::objs::Tree {
+        let acetone_oid = self.write_git_object(
+            &gix::objs::Tree {
                 entries: acetone_entries,
-            })
-            .map_err(|e| StoreError::backend("writing .acetone subtree", e))?
-            .detach();
+            },
+            "writing .acetone subtree",
+        )?;
         let entries = vec![Entry {
             mode: EntryKind::Tree.into(),
             filename: ACETONE_DIR.into(),
             oid: acetone_oid,
         }];
-        let tree_id = self
-            .repo
-            .write_object(&gix::objs::Tree { entries })
-            .map_err(|e| StoreError::backend("writing workspace tree", e))?
-            .detach();
+        let tree_id =
+            self.write_git_object(&gix::objs::Tree { entries }, "writing workspace tree")?;
         Ok(Hash::from_oid(tree_id))
     }
 
@@ -805,11 +806,7 @@ impl GitStore {
             message: format!("{body}\n").into(),
             signature: None,
         };
-        let tag_id = self
-            .repo
-            .write_object(&tag_object)
-            .map_err(|e| StoreError::backend("writing tag", e))?
-            .detach();
+        let tag_id = self.write_git_object(&tag_object, "writing tag")?;
         Ok(Hash::from_oid(tag_id))
     }
 
@@ -846,11 +843,7 @@ impl GitStore {
             message: tag.message.as_str().into(),
             signature: None,
         };
-        let tag_id = self
-            .repo
-            .write_object(&tag_object)
-            .map_err(|e| StoreError::backend("writing rewritten tag", e))?
-            .detach();
+        let tag_id = self.write_git_object(&tag_object, "writing rewritten tag")?;
         Ok(Hash::from_oid(tag_id))
     }
 
@@ -1031,11 +1024,68 @@ impl GitStore {
                 limit: self.max_chunk_size,
             });
         }
-        let id = self
-            .repo
-            .write_blob(data)
+        let blob = gix::objs::BlobRef { data };
+        self.write_git_object(&blob, what).map(Hash::from_oid)
+    }
+
+    /// Write one object of any kind, unless it is stored already.
+    ///
+    /// A stored loose object is touched, so that a concurrent `gc` sees it is
+    /// wanted again (ADR-0095); if it is already gone, it is written anew.
+    fn write_git_object(
+        &self,
+        object: &dyn gix::objs::WriteTo,
+        what: &'static str,
+    ) -> Result<gix::ObjectId, StoreError> {
+        use gix::objs::{Exists as _, Write as _};
+
+        let kind = object.kind();
+        let mut data = Vec::new();
+        object
+            .write_to(&mut data)
             .map_err(|e| StoreError::backend(what, e))?;
-        Ok(Hash::from_oid(id.detach()))
+        let oid = gix::objs::compute_hash(self.object_hash(), kind, &data)
+            .map_err(|e| StoreError::backend(what, e))?;
+        let refused = match crate::expire::touch(&self.loose_path(&oid), || {}) {
+            Ok(()) => return Ok(oid),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.is_packed_now(&oid)? {
+                    return Ok(oid);
+                }
+                false
+            }
+            // Another user's object, say, or a read-only disk.
+            Err(_) => true,
+        };
+        // A new copy replaces one that could not be touched. Where that is
+        // refused too, no `gc` run by this user can delete the old one.
+        match self.repo.objects.write_buf(kind, &data) {
+            Err(_) if refused && self.repo.objects.exists(&oid) => Ok(oid),
+            written => written.map_err(|e| StoreError::backend(what, e)),
+        }
+    }
+
+    /// Whether some pack, or an alternate object store, holds `oid` now.
+    ///
+    /// A handle keeps using a pack index it has loaded after the pack is
+    /// deleted, which is fine for reading but not for deciding not to write.
+    /// So this asks a handle of its own, opened anew when the pack directory
+    /// has changed.
+    fn is_packed_now(&self, oid: &gix::oid) -> Result<bool, StoreError> {
+        use gix::objs::Exists as _;
+
+        let objects = self.objects_dir();
+        let changed = std::fs::metadata(objects.join("pack"))
+            .and_then(|meta| meta.modified())
+            .ok();
+        let mut packs = self.packs.borrow_mut();
+        if !matches!(&*packs, Some((at, _)) if *at == changed) {
+            let odb =
+                gix::odb::at_opts(objects, self.object_hash(), Vec::new(), Default::default())
+                    .map_err(|e| StoreError::backend("opening the object store", e))?;
+            *packs = Some((changed, odb));
+        }
+        Ok(packs.as_ref().is_some_and(|(_, odb)| odb.exists(oid)))
     }
 
     /// Whether ANY worktree of this repository — the current one, every
@@ -1160,6 +1210,70 @@ impl GitStore {
             if on_branch(&worktree, &shown, true)? {
                 found.push(shown);
             }
+        }
+        Ok(found)
+    }
+
+    /// The other worktrees of this repository that hold any ref in `names`, as
+    /// paths to show a user, each with the names it holds, the main one first.
+    /// A linked worktree counts whether or not its directory still exists,
+    /// until `git worktree prune` forgets it. One that cannot be read is an
+    /// error, so that a guard built on this does not fail open.
+    pub fn other_worktrees_with_ref(
+        &self,
+        names: &[&str],
+    ) -> Result<Vec<(PathBuf, Vec<String>)>, StoreError> {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let same = |a: &Path, b: &Path| real(a) == real(b);
+        let unreadable = |shown: &Path, e: &dyn std::fmt::Display| {
+            StoreError::corrupt(
+                "another worktree",
+                format!(
+                    "cannot read the worktree at {}: {}",
+                    shown.display(),
+                    reason(&e)
+                ),
+            )
+        };
+        let mut found = Vec::new();
+        let mut check = |repo: &gix::Repository, shown: PathBuf| -> Result<(), StoreError> {
+            let mut held = Vec::new();
+            for name in names {
+                if repo
+                    .try_find_reference(*name)
+                    .map_err(|e| unreadable(&shown, &e))?
+                    .is_some()
+                {
+                    held.push((*name).to_owned());
+                }
+            }
+            if !held.is_empty() {
+                found.push((shown, held));
+            }
+            Ok(())
+        };
+        if !same(self.repo.common_dir(), self.repo.git_dir()) {
+            let common = self.repo.common_dir();
+            let main = gix::open_opts(common, Self::isolated_open_options())
+                .map_err(|e| unreadable(common, &e))?;
+            let shown = real(main.workdir().unwrap_or(main.git_dir()));
+            check(&main, shown)?;
+        }
+        for proxy in self
+            .repo
+            .worktrees()
+            .map_err(|e| StoreError::backend("listing worktrees", e))?
+        {
+            if same(proxy.git_dir(), self.repo.git_dir()) {
+                continue;
+            }
+            let shown = proxy
+                .base()
+                .unwrap_or_else(|_| proxy.git_dir().to_path_buf());
+            let worktree = proxy
+                .into_repo_with_possibly_inaccessible_worktree()
+                .map_err(|e| unreadable(&shown, &e))?;
+            check(&worktree, shown)?;
         }
         Ok(found)
     }
@@ -1512,24 +1626,20 @@ impl GitStore {
 
         let mut top_entries = Vec::with_capacity(shards.len());
         for (prefix, entries) in shards {
-            let shard_id = self
-                .repo
-                .write_object(&gix::objs::Tree { entries })
-                .map_err(|e| StoreError::backend("writing anchor shard tree", e))?
-                .detach();
+            let shard_id =
+                self.write_git_object(&gix::objs::Tree { entries }, "writing anchor shard tree")?;
             top_entries.push(Entry {
                 mode: EntryKind::Tree.into(),
                 filename: prefix.into(),
                 oid: shard_id,
             });
         }
-        Ok(self
-            .repo
-            .write_object(&gix::objs::Tree {
+        self.write_git_object(
+            &gix::objs::Tree {
                 entries: top_entries,
-            })
-            .map_err(|e| StoreError::backend("writing anchor tree", e))?
-            .detach())
+            },
+            "writing anchor tree",
+        )
     }
 
     /// Build the `.acetone/` subtree that holds acetone's machine-readable
@@ -1541,11 +1651,7 @@ impl GitStore {
         anchors: &[Hash],
     ) -> Result<gix::ObjectId, StoreError> {
         let entries = self.acetone_entries(manifest_oid, anchors)?;
-        Ok(self
-            .repo
-            .write_object(&gix::objs::Tree { entries })
-            .map_err(|e| StoreError::backend("writing .acetone subtree", e))?
-            .detach())
+        self.write_git_object(&gix::objs::Tree { entries }, "writing .acetone subtree")
     }
 
     /// The entries of an `.acetone/` directory, in git tree order.
@@ -1602,11 +1708,7 @@ impl GitStore {
                 oid: summary_id.oid(),
             },
         ];
-        Ok(self
-            .repo
-            .write_object(&gix::objs::Tree { entries })
-            .map_err(|e| StoreError::backend("writing commit tree", e))?
-            .detach())
+        self.write_git_object(&gix::objs::Tree { entries }, "writing commit tree")
     }
 
     /// Rewrite one commit for a history migration (`acetone migrate`),
@@ -1645,11 +1747,7 @@ impl GitStore {
             message: message.into(),
             extra_headers: Vec::new(),
         };
-        let commit_id = self
-            .repo
-            .write_object(&commit_object)
-            .map_err(|e| StoreError::backend("writing rewritten commit", e))?
-            .detach();
+        let commit_id = self.write_git_object(&commit_object, "writing rewritten commit")?;
         Ok(Hash::from_oid(commit_id))
     }
 
@@ -2126,21 +2224,21 @@ impl WorkspaceStart {
 /// workspace-tree entries (`manifest`, `chunks/`), keeping the tree root free
 /// for co-tenant files such as a user's own `README.md` (ADR-0023). Chosen so
 /// it sorts before `README.md` at the root (`'.'` 0x2E < `'R'` 0x52).
-const ACETONE_DIR: &str = ".acetone";
+pub(crate) const ACETONE_DIR: &str = ".acetone";
 /// Name of the manifest blob within the `.acetone/` directory (spec §3.5).
-const MANIFEST_ENTRY: &str = "manifest";
+pub(crate) const MANIFEST_ENTRY: &str = "manifest";
 /// Name of the blob within a **workspace** tree's `.acetone/` that records the
 /// commit the workspace started from (ADR-0089). Sorts before `chunks` and
 /// `manifest`. Commit trees never have it; readers that predate it ignore it.
-const START_ENTRY: &str = "base";
+pub(crate) const START_ENTRY: &str = "base";
 /// Name of the human-readable summary blob at the commit-tree **root**;
 /// `README.md` so hosting UIs render it (kept at the root deliberately —
 /// ADR-0023).
-const SUMMARY_ENTRY: &str = "README.md";
+pub(crate) const SUMMARY_ENTRY: &str = "README.md";
 /// Name of the chunk-anchor tree within `.acetone/`: `.acetone/chunks/<hh>/<hex>`
 /// entries reference every anchored chunk so git's reachability walk keeps
 /// them alive and transfers them.
-const ANCHORS_ENTRY: &str = "chunks";
+pub(crate) const ANCHORS_ENTRY: &str = "chunks";
 
 /// Validate one trailer pair against the git trailer format.
 /// Validate a commit-message trailer `(token, value)` against git's trailer
@@ -2262,11 +2360,7 @@ impl CommitStore for GitStore {
             message: message.into(),
             extra_headers: Vec::new(),
         };
-        let commit_id = self
-            .repo
-            .write_object(&commit_object)
-            .map_err(|e| StoreError::backend("writing commit", e))?
-            .detach();
+        let commit_id = self.write_git_object(&commit_object, "writing commit")?;
         Ok(Hash::from_oid(commit_id))
     }
 

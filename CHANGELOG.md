@@ -76,6 +76,16 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Breaking: `rekey` and `rename-rel-type` refuse uncommitted changes and a
+  merge in progress** (acetone-dxhx.6), before writing anything. Their commit
+  used to take in whatever else was in the workspace, and a rekey during a
+  merge completed it and dropped both sides of a conflict on that node. **What
+  to do:** commit, `acetone discard`, or finish the merge first. A rekey to
+  the same key, or of a label whose key has several properties, now says so.
+  The library's `rekey` no longer changes a node's label. A rekey reads only
+  the node's own edges, not every edge. Format impact: none. Library: new
+  `GraphError::RekeySameKey`, `RekeyAcrossLabels` and `KeyLengthMismatch`.
+
 - **Breaking: `acetone init --co-tenant` refuses a graph name that already
   has branches in the repository** (ADR-0092, acetone-dxhx.3), local or
   remote-tracking. In a clone it used to put an empty graph over the real
@@ -92,6 +102,20 @@ fine.)
   count of all of them; it is now refused as an undefined variable. **What to
   do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
   A long chain of `WITH` clauses also no longer slows down with each clause.
+
+- **A match starts from its cheapest node, and lookups take values from
+  earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
+  the pattern written from `b`, where it used to read every node. A key or
+  index lookup serves joins, `IN`, computed values, and batches such as
+  `UNWIND $rows AS r MATCH (n:N {id: r.id})`; and it serves a composite key
+  or index whose values are partly in the pattern and partly in the `WHERE`.
+  Rows without an `ORDER BY` may come in another order. A key that is not
+  there still costs a scan of its label, for one key or for one in an `IN`
+  list. Lookup by key does not see a node that bears the label as a secondary
+  one, which only the library can write (acetone-ujss.11); that now holds for
+  joins and `IN` too. Library
+  (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
+  `GraphSource` has a new method, `seek_budget`, with a default.
 
 - **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
   these are refused where the variable is not projected: in `ORDER BY` after
@@ -324,12 +348,51 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
+  `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,
+  whatever its `id`, and the properties of its relationships were ignored too.
+  Such a pattern now also takes each relationship only once, as `MATCH` does.
+  A query with one may return fewer rows than before.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.
   `migrate` now compares every object it reads with its hash, names one that
   does not match and stops before it moves any branch or tag. If it does, see
   "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
+- **`acetone gc` deletes unreachable objects after a grace period**
+  (acetone-i0at.6, ADR-0095). Every save leaves the previous workspace
+  unreachable, and `gc` used to leave all of them, so a store grew with each
+  write. Now a run notes what is unreachable, and a run 14 days later deletes
+  what still is. A commit that no branch or tag reaches is therefore no longer
+  readable by its hash for ever: put a branch on one you may want. Beside code,
+  only acetone's own objects go. `--grace-days <DAYS>` changes the grace period
+  and `--keep-unreachable` keeps the old behaviour. `gc` also removes temporary
+  files and packs that an interrupted run left. Format impact: none. Library:
+  `Repository::gc` now deletes as described; `Repository::gc_with` takes
+  `ConsolidateOptions`, which gains `expire_unreachable` and
+  `whole_repository`; `ConsolidateStats` gains `expired`, `unexpired` and
+  `expiry_skipped`; new `DEFAULT_EXPIRY` and
+  `GraphRefNamespace::owns_whole_repo`.
+
+- **Breaking: `acetone migrate` keeps a way back and strands no worktree**
+  (ADR-0097, acetone-dxhx.4). It moved every branch and tag but only its own
+  worktree's workspace, so work in another worktree could never be committed
+  after a change of chunk parameters. It now refuses while another worktree has a
+  workspace, and names it. The branches and tags it moves are kept under
+  `refs/acetone/migrate-backups/<n>/`, where nothing kept the old history before,
+  and the manual says how to go back and how to delete them. In a repository
+  shared with code, the graph's own workspace was left behind; it now moves. The
+  output counts only what changed. `migrate` also refuses a merge whose conflicts
+  were all resolved to this branch's side, which it used to leave impossible to
+  finish. **What to do:** commit or discard
+  the changes in other worktrees, then delete their workspace refs as the refusal
+  says; delete the backups when you no longer need them, as the repository holds
+  both histories until then. Format impact: none.
+  Library: `FormatTransform` needs a `describe` method, `MigrateReport`
+  gains `backup_prefix` and `recovered`, `MigrateJournal` gains `transform`, and
+  `GraphError::OtherWorkspaces` and `GraphError::AfterRecovery` are new.
 
 - **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
   ADR-0093). An earlier pack used to stay whenever it held one unreachable

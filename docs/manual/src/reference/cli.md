@@ -162,9 +162,9 @@ takes `--oneline` too.
 With no argument, list branches. With `NAME`, create that branch — at the
 current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
-`--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
-commit or graph data is deleted, so the branch's commits stay reachable by
-hash. A branch that this or another worktree has checked out is refused.
+`--delete NAME` (`-d`) deletes a branch instead. Only the ref goes at once:
+commits that nothing else reaches can still be read by hash until `acetone gc`
+deletes them, 14 days or more after a gc first finds them unreachable. A branch that this or another worktree has checked out is refused.
 Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
@@ -180,7 +180,8 @@ any ancestry suffix) — with
 `-m` for a message (default: the tag name) and `--author` for the tagger
 (the same rule as `commit`'s: the fallback is `GIT_AUTHOR_NAME`/
 `GIT_AUTHOR_EMAIL`, not git's `GIT_COMMITTER_*`). `--delete NAME` (`-d`) deletes
-a tag instead: ref removal only, the tagged commit stays reachable by hash.
+a tag instead. Only the ref goes at once; a tagged commit that nothing else
+reaches lasts as long as a deleted branch's.
 Takes `--json`.
 
 Tags are written to the graph's own namespace, so their short names resolve
@@ -511,12 +512,15 @@ is named, as an advisory; one that fails for another reason is an error. The
 first 20 findings of a kind in a map are listed and the rest counted. Writes
 nothing. Exits non-zero when any error-severity finding exists. See the [recovery runbook](../recovery/runbook.md).
 
-### `acetone gc`
+### `acetone gc [--grace-days DAYS] [--keep-unreachable]`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
 chunks against their predecessors and prune the loose copies and earlier packs
-it replaces. Representation-only — preserves every object exactly: one that
-nothing reaches is left as a loose object. Each object is compared with its
+it replaces. Every object still in use is preserved exactly. An object of
+acetone's that nothing reaches is deleted once `DAYS` (14 by default) have
+passed since a run first saw it unreachable and since it was last written;
+`--keep-unreachable` deletes none. `--grace-days 0` deletes at once, and is only
+safe while nothing else uses the repository. Each object is compared with its
 hash first: if a reachable one is damaged, gc names it and stops, with no pack
 written and no object deleted. Run periodically after churn to
 reclaim space.
@@ -534,7 +538,10 @@ except where a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
 or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
-head. If an object it reads does not match its hash, it names the object and
+head, and refuses while another worktree has a workspace. It keeps each branch
+and tag it moves under `refs/acetone/migrate-backups/<n>/`
+([going back](../working/maintenance-and-migration.md#going-back-and-letting-go)),
+and reports only what changed. If an object it reads does not match its hash, it names the object and
 stops, and no branch or tag moves. (If an earlier `migrate` was interrupted, it
 finishes moving that run's branches and tags first.)
 
@@ -572,4 +579,5 @@ List nodes in key order, optionally restricted to one primary label. Takes
 
 Change a node's key. A key change is modelled as delete-plus-create in one
 commit (Invariant #3: `SET` can never change a key); incident edges are
-rewritten onto the new key.
+rewritten onto the new key. The commit holds the rekey alone, so it is refused
+while the workspace has uncommitted changes or a merge is in progress.
