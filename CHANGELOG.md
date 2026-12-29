@@ -102,6 +102,26 @@ fine.)
   `CASE WHEN abs(x) < 9e18 THEN toInteger(x) END`; to round a negative tie
   away from zero, write `-round(-x)`.
 
+- **Breaking: a `CREATE` or `MERGE` pattern can no longer read what it has
+  not created yet** (acetone-ujss.3). `CREATE (a:P {id: 1, name: a.name})`
+  stored no name; it is now refused, naming the variable. The same goes for a
+  relationship, or the path, read from its own pattern before it exists. An
+  element created earlier in the pattern can still be read. **What to do:**
+  write the value itself, or `SET` it after the `CREATE`.
+
+- **Breaking: `SKIP` and `LIMIT` refuse a variable from the rows before the
+  query runs** (acetone-ujss.3), as openCypher does. `LIMIT n.id` failed
+  later, with a message about null, and `LIMIT coalesce(n.id, 5)` ran as if
+  every `n.id` were null. **What to do:** use a number or a parameter.
+
+- **`SET n = {…}` and `SET n += {…}` accept a map that keeps the key**
+  (acetone-ujss.4). Naming the label used to refuse any whole map, even one
+  that repeated the key as it was. What counts now is whether the key
+  changes, judged when the statement is saved, with or without the label.
+  **Breaking:** that also covers a node the same statement created, so
+  `CREATE (n:P {id: 1}) SET n += $map` with another `id` in the map is
+  refused. **What to do:** create the node with the key it should have.
+
 - **`AND` and `OR` stop at a left side that decides the answer**
   (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
   right side written as a number, string, list or map is still an error, as

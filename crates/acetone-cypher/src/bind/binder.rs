@@ -57,6 +57,8 @@ pub fn bind_with(
         mode,
         variables: Vec::new(),
         scope: HashMap::new(),
+        uncreated: Vec::new(),
+        rows_end_at: None,
         undeclared_expr_labels: Vec::new(),
         autodeclare,
         autodeclared_rel_types: Vec::new(),
@@ -91,6 +93,15 @@ struct Binder<'a> {
     variables: Vec<VarBinding>,
     /// Names currently visible.
     scope: HashMap<String, VarId>,
+    /// Variables of the CREATE or MERGE pattern being bound that name
+    /// something not yet created when the property map in hand is evaluated:
+    /// the entity the map belongs to, the relationship leading to it, and the
+    /// path. Reading one would give null, or nothing at all.
+    uncreated: Vec<VarId>,
+    /// While SKIP or LIMIT binds, the first variable that is not a row's.
+    /// Lower ones belong to the rows, and a bound on the whole result cannot
+    /// read them; higher ones are the expression's own.
+    rows_end_at: Option<VarId>,
     /// Labels used in expression position (`n:Label`) that the non-empty
     /// catalogue does not declare. TCK semantics require these to
     /// evaluate false/null rather than error, so they surface as
@@ -156,6 +167,33 @@ impl<'a> Binder<'a> {
             name,
             self.catalogue.property_names(label).into_iter(),
         ))
+    }
+
+    /// Refuse a variable that is in scope by name but has no value where the
+    /// expression being bound is evaluated.
+    fn check_readable(&self, id: VarId, name: &str, span: Span) -> Result<(), BindError> {
+        if self.uncreated.contains(&id) {
+            return Err(BindError::VariableNotYetCreated {
+                name: name.to_string(),
+                span,
+            });
+        }
+        if self.rows_end_at.is_some_and(|end| id.0 < end.0) {
+            return Err(BindError::RowVariableInSkipOrLimit {
+                name: name.to_string(),
+                span,
+            });
+        }
+        Ok(())
+    }
+
+    /// Bind a SKIP or LIMIT expression, which has one value for the whole
+    /// result.
+    fn row_bound(&mut self, expr: &ast::Expr) -> Result<BoundExpr, BindError> {
+        self.rows_end_at = Some(VarId(self.variables.len() as u32));
+        let bound = self.expr(expr, NO_AGG)?;
+        self.rows_end_at = None;
+        Ok(bound)
     }
 
     /// Restore a name to its pre-shadow binding (or remove it) after a
@@ -272,13 +310,12 @@ impl<'a> Binder<'a> {
             }
             ast::SetItem::Replace { var, value, span } => {
                 let target = self.entity_target(var, *span, true)?;
-                // Replacing the whole map would wipe key properties.
-                if let Some((label, property)) = self.keyed_label(target) {
-                    return Err(BindError::SetKeyProperty {
-                        label,
-                        property,
-                        span: *span,
-                    });
+                // Whether the map keeps the key is judged on its value, when
+                // the change is saved.
+                if let ast::Expr::MapLiteral { entries, .. } = value {
+                    for (property, _) in entries {
+                        self.note_undeclared_set_property(target, property);
+                    }
                 }
                 let value = self.expr(value, NO_AGG)?;
                 Ok(BoundSetItem::Replace {
@@ -289,11 +326,8 @@ impl<'a> Binder<'a> {
             }
             ast::SetItem::Merge { var, value, span } => {
                 let target = self.entity_target(var, *span, true)?;
-                // A `+=` map literal that names a key property is rejected;
-                // a parameter map is checked at run time (mex.3).
                 if let ast::Expr::MapLiteral { entries, .. } = value {
                     for (property, _) in entries {
-                        self.reject_key_property(target, property, *span)?;
                         self.note_undeclared_set_property(target, property);
                     }
                 }
@@ -384,8 +418,8 @@ impl<'a> Binder<'a> {
     }
 
     /// In Strict mode, reject touching a key property of a statically-known
-    /// label (Invariant #3; the runtime case where the label is unknown is
-    /// enforced later, mex.3).
+    /// label (Invariant #3). A whole-map SET, and a target whose label is not
+    /// known here, are judged when the change is saved (mex.3).
     fn reject_key_property(
         &self,
         target: VarId,
@@ -405,22 +439,6 @@ impl<'a> Binder<'a> {
             }
         }
         Ok(())
-    }
-
-    /// The first (label, key-property) of a statically-known keyed label on
-    /// `target`, in Strict mode — used to reject whole-map replacement.
-    fn keyed_label(&self, target: VarId) -> Option<(String, String)> {
-        if self.mode != BindMode::Strict {
-            return None;
-        }
-        for label in &self.variables[target.0 as usize].labels {
-            if let Some(def) = self.catalogue.label(label)
-                && let Some(key) = def.key().first()
-            {
-                return Some((label.clone(), key.clone()));
-            }
-        }
-        None
     }
 
     fn create_clause(&mut self, c: &ast::CreateClause) -> Result<BoundClause, BindError> {
@@ -454,13 +472,21 @@ impl<'a> Binder<'a> {
             }
             None => None,
         };
+        // The path exists once all of its elements do.
+        let outer = self.uncreated.len();
+        self.uncreated.extend(path_var);
         let start = self.create_node_pattern(&pattern.start)?;
         let mut steps = Vec::new();
         for (rel, node) in &pattern.steps {
+            // A relationship is created after both of its nodes, so its
+            // target cannot read it either.
+            let before = self.uncreated.len();
             let rel = self.create_rel_pattern(rel)?;
             let node = self.create_node_pattern(node)?;
+            self.uncreated.truncate(before);
             steps.push((rel, node));
         }
+        self.uncreated.truncate(outer);
         Ok(BoundPathPattern {
             path_var,
             start,
@@ -487,7 +513,17 @@ impl<'a> Binder<'a> {
                 span: node.span,
             });
         }
-        self.node_pattern(node, true)
+        // A fresh name is the next variable `node_pattern` declares, and its
+        // own property map cannot read it.
+        let before = self.uncreated.len();
+        if let Some(name) = &node.variable
+            && !self.scope.contains_key(name)
+        {
+            self.uncreated.push(VarId(self.variables.len() as u32));
+        }
+        let bound = self.node_pattern(node, true)?;
+        self.uncreated.truncate(before);
+        Ok(bound)
     }
 
     fn create_rel_pattern(&mut self, rel: &ast::RelPattern) -> Result<BoundRelPattern, BindError> {
@@ -537,6 +573,7 @@ impl<'a> Binder<'a> {
             }
             None => None,
         };
+        self.uncreated.extend(var);
         let properties = match &rel.properties {
             Some(expr) => Some(self.expr(expr, NO_AGG)?),
             None => None,
@@ -755,11 +792,11 @@ impl<'a> Binder<'a> {
 
         // SKIP/LIMIT bind before re-scoping and cannot aggregate.
         let skip = match &p.skip {
-            Some(expr) => Some(self.expr(expr, NO_AGG)?),
+            Some(expr) => Some(self.row_bound(expr)?),
             None => None,
         };
         let limit = match &p.limit {
-            Some(expr) => Some(self.expr(expr, NO_AGG)?),
+            Some(expr) => Some(self.row_bound(expr)?),
             None => None,
         };
 
@@ -959,6 +996,7 @@ impl<'a> Binder<'a> {
                             });
                         }
                     }
+                    self.check_readable(id, name, node.span)?;
                     Some(id)
                 }
                 None => {
@@ -1030,7 +1068,10 @@ impl<'a> Binder<'a> {
                     match kind {
                         EntityKind::Relationship
                         | EntityKind::RelationshipList
-                        | EntityKind::Value => Some(id),
+                        | EntityKind::Value => {
+                            self.check_readable(id, name, rel.span)?;
+                            Some(id)
+                        }
                         EntityKind::Node => {
                             return Err(BindError::VariableTypeConflict {
                                 name: name.clone(),
@@ -1200,7 +1241,10 @@ impl<'a> Binder<'a> {
                 span: *span,
             }),
             ast::Expr::Variable { name, span } => match self.scope.get(name) {
-                Some(&id) => Ok(BoundExpr::Variable { id, span: *span }),
+                Some(&id) => {
+                    self.check_readable(id, name, *span)?;
+                    Ok(BoundExpr::Variable { id, span: *span })
+                }
                 None => Err(BindError::UndefinedVariable {
                     name: name.clone(),
                     span: *span,

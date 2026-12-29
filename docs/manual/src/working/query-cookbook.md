@@ -779,6 +779,14 @@ $ acetone query 'MATCH (s:Service {name: "search"}) SET s.name = "find"'
 error: line 1, column 40: cannot modify key property 'name' of label 'Service' (node identity is immutable; SET/REMOVE must not touch key properties)
 ```
 
+`SET n = {…}` replaces every property at once, so its map must repeat the key
+as it is. This one leaves the key out:
+
+```console
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s = {tier: "core"}'
+error: SET must not change the key property of "Service" (node identity is immutable; a key change is a delete-plus-create — see rekey). A map that replaces every property must repeat the key
+```
+
 **Bulk insert.** `UNWIND` a list of maps and `CREATE` from each row:
 
 ```console

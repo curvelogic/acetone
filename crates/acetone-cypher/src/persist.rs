@@ -83,7 +83,7 @@ pub enum PersistError {
         dst: String,
     },
     #[error(
-        "SET must not change the key property of {label:?} (node identity is immutable; a key change is a delete-plus-create — see rekey)"
+        "SET must not change the key property of {label:?} (node identity is immutable; a key change is a delete-plus-create — see rekey). A map that replaces every property must repeat the key"
     )]
     KeyImmutable { label: String },
     #[error("node {label:?} {key} is missing required property {property:?}")]
@@ -214,6 +214,9 @@ pub(crate) fn persist_changes_within(
         // write-back because the read adapter carries them as `Value::Stored`
         // (ADR-0038), so no base-record re-read is needed.
         let decoded_id = NodeKey::decode(node.id.0.as_ref());
+        if let Some(label) = changed_key(node, decoded_id.as_ref().ok(), changes, catalogue)? {
+            return Err(PersistError::KeyImmutable { label });
+        }
         // The record, and then its encoding, which replaces it.
         governor.hold(node.held_bytes())?;
         records_held = records_held.saturating_add(node.held_bytes());
@@ -506,6 +509,50 @@ fn check_rel_types(
         }
     }
     Ok(())
+}
+
+/// The label whose key this statement changed or dropped on `node`, if it did
+/// (Invariant #3). A stored node's key is in its id, and a created node's is
+/// what it was created with: a property it was created without is still free.
+/// A stored node that changed label is left to the comparison of whole keys.
+fn changed_key(
+    node: &NodeValue,
+    stored: Option<&NodeKey>,
+    changes: &WriteChanges,
+    catalogue: &Catalogue,
+) -> Result<Option<String>, PersistError> {
+    let kept = |name: &String, before: &ModelValue| -> Result<bool, PersistError> {
+        Ok(match node.properties.get(name) {
+            Some(now) => convert_value(now)? == *before,
+            None => false,
+        })
+    };
+    if let Some(key) = stored {
+        if let Some(def) = catalogue.label(key.label())
+            && node.labels.iter().any(|label| label == key.label())
+        {
+            for (name, before) in def.key().iter().zip(key.key()) {
+                if !kept(name, before)? {
+                    return Ok(Some(key.label().to_string()));
+                }
+            }
+        }
+    } else if let Some(created) = changes.created_as.get(&node.id) {
+        for label in &created.labels {
+            let Some(def) = catalogue.label(label) else {
+                continue;
+            };
+            for name in def.key() {
+                if let Some(before) = created.properties.get(name)
+                    && node.labels.contains(label)
+                    && !kept(name, &convert_value(before)?)?
+                {
+                    return Ok(Some(label.clone()));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Derive `(NodeKey, NodeRecord)` from a runtime node, using the schema to
@@ -1358,6 +1405,7 @@ mod time_limit_tests {
             deleted_rels: Vec::new(),
             named_node_properties: HashMap::new(),
             named_rel_properties: HashMap::new(),
+            created_as: HashMap::new(),
         };
         let catalogue = catalogue_from_schema(schema.to_vec());
         let snapshot = repo.workspace_snapshot().expect("snapshot");

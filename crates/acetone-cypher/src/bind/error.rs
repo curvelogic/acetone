@@ -59,6 +59,19 @@ pub enum BindError {
     #[error("undefined variable '{name}'")]
     UndefinedVariable { name: String, span: Span },
 
+    /// A CREATE or MERGE pattern's property map reads a variable the same
+    /// pattern has yet to create (`CREATE (a {x: a.y})`).
+    #[error(
+        "variable '{name}' cannot be read here: the pattern has not created it yet at this point"
+    )]
+    VariableNotYetCreated { name: String, span: Span },
+
+    #[error(
+        "SKIP and LIMIT cannot use the variable '{name}': each takes one value for the whole \
+         result, not one for each row"
+    )]
+    RowVariableInSkipOrLimit { name: String, span: Span },
+
     #[error("variable '{name}' is already bound")]
     VariableAlreadyBound { name: String, span: Span },
 
@@ -183,6 +196,8 @@ impl BindError {
     pub fn span(&self) -> Span {
         match self {
             BindError::UndefinedVariable { span, .. }
+            | BindError::VariableNotYetCreated { span, .. }
+            | BindError::RowVariableInSkipOrLimit { span, .. }
             | BindError::VariableAlreadyBound { span, .. }
             | BindError::VariableTypeConflict { span, .. }
             | BindError::UnknownFunction { span, .. }
@@ -214,7 +229,9 @@ impl BindError {
     pub fn tck_detail(&self) -> Option<&'static str> {
         match self {
             BindError::UndefinedVariable { .. }
+            | BindError::VariableNotYetCreated { .. }
             | BindError::NewVariableInPatternPredicate { .. } => Some("UndefinedVariable"),
+            BindError::RowVariableInSkipOrLimit { .. } => Some("NonConstantExpression"),
             BindError::VariableAlreadyBound { .. } => Some("VariableAlreadyBound"),
             BindError::VariableTypeConflict { .. } => Some("VariableTypeConflict"),
             BindError::UnknownFunction { .. } => Some("UnknownFunction"),
