@@ -27,21 +27,6 @@ fine.)
 
 ### Changed
 
-- **The daemon serves others while a client is still sending a payload**
-  (ADR-0090). Payloads arrive before `schema-apply` and `import` take a
-  place among the running requests, and `status` and `schema` answer while
-  queries run. A client that reads its reply slowly still holds its place
-  until it is done. Large frames share a fixed amount of memory. A client that
-  stays below 64 KiB a second, after 30 seconds, is disconnected, and
-  `busy` can now answer a request too. **What to do:** collect a slow
-  source before importing it over the socket, and retry on `busy`.
-
-- **`serve --socket` refuses a path that holds anything but a socket**, and
-  leaves it as it is.
-
-- **A streamed import waits in the repository's git directory**, not in the
-  temporary directory.
-
 - **`CALL` works in a query that writes** (acetone-i8z), as in
   `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
   fail with a message about a provider. A procedure reads what is saved, not
@@ -59,6 +44,21 @@ fine.)
   `Severity::Error`, and an asymmetry is always reported against
   `edges_rev`. New: `acetone_prolly::build_sorted`, and
   `acetone_store::ChunkHasher` from `GitStore::chunk_hasher`.
+
+- **The daemon serves others while a client is still sending a payload**
+  (ADR-0090). Payloads arrive before `schema-apply` and `import` take a
+  place among the running requests, and `status` and `schema` answer while
+  queries run. A client that reads its reply slowly still holds its place
+  until it is done. Large frames share a fixed amount of memory. A client that
+  stays below 64 KiB a second, after 30 seconds, is disconnected, and
+  `busy` can now answer a request too. **What to do:** collect a slow
+  source before importing it over the socket, and retry on `busy`.
+
+- **`serve --socket` refuses a path that holds anything but a socket**, and
+  leaves it as it is.
+
+- **A streamed import waits in the repository's git directory**, not in the
+  temporary directory.
 
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
   full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
