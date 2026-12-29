@@ -115,6 +115,9 @@ result on others.
   scenarios, and the largest gap in acetone's conformance.
 - **Other functions**: `rand`, `percentileCont` and `percentileDisc`.
 - **`UNION`**, and **`EXISTS`** as a function or a subquery.
+- **Two forms refused when the query runs**, and so counted as "not run":
+  a variable-length relationship in a pattern predicate, and an aggregate
+  function outside `RETURN` and `WITH`.
 - **`FOREACH`, `CALL {}` subqueries, shortest-path functions and map
   projections** are deferred by the specification too. The corpus has no
   scenarios for them, so they do not affect the figure.

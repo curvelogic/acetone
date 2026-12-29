@@ -116,21 +116,37 @@ fn uses_deferred_syntax(query: &str) -> bool {
     let Ok(tokens) = lex(query) else {
         return false;
     };
-    tokens.windows(2).any(|pair| {
-        let TokenKind::Ident {
+    let word = |kind: &TokenKind| match kind {
+        TokenKind::Ident {
             name,
             backquoted: false,
-        } = &pair[0].kind
-        else {
+        } => Some(name.to_ascii_uppercase()),
+        _ => None,
+    };
+    (0..tokens.len().saturating_sub(1)).any(|i| {
+        let Some(name) = word(&tokens[i].kind) else {
             return false;
         };
-        let next = &pair[1].kind;
-        match name.to_ascii_uppercase().as_str() {
+        // `n.union` is a property, and `AS union` names a variable.
+        if i > 0 {
+            let before = &tokens[i - 1].kind;
+            if *before == TokenKind::Dot || word(before).as_deref() == Some("AS") {
+                return false;
+            }
+        }
+        let next = &tokens[i + 1].kind;
+        match name.as_str() {
             "FOREACH" | "SHORTESTPATH" | "ALLSHORTESTPATHS" => matches!(next, TokenKind::LParen),
             // The function form and the subquery form.
             "EXISTS" => matches!(next, TokenKind::LParen | TokenKind::LBrace),
             // Followed by `ALL` or the next query's first clause.
-            "UNION" => matches!(next, TokenKind::Ident { .. }),
+            "UNION" => word(next).is_some_and(|next| {
+                [
+                    "ALL", "MATCH", "OPTIONAL", "UNWIND", "WITH", "RETURN", "CALL", "CREATE",
+                    "MERGE",
+                ]
+                .contains(&next.as_str())
+            }),
             _ => false,
         }
     })
@@ -611,9 +627,9 @@ enum FrontEnd {
     },
 }
 
-/// Parse statistics over the corpus's queries-under-test: how much of the TCK's query surface the parser
-/// accepts today. Setup queries are excluded (they are Level W by
-/// construction).
+/// Parse statistics over the corpus's queries-under-test: how much of the
+/// TCK's query surface the parser accepts today. Setup queries are excluded
+/// (they are Level W by construction).
 #[derive(Debug, Default, serde::Serialize)]
 pub struct ParseStats {
     pub queries: usize,
@@ -972,6 +988,10 @@ mod tests {
             "MATCH (n) RETURN n.offset, n.exists",
             "MATCH (n) SET n.p = 1",
             "RETURN {exists: 1, union: 2}",
+            "RETURN n.union AS u, n AS",
+            "MATCH (n) WITH n.union RETURN 1",
+            "WITH 1 AS union UNWIND [union] AS x RETURN x AS",
+            "RETURN 1 AS union ORDER BY union DESC",
             "RETURN 'x UNION y', `foreach`",
             "RETURN 'unterminated UNION ALL",
         ] {
