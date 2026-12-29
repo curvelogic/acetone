@@ -20,17 +20,20 @@
 //!
 //!    Every object read, chunk or not, is hashed and compared with its
 //!    address, so one that is well formed but wrong is reported too.
-//! 3. **Reverse edges** (error): `edges_rev` is exactly the map `edges_fwd`
+//! 3. **Records** (error): every entry of every map decodes as what that map
+//!    holds. The checks below need whole maps, so each is skipped when a map
+//!    it reads has an entry that does not.
+//! 4. **Reverse edges** (error): `edges_rev` is exactly the map `edges_fwd`
 //!    implies (spec §3.3, Invariant #5).
-//! 4. **Indexes** (error): every declared `idx/<name>` map is exactly the map
+//! 5. **Indexes** (error): every declared `idx/<name>` map is exactly the map
 //!    `nodes` implies (Invariant #5), every declared index is present,
 //!    and no undeclared one is.
 //!
-//!    Checks 3 and 4 work out the root the source map implies, in memory, and
+//!    Checks 4 and 5 work out the root the source map implies, in memory, and
 //!    compare roots, so a missing entry, a wrong value and a tree that is not
 //!    canonical are all caught. A query reads these maps, so a wrong one
 //!    gives wrong answers. `acetone reindex` rebuilds both kinds.
-//! 5. **History-independence spot-check** (error): the primary content maps
+//! 6. **History-independence spot-check** (error): the primary content maps
 //!    are the canonical prolly tree for their contents — rebuilding a map from
 //!    what it holds reproduces its root (Invariant #1). A mismatch is damage
 //!    or a foreign, non-canonical writer.
@@ -50,15 +53,19 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::rc::Rc;
 
+use acetone_model::display;
+use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey};
 use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::records::{EdgeRecord, NodeRecord};
+use acetone_model::schema::SchemaEntry;
 use acetone_prolly::{ChunkFaultKind, ChunkParams, build_sorted, scan, verify_reachable};
 use acetone_store::{ChunkStore, CommitStore, GitStore, Hash, RefStore, StoreError};
 
 use crate::error::GraphError;
 use crate::repo::{
-    Repository, Snapshot, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX,
-    WORKTREE_GRAPH_ANCHOR_PREFIX,
+    Repository, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX, WORKTREE_GRAPH_ANCHOR_PREFIX,
 };
 use acetone_store::WorkspaceAnchors;
 
@@ -89,9 +96,11 @@ pub enum FindingKind {
     /// A map root records a height outside `1..=MAX_HEIGHT` (in practice
     /// unreachable via the strict decoder; kept so the walk stays total).
     MapRoot,
+    /// An entry of a map does not decode as what that map holds. The chunk it
+    /// is in is sound, so only decoding finds it.
+    UndecodableRecord,
     /// The reverse edge map is not the one `edges_fwd` implies (a derived-map
-    /// divergence, Invariant #5), or an edge entry could not be decoded, so
-    /// they could not be compared. An advisory up to 0.7.0. Repairable with
+    /// divergence, Invariant #5). An advisory up to 0.7.0. Repairable with
     /// `acetone reindex`.
     EdgeAsymmetry,
     /// A declared index map is not the one `nodes` implies (a derived-map
@@ -317,13 +326,21 @@ struct Verified {
     /// Chunk sets computed per manifest, keyed by the manifest's map-root
     /// keys — manifests sharing identical roots share one computation
     /// (multi-version histories re-verify cheaply).
-    chunk_sets: std::collections::BTreeMap<Vec<RootKey>, std::rc::Rc<BTreeSet<Hash>>>,
+    chunk_sets: std::collections::BTreeMap<Vec<RootKey>, Rc<BTreeSet<Hash>>>,
     /// Manifest blob hashes already fully checked. Sound to key on the blob
     /// hash alone: the manifest bytes fix every `(root hash, height)` pair
     /// it names. A shared *damaged* manifest is therefore attributed only to
     /// the first origin that reaches it — an under-attribution of the same
     /// fault across origins, never a missed fault.
     manifests: BTreeSet<Hash>,
+    /// The decoded entries of each map; see [`DecodedMap`]. The derived maps and
+    /// the conflicts are only checked, so nothing of them is kept.
+    schema: DecodedMap<SchemaEntry>,
+    nodes: DecodedMap<(NodeKey, NodeRecord)>,
+    edges: DecodedMap<(EdgeKey, EdgeRecord)>,
+    edges_rev: DecodedMap<()>,
+    index_entries: DecodedMap<()>,
+    conflicts: DecodedMap<()>,
     /// `(edges_fwd, edges_rev)` root pairs, with the chunk parameters, whose
     /// comparison has already run: its outcome is a pure function of those
     /// inputs, so an unchanged pair is not re-materialised for every commit
@@ -346,6 +363,200 @@ struct Verified {
     /// already run — a pure function of those two maps' contents
     /// (acetone-9gw).
     constraints: BTreeSet<(RootKey, RootKey)>,
+    /// `(schema, edges_fwd)` root pairs whose relationship property types have
+    /// been checked.
+    rel_types: BTreeSet<(RootKey, RootKey)>,
+}
+
+/// One content map's entries, decoded once per root and shared by every check
+/// that needs them.
+///
+/// Only the last root's entries are kept, so a check over a long history holds
+/// one version of each map. Consecutive versions usually share a root.
+struct DecodedMap<T> {
+    /// Roots whose entries have been decoded, and whether all of them did. The
+    /// faults were reported against the first origin that reached the root.
+    checked: std::collections::BTreeMap<RootKey, bool>,
+    last: Option<(RootKey, Rc<Vec<T>>)>,
+}
+
+impl<T> Default for DecodedMap<T> {
+    fn default() -> Self {
+        DecodedMap {
+            checked: Default::default(),
+            last: None,
+        }
+    }
+}
+
+impl<T> DecodedMap<T> {
+    /// Decode the map at `root` unless that has been done, reporting each entry
+    /// that fails. Whether every entry decodes.
+    fn check(
+        &mut self,
+        map: &MapAt<'_>,
+        decode: impl Fn(&[u8], &[u8]) -> Result<T, String>,
+        report: &mut FsckReport,
+    ) -> bool {
+        match self.checked.get(&root_key(map.root)) {
+            Some(sound) => *sound,
+            None => self.entries(map, decode, report).is_some(),
+        }
+    }
+
+    /// The map's entries, or `None` if any does not decode.
+    fn entries(
+        &mut self,
+        map: &MapAt<'_>,
+        decode: impl Fn(&[u8], &[u8]) -> Result<T, String>,
+        report: &mut FsckReport,
+    ) -> Option<Rc<Vec<T>>> {
+        let key = root_key(map.root);
+        if let Some((last, entries)) = &self.last
+            && *last == key
+        {
+            return Some(Rc::clone(entries));
+        }
+        let first_visit = match self.checked.get(&key) {
+            Some(false) => return None,
+            Some(true) => false,
+            None => true,
+        };
+        let (entries, sound) = decode_entries(map, decode, first_visit, report);
+        self.checked.insert(key, sound);
+        if !sound {
+            return None;
+        }
+        let entries = Rc::new(entries);
+        self.last = Some((key, Rc::clone(&entries)));
+        Some(entries)
+    }
+}
+
+/// One map of one version: what [`decode_entries`] reads and blames.
+struct MapAt<'a> {
+    store: &'a GitStore,
+    origin: &'a Origin,
+    id: MapId,
+    root: &'a MapRoot,
+    params: ChunkParams,
+}
+
+/// Decode every entry of a structurally sound map, and report those that fail
+/// if `report_faults`. The first [`crate::constraints::REPORT_LIMIT`] are named
+/// and the rest counted. Returns the entries that decode, and whether that is
+/// the whole map.
+fn decode_entries<T>(
+    map: &MapAt<'_>,
+    decode: impl Fn(&[u8], &[u8]) -> Result<T, String>,
+    report_faults: bool,
+    report: &mut FsckReport,
+) -> (Vec<T>, bool) {
+    let mut entries = Vec::new();
+    let mut push = |detail: String| {
+        if report_faults {
+            report.push(
+                FindingKind::UndecodableRecord,
+                map.origin,
+                Some(map.id.clone()),
+                detail,
+            );
+        }
+    };
+    let items = map
+        .root
+        .to_root(map.params)
+        .and_then(|root| scan(map.store, &root, ..));
+    let items = match items {
+        Ok(items) => items,
+        Err(err) => {
+            push(format!("the map could not be read: {err}"));
+            return (entries, false);
+        }
+    };
+    let mut faults = 0usize;
+    for item in items {
+        let (key, value) = match item {
+            Ok(item) => item,
+            Err(err) => {
+                push(format!("the map could not be read to its end: {err}"));
+                return (entries, false);
+            }
+        };
+        match decode(&key, &value) {
+            Ok(entry) => entries.push(entry),
+            Err(reason) => {
+                faults += 1;
+                if faults <= crate::constraints::REPORT_LIMIT {
+                    push(reason);
+                }
+            }
+        }
+    }
+    if faults > crate::constraints::REPORT_LIMIT {
+        push(format!(
+            "… and {} more entries that do not decode",
+            faults - crate::constraints::REPORT_LIMIT
+        ));
+    }
+    (entries, faults == 0)
+}
+
+/// The start of a key that does not decode, in hex.
+fn raw_key(key: &[u8]) -> String {
+    const SHOWN: usize = 32;
+    let hex: String = key.iter().take(SHOWN).map(|b| format!("{b:02x}")).collect();
+    let more = if key.len() > SHOWN { "…" } else { "" };
+    format!("0x{hex}{more}")
+}
+
+fn decode_schema(key: &[u8], value: &[u8]) -> Result<SchemaEntry, String> {
+    SchemaEntry::decode(key, value)
+        .map_err(|err| format!("schema entry {} does not decode: {err}", raw_key(key)))
+}
+
+fn decode_node(key: &[u8], value: &[u8]) -> Result<(NodeKey, NodeRecord), String> {
+    let node = NodeKey::decode(key)
+        .map_err(|err| format!("node key {} does not decode: {err}", raw_key(key)))?;
+    match NodeRecord::decode(value) {
+        Ok(record) => Ok((node, record)),
+        Err(err) => Err(format!(
+            "the record of node {} does not decode: {err}",
+            display::format_node_key(&node)
+        )),
+    }
+}
+
+fn decode_edge(key: &[u8], value: &[u8]) -> Result<(EdgeKey, EdgeRecord), String> {
+    let edge = EdgeKey::decode_fwd(key)
+        .map_err(|err| format!("relationship key {} does not decode: {err}", raw_key(key)))?;
+    match EdgeRecord::decode(value) {
+        Ok(record) => Ok((edge, record)),
+        Err(err) => Err(format!(
+            "the record of relationship {} does not decode: {err}",
+            display::format_edge_key(&edge)
+        )),
+    }
+}
+
+fn decode_edge_rev(key: &[u8], _: &[u8]) -> Result<(), String> {
+    EdgeKey::decode_rev(key).map(drop).map_err(|err| {
+        let key = raw_key(key);
+        format!("reverse edge entry {key} does not decode: {err}; {REINDEX_HINT}")
+    })
+}
+
+fn decode_index(key: &[u8], _: &[u8]) -> Result<(), String> {
+    IndexEntry::decode(key).map(drop).map_err(|err| {
+        let key = raw_key(key);
+        format!("index entry {key} does not decode: {err}; {REINDEX_HINT}")
+    })
+}
+
+fn decode_conflict(key: &[u8], _: &[u8]) -> Result<(), String> {
+    crate::conflicts::decode_entry(key)
+        .map(drop)
+        .map_err(|err| format!("conflict entry {} does not decode: {err}", raw_key(key)))
 }
 
 /// Verify a repository's chunk reachability and manifest integrity.
@@ -871,10 +1082,10 @@ fn check_anchor_completeness(
     .collect();
     root_keys.sort();
     let chunks = match verified.chunk_sets.get(&root_keys) {
-        Some(chunks) => std::rc::Rc::clone(chunks),
+        Some(chunks) => Rc::clone(chunks),
         None => {
             let set = match crate::repo::manifest_chunk_set(store, &manifest) {
-                Ok(set) => std::rc::Rc::new(set.into_iter().collect::<BTreeSet<Hash>>()),
+                Ok(set) => Rc::new(set.into_iter().collect::<BTreeSet<Hash>>()),
                 Err(err) => {
                     // The manifest walk reports every stable failure
                     // class; this arm is reachable only on a mid-run
@@ -891,7 +1102,7 @@ fn check_anchor_completeness(
             };
             verified
                 .chunk_sets
-                .insert(root_keys.clone(), std::rc::Rc::clone(&set));
+                .insert(root_keys.clone(), Rc::clone(&set));
             set
         }
     };
@@ -1049,6 +1260,13 @@ fn check_manifest(
         verified,
         report,
     );
+    let at = |id: MapId, root| MapAt {
+        store,
+        origin,
+        id,
+        root,
+        params: manifest.chunk_params,
+    };
     let mut sound_indexes = Vec::new();
     for (name, root) in &manifest.indexes {
         if verify_map(
@@ -1059,12 +1277,16 @@ fn check_manifest(
             &manifest,
             verified,
             report,
+        ) && verified.index_entries.check(
+            &at(MapId::Index(name.clone()), root),
+            decode_index,
+            report,
         ) {
             sound_indexes.push(name.clone());
         }
     }
-    if let Some(conflicts) = &manifest.conflicts {
-        verify_map(
+    if let Some(conflicts) = &manifest.conflicts
+        && verify_map(
             store,
             origin,
             MapId::Conflicts,
@@ -1072,56 +1294,72 @@ fn check_manifest(
             &manifest,
             verified,
             report,
-        );
+        )
+    {
+        let map = at(MapId::Conflicts, conflicts);
+        verified.conflicts.check(&map, decode_conflict, report);
     }
 
-    // Only compare the edge maps when both are structurally sound: otherwise
-    // verify_map has already reported the damage. Memoised by the inputs
+    // Decode the maps, naming each entry that does not. A map with one
+    // is no use to the checks below, so it counts as unsound from here on.
+    let schema_map = at(MapId::Schema, &manifest.schema);
+    let nodes_map = at(MapId::Nodes, &manifest.nodes);
+    let edges_map = at(MapId::EdgesFwd, &manifest.edges_fwd);
+    let schema_decodes = schema_ok && verified.schema.check(&schema_map, decode_schema, report);
+    let nodes_decode = nodes_ok && verified.nodes.check(&nodes_map, decode_node, report);
+    let edges_decode = fwd_ok && verified.edges.check(&edges_map, decode_edge, report);
+    let rev_map = at(MapId::EdgesRev, &manifest.edges_rev);
+    let rev_decodes = rev_ok && verified.edges_rev.check(&rev_map, decode_edge_rev, report);
+
+    // Only compare the edge maps when both are sound: otherwise the damage has
+    // already been reported. Memoised by the inputs
     // (acetone-7fe), so a pair shared across versions is compared once and
     // attributed to the first origin that reaches it.
-    if fwd_ok
-        && rev_ok
+    if edges_decode
+        && rev_decodes
         && verified.edge_symmetry.insert((
             root_key(&manifest.edges_fwd),
             root_key(&manifest.edges_rev),
             manifest.chunk_params,
         ))
+        && let Some(edges) = verified.edges.entries(&edges_map, decode_edge, report)
     {
-        check_edge_symmetry(store, origin, &manifest, report);
+        check_edge_symmetry(&rev_map, &edges, report);
     }
 
     // Referential integrity (ADR-0028, Invariant #3): every forward edge must
     // have both its endpoint nodes present in `nodes`. Gated on both maps being
-    // structurally sound so a corruption verify_map already reported is not
-    // double-counted. Memoised by the (nodes, edges_fwd) root pair — it too
-    // materialises both maps in full (acetone-7fe).
-    if nodes_ok
-        && fwd_ok
+    // sound so damage already reported is not double-counted. Memoised by the
+    // (nodes, edges_fwd) root pair (acetone-7fe).
+    if nodes_decode
+        && edges_decode
         && verified
             .referential
             .insert((root_key(&manifest.nodes), root_key(&manifest.edges_fwd)))
+        && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
+        && let Some(edges) = verified.edges.entries(&edges_map, decode_edge, report)
     {
-        check_referential_integrity(store, origin, &manifest, report);
+        check_referential_integrity(origin, &nodes, &edges, report);
     }
 
     // Index consistency (spec §3.3, Invariant #5): each declared index must be
-    // exactly reproducible from `nodes`. Only checked for indexes whose map is
-    // structurally sound and when the nodes map is sound — otherwise verify_map
-    // has already reported the real corruption.
-    if nodes_ok {
+    // exactly reproducible from `nodes`. Only checked when the index, nodes and
+    // schema maps are sound — otherwise the real damage is already reported.
+    if nodes_decode
+        && schema_decodes
+        && let Some(schema) = verified.schema.entries(&schema_map, decode_schema, report)
+    {
         // A schema-declared index with no `idx/<name>` map at all is missing
         // entirely (the mirror of a map with no declaration).
-        if let Ok(entries) = Snapshot::new(store, manifest.clone()).schema_entries() {
-            let (index_defs, _) = crate::index::schema_index_info(&entries);
-            for (name, _) in &index_defs {
-                if !manifest.indexes.contains_key(name) {
-                    report.push(
-                        FindingKind::IndexInconsistency,
-                        origin,
-                        Some(MapId::Index(name.clone())),
-                        format!("index {name:?} is declared but has no map; {REINDEX_HINT}"),
-                    );
-                }
+        let (index_defs, label_keys) = crate::index::schema_index_info(&schema);
+        for (name, _) in &index_defs {
+            if !manifest.indexes.contains_key(name) {
+                report.push(
+                    FindingKind::IndexInconsistency,
+                    origin,
+                    Some(MapId::Index(name.clone())),
+                    format!("index {name:?} is declared but has no map; {REINDEX_HINT}"),
+                );
             }
         }
         for name in &sound_indexes {
@@ -1135,8 +1373,19 @@ fn check_manifest(
                 root_key(index_root),
                 name.clone(),
                 manifest.chunk_params,
-            )) {
-                check_index_consistency(store, origin, &manifest, name, report);
+            )) && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
+            {
+                let def = index_defs.iter().find(|(n, _)| n == name);
+                let expected = def.map(|(_, def)| {
+                    nodes
+                        .iter()
+                        .filter_map(|(key, record)| {
+                            crate::index::index_entry_key(key, Some(record), def, &label_keys)
+                        })
+                        .collect()
+                });
+                let map = at(MapId::Index(name.clone()), index_root);
+                check_index_consistency(&map, name, expected, report);
             }
         }
     }
@@ -1147,13 +1396,26 @@ fn check_manifest(
     // them and the data is structurally intact. Gated on both inputs being
     // sound and memoised by the (schema, nodes) root pair: the outcome is a
     // pure function of those two maps' contents.
-    if schema_ok
-        && nodes_ok
+    if schema_decodes
+        && nodes_decode
         && verified
             .constraints
             .insert((root_key(&manifest.schema), root_key(&manifest.nodes)))
+        && let Some(schema) = verified.schema.entries(&schema_map, decode_schema, report)
+        && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
     {
-        check_constraint_violations(store, origin, &manifest, report);
+        check_constraint_violations(origin, &schema, &nodes, report);
+    }
+    // The same for the declared property types of relationships.
+    if schema_decodes
+        && edges_decode
+        && verified
+            .rel_types
+            .insert((root_key(&manifest.schema), root_key(&manifest.edges_fwd)))
+        && let Some(schema) = verified.schema.entries(&schema_map, decode_schema, report)
+        && let Some(edges) = verified.edges.entries(&edges_map, decode_edge, report)
+    {
+        check_relationship_types(origin, &schema, &edges, report);
     }
 
     // History-independence spot-checks (spec §7, Invariant #1): the primary
@@ -1278,58 +1540,32 @@ fn derived_map_fault(
     }))
 }
 
-/// Check that a declared index map is the one `nodes` implies, using the
-/// same entry-key function the write path uses (so only a genuine divergence
-/// trips it). Repairable with `acetone reindex`.
+/// Check that an index map holds the `expected` entries: those
+/// `nodes` implies, from the same entry-key function the write path uses (so
+/// only a genuine divergence trips it), or `None` when no schema entry declares
+/// the index. Repairable with `acetone reindex`.
 fn check_index_consistency(
-    store: &GitStore,
-    origin: &Origin,
-    manifest: &Manifest,
+    map: &MapAt<'_>,
     name: &str,
+    expected: Option<Vec<Vec<u8>>>,
     report: &mut FsckReport,
 ) {
-    let snapshot = Snapshot::new(store, manifest.clone());
-    let entries = match snapshot.schema_entries() {
-        Ok(e) => e,
-        Err(_) => return, // schema decode issues are reported elsewhere
+    let fault = match expected {
+        None => format!("index {name:?} has a map but no schema declaration; {REINDEX_HINT}"),
+        Some(expected) => match derived_map_fault(map.store, map.params, map.root, expected) {
+            Ok(None) => return,
+            Ok(Some(fault)) => {
+                format!("index {name:?} disagrees with nodes: {fault}; {REINDEX_HINT}")
+            }
+            Err(err) => format!("index {name:?} could not be compared with nodes: {err}"),
+        },
     };
-    let (index_defs, label_keys) = crate::index::schema_index_info(&entries);
-    let mut push = |detail: String| {
-        report.push(
-            FindingKind::IndexInconsistency,
-            origin,
-            Some(MapId::Index(name.to_owned())),
-            detail,
-        );
-    };
-    let Some((_, def)) = index_defs.iter().find(|(n, _)| n == name) else {
-        // A `idx/<name>` map with no declaring schema entry is stale.
-        push(format!(
-            "index {name:?} has a map but no schema declaration; {REINDEX_HINT}"
-        ));
-        return;
-    };
-    let Some(stored) = manifest.indexes.get(name) else {
-        return; // the caller names a declared index with no map
-    };
-    let expected: Vec<Vec<u8>> = match snapshot.nodes() {
-        Ok(nodes) => nodes
-            .iter()
-            .filter_map(|(key, record)| {
-                crate::index::index_entry_key(key, Some(record), def, &label_keys)
-            })
-            .collect(),
-        Err(_) => return,
-    };
-    match derived_map_fault(store, manifest.chunk_params, stored, expected) {
-        Ok(None) => {}
-        Ok(Some(fault)) => push(format!(
-            "index {name:?} disagrees with nodes: {fault}; {REINDEX_HINT}"
-        )),
-        Err(err) => push(format!(
-            "index {name:?} could not be compared with nodes: {err}"
-        )),
-    }
+    report.push(
+        FindingKind::IndexInconsistency,
+        map.origin,
+        Some(map.id.clone()),
+        fault,
+    );
 }
 
 /// Advisory check that every node satisfies its label's declared existence
@@ -1337,32 +1573,20 @@ fn check_index_consistency(
 /// declare-label paths enforce with (acetone-9gw). Reporting is bounded: the
 /// first [`crate::constraints::REPORT_LIMIT`] violations are named
 /// individually, the remainder summarised in one finding, so a badly
-/// violating repository cannot flood the report. Returns silently on a
-/// decode failure — the structural checks have already reported real damage,
-/// and schema/record decode issues surface through their own findings.
+/// violating repository cannot flood the report.
 fn check_constraint_violations(
-    store: &GitStore,
     origin: &Origin,
-    manifest: &Manifest,
+    schema: &[SchemaEntry],
+    node_list: &[(NodeKey, NodeRecord)],
     report: &mut FsckReport,
 ) {
-    let snapshot = Snapshot::new(store, manifest.clone());
-    let Ok(entries) = snapshot.schema_entries() else {
-        return;
-    };
-    let mut labels = std::collections::BTreeMap::new();
-    let mut rel_types = std::collections::BTreeMap::new();
-    for entry in entries {
-        match entry {
-            acetone_model::schema::SchemaEntry::Label { name, def } => {
-                labels.insert(name, def);
-            }
-            acetone_model::schema::SchemaEntry::RelType { name, def } => {
-                rel_types.insert(name, def);
-            }
-            _ => {}
-        }
-    }
+    let labels: std::collections::BTreeMap<_, _> = schema
+        .iter()
+        .filter_map(|entry| match entry {
+            SchemaEntry::Label { name, def } => Some((name.clone(), def.clone())),
+            _ => None,
+        })
+        .collect();
     // Fast path: no declared constraints, nothing to materialise.
     //
     // `types` counts as a constraint here (ADR-0066). Without that term a
@@ -1373,67 +1597,18 @@ fn check_constraint_violations(
     // merge's responsibility rule deliberately leaves an untouched
     // pre-existing breach alone. Reporting "clean" over an index that
     // under-selects is the worst answer available here.
-    let typed_rels = rel_types.values().any(|def| !def.types().is_empty());
     if labels
         .values()
         .all(|def| def.exists().is_empty() && def.unique().is_empty() && def.types().is_empty())
-        && !typed_rels
     {
         return;
     }
-    // Relationship property types (acetone-7qw.12): fsck is the detector
-    // for manifests assembled outside a transaction (spec §2/§10 — a
-    // FormatTransform, or a repository written before enforcement), for
-    // edges exactly as for nodes.
-    if typed_rels && let Ok(edge_list) = snapshot.edges() {
-        let mut reported = 0usize;
-        let mut total = 0usize;
-        for (key, record) in edge_list {
-            let Some(def) = rel_types.get(key.rtype()) else {
-                continue;
-            };
-            for (property, declared, actual) in
-                crate::constraints::rel_type_violations(&key, &record, def)
-            {
-                total += 1;
-                if reported < crate::constraints::REPORT_LIMIT {
-                    reported += 1;
-                    report.push(
-                        FindingKind::ConstraintViolation,
-                        origin,
-                        Some(MapId::EdgesFwd),
-                        format!(
-                            "relationship {} property {} is declared {} but holds a {} value",
-                            acetone_model::display::format_edge_key(&key),
-                            acetone_model::display::format_label(&property),
-                            declared.as_str(),
-                            actual.as_str()
-                        ),
-                    );
-                }
-            }
-        }
-        if total > reported {
-            report.push(
-                FindingKind::ConstraintViolation,
-                origin,
-                Some(MapId::EdgesFwd),
-                format!(
-                    "… and {} more relationship type violation(s)",
-                    total - reported
-                ),
-            );
-        }
-    }
-    let Ok(node_list) = snapshot.nodes() else {
-        return;
-    };
     let mut nodes = crate::constraints::NodeSet::new();
     for (key, record) in node_list {
         let Ok(encoded) = key.encode() else {
             continue;
         };
-        nodes.insert(encoded, (key, record));
+        nodes.insert(encoded, (key.clone(), record.clone()));
     }
     let Ok(violations) = crate::constraints::check_nodes(&labels, &nodes, None) else {
         return;
@@ -1455,6 +1630,68 @@ fn check_constraint_violations(
             format!(
                 "… and {} more constraint violation(s)",
                 total - crate::constraints::REPORT_LIMIT
+            ),
+        );
+    }
+}
+
+/// The same advisory for relationships (acetone-7qw.12): every one holds values
+/// of its type's declared property types. `fsck` is the detector for manifests
+/// assembled outside a transaction (spec §2/§10 — a FormatTransform, or a
+/// repository written before enforcement).
+fn check_relationship_types(
+    origin: &Origin,
+    schema: &[SchemaEntry],
+    edge_list: &[(EdgeKey, EdgeRecord)],
+    report: &mut FsckReport,
+) {
+    let typed: std::collections::BTreeMap<_, _> = schema
+        .iter()
+        .filter_map(|entry| match entry {
+            SchemaEntry::RelType { name, def } if !def.types().is_empty() => {
+                Some((name.as_str(), def))
+            }
+            _ => None,
+        })
+        .collect();
+    if typed.is_empty() {
+        return;
+    }
+    let mut reported = 0usize;
+    let mut total = 0usize;
+    for (key, record) in edge_list {
+        let Some(def) = typed.get(key.rtype()) else {
+            continue;
+        };
+        for (property, declared, actual) in
+            crate::constraints::rel_type_violations(key, record, def)
+        {
+            total += 1;
+            if reported < crate::constraints::REPORT_LIMIT {
+                reported += 1;
+                report.push(
+                    FindingKind::ConstraintViolation,
+                    origin,
+                    Some(MapId::EdgesFwd),
+                    format!(
+                        "relationship {} property {} is declared {} but holds a {} value",
+                        display::format_edge_key(key),
+                        display::format_label(&property),
+                        declared.as_str(),
+                        actual.as_str()
+                    ),
+                );
+            }
+        }
+    }
+    if total > reported {
+        report.push(
+            FindingKind::ConstraintViolation,
+            origin,
+            Some(MapId::EdgesFwd),
+            format!(
+                "… and {} more relationship type violation(s)",
+                total - reported
             ),
         );
     }
@@ -1514,23 +1751,18 @@ fn verify_map(
 /// Referential integrity (ADR-0028, Invariant #3): every edge in `edges_fwd`
 /// must have both endpoint nodes present in `nodes`. The write path now rejects
 /// dangling edges, but an older or foreign-written repository may carry one, and
-/// fsck must name it rather than stay silent. The caller gates this on both maps
-/// being structurally sound (verify_map has otherwise reported the real fault).
+/// fsck must name it rather than stay silent.
 fn check_referential_integrity(
-    store: &GitStore,
     origin: &Origin,
-    manifest: &Manifest,
+    nodes: &[(NodeKey, NodeRecord)],
+    edges: &[(EdgeKey, EdgeRecord)],
     report: &mut FsckReport,
 ) {
-    let snapshot = Snapshot::new(store, manifest.clone());
-    let (Ok(nodes), Ok(edges)) = (snapshot.nodes(), snapshot.edges()) else {
-        return;
-    };
     let present: BTreeSet<Vec<u8>> = nodes
         .iter()
         .filter_map(|(key, _)| key.encode().ok())
         .collect();
-    for (edge, _) in &edges {
+    for (edge, _) in edges {
         for (role, endpoint) in [("source", edge.src()), ("target", edge.dst())] {
             let Ok(enc) = endpoint.encode() else { continue };
             if !present.contains(&enc) {
@@ -1555,46 +1787,26 @@ fn check_referential_integrity(
 
 /// The reverse edge map must be the one `edges_fwd` implies (spec §3.3,
 /// Invariant #5): one key-only entry per forward edge.
-///
-/// [`verify_map`] has already confirmed both maps are structurally sound
-/// *prolly trees*, but a sound chunk can still hold bytes that are not a
-/// valid edge. That is reported here too, since the maps then cannot be
-/// compared.
 fn check_edge_symmetry(
-    store: &GitStore,
-    origin: &Origin,
-    manifest: &Manifest,
+    map: &MapAt<'_>,
+    forward: &[(EdgeKey, EdgeRecord)],
     report: &mut FsckReport,
 ) {
-    let mut push = |map: MapId, detail: String| {
-        report.push(FindingKind::EdgeAsymmetry, origin, Some(map), detail);
-    };
-    let forward = match Snapshot::new(store, manifest.clone()).edges() {
-        Ok(forward) => forward,
-        Err(err) => {
-            push(
-                MapId::EdgesFwd,
-                format!(
-                    "forward edge entries could not be decoded as edges, so edges_rev \
-                     was not checked: {err}"
-                ),
-            );
-            return;
-        }
-    };
     let expected: Result<Vec<_>, _> = forward.iter().map(|(key, _)| key.encode_rev()).collect();
-    let fault = expected.map_err(GraphError::from).and_then(|expected| {
-        derived_map_fault(store, manifest.chunk_params, &manifest.edges_rev, expected)
-    });
-    match fault {
-        Ok(None) => {}
-        Ok(Some(fault)) => push(
-            MapId::EdgesRev,
-            format!("edges_rev disagrees with edges_fwd: {fault}; {REINDEX_HINT}"),
-        ),
-        Err(err) => push(
-            MapId::EdgesRev,
-            format!("edges_rev could not be compared with edges_fwd: {err}"),
-        ),
-    }
+    let fault = expected
+        .map_err(GraphError::from)
+        .and_then(|expected| derived_map_fault(map.store, map.params, map.root, expected));
+    let detail = match fault {
+        Ok(None) => return,
+        Ok(Some(fault)) => {
+            format!("edges_rev disagrees with edges_fwd: {fault}; {REINDEX_HINT}")
+        }
+        Err(err) => format!("edges_rev could not be compared with edges_fwd: {err}"),
+    };
+    report.push(
+        FindingKind::EdgeAsymmetry,
+        map.origin,
+        Some(map.id.clone()),
+        detail,
+    );
 }

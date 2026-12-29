@@ -565,6 +565,7 @@ pub acetone_graph::fsck::FindingKind::IndexInconsistency
 pub acetone_graph::fsck::FindingKind::Manifest
 pub acetone_graph::fsck::FindingKind::MapRoot
 pub acetone_graph::fsck::FindingKind::MissingChunk
+pub acetone_graph::fsck::FindingKind::UndecodableRecord
 pub acetone_graph::fsck::FindingKind::Unverified
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
 pub fn acetone_graph::fsck::FindingKind::clone(&self) -> acetone_graph::fsck::FindingKind
@@ -2217,6 +2218,7 @@ pub acetone_graph::FindingKind::IndexInconsistency
 pub acetone_graph::FindingKind::Manifest
 pub acetone_graph::FindingKind::MapRoot
 pub acetone_graph::FindingKind::MissingChunk
+pub acetone_graph::FindingKind::UndecodableRecord
 pub acetone_graph::FindingKind::Unverified
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
 pub fn acetone_graph::fsck::FindingKind::clone(&self) -> acetone_graph::fsck::FindingKind

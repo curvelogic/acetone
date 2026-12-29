@@ -17,7 +17,9 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **manifest decode** — each commit's manifest parses at its recorded format
   version;
 - **chunk reachability** — every chunk each prolly tree references is present
-  in the object store;
+  in the object store, with the contents its hash names;
+- **records** — every node, relationship, schema, index and conflict entry
+  decodes;
 - **prolly-tree structure** — trees are well-formed, and a
   history-independence spot-check confirms each map is in canonical form (a
   non-canonical map is an error: it would break the identical-content ⇒

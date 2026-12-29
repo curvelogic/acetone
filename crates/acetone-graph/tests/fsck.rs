@@ -383,47 +383,6 @@ fn asymmetric_edge_maps_are_an_error() {
 }
 
 #[test]
-fn undecodable_edge_entries_are_an_error() {
-    // A structurally valid edge chunk (verify_reachable is happy) whose
-    // *value* is not a valid edge record: Snapshot::edges() fails to decode.
-    // fsck must surface this, not silently pass the repository as clean.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let repo = init_repo(dir.path());
-    let store = repo.store();
-
-    let base = repo.workspace_manifest().expect("manifest");
-    let empty_fwd = base.edges_fwd.to_root(base.chunk_params).expect("root");
-    let key = EdgeKey::new(node("Host", "a"), "LINK", node("Host", "b"), Value::Null).expect("key");
-    let fwd = apply_batch(
-        store,
-        &empty_fwd,
-        vec![BatchOp::Put(
-            key.encode_fwd().expect("encode"),
-            b"this is not a valid edge record".to_vec(),
-        )],
-    )
-    .expect("apply_batch");
-    let mut manifest = base.clone();
-    manifest.edges_fwd = MapRoot::from_root(&fwd);
-    write_anchored_workspace(&repo, &manifest, "refs/acetone/workspaces/badedge");
-
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        !report.is_clean(),
-        "an undecodable edge entry must not read as clean"
-    );
-    assert!(
-        report.errors().any(|f| {
-            f.kind == FindingKind::EdgeAsymmetry
-                && matches!(&f.origin, acetone_graph::Origin::Workspace { reference }
-                    if reference == "refs/acetone/workspaces/badedge")
-        }),
-        "expected an edge error for the bad-edge workspace, got {:?}",
-        report.findings
-    );
-}
-
-#[test]
 fn shared_root_hash_with_wrong_height_is_not_memoised_clean() {
     // The cross-version memo must key on (root hash, height), not the hash
     // alone: height lives in the manifest, not the content-addressed chunk,

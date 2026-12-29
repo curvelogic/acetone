@@ -225,7 +225,7 @@ fn read_field<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
 /// Decode a persisted-map entry key: a cell conflict decodes fully; a
 /// graph-violation entry is an advisory marker (`None` — its violation is
 /// re-derived live, not decoded; see [`PersistedEntries`]).
-fn decode_entry(key: &[u8]) -> Result<Option<WorkspaceConflict>, GraphError> {
+pub(crate) fn decode_entry(key: &[u8]) -> Result<Option<WorkspaceConflict>, GraphError> {
     let invalid = || GraphError::CorruptConflicts {
         reason: "conflicts-map entry key is malformed",
     };

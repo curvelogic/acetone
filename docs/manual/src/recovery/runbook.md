@@ -63,7 +63,8 @@ acetone commit ([damaged refs](#damaged-refs)), a chunk that is absent
 ([missing object](#a-missing-object)) or unreadable
 ([corrupt object](#a-corrupt-object)), a map whose stored tree is not the
 canonical tree for its contents
-([a map not in canonical form](#a-map-not-in-canonical-form)), and an edge
+([a map not in canonical form](#a-map-not-in-canonical-form)), a record that
+[does not decode](#a-record-that-does-not-decode), and an edge
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
@@ -262,6 +263,24 @@ fsck: clean
 `migrate` gives new hashes to the commits that held such a tree and to
 every commit after them, so treat it like any other history rewrite if you
 have pushed the branch. The rest of history keeps its hashes.
+
+## A record that does not decode
+
+**Symptom.** `acetone fsck` reports an error saying that a node, a
+relationship, or a schema, index, reverse edge or conflict entry "does not
+decode". Queries that reach the record fail.
+
+**Cause.** The object holding the record is intact, so this is not disk
+damage: whatever wrote the record wrote it wrongly. That is another tool, or a
+fault in acetone.
+
+**Fix.** For an index or reverse edge entry the message says to run
+`acetone reindex`: see
+[the next section](#a-wrong-index-or-reverse-edge-map). In any other map the
+record cannot be rebuilt. `fsck` names the versions that hold it. If the
+branch tip passes, only the workspace is damaged, and `acetone discard` drops
+its uncommitted changes. If not, branch from the last commit that passes, or
+restore from a [backup](#backup-and-restore).
 
 ## A wrong index or reverse edge map
 

@@ -11,7 +11,7 @@ use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{InitOptions, Repository, WORKTREE_WORKSPACE_REF};
 use acetone_graph::{GraphError, Rechunk, rewrite_history};
 use acetone_model::Value;
-use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey};
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
@@ -62,13 +62,15 @@ fn seeded(dir: &Path) -> Repository {
 enum Fault {
     MissingEntry,
     StaleEntry,
+    UndecodableEntry,
     WrongValue,
     NonCanonicalTree,
 }
 
-const FAULTS: [(Fault, &str); 4] = [
+const FAULTS: [(Fault, &str); 5] = [
     (Fault::MissingEntry, "entries: 1 missing;"),
     (Fault::StaleEntry, "entries: 1 stale;"),
+    (Fault::UndecodableEntry, "does not decode"),
     (
         Fault::WrongValue,
         "entries: 1 with a value where none belongs;",
@@ -76,8 +78,27 @@ const FAULTS: [(Fault, &str); 4] = [
     (Fault::NonCanonicalTree, "not the canonical one"),
 ];
 
-/// `root` with `fault` injected.
-fn damage(repo: &Repository, params: ChunkParams, root: &MapRoot, fault: Fault) -> MapRoot {
+/// A good entry for `map` that its source does not imply.
+fn stale_key(map: &MapId) -> Vec<u8> {
+    let key = if *map == MapId::EdgesRev {
+        let edge = EdgeKey::new(host(0), "LINK", host(1), Value::Null);
+        edge.expect("edge key").encode_rev()
+    } else {
+        let value = vec![Value::String("nowhere".into())];
+        let entry = IndexEntry::new("Host", vec!["region".into()], value, host(0));
+        entry.expect("index entry").encode()
+    };
+    key.expect("encode")
+}
+
+/// `root`, the root of `map`, with `fault` injected.
+fn damage(
+    repo: &Repository,
+    params: ChunkParams,
+    map: &MapId,
+    root: &MapRoot,
+    fault: Fault,
+) -> MapRoot {
     let store = repo.store();
     let root = root.to_root(params).expect("root");
     let entries: Vec<(Vec<u8>, Vec<u8>)> = scan(store, &root, ..)
@@ -88,7 +109,8 @@ fn damage(repo: &Repository, params: ChunkParams, root: &MapRoot, fault: Fault) 
     let middle = entries[entries.len() / 2].0.clone();
     let op = match fault {
         Fault::MissingEntry => BatchOp::Delete(middle),
-        Fault::StaleEntry => BatchOp::Put([middle, vec![0]].concat(), Vec::new()),
+        Fault::StaleEntry => BatchOp::Put(stale_key(map), Vec::new()),
+        Fault::UndecodableEntry => BatchOp::Put([middle, vec![0]].concat(), Vec::new()),
         Fault::WrongValue => BatchOp::Put(middle, b"x".to_vec()),
         Fault::NonCanonicalTree => {
             let other = ChunkParams::new(64, 6, 512).expect("params");
@@ -108,7 +130,7 @@ fn damaged(repo: &Repository, map: &MapId, fault: Fault) -> Manifest {
         MapId::Index(name) => manifest.indexes.get_mut(name).expect("index map"),
         other => panic!("{other} is not a derived map"),
     };
-    *slot = damage(repo, params, slot, fault);
+    *slot = damage(repo, params, map, slot, fault);
     manifest
 }
 
@@ -141,7 +163,13 @@ fn cases() -> impl Iterator<Item = (MapId, FindingKind, Fault, &'static str)> {
         (MapId::Index(INDEX.into()), FindingKind::IndexInconsistency),
     ];
     maps.into_iter().flat_map(|(map, kind)| {
-        FAULTS.map(|(fault, says)| (map.clone(), kind.clone(), fault, says))
+        FAULTS.map(|(fault, says)| {
+            let kind = match fault {
+                Fault::UndecodableEntry => FindingKind::UndecodableRecord,
+                _ => kind.clone(),
+            };
+            (map.clone(), kind, fault, says)
+        })
     })
 }
 
