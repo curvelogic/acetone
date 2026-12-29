@@ -2291,6 +2291,10 @@ pub mod acetone_cypher::bind::error
 pub enum acetone_cypher::bind::error::BindError
 pub acetone_cypher::bind::error::BindError::AmbiguousAggregation
 pub acetone_cypher::bind::error::BindError::AmbiguousAggregation::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::CallNeedsYield
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::columns: alloc::string::String
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::procedure: &'static str
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict::name: alloc::string::String
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict::span: acetone_cypher::span::Span
@@ -2466,6 +2470,10 @@ pub type acetone_cypher::bind::error::Suggestion::Output = T
 pub enum acetone_cypher::bind::BindError
 pub acetone_cypher::bind::BindError::AmbiguousAggregation
 pub acetone_cypher::bind::BindError::AmbiguousAggregation::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::CallNeedsYield
+pub acetone_cypher::bind::BindError::CallNeedsYield::columns: alloc::string::String
+pub acetone_cypher::bind::BindError::CallNeedsYield::procedure: &'static str
+pub acetone_cypher::bind::BindError::CallNeedsYield::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::ColumnNameConflict
 pub acetone_cypher::bind::BindError::ColumnNameConflict::name: alloc::string::String
 pub acetone_cypher::bind::BindError::ColumnNameConflict::span: acetone_cypher::span::Span
