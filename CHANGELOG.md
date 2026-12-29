@@ -16,6 +16,14 @@ fine.)
 
 ## [Unreleased]
 
+### Added
+
+- **A limit on the memory a query holds** (ADR-0087):
+  `QueryLimits::max_memory_bytes`, 4 GiB by default, with
+  `with_max_memory_bytes` to change it. It counts what the query's rows,
+  values and pending changes hold at one moment, by a fixed estimate, so a
+  query meets it at the same point on every machine.
+
 ### Changed
 
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
@@ -46,6 +54,23 @@ fine.)
   graphs that already have such names keep working, and the manual shows how
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
+
+- **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
+  which the limit does not count.
+
+- **The time limit covers the whole statement.** `--timeout` and
+  `QueryLimits::wall_clock` now start before parsing, and also bound working
+  out what a write will save. A write that runs out of time changes nothing.
+
+- **Creating many nodes in one statement takes time in proportion to their
+  number**, where it grew with the square of it (acetone-yljb.1).
+
+- **Breaking (library, `acetone-cypher`):** `Mutation` and
+  `MutableGraph::into_log` are gone, as nothing read the log they exposed.
+  `MutableGraph::changes` is now `into_changes` and takes the graph; its
+  lists come in id order. `PersistError` has a new variant, `Limit`, for a
+  write that meets a limit while its changes are checked. **What to do:** add
+  a match arm for it, and call `into_changes` last.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`

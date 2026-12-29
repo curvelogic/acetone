@@ -404,11 +404,19 @@ diagnostics, e.g. a match on an undeclared label) go to stderr and never
 affect rows or exit status.
 
 `--timeout <SECONDS>` sets the query's wall-clock budget — **60 seconds by
-default**, `0` disables it. The deterministic resource caps (the resource
-governor) apply regardless; the timeout bounds how long they may take to be
-reached on a large stored graph, and a query it cuts off fails with a typed
-error naming the flag. The library API sets no timeout by default — this is
+default**, `0` disables it. It covers the whole statement, up to the moment a
+write is saved; a write it cuts off changes nothing. The deterministic
+resource caps (the resource governor) apply regardless; the timeout bounds how
+long they may take to be reached on a large stored graph, and a query it cuts
+off fails with a typed error naming the flag. The library API sets no timeout by default — this is
 a CLI-surface backstop (ADR-0069).
+
+Two of those caps concern size. The query text may be at most 1 MiB: pass bulk
+data as parameters. And the query's rows and values may hold at most 4 GiB at
+once, by acetone's own estimate. A query that fails with `query exceeded the
+memory resource limit` is usually collecting or returning whole nodes where a
+few properties would do, or creating too much in one statement: return less,
+or do it in batches.
 
 `--autodeclare` opts this invocation into **relationship-type autodeclare**
 (ADR-0060, off by default): a write may use a relationship type the schema
