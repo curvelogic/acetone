@@ -2,30 +2,15 @@
 //! graph exported and re-imported into a fresh repo reproduces identical map
 //! roots (Invariant #1: identical content → identical roots).
 
+mod common;
+
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use acetone_core::graph::repo::Repository;
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
-}
+use common::{acetone, init, stderr};
 
 fn ok(o: Output, what: &str) {
     assert!(o.status.success(), "{what}: {}", stderr(&o));
@@ -197,7 +182,7 @@ fn round_trip(ext: &str) {
     let dst_repo = dst.path().join("repo");
 
     // Source graph.
-    assert!(init(&src_repo).status.success());
+    init(&src_repo);
     declare_schema(&src_repo);
     populate(&src_repo, src.path());
 
@@ -213,7 +198,7 @@ fn round_trip(ext: &str) {
     );
 
     // Fresh repo, same schema, import the export.
-    assert!(init(&dst_repo).status.success());
+    init(&dst_repo);
     declare_schema(&dst_repo);
     import_exported(&dst_repo, &exp, ext);
 
@@ -239,7 +224,7 @@ fn csv_round_trip_reproduces_identical_map_roots_for_string_properties() {
     let src_repo = src.path().join("repo");
     let dst_repo = dst.path().join("repo");
 
-    assert!(init(&src_repo).status.success());
+    init(&src_repo);
     declare_schema(&src_repo);
     // String-only properties.
     let hosts = src.path().join("hosts.csv");
@@ -305,7 +290,7 @@ fn csv_round_trip_reproduces_identical_map_roots_for_string_properties() {
         "export",
     );
 
-    assert!(init(&dst_repo).status.success());
+    init(&dst_repo);
     declare_schema(&dst_repo);
     import_exported(&dst_repo, &exp, "csv");
 

@@ -7,57 +7,32 @@
 //! reads an ambient identity: a commit without `params.author` is neutral
 //! even when the daemon's own environment carries `GIT_AUTHOR_*`.
 
-use std::io::{BufRead, BufReader, Read, Write};
+mod common;
+
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use serde_json::{Value as Json, json};
+
+use common::{Daemon, acetone, command, hello, init, ok, refused, terminal, verb, write_frame};
 
 const NEUTRAL_NAME: &str = "acetone";
 const NEUTRAL_EMAIL: &str = "acetone@acetone.invalid";
 const INJECTED: &str = "Eve <eve@example.com>\ncommitter Mallory <m@example.com>";
 
-/// Run the CLI with no ambient `GIT_AUTHOR_*` unless `env` sets it.
+/// Run the CLI with `env` set. No other `GIT_AUTHOR_*` reaches it.
 fn acetone_env(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acetone"));
-    cmd.args(&full)
-        .env_remove("GIT_AUTHOR_NAME")
-        .env_remove("GIT_AUTHOR_EMAIL");
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    cmd.output().expect("run acetone")
-}
-
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    acetone_env(repo, args, &[])
-}
-
-fn ok(out: &Output) -> String {
-    assert!(
-        out.status.success(),
-        "acetone failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout.clone()).expect("utf-8")
-}
-
-fn refused(out: &Output) -> String {
-    assert!(!out.status.success(), "expected a refusal");
-    String::from_utf8(out.stderr.clone()).expect("utf-8")
+    command(repo, args)
+        .envs(env.iter().copied())
+        .output()
+        .expect("run acetone")
 }
 
 /// A repository with a committed `Doc` label and one committed node.
 fn seeded(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
-    let out = Command::new(env!("CARGO_BIN_EXE_acetone"))
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init");
-    assert!(out.status.success());
+    init(&repo);
     ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
     ok(&acetone(&repo, &["put-node", "Doc", "d1"]));
     ok(&acetone(&repo, &["commit", "-m", "base"]));
@@ -343,78 +318,18 @@ fn cli_tag_author_round_trips() {
 
 // --- daemon ------------------------------------------------------------------
 
-struct Daemon {
-    child: Child,
-}
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 /// Start `acetone serve` with `GIT_AUTHOR_*` set in ITS environment: the
 /// daemon must never stamp its launcher's identity on a client's commit.
 fn start_daemon(repo: &Path, socket: &Path) -> Daemon {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_acetone"))
-        .args([
-            "--repo",
-            repo.to_str().unwrap(),
-            "serve",
-            "--socket",
-            socket.to_str().unwrap(),
-        ])
-        .env("GIT_AUTHOR_NAME", "Daemon Launcher")
-        .env("GIT_AUTHOR_EMAIL", "launcher@example.com")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn daemon");
-    let stdout = child.stdout.take().expect("stdout");
-    let ready = BufReader::new(stdout)
-        .lines()
-        .next()
-        .expect("readiness line")
-        .expect("read");
-    let ready: Json = serde_json::from_str(&ready).expect("readiness json");
-    assert_eq!(ready["ready"], true, "{ready}");
-    Daemon { child }
-}
-
-fn write_frame(s: &mut impl Write, v: &Json) {
-    let b = serde_json::to_vec(v).expect("encode");
-    s.write_all(&(b.len() as u32).to_be_bytes()).expect("len");
-    s.write_all(&b).expect("body");
-}
-
-fn read_frame(s: &mut impl Read) -> Json {
-    let mut len = [0u8; 4];
-    s.read_exact(&mut len).expect("len");
-    let mut buf = vec![0u8; u32::from_be_bytes(len) as usize];
-    s.read_exact(&mut buf).expect("body");
-    serde_json::from_slice(&buf).expect("json")
-}
-
-fn hello(socket: &Path) -> UnixStream {
-    let mut s = UnixStream::connect(socket).expect("connect");
-    let server_hello = read_frame(&mut s);
-    assert_eq!(server_hello["acetone"]["protocol"], 1, "{server_hello}");
-    write_frame(&mut s, &json!({"acetone": {"protocol": 1}}));
-    s
-}
-
-/// Send one request and return its terminal (`ok`/`error`) frame.
-fn verb(s: &mut UnixStream, req: Json) -> Json {
-    write_frame(s, &req);
-    terminal(s)
-}
-
-fn terminal(s: &mut UnixStream) -> Json {
-    let mut frame = read_frame(s);
-    while frame.get("ok").is_none() && frame.get("error").is_none() {
-        frame = read_frame(s);
-    }
-    frame
+    Daemon::start_with(
+        repo,
+        socket,
+        &[],
+        &[
+            ("GIT_AUTHOR_NAME", "Daemon Launcher"),
+            ("GIT_AUTHOR_EMAIL", "launcher@example.com"),
+        ],
+    )
 }
 
 fn stage(s: &mut UnixStream, id: u64, key: &str) {

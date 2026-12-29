@@ -2,31 +2,12 @@
 //! JSON/NDJSON, edge and branch-isolated imports, asserting provenance
 //! trailers and no-op detection (spec §7, ADR-0021).
 
+mod common;
+
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("utf8")
-}
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
-}
+use common::{acetone, init, stderr, stdout};
 
 /// Declare a label (staged) and commit it, so the import has a schema and a
 /// non-unborn branch.
@@ -41,7 +22,7 @@ fn declare_and_commit_label(repo: &Path, label: &str, key: &str) {
 fn csv_import_records_trailers_and_detects_noop() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare_and_commit_label(&repo, "Host", "name");
 
     let csv = dir.path().join("hosts.csv");
@@ -100,7 +81,7 @@ fn csv_import_records_trailers_and_detects_noop() {
 fn ndjson_import_commits_new_nodes() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare_and_commit_label(&repo, "Host", "name");
 
     let nd = dir.path().join("hosts.ndjson");
@@ -134,7 +115,7 @@ fn ndjson_import_commits_new_nodes() {
 fn edge_import_creates_relationships() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare_and_commit_label(&repo, "Host", "name");
     // Import the endpoint nodes first.
     let nodes = dir.path().join("hosts.csv");
@@ -201,7 +182,7 @@ fn edge_import_creates_relationships() {
 fn branch_import_leaves_the_current_branch_unchanged() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare_and_commit_label(&repo, "Host", "name");
 
     let csv = dir.path().join("hosts.csv");
@@ -248,7 +229,7 @@ fn branch_import_leaves_the_current_branch_unchanged() {
 fn dirty_workspace_import_is_refused() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     // Declare a label but DO NOT commit: the workspace is now dirty.
     let out = acetone(&repo, &["declare-label", "Host", "--key", "name"]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -282,7 +263,7 @@ fn dirty_workspace_import_is_refused() {
 fn constraint_violating_import_fails_atomically_for_csv_and_json() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let out = acetone(
         &repo,
         &[
@@ -382,7 +363,7 @@ fn constraint_violating_import_fails_atomically_for_csv_and_json() {
 fn a_giant_ndjson_line_is_refused_at_the_bound() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare_and_commit_label(&repo, "Doc", "id");
 
     // One 65 MiB line with no terminating newline.
@@ -416,7 +397,7 @@ fn a_giant_ndjson_line_is_refused_at_the_bound() {
 fn a_giant_csv_field_is_refused_at_the_bound() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare_and_commit_label(&repo, "Doc", "id");
 
     let path = dir.path().join("giant.csv");

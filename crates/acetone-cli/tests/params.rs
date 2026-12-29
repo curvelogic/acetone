@@ -3,40 +3,9 @@
 //! reach the executor as `$name`, malformed bindings fail loudly naming the
 //! parameter, and `--param` composes with `--at` time travel.
 
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
+mod common;
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let ok = Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-        .status
-        .success();
-    assert!(ok, "init");
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
-}
-
-fn ok(o: &Output) -> String {
-    assert!(o.status.success(), "command failed: {}", stderr(o));
-    stdout(o)
-}
+use common::{acetone, init, ok, shell, stderr, stdout};
 
 /// A repo with a declared `Service` label and two committed nodes.
 fn seeded_repo() -> tempfile::TempDir {
@@ -273,25 +242,6 @@ fn params_work_with_at_time_travel() {
     ));
     assert!(s.contains('2'), "the past is unchanged: {s}");
     assert!(!s.contains('9'), "the past is unchanged: {s}");
-}
-
-/// Pipe `input` into `acetone shell` and return its output.
-fn shell(repo: &Path, input: &str) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .expect("write stdin");
-    child.wait_with_output().expect("wait shell")
 }
 
 #[test]

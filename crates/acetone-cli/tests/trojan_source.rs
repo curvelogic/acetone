@@ -5,33 +5,16 @@
 //! or the `status`/`branch`-list branch-name paths — so it cannot visually
 //! reorder what the user sees. The escaped forms round-trip.
 
+mod common;
+
 use std::path::Path;
-use std::process::{Command, Output};
 
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_acetone")
-}
-
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin())
-        .args(&full)
-        .output()
-        .expect("failed to run acetone")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("stdout is not UTF-8")
-}
+use common::{acetone, init, stdout};
 
 /// A repository with one Host node whose `os` property hides a right-to-left
 /// override between two visible runs.
 fn repo_with_hostile_value(dir: &Path) -> String {
-    Command::new(bin())
-        .args(["init", dir.to_str().unwrap()])
-        .output()
-        .expect("init");
+    init(dir);
     assert!(
         acetone(dir, &["declare-label", "Host", "--key", "hostname"])
             .status

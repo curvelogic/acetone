@@ -1,0 +1,194 @@
+//! What the CLI tests share: running the shipped binary, reading its output,
+//! and driving a daemon over its socket.
+
+// Each integration-test binary compiles this module separately and uses a
+// different subset of it.
+#![allow(dead_code)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread::JoinHandle;
+
+use serde_json::{Value as Json, json};
+
+pub const BIN: &str = env!("CARGO_BIN_EXE_acetone");
+
+/// `acetone --repo <repo>` with `args`, not yet run. The author variables are
+/// cleared, so a test's commits do not depend on who runs it.
+pub fn command(repo: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(BIN);
+    command
+        .arg("--repo")
+        .arg(repo)
+        .args(args)
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL");
+    command
+}
+
+pub fn acetone(repo: &Path, args: &[&str]) -> Output {
+    command(repo, args).output().expect("run acetone")
+}
+
+/// As [`acetone`], with `input` on standard input.
+pub fn acetone_with_stdin(repo: &Path, args: &[&str], input: &str) -> Output {
+    let mut child = command(repo, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn acetone");
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait for acetone")
+}
+
+/// Pipe `input` into `acetone shell`.
+pub fn shell(repo: &Path, input: &str) -> Output {
+    acetone_with_stdin(repo, &["shell"], input)
+}
+
+/// Create a repository at `repo`, which must succeed.
+pub fn init(repo: &Path) {
+    let out = Command::new(BIN)
+        .arg("init")
+        .arg(repo)
+        .output()
+        .expect("run acetone init");
+    ok(&out);
+}
+
+pub fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).expect("stdout is UTF-8")
+}
+
+pub fn stderr(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).expect("stderr is UTF-8")
+}
+
+/// The standard output of a command that must have succeeded.
+#[track_caller]
+pub fn ok(out: &Output) -> String {
+    assert!(
+        out.status.success(),
+        "acetone failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout(out)
+}
+
+/// The standard error of a command that must have failed.
+#[track_caller]
+pub fn refused(out: &Output) -> String {
+    assert!(
+        !out.status.success(),
+        "expected a refusal, got: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    stderr(out)
+}
+
+/// A running `acetone serve`, killed when dropped. Its standard error is read
+/// as it comes, so a full pipe cannot block the daemon, and it is printed when
+/// the test is failing.
+pub struct Daemon {
+    pub child: Child,
+    stderr: Option<JoinHandle<String>>,
+}
+
+impl Daemon {
+    /// Start a daemon and wait until it is ready.
+    pub fn start(repo: &Path, socket: &Path) -> Self {
+        Daemon::start_with(repo, socket, &[], &[])
+    }
+
+    /// As [`Daemon::start`], with more arguments and environment variables.
+    pub fn start_with(repo: &Path, socket: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
+        let mut child = command(repo, &["serve", "--socket"])
+            .arg(socket)
+            .args(args)
+            .envs(env.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn daemon");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        // Made before anything is checked, so that a daemon which never
+        // becomes ready is killed and its standard error printed too.
+        let daemon = Daemon {
+            child,
+            stderr: Some(std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = stderr.read_to_end(&mut bytes);
+                String::from_utf8_lossy(&bytes).into_owned()
+            })),
+        };
+        // The readiness line (ADR-0074 §7).
+        let ready = BufReader::new(stdout)
+            .lines()
+            .next()
+            .expect("the daemon exited before it was ready")
+            .expect("read the readiness line");
+        let ready: Json = serde_json::from_str(&ready).expect("the readiness line is JSON");
+        assert_eq!(ready["ready"], true, "{ready}");
+        assert_eq!(ready["protocol"], 1, "{ready}");
+        daemon
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let text = self.stderr.take().and_then(|reader| reader.join().ok());
+        if std::thread::panicking() {
+            eprintln!("--- daemon stderr ---\n{}", text.unwrap_or_default());
+        }
+    }
+}
+
+pub fn write_frame(s: &mut impl Write, v: &Json) {
+    let b = serde_json::to_vec(v).expect("encode");
+    s.write_all(&(b.len() as u32).to_be_bytes()).expect("len");
+    s.write_all(&b).expect("body");
+}
+
+pub fn read_frame(s: &mut impl Read) -> Json {
+    let mut len = [0u8; 4];
+    s.read_exact(&mut len).expect("len");
+    let mut buf = vec![0u8; u32::from_be_bytes(len) as usize];
+    s.read_exact(&mut buf).expect("body");
+    serde_json::from_slice(&buf).expect("json")
+}
+
+/// Connect to a daemon and exchange greetings.
+pub fn hello(socket: &Path) -> UnixStream {
+    let mut s = UnixStream::connect(socket).expect("connect");
+    let server_hello = read_frame(&mut s);
+    assert_eq!(server_hello["acetone"]["protocol"], 1, "{server_hello}");
+    write_frame(&mut s, &json!({"acetone": {"protocol": 1}}));
+    s
+}
+
+/// Read on to the frame that ends a reply: `ok` or `error`.
+pub fn terminal(s: &mut UnixStream) -> Json {
+    let mut frame = read_frame(s);
+    while frame.get("ok").is_none() && frame.get("error").is_none() {
+        frame = read_frame(s);
+    }
+    frame
+}
+
+/// Send one request and return the frame that ends its reply.
+pub fn verb(s: &mut UnixStream, req: Json) -> Json {
+    write_frame(s, &req);
+    terminal(s)
+}

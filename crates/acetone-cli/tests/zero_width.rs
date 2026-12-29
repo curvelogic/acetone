@@ -6,34 +6,17 @@
 //! identically. **Value** output is exempt: emoji ZWJ sequences are
 //! legitimate property data and must render untouched.
 
-use std::path::Path;
-use std::process::{Command, Output};
+mod common;
 
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_acetone")
-}
+use std::process::Output;
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin())
-        .args(&full)
-        .output()
-        .expect("failed to run acetone")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("stdout is not UTF-8")
-}
+use common::{acetone, init, stdout};
 
 #[test]
 fn zero_width_in_identifiers_is_escaped_but_values_keep_emoji() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    Command::new(bin())
-        .args(["init", dir.to_str().unwrap()])
-        .output()
-        .expect("init");
+    init(dir);
     assert!(
         acetone(dir, &["declare-label", "Team", "--key", "id"])
             .status
@@ -80,10 +63,7 @@ fn zero_width_in_identifiers_is_escaped_but_values_keep_emoji() {
 fn zero_width_in_a_label_is_escaped_on_query_output() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    Command::new(bin())
-        .args(["init", dir.to_str().unwrap()])
-        .output()
-        .expect("init");
+    init(dir);
     let hostile_label = format!("Te{}am", '\u{200b}');
     assert!(
         acetone(dir, &["declare-label", &hostile_label, "--key", "id"])
@@ -124,10 +104,7 @@ fn projected_identifier_columns_escape_zero_width_in_table_and_csv_not_json() {
     // round-trip for consumers).
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    Command::new(bin())
-        .args(["init", dir.to_str().unwrap()])
-        .output()
-        .expect("init");
+    init(dir);
     let hostile_label = format!("Te{}am", '\u{200b}');
     let hostile_prop = format!("na{}me=x", '\u{200b}');
     let hostile_rtype = format!("LI{}NKS", '\u{200b}');
@@ -231,10 +208,7 @@ fn projected_identifier_columns_escape_zero_width_in_table_and_csv_not_json() {
 fn zero_width_in_a_branch_name_is_escaped_on_status_and_branch_list() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    Command::new(bin())
-        .args(["init", dir.to_str().unwrap()])
-        .output()
-        .expect("init");
+    init(dir);
     assert!(
         acetone(dir, &["declare-label", "N", "--key", "id"])
             .status
