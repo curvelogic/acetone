@@ -55,6 +55,15 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Breaking: `WHERE` after `WITH DISTINCT`, or after a `WITH` that
+  aggregates, reads only what the `WITH` keeps** (acetone-7qw.24), as
+  `ORDER BY` already did. `MATCH (n:P) WITH count(*) AS c WHERE n.id = 1
+  RETURN c` used to test one arbitrary node of the group and answer with the
+  count of all of them; it is now refused as an undefined variable. Patterns
+  in these places are checked too: `(n)-->()` reads `n`. **What to do:** add
+  the value to the `WITH`, or move the test to a `WHERE` before it. A long
+  chain of `WITH` clauses also no longer slows down with each clause.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 

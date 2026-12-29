@@ -332,6 +332,42 @@ mod tests {
     }
 
     #[test]
+    fn where_after_grouping_filters_on_keys_and_aliases() {
+        let mut graph = MemoryGraph::new();
+        for (id, team) in [(1, "a"), (2, "a"), (3, "b")] {
+            graph.add_node(
+                ["P"],
+                BTreeMap::from([
+                    ("id".to_owned(), Value::Int(id)),
+                    ("team".to_owned(), Value::String(team.into())),
+                ]),
+            );
+        }
+        let run = |query: &str| run_query(query, &graph, &BTreeMap::new());
+        // It used to answer 3: the count over every node, kept because the
+        // first node of the group had the id.
+        let query = "MATCH (n:P) WITH count(*) AS c WHERE n.id = 1 RETURN c";
+        assert!(matches!(run(query), Err(QueryError::Bind(_))));
+        for (filter, expected) in [
+            ("team = 'a'", "\"a\" 2"),
+            ("n.team = 'a'", "\"a\" 2"),
+            ("c = 1", "\"b\" 1"),
+            ("n.team = 'a' AND c = 1", ""),
+        ] {
+            let query =
+                format!("MATCH (n:P) WITH n.team AS team, count(*) AS c WHERE {filter} RETURN *");
+            let rows = run(&query).expect("runs").rows;
+            let found: Vec<String> = rows
+                .iter()
+                .map(|row| format!("{} {}", row[1].format(), row[0].format()))
+                .collect();
+            assert_eq!(found.join("\n"), expected, "{filter}");
+        }
+        let query = "MATCH (n:P) WITH DISTINCT n.team AS team WHERE n.team <> 'a' RETURN team";
+        assert_eq!(run(query).expect("runs").rows.len(), 1);
+    }
+
+    #[test]
     fn pattern_predicate_probes() {
         let graph = host_graph();
         let result = run_query(
