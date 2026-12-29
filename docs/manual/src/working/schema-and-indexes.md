@@ -320,9 +320,15 @@ A merge is held to the same rule. If one branch redeclares the key of a label
 it has no nodes of, while another branch adds nodes under the old key, the merge
 stops with a `stale-key` conflict for each of those nodes. `CALL
 acetone.conflicts()` gives the key now declared in `base` and the one the node
-was written under in `ours`. For each one, note its properties and
-relationships, `DETACH DELETE` it, commit the merge, and create it again under
-the new key. If you would rather keep the old key, run `acetone merge --abort`
+was written under in `ours`.
+
+The merged workspace already reads these nodes under the new key, so a query
+shows an old key value under the new name, and in place of a property of that
+name. Before you delete a node, take its old key values from the `key` column,
+where they stand in the order of the names in `ours`. To see its other
+properties and its relationships as they were, query the branch that has it
+with `--at`. Then `DETACH DELETE` it, commit the merge, and create it again
+under the new key. If you would rather keep the old key, run `acetone merge --abort`
 and declare it again on the other branch first.
 
 **2. Redeclaring a label replaces its whole constraint set.** `declare-label`

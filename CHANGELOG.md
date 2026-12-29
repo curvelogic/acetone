@@ -209,8 +209,9 @@ fine.)
   Each such node is now a conflict: a new `stale-key` kind in `CALL
   acetone.conflicts()` (the declared key in `base`, the one the node was
   written under in `ours`), the report and the daemon's `merge` reply. **What
-  to do:** delete the node, commit the merge, then create it again under the
-  new key. Format impact: none. Library: `GraphViolation` gains a `StaleKey`
+  to do:** note the node's old key values from the `key` column there, as a
+  query already reads them under the new key; delete the node, commit the
+  merge, then create it again under the new key. Format impact: none. Library: `GraphViolation` gains a `StaleKey`
   variant, which breaks an exhaustive match.
 
 - **Breaking: a write during a merge resolves only the properties it

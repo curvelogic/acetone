@@ -139,6 +139,41 @@ fn declare(tx: &mut Transaction<'_>, names: &[&str]) {
     tx.put_schema(&s_key(names)).expect("declare");
 }
 
+/// Nodes of other labels, whose key nobody changed, are not reported: `R` and
+/// `T` sort on either side of `S`.
+#[test]
+fn nodes_of_other_labels_are_left_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    let others = ["R", "T"];
+    diverge(
+        &repo,
+        &|tx| {
+            declare(tx, &["id"]);
+            for name in others {
+                let def = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []);
+                tx.put_schema(&SchemaEntry::Label {
+                    name: name.into(),
+                    def: def.expect("label"),
+                })
+                .expect("declare");
+            }
+        },
+        &[&|tx| {
+            put(tx, 7, &[]);
+            for name in others {
+                let key = NodeKey::new(name, vec![Value::Int(7)]).expect("key");
+                tx.put_node(&key, &record(&[])).expect("put");
+            }
+        }],
+        &[&|tx| declare(tx, &["name"])],
+    );
+    assert_eq!(
+        violations(&repo),
+        vec![stale(7, Some(&["name"]), Some(&["id"]))]
+    );
+}
+
 /// One branch redeclares an empty label's key while the other adds nodes under
 /// the old one. The redeclaring branch's own nodes are not reported. The second
 /// key has another number of names, the third shares one with the first.
