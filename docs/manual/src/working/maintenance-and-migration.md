@@ -95,13 +95,20 @@ What to know about its behaviour:
 - **Representation-only, guaranteed.** Consolidation never changes any
   object's bytes, so every object ID — and every prolly root above it — is
   preserved exactly. A stored copy is deleted only after the object is
-  confirmed present in the freshly written pack. Every object is checked
-  against its hash first: if one is damaged, gc names it, stops, and deletes
+  confirmed present in the freshly written pack, or written out as a loose
+  object. Every reachable object is checked against its hash first: if one is
+  damaged, gc names it, stops, and deletes
   no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
 - **Unreachable objects are left alone.** The 238 objects remaining above are
   mostly superseded intermediate workspace states no longer reachable from
   any ref. gc does not prune what it did not pack — unreferenced loose
   objects are harmless, and leaving them is part of crash safety.
+- **One pack.** Each run replaces the pack before it. Objects in the old pack
+  that nothing reaches any more are written out as loose objects first, and the
+  output counts them. An earlier pack stays if another graph or a code branch
+  needs an object in it, if one cannot be read back intact, or if its index is
+  damaged, or is missing along with objects the graph needs. The output says how
+  many stayed.
 - **Idempotent.** A second run repacks to the same result and prunes nothing:
 
   ```console
@@ -294,8 +301,10 @@ fsck: clean
 Every commit re-encoded, every hash new, messages and topology intact, and
 fsck vouches for the result. The rewrite is deterministic — re-running the
 same migrate produces the same hashes, so an interrupted run is completed by
-running it again. The superseded old commit graph becomes unreachable and is
-reclaimed by the next `acetone gc`.
+running it again. The superseded old commit graph becomes unreachable.
+`acetone gc` leaves it as loose objects, so the store can be larger until
+`git gc` deletes them, by default once they are two weeks old and no reflog
+names them.
 
 ### Which do you need?
 
