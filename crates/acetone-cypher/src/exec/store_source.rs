@@ -282,7 +282,8 @@ impl<'s> StoreBackedSource<'s> {
             Value::Float(f) if f.is_nan() => Some(Vec::new()),
             // A list pin needs element-wise equality no byte bucket serves.
             Value::List(_) => None,
-            // A carrier never originates in a query pin; be safe and scan.
+            // A stored date or byte string read from an earlier row equals
+            // both its own encoding and its text: scan.
             Value::Stored(_) => None,
             // A numeric pin is always safe: it can never cross-type match a
             // Bytes/temporal *rendering* (a hex/debug string), so no raw entry

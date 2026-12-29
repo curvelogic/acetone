@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc ca8094d9bdd807c590b8b2aec61a2ad5a3cc9a0b81e4665518fd71162166530c # shrinks to edges = [(1, false, 6), (5, true, 6)], nodes = ["{u: x}", "", ""], steps = ["-[:R]->", "<-[]-", "-[:R]->", "-[:R]->"], conditions = [], anchored = true

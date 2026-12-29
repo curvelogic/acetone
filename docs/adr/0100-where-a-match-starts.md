@@ -52,6 +52,11 @@ apart, so a composite key or index with one property in each was not used.
   was ever promised.
 - What a query is charged changes with where it starts, so a query near a
   limit may now pass it, or in a rare case meet it.
+- Values being looked up count towards the memory limit (ADR-0087), and each
+  combination of an `IN` lookup is made only when its turn comes.
+- A lookup by key does not see a node that bears the label as a secondary one
+  (`acetone-ujss.11`). That was so for literals; it now reaches joins and `IN`
+  as well. Cypher cannot write such a node, only the library can.
 - A lookup by key that finds nothing still scans the label, and so does any
   lookup after the statement's first change. Merging many *new* keys is
   therefore no faster yet (`acetone-yljb.7`, `acetone-yljb.10`).

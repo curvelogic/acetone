@@ -12,8 +12,8 @@ use acetone_cypher::exec::source::{GraphSource, SeekProbe};
 use acetone_cypher::exec::store_source::StoreBackedSource;
 use acetone_cypher::exec::value::{EntityId, NodeValue, RelValue, Value};
 use acetone_cypher::exec::{
-    Governor, GraphSnapshot, NoProcedures, QueryLimits, SingleVersion, catalogue_from_schema,
-    execute_with_governor,
+    ExecError, Governor, GraphSnapshot, NoProcedures, QueryLimits, ResourceLimit, SingleVersion,
+    catalogue_from_schema, execute_with_governor,
 };
 use acetone_cypher::parse;
 use acetone_graph::repo::{InitOptions, Repository};
@@ -345,6 +345,55 @@ fn a_value_that_cannot_be_evaluated_is_left_to_the_scan() {
     assert!(!fails(
         "UNWIND [0] AS x MATCH (n:L) WHERE n.u = 99 AND n.k = 1 / x RETURN n"
     ));
+}
+
+/// Values being looked up count towards the memory limit (ADR-0087), and the
+/// copies made for one combination go before the next is made.
+#[test]
+fn looked_up_values_count_once_however_many_lookups_they_make() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+    let types = BTreeMap::from([
+        ("s".to_owned(), PropertyType::String),
+        ("j".to_owned(), PropertyType::Int),
+    ]);
+    let label = SchemaEntry::Label {
+        name: "T".into(),
+        def: LabelDef::new(vec!["s".into(), "j".into()], types, [], []).expect("label"),
+    };
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_schema(&label).expect("schema");
+    for j in 0..30 {
+        let key = NodeKey::new("T", vec![MV::String("a".into()), MV::Int(j)]).expect("key");
+        tx.put_node(&key, &NodeRecord::new([], BTreeMap::new()))
+            .expect("node");
+    }
+    tx.save().expect("save");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let store = StoreBackedSource::new(&snapshot, std::slice::from_ref(&label));
+    let query = "MATCH (n:T) WHERE n.s = $text AND n.j IN range(0, 15) RETURN count(n)";
+    let parsed = parse(query).expect("parse");
+    let catalogue = catalogue_from_schema(vec![label]);
+    let query = bind(query, &parsed, &catalogue, BindMode::Strict).expect("bind");
+    let parameters = BTreeMap::from([("text".to_owned(), Value::String("x".repeat(4 << 20)))]);
+    let run = |mib: u64| {
+        execute_with_governor(
+            &query,
+            &SingleVersion::new(&store),
+            &NoProcedures,
+            &parameters,
+            &Governor::new(QueryLimits::default().with_max_memory_bytes(mib << 20)),
+        )
+    };
+    // The value and one copy of it are 8 MiB; the WHERE alone needs 4.
+    assert!(matches!(
+        run(6),
+        Err(ExecError::ResourceExceeded {
+            limit: ResourceLimit::MemoryBytes,
+            ..
+        })
+    ));
+    run(12).expect("sixteen lookups hold no more than one");
 }
 
 /// Pattern predicates used to ignore the properties they were given, and to

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use crate::ast::Direction;
 use crate::bind::bound::*;
-use crate::exec::eval::{EvalCtx, ExecError, Row, eval};
+use crate::exec::eval::{EvalCtx, ExecError, Row, eval_held};
 use crate::exec::source::{CANDIDATE_FLOOR, SeekProbe};
 use crate::exec::value::{NodeValue, Value};
 
@@ -108,45 +108,12 @@ pub(super) fn choose(
         return Ok((at, found));
     }
 
-    let mut lookups: Vec<(usize, Vec<SeekProbe>)> = Vec::new();
-    for at in 0..nodes {
-        let node = node_at(pattern, at);
-        for hint in &node.index_hints {
-            let Some(probes) = resolve(hint, node, conjuncts, row, ctx)? else {
-                continue;
-            };
-            // One whole key is the smallest lookup there is. It declines if
-            // the key is not there.
-            if let [SeekProbe::Key { .. }] = probes.as_slice() {
-                if let Some(nodes) = run(&probes, ctx) {
-                    return Ok((at, Found::Candidates(nodes)));
-                }
-                continue;
-            }
-            lookups.push((at, probes));
-        }
-    }
-    // Size them all before reading any node, and try them smallest first.
-    // Those that cannot be sized come last, in hint order. One lookup that is
-    // a single probe needs no sizing: the source declines it if it is large.
-    let mut order: Vec<(usize, usize)> = Vec::with_capacity(lookups.len());
-    for (index, (_, probes)) in lookups.iter().enumerate() {
-        if lookups.len() == 1 && probes.len() == 1 {
-            order.push((0, index));
-            continue;
-        }
-        match size(probes, ctx) {
-            Some(size) => order.push((size, index)),
-            None if probes.len() == 1 => order.push((usize::MAX, index)),
-            None => {}
-        }
-    }
-    order.sort_unstable();
-    for (_, index) in order {
-        let (at, probes) = &lookups[index];
-        if let Some(nodes) = run(probes, ctx) {
-            return Ok((*at, Found::Candidates(nodes)));
-        }
+    // The values being looked up count until a start is chosen.
+    let mark = ctx.governor.held();
+    let found = look_up(pattern, nodes, conjuncts, row, ctx)?;
+    ctx.governor.settle(mark, 0)?;
+    if let Some((at, nodes)) = found {
+        return Ok((at, Found::Candidates(nodes)));
     }
     let at = (0..nodes)
         .find(|at| !node_at(pattern, *at).labels.is_empty())
@@ -154,39 +121,180 @@ pub(super) fn choose(
     Ok((at, Found::Scan))
 }
 
-/// How many candidates `probes` give between them, or `None` if the source
-/// cannot say or they are too many to beat a scan.
-fn size(probes: &[SeekProbe], ctx: &EvalCtx) -> Option<usize> {
-    let mut total: usize = 0;
-    let mut most = CANDIDATE_FLOOR;
-    for probe in probes {
-        total = total.saturating_add(ctx.graph.seek_count(probe)?);
-        if probes.len() > 1 && total > most {
-            most = ctx.graph.seek_budget();
-            if total > most {
-                return None;
+/// The candidates of the smallest lookup among the first `nodes` nodes, and
+/// which node they are for.
+fn look_up(
+    pattern: &BoundPathPattern,
+    nodes: usize,
+    conjuncts: &[&BoundExpr],
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Option<(usize, Vec<NodeValue>)>, ExecError> {
+    let mut lookups: Vec<(usize, Lookup)> = Vec::new();
+    for at in 0..nodes {
+        let node = node_at(pattern, at);
+        for hint in &node.index_hints {
+            let Some(lookup) = resolve(hint, node, conjuncts, row, ctx)? else {
+                continue;
+            };
+            // One whole key is the smallest lookup there is. It declines if
+            // the key is not there.
+            if lookup.is_one_key() {
+                if let Some(nodes) = lookup.run(ctx)? {
+                    return Ok(Some((at, nodes)));
+                }
+                continue;
             }
+            lookups.push((at, lookup));
         }
     }
-    Some(total)
+    // Size them all before reading any node, and try them smallest first.
+    // Those that cannot be sized come last, in hint order. One lookup that is
+    // a single probe needs no sizing: the source declines it if it is large.
+    let mut order: Vec<(usize, usize)> = Vec::with_capacity(lookups.len());
+    for (index, (_, lookup)) in lookups.iter().enumerate() {
+        if lookups.len() == 1 && lookup.probes == 1 {
+            order.push((0, index));
+            continue;
+        }
+        match lookup.size(ctx)? {
+            Some(size) => order.push((size, index)),
+            None if lookup.probes == 1 => order.push((usize::MAX, index)),
+            None => {}
+        }
+    }
+    order.sort_unstable();
+    for (_, index) in order {
+        let (at, lookup) = &lookups[index];
+        if let Some(nodes) = lookup.run(ctx)? {
+            return Ok(Some((*at, nodes)));
+        }
+    }
+    Ok(None)
 }
 
-/// The nodes `probes` give between them, each once, or `None` if any probe
-/// declines.
-fn run(probes: &[SeekProbe], ctx: &EvalCtx) -> Option<Vec<NodeValue>> {
-    if let [probe] = probes {
-        return run_one(probe, ctx);
+/// A hint with its values for one row. It is one probe for each combination
+/// of the listed values, so none where a list is empty.
+struct Lookup<'h> {
+    hint: &'h IndexHint,
+    values: Values,
+    probes: usize,
+}
+
+enum Values {
+    /// For each property, the values it may have.
+    Equal(Vec<Vec<Value>>),
+    Range {
+        lower: Option<(Value, bool)>,
+        upper: Option<(Value, bool)>,
+    },
+}
+
+impl Lookup<'_> {
+    fn is_one_key(&self) -> bool {
+        self.probes == 1 && matches!(self.hint, IndexHint::KeySeek { .. })
     }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for probe in probes {
-        for node in run_one(probe, ctx)? {
-            if seen.insert(node.id.clone()) {
-                out.push(node);
+
+    /// Hand each probe to `f` in turn until it gives `None`, and say whether
+    /// all were taken. Only one probe's copy of the values exists at a time.
+    fn each(
+        &self,
+        ctx: &EvalCtx,
+        mut f: impl FnMut(&SeekProbe) -> Option<()>,
+    ) -> Result<bool, ExecError> {
+        for index in 0..self.probes {
+            let mark = ctx.governor.held();
+            ctx.governor.poll_clock()?;
+            let probe = self.probe(index, ctx)?;
+            let taken = f(&probe);
+            ctx.governor.settle(mark, 0)?;
+            if taken.is_none() {
+                return Ok(false);
             }
         }
+        Ok(true)
     }
-    Some(out)
+
+    fn probe(&self, mut index: usize, ctx: &EvalCtx) -> Result<SeekProbe, ExecError> {
+        let mut tuple = Vec::new();
+        if let Values::Equal(choices) = &self.values {
+            // The last property's values change fastest.
+            for values in choices.iter().rev() {
+                let value = &values[index % values.len()];
+                index /= values.len();
+                ctx.governor.hold(value.held_bytes())?;
+                tuple.push(value.clone());
+            }
+            tuple.reverse();
+        }
+        let (lower, upper) = match &self.values {
+            Values::Range { lower, upper } => {
+                for (value, _) in lower.iter().chain(upper) {
+                    ctx.governor.hold(value.held_bytes())?;
+                }
+                (lower.clone(), upper.clone())
+            }
+            Values::Equal(_) => (None, None),
+        };
+        Ok(match self.hint {
+            IndexHint::KeySeek { label, .. } => SeekProbe::Key {
+                label: label.clone(),
+                values: tuple,
+            },
+            IndexHint::IndexSeek {
+                name, properties, ..
+            } => SeekProbe::Index {
+                name: name.clone(),
+                properties: properties.clone(),
+                values: tuple,
+            },
+            IndexHint::IndexRange { name, property, .. } => SeekProbe::Range {
+                name: name.clone(),
+                property: property.clone(),
+                lower,
+                upper,
+            },
+        })
+    }
+
+    /// How many candidates the probes give between them, or `None` if the
+    /// source cannot say or they are too many to beat a scan.
+    fn size(&self, ctx: &EvalCtx) -> Result<Option<usize>, ExecError> {
+        let mut total: usize = 0;
+        let mut most = CANDIDATE_FLOOR;
+        let all = self.each(ctx, |probe| {
+            total = total.saturating_add(ctx.graph.seek_count(probe)?);
+            if self.probes > 1 && total > most {
+                most = ctx.graph.seek_budget();
+                if total > most {
+                    return None;
+                }
+            }
+            Some(())
+        })?;
+        Ok(all.then_some(total))
+    }
+
+    /// The nodes the probes give between them, each once, or `None` if any
+    /// probe declines.
+    fn run(&self, ctx: &EvalCtx) -> Result<Option<Vec<NodeValue>>, ExecError> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let all = self.each(ctx, |probe| {
+            let nodes = run_one(probe, ctx)?;
+            if self.probes == 1 {
+                out = nodes;
+                return Some(());
+            }
+            for node in nodes {
+                if seen.insert(node.id.clone()) {
+                    out.push(node);
+                }
+            }
+            Some(())
+        })?;
+        Ok(all.then_some(out))
+    }
 }
 
 fn run_one(probe: &SeekProbe, ctx: &EvalCtx) -> Option<Vec<NodeValue>> {
@@ -214,25 +322,18 @@ fn run_one(probe: &SeekProbe, ctx: &EvalCtx) -> Option<Vec<NodeValue>> {
     }
 }
 
-/// The probes `hint` comes to on this row: one for each combination of the
-/// listed values, so none at all where a list is empty. `None` if it cannot
-/// be used here.
-fn resolve(
-    hint: &IndexHint,
+/// `hint` with its values for this row, or `None` if it cannot be used here.
+/// The values count as held when this returns.
+fn resolve<'h>(
+    hint: &'h IndexHint,
     node: &BoundNodePattern,
     conjuncts: &[&BoundExpr],
     row: &Row,
     ctx: &EvalCtx,
-) -> Result<Option<Vec<SeekProbe>>, ExecError> {
+) -> Result<Option<Lookup<'h>>, ExecError> {
     let pins = match hint {
         IndexHint::KeySeek { pins, .. } | IndexHint::IndexSeek { pins, .. } => pins,
-        IndexHint::IndexRange {
-            name,
-            property,
-            lower,
-            upper,
-            ..
-        } => {
+        IndexHint::IndexRange { lower, upper, .. } => {
             let bound = |bounds: &[(Pin, bool)]| -> Result<Option<Option<(Value, bool)>>, _> {
                 let Some((pin, inclusive)) = bounds.iter().find(|(pin, _)| ready(pin, row)) else {
                     return Ok(Some(None));
@@ -247,17 +348,16 @@ fn resolve(
             if lower.is_none() && upper.is_none() {
                 return Ok(None);
             }
-            return Ok(Some(vec![SeekProbe::Range {
-                name: name.clone(),
-                property: property.clone(),
-                lower,
-                upper,
-            }]));
+            return Ok(Some(Lookup {
+                hint,
+                values: Values::Range { lower, upper },
+                probes: 1,
+            }));
         }
     };
 
     let mut choices: Vec<Vec<Value>> = Vec::with_capacity(pins.len());
-    let mut combinations: usize = 1;
+    let mut probes: usize = 1;
     for pins in pins {
         // One value is a smaller lookup than a list of them.
         let Some(pin) = pins
@@ -284,48 +384,21 @@ fn resolve(
         } else {
             vec![value]
         };
-        combinations = combinations.saturating_mul(values.len());
+        probes = probes.saturating_mul(values.len());
         choices.push(values);
     }
-    if combinations > 1 {
-        if combinations > CANDIDATE_FLOOR && combinations > ctx.graph.seek_budget() {
+    if probes > 1 {
+        if probes > CANDIDATE_FLOOR && probes > ctx.graph.seek_budget() {
             return Ok(None);
         }
         // Each is a lookup of its own, whether or not it finds anything.
-        ctx.governor.scan(combinations)?;
+        ctx.governor.scan(probes)?;
     }
-    let mut tuples: Vec<Vec<Value>> = vec![Vec::new()];
-    for values in &choices {
-        tuples = tuples
-            .iter()
-            .flat_map(|tuple| {
-                values.iter().map(|value| {
-                    let mut next = tuple.clone();
-                    next.push(value.clone());
-                    next
-                })
-            })
-            .collect();
-    }
-    let probes = tuples
-        .into_iter()
-        .filter_map(|values| match hint {
-            IndexHint::KeySeek { label, .. } => Some(SeekProbe::Key {
-                label: label.clone(),
-                values,
-            }),
-            IndexHint::IndexSeek {
-                name, properties, ..
-            } => Some(SeekProbe::Index {
-                name: name.clone(),
-                properties: properties.clone(),
-                values,
-            }),
-            // Returned above.
-            IndexHint::IndexRange { .. } => None,
-        })
-        .collect();
-    Ok(Some(probes))
+    Ok(Some(Lookup {
+        hint,
+        values: Values::Equal(choices),
+        probes,
+    }))
 }
 
 /// Whether the row binds everything the pinned value reads.
@@ -333,7 +406,7 @@ fn ready(pin: &Pin, row: &Row) -> bool {
     pin.reads.iter().all(|var| row.contains(*var))
 }
 
-/// The pinned value on this row. `None` if evaluating it fails: the scan
+/// The pinned value on this row, counted as held. `None` if evaluating it fails: the scan
 /// then meets the same error, but only if a candidate gets that far.
 fn value_of(
     pin: &Pin,
@@ -357,7 +430,7 @@ fn value_of(
         return Ok(None);
     };
     let mark = ctx.governor.held();
-    match eval(expr, row, ctx) {
+    match eval_held(expr, row, ctx) {
         Ok(value) => Ok(Some(value)),
         Err(e @ ExecError::ResourceExceeded { .. }) => Err(e),
         Err(_) => {
