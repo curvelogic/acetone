@@ -182,6 +182,23 @@ fn run(repo: &Repository, model: &mut Model, ops: &[Op]) {
     assert_sound(repo);
 }
 
+/// Delete the workspace's edges that have an end neither in the workspace nor
+/// in `other`, another version.
+fn delete_edges_without_ends(repo: &Repository, tx: &mut Transaction<'_>, other: Option<&str>) {
+    let mut graphs = vec![repo.workspace_snapshot().expect("workspace")];
+    graphs.extend(other.map(|version| repo.snapshot(version).expect("snapshot")));
+    let gone = |node: &NodeKey| {
+        graphs
+            .iter()
+            .all(|graph| graph.get_node(node).expect("get node").is_none())
+    };
+    for (key, _) in graphs[0].edges().expect("edges") {
+        if gone(key.src()) || gone(key.dst()) {
+            tx.delete_edge(&key).expect("delete edge");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
     #[test]
@@ -213,17 +230,21 @@ proptest! {
             // merge is completed, but its derived maps match even so.
             assert_derived_maps_match(&repo);
             if conflicts.iter().any(|c| matches!(c, MergeConflict::Cell(_))) {
+                // Taking the side that deleted a node is refused while the
+                // merge has the other side's edge to it (acetone-dxhx.15).
+                let taken = match side {
+                    ResolveSide::Ours => "main",
+                    ResolveSide::Theirs => "theirs",
+                };
+                let mut tx = repo.begin_write().expect("begin");
+                delete_edges_without_ends(&repo, &mut tx, Some(taken));
+                tx.save().expect("save");
+                assert_derived_maps_match(&repo);
                 repo.resolve_all(side).expect("resolve");
                 assert_derived_maps_match(&repo);
             }
-            let graph = repo.workspace_snapshot().expect("workspace");
             let mut tx = repo.begin_write().expect("begin");
-            for (key, _) in graph.edges().expect("edges") {
-                let gone = |node| graph.get_node(node).expect("get node").is_none();
-                if gone(key.src()) || gone(key.dst()) {
-                    tx.delete_edge(&key).expect("delete edge");
-                }
-            }
+            delete_edges_without_ends(&repo, &mut tx, None);
             tx.commit("resolved", &[], None).expect("complete the merge");
         }
         assert_sound(&repo);
