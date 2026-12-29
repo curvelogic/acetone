@@ -538,7 +538,8 @@ pub(crate) fn commit(
         if cell_remaining > 0 {
             bail!(
                 "cannot commit: {cell_remaining} unresolved conflict(s) — \
-                 resolve with `acetone resolve --all-ours|--all-theirs`"
+                 resolve with `acetone resolve --all-ours|--all-theirs`, or SET or \
+                 REMOVE each conflicted property"
             );
         }
     }

@@ -18,22 +18,6 @@ fine.)
 
 ### Changed
 
-- **A write during a merge resolves only the properties it names**
-  (ADR-0088). When a merge conflicted on two properties of one node or
-  relationship, fixing one with `SET` cleared the conflict on the other as
-  well. `status` said all conflicts were resolved, and the commit dropped
-  both sides' value of the second property. Now the second conflict stands,
-  and `commit` refuses until it is resolved. `SET`, `SET … +=` and `REMOVE`
-  resolve the properties they name. Replacing a relationship's whole map
-  (`SET r = {…}`), or deleting the node or relationship, resolves them all.
-  **Library users:** `Transaction::put_node` and `put_edge` resolve the
-  properties the record carries a value for; to resolve one by leaving it
-  out, name it with the new `Transaction::resolve_node` or `resolve_edge`.
-  `conflicts::clear_written` is no longer public, and
-  `exec::WriteChanges` has two new fields. **What to do with an old merge:**
-  if a merge commit settled a conflict by hand, check the other properties
-  that merge listed for the same node.
-
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
   full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
   always the current head, and `refs/…` is always that exact path, whatever
@@ -81,6 +65,23 @@ fine.)
   so `format_version` stays 1, as it did for 0.5's `rel-wrong-type`.
   Library: `GraphViolation` gains a `StaleDiscriminator` variant, which
   breaks an exhaustive match.
+
+- **Breaking: a write during a merge resolves only the properties it
+  names** (ADR-0088). When a merge conflicted on two properties of one node or
+  relationship, fixing one with `SET` cleared the conflict on the other as
+  well. `status` said all conflicts were resolved, and the commit dropped
+  both sides' value of the second property. Now the second conflict stands,
+  and `commit` refuses until it is resolved. `SET`, `SET … +=` and `REMOVE`
+  resolve the properties they name. Replacing a relationship's whole map
+  (`SET r = {…}`), or deleting the node or relationship, resolves them all.
+  **Library users:** `Transaction::put_node` and `put_edge` resolve the
+  properties the record carries a value for; to resolve one by leaving it
+  out, name it with the new `Transaction::resolve_node` or `resolve_edge`,
+  which take the new `NamedProperties` (at the `acetone-core` root).
+  `conflicts::clear_written` is no longer public, and
+  `exec::WriteChanges` has two new fields. **What to do with an old merge:**
+  if a merge commit settled a conflict by hand, check the other properties
+  that merge listed for the same node.
 
 - **Breaking (library behaviour): a caller-supplied author no longer
   also becomes the committer.** `Transaction::commit(.., Some(author))`,

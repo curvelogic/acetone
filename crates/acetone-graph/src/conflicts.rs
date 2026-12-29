@@ -138,7 +138,7 @@ impl NamedProperties {
     }
 }
 
-/// What one save did to one conflicted key.
+/// What one save did to one key.
 struct Written {
     /// The key itself was put or deleted, which settles a whole-record
     /// conflict (its existence, or a schema entry).
@@ -149,7 +149,7 @@ struct Written {
     named: NamedProperties,
 }
 
-/// The conflicted keys a save writes, and which of their conflicts it
+/// Every key a save writes, and which conflicts on it, if it has any, the save
 /// resolves. Built from the staged operations before they are applied.
 #[derive(Default)]
 pub(crate) struct WrittenKeys(BTreeMap<(ConflictMap, Vec<u8>), Written>);

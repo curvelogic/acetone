@@ -20,7 +20,8 @@ still undecided: `b` is absent either way.
    `resolve_edge` take the properties a write named, as `NamedProperties`.
    Saving clears the conflicts on those. The Cypher write path collects them:
    `SET x.p`, `REMOVE x.p` and each key of `SET x += {…}`, nulls included,
-   name one property; `SET x = {…}` names them all.
+   name one property. `SET r = {…}` names all of a relationship's. (On a node
+   that statement is refused, because it would drop the key.)
 2. **A value is also a decision.** `put_node` and `put_edge` resolve each
    property the staged record carries a value for, because a conflicted
    property has none until somebody gives it one. A conflicted property the
