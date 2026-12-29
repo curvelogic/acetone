@@ -1116,7 +1116,11 @@ impl GitStore {
         let unreadable = |shown: &Path, e: &dyn std::fmt::Display| {
             StoreError::corrupt(
                 "another worktree",
-                format!("cannot read the worktree at {}: {e}", shown.display()),
+                format!(
+                    "cannot read the worktree at {}: {}",
+                    shown.display(),
+                    reason(&e)
+                ),
             )
         };
         let mut found = Vec::new();
