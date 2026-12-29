@@ -351,6 +351,21 @@ fine.)
   does not match and stops before it moves any branch or tag. If it does, see
   "A corrupt object" in the manual's recovery chapter. Format impact: none.
 
+- **`acetone gc` deletes unreachable objects after a grace period**
+  (acetone-i0at.6, ADR-0095). Every save leaves the previous workspace
+  unreachable, and `gc` used to leave all of them, so a store grew with each
+  write. Now a run notes what is unreachable, and a run 14 days later deletes
+  what still is. A commit that no branch or tag reaches is therefore no longer
+  readable by its hash for ever: put a branch on one you may want. Beside code,
+  only acetone's own objects go. `--grace-days <DAYS>` changes the grace period
+  and `--keep-unreachable` keeps the old behaviour. `gc` also removes temporary
+  files and packs that an interrupted run left. Format impact: none. Library:
+  `Repository::gc` now deletes as described; `Repository::gc_with` takes
+  `ConsolidateOptions`, which gains `expire_unreachable` and
+  `whole_repository`; `ConsolidateStats` gains `expired`, `unexpired` and
+  `expiry_skipped`; new `DEFAULT_EXPIRY` and
+  `GraphRefNamespace::owns_whole_repo`.
+
 - **Breaking: `acetone migrate` keeps a way back and strands no worktree**
   (ADR-0097, acetone-dxhx.4). It moved every branch and tag but only its own
   worktree's workspace, so work in another worktree could never be committed

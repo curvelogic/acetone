@@ -254,6 +254,7 @@ fn reads_during_gc_succeed_and_see_unchanged_data() {
 
         let readers = Readers::start(&path, 3);
         repo.gc_with_hooks(
+            acetone_store::ConsolidateOptions::default(),
             // Both hooks run under gc's lock but BEFORE its repack and
             // prune, so these reads pin "reads proceed while gc holds the
             // lock", not reads mid-repack. Reads during the repack and prune
@@ -273,6 +274,45 @@ fn reads_during_gc_succeed_and_see_unchanged_data() {
         assert!(observe_workspace(&long_lived) == ws_state);
         assert!(observe_main(&long_lived) == main_state);
     }
+}
+
+/// A reader holds a version that a writer then replaces. Its objects may be old,
+/// but `gc` has only just seen them unreachable, so the reader keeps them
+/// (ADR-0095).
+#[test]
+fn a_reader_keeps_a_replaced_version_through_gc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (path, repo) = init(dir.path());
+    forked(&repo, false);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(7), &record(1)).expect("put");
+    tx.save().expect("save");
+    repo.gc().expect("gc packs the workspace");
+
+    let reader = Repository::open(&path).expect("open");
+    let held = reader.workspace_snapshot().expect("snapshot");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(7), &record(2)).expect("put");
+    tx.commit("replace", &[], None).expect("commit");
+    let year = std::time::Duration::from_secs(365 * 24 * 60 * 60);
+    for _ in 0..2 {
+        let stats = repo.gc().expect("gc");
+        assert!(stats.unexpired > 0);
+        assert_eq!(stats.expired, 0);
+        for shard in std::fs::read_dir(path.join("objects")).expect("objects") {
+            let shard = shard.expect("entry");
+            if shard.file_name().len() == 2 {
+                for object in std::fs::read_dir(shard.path()).expect("shard") {
+                    std::fs::File::open(object.expect("entry").path())
+                        .and_then(|f| f.set_modified(std::time::SystemTime::now() - year))
+                        .expect("age");
+                }
+            }
+        }
+    }
+    let nodes = held.nodes().expect("the version is still there");
+    assert!(nodes.iter().any(|(k, r)| *k == node(7) && *r == record(1)));
+    assert!(!acetone_graph::fsck(&repo).expect("fsck").has_errors());
 }
 
 /// Window 1, the conflicted merge: the workspace becomes the partial merge,

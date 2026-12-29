@@ -4546,6 +4546,36 @@ fn two_worktrees_cannot_undo_each_others_commits() {
     );
 }
 
+/// `gc` keeps what a save left behind for the grace period, and says so.
+#[test]
+fn gc_deletes_unreachable_objects_when_told_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("graph");
+    let run = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let bin = env!("CARGO_BIN_EXE_acetone");
+    let init = Command::new(bin).arg("init").arg(&repo).output();
+    assert!(init.expect("init").status.success());
+    run(&["declare-label", "Host", "--key", "name"]);
+    run(&["query", "CREATE (:Host {name: 'a'})"]);
+
+    assert!(!run(&["gc", "--keep-unreachable"]).contains("unreachable"));
+    let kept = run(&["gc"]);
+    assert!(kept.contains("deleted 0 unreachable object(s); "), "{kept}");
+    assert!(kept.contains(" kept for now"), "{kept}");
+    let gone = run(&["gc", "--grace-days", "0"]);
+    assert!(gone.contains("; 0 kept for now"), "{gone}");
+    assert!(!gone.contains("deleted 0 "), "{gone}");
+    assert!(run(&["fsck"]).contains("clean"));
+    assert!(run(&["query", "MATCH (h:Host) RETURN h.name"]).contains('a'));
+
+    let both = acetone(&repo, &["gc", "--grace-days", "3", "--keep-unreachable"]);
+    assert!(!both.status.success());
+}
+
 /// acetone-dxhx.6: both commands commit only their own rewrite, and a rekey
 /// under a key of several properties says that it cannot be done here.
 #[test]

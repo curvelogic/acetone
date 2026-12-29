@@ -186,9 +186,10 @@ pub enum Command {
         /// (`main~1`, `HEAD^`) (default: the current head commit). The new
         /// branch is not checked out.
         refspec: Option<String>,
-        /// Delete branch NAME instead. Ref removal only — no commit or
-        /// graph data is deleted, so the branch's commits stay reachable by
-        /// hash. Refuses a branch that this or another worktree has checked
+        /// Delete branch NAME instead. Only the ref goes at once: commits that
+        /// nothing else reaches can still be read by hash until `acetone gc`
+        /// deletes them, 14 days or more after a gc first finds them
+        /// unreachable. Refuses a branch that this or another worktree has checked
         /// out.
         #[arg(
             short = 'd',
@@ -225,8 +226,10 @@ pub enum Command {
         /// when both are set, else acetone's neutral identity.
         #[arg(long, value_name = "AUTHOR", requires = "name")]
         author: Option<String>,
-        /// Delete tag NAME instead. Ref removal only — no commit or graph
-        /// data is deleted, so the tagged commit stays reachable by hash.
+        /// Delete tag NAME instead. Only the ref goes at once: a tagged commit
+        /// that nothing else reaches can still be read by hash until `acetone
+        /// gc` deletes it, 14 days or more after a gc first finds it
+        /// unreachable.
         #[arg(
             short = 'd',
             long = "delete",
@@ -591,10 +594,21 @@ pub enum Command {
     ///
     /// Packs the object store into a self-contained packfile (spec §3.1,
     /// ADR-0011): delta rewritten chunks against their predecessors and prune
-    /// the loose copies and earlier packs it replaces. Representation-only —
-    /// preserves every object exactly: one that nothing reaches is left as a
-    /// loose object. Run periodically after churn to reclaim space.
-    Gc,
+    /// the loose copies and earlier packs it replaces. Every object still in
+    /// use is preserved exactly. An object of acetone's that nothing reaches is
+    /// deleted once a run has seen it unreachable and the grace period has
+    /// passed. Run periodically after churn to reclaim space.
+    Gc {
+        /// Days to keep an unreachable object after a run first sees it.
+        ///
+        /// 0 deletes unreachable objects at once: use it only while nothing
+        /// else reads or writes the repository.
+        #[arg(long, value_name = "DAYS", default_value_t = 14)]
+        grace_days: u32,
+        /// Delete no unreachable objects.
+        #[arg(long, conflicts_with = "grace_days")]
+        keep_unreachable: bool,
+    },
     /// Rewrite all history under new chunk parameters.
     ///
     /// Produces new hashes (ADR-0025). A version-preserving re-chunk —

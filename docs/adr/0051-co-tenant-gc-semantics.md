@@ -1,6 +1,6 @@
 # ADR-0051: Co-tenant `gc` is graph-scoped — it packs only the graph's objects and leaves code storage untouched
 
-*Status: superseded by the boundary ruling — Greg ruled **(B) graph-scoped** at the Phase 8 / 0.3 boundary (2026-07-22) and directed it be **delivered with full assurance** before co-tenancy is considered complete (not shipped as an (A) interim). (A) is the shipped starting point being replaced; (B) lands via `acetone-wao` (graph-scoped consolidation + re-proof) then `acetone-5cw` (`.keep` durability vs foreign `git gc`). · Date: 2026-07-21 (ruled 2026-07-22) · Bead: acetone-iva → acetone-wao*
+*Status: superseded by the boundary ruling — Greg ruled **(B) graph-scoped** at the Phase 8 / 0.3 boundary (2026-07-22) and directed it be **delivered with full assurance** before co-tenancy is considered complete (not shipped as an (A) interim). (A) is the shipped starting point being replaced; (B) lands via `acetone-wao` (graph-scoped consolidation + re-proof) then `acetone-5cw` (`.keep` durability vs foreign `git gc`); what `gc` does with unreachable objects is amended by ADR-0095 · Date: 2026-07-21 (ruled 2026-07-22) · Bead: acetone-iva → acetone-wao*
 
 ## Context
 

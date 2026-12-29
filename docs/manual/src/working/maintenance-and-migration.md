@@ -83,6 +83,7 @@ in-pack: 0
 packs: 0
 $ acetone gc
 gc: packed 118 object(s) (14 delta, 104 whole) into 14976 bytes; pruned 118 loose object(s), 0 superseded pack(s)
+deleted 0 unreachable object(s); 238 kept for now
 $ git count-objects -v | head -4
 count: 238
 size: 952
@@ -99,10 +100,18 @@ What to know about its behaviour:
   object. Every reachable object is checked against its hash first: if one is
   damaged, gc names it, stops, and deletes
   no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
-- **Unreachable objects are left alone.** The 238 objects remaining above are
-  mostly superseded intermediate workspace states no longer reachable from
-  any ref. gc does not prune what it did not pack — unreferenced loose
-  objects are harmless, and leaving them is part of crash safety.
+- **Unreachable objects go after a grace period.** The 238 objects remaining
+  above are mostly superseded workspace states no longer reachable from any
+  ref. gc notes when it first saw each one, and a later run deletes it once 14
+  days have passed since then and since it was last written. `--grace-days`
+  sets another period, and `--keep-unreachable` deletes nothing. Do not use
+  `--grace-days 0` while anything else reads or writes the repository. Whatever
+  a reflog, a git index, an unfinished rebase or git's commit-graph still names
+  is kept too, and so is whatever an object that stays refers to. The output
+  counts as "kept for now" the objects still in the grace period and those that
+  only an unreachable object that stays refers to. If an object that a ref needs
+  is missing, a pack's index is damaged, or the repository sets
+  `extensions.preciousObjects`, gc deletes nothing and says so.
 - **One pack.** Each run replaces the pack before it. Objects in the old pack
   that nothing reaches any more are written out as loose objects first, and the
   output counts them. An earlier pack stays if another graph or a code branch
@@ -114,11 +123,13 @@ What to know about its behaviour:
   ```console
   $ acetone gc
   gc: packed 118 object(s) (14 delta, 104 whole) into 14976 bytes; pruned 0 loose object(s), 0 superseded pack(s)
+  deleted 0 unreachable object(s); 238 kept for now
   ```
 
 - **Co-tenant safe.** In a repository shared with code (an acetone graph
   living alongside a codebase), objects reachable from non-graph refs form a
-  prune guard — gc never disturbs them.
+  prune guard — gc never disturbs them. Of the unreachable objects, gc deletes
+  only those it can tell are acetone's; your own are left to git.
 - **Stock `git gc` is safe but lossy.** Running git's own gc or repack on an
   acetone repository corrupts nothing, but discards the hand-chosen deltas
   (git's heuristics never pair a content-addressed chunk with its
@@ -356,7 +367,8 @@ $ git for-each-ref --format='delete %(refname)' \
 ```
 
 Until then neither `acetone gc` nor `git gc` deletes the old history, so the
-repository holds both. In a graph that shares its repository with code, the refs
+repository holds both. Afterwards `acetone gc` deletes it, like anything else
+unreachable, once its grace period is over. In a graph that shares its repository with code, the refs
 are under `refs/acetone/<graph>/migrate-backups/1`. The second command above is
 the same there, and to go back, set each branch and tag from its backup with
 `git update-ref refs/heads/acetone/<graph>/<branch> <backup ref>`, or
