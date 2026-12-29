@@ -53,7 +53,8 @@ pub enum ChunkFaultKind {
     Missing,
     /// Present but not a valid node at its position in the tree, or the
     /// store could not return it (e.g. a physically damaged loose object
-    /// whose zlib/hash check fails on read). Either way the chunk cannot
+    /// that no longer inflates, or, from a store that compares contents with
+    /// the address, one that does not match). Either way the chunk cannot
     /// be trusted as the node the tree requires.
     Corrupt,
 }
@@ -167,9 +168,10 @@ pub fn verify_reachable<S: ChunkStore>(store: &S, root: &Root) -> Vec<ChunkFault
                 continue;
             }
             // Present but the store could not return it — a physically
-            // damaged loose object whose zlib/hash check fails on read, an
-            // oversized object, a wrong-kind object. Treat as corruption of
-            // this chunk (ADR-0011), never a propagated abort or a panic.
+            // damaged object that no longer inflates (or, where the store
+            // checks, does not hash to its address), an oversized object, a
+            // wrong-kind object. Treat as corruption of this chunk
+            // (ADR-0011), never a propagated abort or a panic.
             Err(err) => {
                 if reported.insert(reference.hash) {
                     faults.push(ChunkFault {

@@ -170,14 +170,15 @@ An object can also be well formed but wrong: it inflates, but its contents
 are not the ones its name is the hash of. Queries do not check for this, so
 they answer from it without an error. `fsck` hashes every object it reads and
 reports `object <id> is damaged: its stored contents hash to <other id>`.
-`acetone gc` checks too, and stops with the same message before it writes or
-deletes anything. The recovery is the same.
+`acetone gc` checks too, and stops with the same message before it writes a
+pack or deletes any object.
 
 **Recovery.** Corruption cannot be repaired in place — the bytes are gone.
 But every object is content-addressed, so an intact copy of the same object
 from **any** clone or backup is, provably, the right bytes. If you have a
-backup (see [Backup and restore](#backup-and-restore)), restore the one
-object:
+backup (see [Backup and restore](#backup-and-restore)) and `fsck` calls the
+damaged object a chunk with a file of its own under `objects/`, restore the
+one object:
 
 ```console
 $ git -C /srv/registry-backup.git cat-file blob 6cc09bd53ab9d19e9d7792961a58dc10a4b60298 > /tmp/chunk.bin
@@ -190,9 +191,15 @@ fsck: clean
 
 Note `hash-object -w` printed the id we needed — content addressing means
 writing the right bytes *is* writing the right object; there is nothing
-else to fix up. If many objects are damaged (a failing disk), do not repair
-object by object: re-clone from the backup instead, as in the
-[next section](#a-missing-object), and retire the disk.
+else to fix up.
+
+This does not work for an object inside a pack, which is where `acetone gc`
+puts them: there is no file to remove, and `hash-object -w` prints the id but
+writes nothing, because git finds the id in the pack. For a packed object, or
+a damaged commit, tree or tag, re-clone from the backup as in the
+[next section](#a-missing-object). If many objects are damaged (a failing
+disk), do not repair object by object: re-clone in the same way, and retire
+the disk.
 
 **Prevention.** Backups (below), and `acetone fsck` on a schedule — it is
 cheap on repositories of this scale and turns silent damage into a named,
