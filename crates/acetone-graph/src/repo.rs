@@ -1909,7 +1909,8 @@ impl Repository {
 
     /// Consolidate the object store into a self-contained packfile, deltaing
     /// rewritten chunks against the predecessors chosen at write time (ADR-0011,
-    /// spec §3.1) and pruning the superseded loose objects and packs. This is
+    /// spec §3.1) and pruning the superseded loose objects and packs. An object
+    /// in a superseded pack that nothing reaches is kept, loose (ADR-0087). This is
     /// acetone's own periodic maintenance — representation-only, preserving
     /// every object's bytes and address exactly. Takes the single-writer lock
     /// so a concurrent write's fresh loose object cannot be pruned mid-run.
@@ -1978,7 +1979,7 @@ impl Repository {
         // A worktree appearing during consolidation itself loses nothing:
         // pruning only ever removes a loose copy of an object already in the
         // durably installed pack, and a prior pack only once every object it
-        // indexes is in the new pack — so no step here deletes the last copy
+        // indexes is in the new pack or written out loose (ADR-0087) — so no step here deletes the last copy
         // of anything a late worktree references. Chunks it writes are new
         // loose objects outside the packed set, untouched by pruning.
         let namespace = &self.namespace;

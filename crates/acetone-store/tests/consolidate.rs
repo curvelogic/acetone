@@ -639,3 +639,126 @@ fn a_verifying_handle_rejects_contents_that_do_not_hash_to_the_address() {
         assert_eq!(&store.get(&two).expect("get").expect("present")[..], b"one");
     }
 }
+
+/// Point `name` at a new parentless commit anchoring one new chunk.
+fn start_afresh(store: &GitStore, name: &str, chunk: usize) -> Hash {
+    let hash = store.put(&make_chunk(chunk, 0)).expect("put");
+    let mut new = NewCommit::new(b"afresh\n", "s\n", "afresh");
+    let anchors = [hash];
+    new.anchors = &anchors;
+    let commit = store.create_commit(&new).expect("commit");
+    store.overwrite_ref(name, &commit).expect("ref");
+    hash
+}
+
+/// Retiring a pack never deletes the last copy of an object. Those the graph
+/// no longer reaches come out loose.
+#[test]
+fn unreachable_objects_in_a_retired_pack_are_written_out_loose() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let all = build_history(&store, 8, 4);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let before = all_object_oids(&repo);
+    assert_eq!(loose_object_count(&repo), 0);
+
+    start_afresh(&store, "refs/heads/main", 50);
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("second consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (1, 0));
+    assert_eq!(pack_count(&repo), 1);
+    assert_eq!(stats.unpacked, before.len());
+    assert_eq!(loose_object_count(&repo), before.len());
+    assert!(before.is_subset(&all_object_oids(&repo)));
+
+    let store = GitStore::open(&repo).expect("reopen");
+    for (hash, data) in &all {
+        let got = store.get(hash).expect("get").expect("present");
+        assert_eq!(got.as_ref(), data.as_slice());
+    }
+    git(&repo, &["fsck", "--strict"]);
+}
+
+/// Two graphs share the list of packs. Consolidating one must not break up the
+/// other's pack, however often each runs, and neither piles packs up.
+#[test]
+fn a_pack_another_graph_needs_is_kept() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let names = ["refs/heads/a", "refs/heads/b"];
+    for round in 0..3 {
+        for (i, name) in names.into_iter().enumerate() {
+            let hash = start_afresh(&store, name, 10 * round + i);
+            let stats = store
+                .consolidate_scoped(ConsolidateOptions::default(), &|r| r == name)
+                .expect("consolidate");
+            // The other graph's pack stays from its first run on; this one's
+            // own earlier pack goes.
+            let others = usize::from(round > 0 || i > 0);
+            assert_eq!(stats.kept_packs, others, "round {round}, {name}");
+            assert_eq!(stats.pruned_packs, usize::from(round > 0));
+            assert_eq!(pack_count(&repo), 1 + others);
+            assert!(store.get(&hash).expect("get").is_some());
+        }
+    }
+    git(&repo, &["fsck", "--strict"]);
+}
+
+/// A pack holding an unreachable object that cannot be read back is kept: the
+/// damaged bytes may still be of use, and nothing else has them.
+#[test]
+fn a_pack_with_a_damaged_unreachable_object_is_kept() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let pack = pack_files(&repo).pop().expect("one pack");
+    let mut bytes = std::fs::read(&pack).expect("read");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::remove_file(&pack).expect("remove");
+    std::fs::write(&pack, &bytes).expect("damage");
+
+    let store = GitStore::open(&repo).expect("reopen");
+    start_afresh(&store, "refs/heads/main", 50);
+    for _ in 0..2 {
+        let stats = store
+            .consolidate(ConsolidateOptions::default())
+            .expect("consolidate");
+        assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+        assert!(pack.exists());
+    }
+}
+
+/// A pack whose index is lost looks like one half removed by an interrupted
+/// run. If reachable objects are missing, it may be the only copy of them.
+#[test]
+fn a_pack_without_an_index_is_kept_while_reachable_objects_are_missing() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let all = build_history(&store, 8, 1);
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("first consolidate");
+    let pack = pack_files(&repo).pop().expect("one pack");
+    std::fs::remove_file(pack.with_extension("idx")).expect("remove index");
+
+    let store = GitStore::open(&repo).expect("reopen");
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+
+    // git can rebuild the index, and everything is back.
+    git(&repo, &["index-pack", pack.to_str().expect("utf-8")]);
+    let store = GitStore::open(&repo).expect("reopen");
+    for (hash, data) in &all {
+        let got = store.get(hash).expect("get").expect("present");
+        assert_eq!(got.as_ref(), data.as_slice());
+    }
+}

@@ -485,9 +485,10 @@ when any error-severity finding exists. See the [recovery runbook](../recovery/r
 ### `acetone gc`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
-chunks against their predecessors and prune superseded loose objects and
-packs. Representation-only — preserves every object exactly. Run periodically
-after churn to reclaim space.
+chunks against their predecessors and prune the loose copies and earlier packs
+it replaces. Representation-only — preserves every object exactly: one that
+nothing reaches is left as a loose object. Run periodically after churn to
+reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`
 

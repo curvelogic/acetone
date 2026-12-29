@@ -115,6 +115,15 @@ fine.)
 
 ### Fixed
 
+- **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
+  ADR-0087). An earlier pack used to stay whenever it held one unreachable
+  object, and it nearly always did, so every run added a pack. Now `gc` writes
+  any unreachable objects out as loose objects and deletes the pack. The first
+  run on an existing repository clears the packs that have built up. A pack
+  stays only if another graph or a code branch needs it, or if an object in it
+  cannot be read back intact; the output says so. Format impact: none.
+  Library: `ConsolidateStats` gains `unpacked` and `kept_packs`.
+
 - **`acetone fsck` reports every record that does not decode**
   (acetone-i0at.2). Garbage in the nodes, schema or conflicts map used to pass
   as clean. An unreadable entry in any map is now an error naming the map and
