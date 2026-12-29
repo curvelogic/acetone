@@ -236,7 +236,8 @@ merge that stops on conflicts is completed by `commit`, with its own
 Resolve the cell conflicts of a merge in progress by taking every conflicted
 value from one side, then `commit` to complete the merge. Cell conflicts
 only — graph-level violations are repaired by editing the graph, and `commit`
-re-validates before completing.
+re-validates before completing. Taking a side can itself leave one, such as a
+relationship to a node that side deleted: `resolve` then names it.
 
 ## Schema commands
 
