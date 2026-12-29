@@ -21,6 +21,7 @@ A quick index:
 | Writes fail with a lock error; reads fine | [Stale writer lock](#a-stale-writer-lock) |
 | A query fails with an object-store error | [Corrupt object](#a-corrupt-object) |
 | `fsck` says a chunk is absent from the store | [Missing object](#a-missing-object) |
+| `fsck` says a map is not the canonical tree | [Map not in canonical form](#a-map-not-in-canonical-form) |
 | `fsck` reports a ref/commit error or advisory | [Damaged refs](#damaged-refs) |
 | `status` suddenly says `(no commits yet)` | [HEAD names a missing branch](#head-names-a-branch-that-does-not-exist) |
 | Dirty with changes you never made, after a crash | [Interrupted checkout](#an-interrupted-checkout) |
@@ -232,7 +233,7 @@ exactly; uncommitted workspace changes are lost (they never travel — see
 
 ## A map not in canonical form
 
-**Symptom.** `acetone fsck` reports an error ending "map root is not the
+**Symptom.** `acetone fsck` reports an error containing "map root is not the
 canonical prolly tree for its contents". Every node and edge reads back
 correctly.
 
@@ -242,9 +243,11 @@ build of the same contents. A tool other than acetone can write such a tree
 too. The harm is that two versions with equal contents have different
 hashes, so commit, merge and diff can see a change where there is none.
 
-**Fix.** The next write to that map puts the workspace right by itself:
-commit it as usual. To repair versions already committed, rebuild every map
-under the current chunk parameters:
+**Fix.** If the tree is only too tall, the next write to that map puts the
+workspace right: commit it as usual. To repair versions already committed,
+or a tree another tool chunked differently, commit any pending change
+(`migrate` refuses a dirty workspace) and rebuild every map under the
+current chunk parameters:
 
 ```console
 $ acetone migrate

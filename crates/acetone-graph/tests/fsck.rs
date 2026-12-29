@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use acetone_graph::fsck::{self, FindingKind, MapId, Severity};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_graph::{FormatTransform, Rechunk};
+use acetone_graph::{Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::MapRoot;
@@ -1526,8 +1526,18 @@ fn a_root_one_level_too_tall_is_reported_and_repaired() {
     let rewritten = apply_batch(store, &tall, vec![put]).expect("write");
     assert_eq!(rewritten, canonical, "any write to the map repairs it");
 
-    let migrated = Rechunk::new(base.chunk_params)
-        .transform(store, &manifest)
-        .expect("migrate");
+    store
+        .delete_ref("refs/acetone/workspaces/tall")
+        .expect("drop the extra workspace");
+    write_anchored_workspace(&repo, &manifest, WORKTREE_WORKSPACE_REF_NAME);
+    repo.begin_write()
+        .expect("begin")
+        .commit("a tall tree", &[], None)
+        .expect("commit");
+    assert!(fsck::check(&repo).expect("fsck").has_errors());
+    rewrite_history(&repo, &Rechunk::new(base.chunk_params)).expect("migrate");
+    let migrated = repo.workspace_manifest().expect("manifest");
     assert_eq!(migrated.nodes, MapRoot::from_root(&canonical));
+    let report = fsck::check(&repo).expect("fsck");
+    assert!(!report.has_errors(), "{:?}", report.findings);
 }

@@ -1910,8 +1910,8 @@ fn migrate(
     let repo = open(repo_path, graph)?;
     // Each unspecified parameter defaults to the repo's current value, so a
     // no-flag `migrate` re-chunks under the same parameters — a repair that
-    // leaves every hash unchanged (history-independence), never a silent
-    // profile change.
+    // leaves every hash unchanged (history-independence) unless a map was
+    // not stored in canonical form, never a silent profile change.
     let current = repo
         .workspace_manifest()
         .context("reading the current chunk parameters")?

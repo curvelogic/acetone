@@ -214,8 +214,11 @@ new chunk-size parameters (a future format-version bump plugs into the same
 engine). Run with no flags it re-chunks under the repository's *current*
 parameters — and here the history-independence invariant makes a quietly
 spectacular guarantee: rebuilding every tree from scratch reproduces
-byte-identical roots, so every commit hash comes out **unchanged**. A no-flag
-migrate is therefore a safe repair pass:
+byte-identical roots, so every commit hash comes out **unchanged**. (The one
+exception is what the repair is for: a map
+[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
+which `fsck` reports as an error.) A no-flag migrate is therefore a safe
+repair pass:
 
 ```console
 $ acetone migrate

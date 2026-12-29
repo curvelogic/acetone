@@ -135,8 +135,9 @@ fn fresh_key() -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
-/// Chunk parameters and a base map, plus two edit scripts. Scripts mix index-addressed hits on
-/// base keys (guaranteeing overlap, hence conflicts) with fresh keys.
+/// Chunk parameters and a base map, plus two edit scripts. Scripts mix
+/// index-addressed hits on base keys (guaranteeing overlap, hence
+/// conflicts) with fresh keys.
 #[allow(clippy::type_complexity)]
 fn merge_case() -> impl Strategy<
     Value = (

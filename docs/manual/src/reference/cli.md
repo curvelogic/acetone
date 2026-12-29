@@ -492,7 +492,9 @@ Rewrite all history under new chunk parameters, producing new hashes
 that re-encodes every version and rebuilds the commit graph, preserving each
 commit's message, author and committer. Each flag defaults to the
 repository's current value, so a no-flag `migrate` re-chunks under the same
-parameters (a repair that leaves hashes unchanged, by history-independence).
+parameters (a repair: hashes come out unchanged, by history-independence,
+except where a map was
+[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
 head.
 
