@@ -145,26 +145,23 @@ impl Rechunk {
 
 impl FormatTransform for Rechunk {
     fn transform(&self, store: &GitStore, old: &Manifest) -> Result<Manifest, GraphError> {
-        let mut indexes = BTreeMap::new();
-        for (name, map_root) in &old.indexes {
-            indexes.insert(
-                name.clone(),
-                self.rechunk_map(store, old.chunk_params, map_root)?,
-            );
-        }
-        let conflicts = match &old.conflicts {
-            Some(c) => Some(self.rechunk_map(store, old.chunk_params, c)?),
-            None => None,
-        };
-        Ok(Manifest {
-            chunk_params: self.params,
-            schema: self.rechunk_map(store, old.chunk_params, &old.schema)?,
-            nodes: self.rechunk_map(store, old.chunk_params, &old.nodes)?,
-            edges_fwd: self.rechunk_map(store, old.chunk_params, &old.edges_fwd)?,
-            edges_rev: self.rechunk_map(store, old.chunk_params, &old.edges_rev)?,
-            indexes,
-            conflicts,
-        })
+        let rechunk = |root| self.rechunk_map(store, old.chunk_params, root);
+        // The derived maps come from their rebuilt sources, not from the old
+        // derived maps (Invariant #5). The roots are the same when those were
+        // right, and this is what repairs a committed version where they were
+        // not.
+        crate::index::rebuild_derived(
+            store,
+            Manifest {
+                chunk_params: self.params,
+                schema: rechunk(&old.schema)?,
+                nodes: rechunk(&old.nodes)?,
+                edges_fwd: rechunk(&old.edges_fwd)?,
+                edges_rev: old.edges_rev,
+                indexes: BTreeMap::new(),
+                conflicts: old.conflicts.as_ref().map(rechunk).transpose()?,
+            },
+        )
     }
 }
 

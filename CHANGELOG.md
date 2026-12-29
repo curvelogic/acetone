@@ -18,6 +18,18 @@ fine.)
 
 ### Changed
 
+- **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
+  error and exits non-zero** (acetone-i0at.3). Queries answer from these
+  maps, so a wrong one gives wrong rows; until now it was only an advisory.
+  The check compares whole maps, so it also catches a wrong value or a tree
+  that is not in canonical form. A repository that used to pass may now
+  fail: `acetone reindex` repairs the workspace, now including the reverse
+  edge map, and a no-flag `acetone migrate` repairs versions already
+  committed. `reindex` is refused during a merge. Format impact: none.
+  Library: `FindingKind::EdgeAsymmetry` and `IndexInconsistency` now carry
+  `Severity::Error`, and an asymmetry is always reported against
+  `edges_rev`.
+
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
   verb) is now `report_version` 2: each `conflicts.items[]` entry names

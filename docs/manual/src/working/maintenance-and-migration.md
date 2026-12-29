@@ -25,15 +25,15 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **graph consistency** — no dangling edges (you saw this catch a real one
   mid-merge in the [history chapter](history-branch-merge.md), where it
   named the exact edge the commit error would not);
-- **derived-data consistency** — edge-map symmetry (`edges_rev` mirrors
-  `edges_fwd`) and index agreement with the nodes map;
+- **derived data** — the reverse edge map is exactly the one `edges_fwd`
+  implies, and each index exactly the one the nodes map implies;
 - **schema constraints** — nodes breaching a declared `--require` or
   `--unique` constraint are named, per version.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
-exit status is non-zero. **Advisories** cover the derived-data and
-constraint checks — index divergence is repairable in place by
-[`acetone reindex`](schema-and-indexes.md), and a constraint breach (possible
+exit status is non-zero. That includes a wrong index or reverse edge map,
+because queries answer from them; [`acetone reindex`](schema-and-indexes.md)
+rebuilds both. **Advisories** cover the constraint checks: a breach (possible
 in repositories written before writes, imports and declarations all enforced
 constraints) is a data problem to fix with ordinary writes, not a corruption
 of record. A healthy repository is one word:

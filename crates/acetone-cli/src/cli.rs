@@ -387,10 +387,14 @@ pub enum Command {
         #[arg(long = "property", required = true)]
         property: Vec<String>,
     },
-    /// Rebuild every declared index from the nodes map.
+    /// Rebuild every declared index and the reverse edge map.
     ///
-    /// Rebuilds every declared index (spec §3.3). A no-op when the indexes are
-    /// already consistent; repairs any divergence `fsck` reports.
+    /// Rebuilds the workspace's derived maps from their sources (spec §3.3):
+    /// every declared index from the nodes, and the reverse edge map from the
+    /// forward one. A no-op when they are already right. Repairs an index or
+    /// reverse edge map that `fsck` reports in the workspace; commit the
+    /// result. For one in a committed version, run `migrate`, which rebuilds
+    /// them throughout history. Refused during a merge.
     Reindex,
     /// Show the declared schema — labels and keys, relationship types and indexes.
     ///
@@ -568,10 +572,11 @@ pub enum Command {
     /// Verify repository integrity.
     ///
     /// Checks manifest decode, chunk reachability and prolly-tree structure for
-    /// every version reachable from workspaces, branches and tags; edge-map
-    /// symmetry and index consistency as advisories, and a history-independence
-    /// spot-check (a non-canonical map is an error). Exits non-zero when any
-    /// error-severity finding exists.
+    /// every version reachable from workspaces, branches and tags; that the
+    /// reverse edge map and every index are exactly what the edges and nodes
+    /// imply (repair with `reindex`); and that each map is stored in canonical
+    /// form. Breaches of a declared constraint are advisories. Exits non-zero
+    /// when any error-severity finding exists.
     Fsck,
     /// Consolidate the object store into a packfile.
     ///

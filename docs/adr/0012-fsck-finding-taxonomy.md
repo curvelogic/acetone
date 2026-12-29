@@ -146,3 +146,23 @@ answer.
 - **Revisit** when index verification and cross-map referential checks
   (every edge endpoint resolves to a node) arrive: those are new kinds,
   and some current advisories may become errors.
+
+## Update: derived-map checks are errors (2026-12-29, acetone-i0at.3)
+
+The promotion this record planned. The write path has long maintained
+`edges_rev` and the indexes, and queries read them, so one that is wrong
+gives wrong answers while `fsck` exits zero.
+
+- `EdgeAsymmetry` and `IndexInconsistency` are now `Error`. The second kind
+  was added after this record.
+- Each check works out, in memory, the root the source map implies and
+  compares roots. Comparing key sets missed wrong values and non-canonical
+  trees. `EdgeAsymmetry` is attributed to `edges_rev`, the derived side,
+  whichever direction the difference runs.
+- An edge entry that does not decode is an error under the same kind.
+- `acetone reindex` rebuilds `edges_rev` as well as the indexes. It mends the
+  workspace only, so the `Rechunk` history rewrite (ADR-0025) now derives
+  both kinds of map from their sources rather than copying them. That gives
+  committed versions a repair, and the same hashes as before when nothing
+  was wrong.
+- A repository that passed `fsck` may now fail it.

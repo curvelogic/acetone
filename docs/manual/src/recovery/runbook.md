@@ -22,6 +22,7 @@ A quick index:
 | A query fails with an object-store error | [Corrupt object](#a-corrupt-object) |
 | `fsck` says a chunk is absent from the store | [Missing object](#a-missing-object) |
 | `fsck` says a map is not the canonical tree | [Map not in canonical form](#a-map-not-in-canonical-form) |
+| `fsck` says an index or `edges_rev` disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
 | `fsck` reports a ref/commit error or advisory | [Damaged refs](#damaged-refs) |
 | `status` suddenly says `(no commits yet)` | [HEAD names a missing branch](#head-names-a-branch-that-does-not-exist) |
 | Dirty with changes you never made, after a crash | [Interrupted checkout](#an-interrupted-checkout) |
@@ -53,9 +54,8 @@ severities:
 - **`[error]`** — the version is damaged: some data cannot be read back
   faithfully. `fsck` exits non-zero.
 - **`[advisory]`** — a consistency property is violated but the data is
-  structurally intact (for example, a derived index disagreeing with the
-  nodes map, repairable with `acetone reindex`, or a symbolic ref that
-  resolves to nothing). `fsck` prints the advisory and exits **zero**.
+  structurally intact (for example, a node breaching a declared constraint,
+  or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
 Error findings you may meet, and where this chapter handles them: a manifest
 that is missing or does not decode, a ref whose target is not a readable
@@ -65,12 +65,9 @@ acetone commit ([damaged refs](#damaged-refs)), a chunk that is absent
 canonical tree for its contents
 ([a map not in canonical form](#a-map-not-in-canonical-form)), and an edge
 referencing an absent endpoint.
-The advisory kinds — edge-map asymmetry, index inconsistency and
-"nothing to verify" refs — are consistency drifts, not damage; index
-inconsistency is repaired by `acetone reindex` (edge-map asymmetry has no
-CLI repair), and neither should arise from acetone's own write path. (We did not manage to produce the derived-map advisories against
-a healthy binary — which is the point: they exist to catch foreign writers
-and older repositories.)
+A derived index or the reverse edge map disagreeing with its source is an
+error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
+The advisory kinds are constraint breaches and "nothing to verify" refs.
 
 ## A stale writer lock
 
@@ -258,6 +255,36 @@ fsck: clean
 `migrate` gives new hashes to the commits that held such a tree and to
 every commit after them, so treat it like any other history rewrite if you
 have pushed the branch. The rest of history keeps its hashes.
+
+## A wrong index or reverse edge map
+
+**Symptom.** `acetone fsck` reports an error saying an index "disagrees with
+nodes" or that "edges_rev disagrees with edges_fwd". Queries that use the
+index, or that follow relationships backwards, may return wrong rows.
+
+**Cause.** acetone writes these maps in the same transaction as the data they
+are derived from, so a mismatch comes from another tool, from damage, or from
+a fault in acetone. Up to 0.7.0 `fsck` reported it as an advisory and exited
+zero, so a repository that used to pass may now fail.
+
+**Fix.** No data is lost: both maps are rebuilt from the nodes and forward
+edges. For the workspace:
+
+```console
+$ acetone reindex
+reindexed
+$ acetone commit -m "Rebuild the derived maps"
+```
+
+`fsck` still reports any commit that holds the wrong map. To repair those,
+rebuild history from a clean workspace. This gives new hashes to those
+commits and every commit after them:
+
+```console
+$ acetone migrate
+$ acetone fsck
+fsck: clean
+```
 
 ## Damaged refs
 
