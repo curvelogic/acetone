@@ -21,8 +21,9 @@ fine.)
 - **A limit on the memory a query holds** (ADR-0087):
   `QueryLimits::max_memory_bytes`, 4 GiB by default, with
   `with_max_memory_bytes` to change it. It counts what the query's rows,
-  values and pending changes hold at one moment, by a fixed estimate, so a
-  query meets it at the same point on every machine.
+  values and pending changes hold at one moment, the index entries a write
+  adds and removes included, by a fixed estimate, so a query meets it at the
+  same point on every machine.
 
 ### Changed
 
@@ -35,6 +36,11 @@ fine.)
   `reindex` now repairs it; a save may not. Format impact: none. Library: new
   `acetone_prolly::chunk_set_change`, `NewCommit::anchor_tree`, and `AnchorTree`
   with the `GitStore` methods that make one.
+
+- **`CALL` works in a query that writes** (acetone-i8z), as in
+  `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
+  fail with a message about a provider. A procedure reads what is saved, not
+  what the same query has changed so far.
 
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
   error and exits non-zero** (acetone-i0at.3). Queries answer from these
@@ -151,6 +157,17 @@ fine.)
   `exec::WriteChanges` has two new fields. **What to do with an old merge:**
   if a merge commit settled a conflict by hand, check the other properties
   that merge listed for the same node.
+
+- **Breaking: a `CALL` beside other clauses needs `YIELD`** (acetone-i8z), as
+  in openCypher. `CALL acetone.log() MATCH (n) RETURN n` gave no rows, and
+  `MATCH (n) CALL acetone.log()` dropped `n`. **What to do:** name the columns,
+  as in `CALL acetone.log() YIELD commit, subject`; the error lists them. A
+  `CALL` that is the whole query still needs none. Library: new
+  `BindError::CallNeedsYield`.
+
+- **A query that ends in `CALL … YIELD …` gives the columns of every `CALL`
+  in it**, not only the last (acetone-i8z). A `WITH` between them still ends
+  what came before it.
 
 - **Breaking: two worktrees can no longer undo each other's commits**
   (ADR-0089). `checkout` refuses a branch another worktree has checked out,

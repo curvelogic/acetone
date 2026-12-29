@@ -3,35 +3,12 @@
 //! predicate on demand, the coined type round-trips through `schema`, and
 //! the default path still refuses — the criterion-3 CLI round-trip.
 
-use std::path::Path;
-use std::process::{Command, Output};
-
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("utf8")
-}
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
-}
+use crate::common::{acetone, init, shell, stderr, stdout};
 
 /// A repository with an `Entity` label and two nodes, built through the CLI.
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let declare = acetone(&repo, &["declare-label", "Entity", "--key", "id"]);
     assert!(declare.status.success(), "{}", stderr(&declare));
     for id in ["1", "2"] {
@@ -136,25 +113,10 @@ fn the_flag_never_coins_on_a_read() {
 fn the_shell_meta_command_toggles_coinage() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
-    let bin = env!("CARGO_BIN_EXE_acetone");
     let script = format!(
         ":autodeclare on\n{COIN};\n:autodeclare off\nMATCH (a:Entity {{id: 2}}), (b:Entity {{id: 1}}) CREATE (a)-[:UNSANCTIONED]->(b);\n"
     );
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    use std::io::Write;
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(script.as_bytes())
-        .expect("write script");
-    let out = child.wait_with_output().expect("shell run");
+    let out = shell(&repo, &script);
     let text = format!("{}{}", stdout(&out), stderr(&out));
     assert!(
         text.contains("autodeclared relationship type") && text.contains("MENTORS"),
