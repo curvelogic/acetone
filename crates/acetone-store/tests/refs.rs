@@ -490,6 +490,46 @@ fn write_refs_atomic_moves_nothing_when_a_precondition_fails() {
 }
 
 #[test]
+fn write_refs_atomic_names_the_absent_ref_that_should_exist() {
+    use acetone_store::RefSwing;
+    let (_dir, store) = new_store();
+    let a = blob(&store, b"a");
+    let b = blob(&store, b"b");
+    store.write_ref("refs/heads/one", None, &a).expect("one");
+
+    let swing = |name: &str| RefSwing {
+        name: name.into(),
+        expected: Some(a),
+        new: b,
+    };
+    match store.write_refs_atomic(&[swing("refs/heads/one"), swing("refs/heads/gone")]) {
+        Err(StoreError::CasFailed { name }) => assert_eq!(name, "refs/heads/gone"),
+        other => panic!("expected CasFailed, got {other:?}"),
+    }
+    assert_eq!(store.read_ref("refs/heads/one").expect("read"), Some(a));
+}
+
+#[test]
+fn a_ref_that_cannot_be_locked_is_a_backend_error_that_gives_the_reason() {
+    // Another process holds `one`'s own lock file: trouble, not a lost
+    // compare-and-swap, and the message must say what is in the way rather
+    // than only that the edit failed.
+    let (dir, store) = new_store();
+    let a = blob(&store, b"a");
+    let b = blob(&store, b"b");
+    store.write_ref("refs/heads/one", None, &a).expect("one");
+    std::fs::write(repo_path(&dir).join("refs/heads/one.lock"), b"").expect("lock file");
+
+    let error = store
+        .write_ref("refs/heads/one", Some(&a), &b)
+        .expect_err("the ref is locked");
+    assert!(matches!(error, StoreError::Backend { .. }), "{error:?}");
+    let message = error.to_string();
+    assert!(message.contains("one.lock"), "{message}");
+    assert_eq!(store.read_ref("refs/heads/one").expect("read"), Some(a));
+}
+
+#[test]
 fn write_refs_atomic_create_fails_when_the_ref_exists_even_value_equal() {
     use acetone_store::RefSwing;
     let (_dir, store) = new_store();

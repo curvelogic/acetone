@@ -32,7 +32,7 @@ impl Hash {
         gix::ObjectId::try_from(bytes)
             .map(Hash)
             .map_err(|e| StoreError::InvalidHash {
-                reason: e.to_string(),
+                reason: format!("{e:#}"),
             })
     }
 
@@ -49,7 +49,7 @@ impl Hash {
         gix::ObjectId::from_hex(hex.as_bytes())
             .map(Hash)
             .map_err(|e| StoreError::InvalidHash {
-                reason: e.to_string(),
+                reason: format!("{e:#}"),
             })
     }
 

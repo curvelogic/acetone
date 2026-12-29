@@ -171,7 +171,9 @@ pub enum StoreError {
     /// self-contained) and therefore deliberately **not** exposed through
     /// `source()`: a chain-walking printer such as the CLI's `anyhow`
     /// `{:#}` would otherwise render the same text twice (acetone-cbl.3).
-    #[error("git backend error while {context}: {cause}")]
+    /// The cause is rendered with `{:#}` because a `gix::Error` shows only
+    /// its outermost message, not the reason, under a plain `{}`.
+    #[error("git backend error while {context}: {cause:#}")]
     Backend {
         /// What the store was doing.
         context: &'static str,
