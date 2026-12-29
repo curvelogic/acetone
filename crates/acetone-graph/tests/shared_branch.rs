@@ -373,3 +373,60 @@ fn delete_ref_at_deletes_only_the_expected_value() {
         .expect("delete");
     assert_eq!(store.read_ref("refs/heads/side").expect("read"), None);
 }
+
+#[test]
+fn a_co_tenant_graphs_worktrees_share_a_branch_and_cannot_undo_each_other() {
+    // One graph `HEAD` serves every worktree, so no checkout is refused and
+    // the check in `commit` is all there is.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = dir.path().join("project");
+    git(dir.path(), &["init", "-q", "-b", "code", "project"]);
+    let id = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    git(
+        &project,
+        &[&id[..], &["commit", "-q", "--allow-empty", "-m", "code"]].concat(),
+    );
+    let one = Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init");
+    put(&one, 1);
+    let base = commit(&one, "one").expect("commit");
+    git(&project, &["worktree", "add", "-q", "--detach", "../wt"]);
+    let two = Repository::open(&dir.path().join("wt")).expect("open");
+    two.checkout_branch("main").expect("not held");
+    put(&two, 3);
+    put(&one, 2);
+    let tip = commit(&one, "two").expect("commit");
+    assert_moved(commit(&two, "three"), Some(base), Some(tip));
+    assert_eq!(ids(&one, "main"), ["Int(1)", "Int(2)"]);
+}
+
+/// The start the workspace has on record, not the one worked out for it.
+fn recorded_start(repo: &Repository) -> Option<acetone_store::WorkspaceStart> {
+    use acetone_store::RefStore;
+    let store = repo.store();
+    let tree = store.read_ref(repo.namespace().workspace_ref());
+    let tree = tree.expect("read").expect("workspace");
+    store.workspace_start(&tree).expect("start")
+}
+
+#[test]
+fn a_fast_forward_and_a_migration_record_the_new_tip() {
+    use acetone_store::WorkspaceStart;
+    let f = fixture();
+    f.main.create_branch("side", None).expect("branch");
+    f.main.checkout_branch("side").expect("checkout");
+    put(&f.main, 2);
+    let two = commit(&f.main, "two").expect("commit");
+    f.main.checkout_branch("main").expect("checkout");
+    assert_eq!(
+        recorded_start(&f.main),
+        Some(WorkspaceStart::Commit(f.base))
+    );
+    f.main.merge("side", "merge").expect("fast-forward");
+    assert_eq!(recorded_start(&f.main), Some(WorkspaceStart::Commit(two)));
+
+    let params = acetone_prolly::ChunkParams::new(512, 10, 8192).expect("params");
+    acetone_graph::rewrite_history(&f.main, &acetone_graph::Rechunk::new(params)).expect("migrate");
+    let new = f.main.head_commit().expect("head").expect("commit");
+    assert_ne!(new, two);
+    assert_eq!(recorded_start(&f.main), Some(WorkspaceStart::Commit(new)));
+}
