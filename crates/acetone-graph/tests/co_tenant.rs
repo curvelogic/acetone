@@ -278,6 +278,29 @@ fn gc_scopes_to_the_graph_and_leaves_code_storage_untouched() {
 
 /// ADR-0095: with no grace period, `gc` deletes the graph's old workspaces and
 /// leaves the user's own unreachable objects.
+/// `gc` does not compare the project's own files with their hashes. That is
+/// for git to do.
+#[test]
+fn a_damaged_project_file_does_not_stop_gc() {
+    let (project, _dir, _commit, code_blob) = code_repo();
+    let graph =
+        Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init_co_tenant");
+    seed_graph(&graph, 50);
+    // The stored file of another object under this one's name.
+    let objects = project.join(".git/objects");
+    let file = |hash: &str| objects.join(&hash[..2]).join(&hash[2..]);
+    let path = file(&code_blob);
+    std::fs::write(project.join("other"), "other contents").expect("write");
+    let other = git(&project, &["hash-object", "-w", "other"]);
+    let bytes = std::fs::read(file(other.trim())).expect("read");
+    std::fs::remove_file(&path).expect("remove");
+    std::fs::write(&path, &bytes).expect("write");
+
+    let stats = graph.gc().expect("gc");
+    assert!(stats.objects > 0);
+    assert_eq!(std::fs::read(&path).expect("read"), bytes);
+}
+
 #[test]
 fn gc_deletes_the_graphs_garbage_and_not_the_users() {
     let (project, _dir, _, _) = code_repo();

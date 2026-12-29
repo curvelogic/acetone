@@ -28,7 +28,8 @@
 //!   sized by the repository's [`gix::hash::Kind`] (SHA-1 or SHA-256).
 
 use std::collections::HashMap;
-use std::io::Write as _;
+use std::fs::File;
+use std::io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write as _};
 
 use gix::ObjectId;
 use gix::hash::Kind;
@@ -272,16 +273,16 @@ pub(crate) fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> 
 // ---------------------------------------------------------------------------
 
 /// One object to be written into a pack.
-pub(crate) struct PackEntry {
+pub(crate) struct PackEntry<'a> {
     pub oid: ObjectId,
     pub kind: gix::object::Kind,
     /// Raw (uncompressed, headerless) object data.
-    pub data: Vec<u8>,
+    pub data: &'a [u8],
     /// Chosen delta base (OID and its raw data). The entry is stored as a
     /// REF_DELTA only if the computed delta both beats the whole object and
     /// validates (round-trips) against the object bytes; otherwise it is
     /// stored whole.
-    pub base: Option<(ObjectId, Vec<u8>)>,
+    pub base: Option<(ObjectId, &'a [u8])>,
 }
 
 /// Index information for one written entry.
@@ -291,10 +292,11 @@ struct IdxEntry {
     crc32: u32,
 }
 
-/// A serialised pack plus its statistics; the caller pairs it with
-/// [`write_idx`] to install it.
+/// What a finished pack file holds; the caller pairs it with [`write_idx`] to
+/// install it.
 pub(crate) struct PackFile {
-    pub bytes: Vec<u8>,
+    /// Its size in bytes.
+    pub len: u64,
     /// Trailing pack checksum, also the conventional `pack-<hex>` file-name
     /// stem. Width follows the repository hash kind.
     pub trailer: ObjectId,
@@ -358,82 +360,128 @@ const OBJ_REF_DELTA: u8 = 7;
 /// the whole object by more than the base reference it costs, and (c)
 /// **round-trips** back to the exact object bytes — the guard that makes
 /// consolidation representation-only whatever the base hint (ADR-0011).
-fn choose_delta(entry: &PackEntry, hash_len: usize) -> Option<(ObjectId, Vec<u8>)> {
-    let (boid, bdata) = entry.base.as_ref()?;
-    if *boid == entry.oid {
+fn choose_delta(entry: &PackEntry<'_>, hash_len: usize) -> Option<(ObjectId, Vec<u8>)> {
+    let (boid, bdata) = entry.base?;
+    if boid == entry.oid {
         return None; // delta against itself would be a cycle
     }
-    let delta = encode_delta(bdata, &entry.data)?;
+    let delta = encode_delta(bdata, entry.data)?;
     if delta.len() + hash_len >= entry.data.len() {
         return None; // whole object is at least as small
     }
     match apply_delta(bdata, &delta) {
-        Ok(rebuilt) if rebuilt == entry.data => Some((*boid, delta)),
+        Ok(rebuilt) if rebuilt == entry.data => Some((boid, delta)),
         _ => None, // bad base hint: never emit a delta that does not verify
     }
 }
 
-/// Serialise a version-2 pack from exactly `count` entries. The entry iterator
-/// is consumed lazily, so objects are read from the store one at a time rather
-/// than all up front; the assembled pack bytes are, however, buffered in
-/// memory (a whole-repo consolidation of a very large history is bounded by
-/// pack size — see ADR-0011's deferred work). `hash_kind` is the repository
-/// object format, sizing OIDs, base references and the trailer. Entries whose
-/// `base` is set are written as REF_DELTA when [`choose_delta`] approves; the
-/// base must appear elsewhere in the pack (the consolidator only sets bases
-/// that are in the packed set), so the pack is self-contained and needs no
-/// thin completion.
-pub(crate) fn write_pack(
+/// Writes a version-2 pack to a file, one object at a time, so that no more
+/// than one object and its base are in memory. What is held for each object is
+/// its line of the index.
+///
+/// The header comes first and says how many objects there are, which is not
+/// known until the last is added. So [`PackWriter::finish`] corrects it and
+/// then reads the file through to work out the checksum, as git does when it
+/// completes a thin pack.
+pub(crate) struct PackWriter {
+    out: BufWriter<File>,
     hash_kind: Kind,
-    count: usize,
-    entries: impl IntoIterator<Item = PackEntry>,
-) -> Result<PackFile, String> {
-    let hash_len = hash_kind.len_in_bytes();
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"PACK");
-    bytes.extend_from_slice(&2u32.to_be_bytes());
-    bytes.extend_from_slice(&(u32::try_from(count).map_err(|_| "too many entries")?).to_be_bytes());
+    offset: u64,
+    index_entries: Vec<IdxEntry>,
+    deltas: usize,
+    whole: usize,
+}
 
-    let mut index_entries = Vec::with_capacity(count);
-    let mut deltas = 0usize;
-    let mut whole = 0usize;
-    let mut written = 0usize;
-    for e in entries {
-        written += 1;
-        let offset = bytes.len() as u64;
-        match choose_delta(&e, hash_len) {
-            Some((boid, d)) => {
-                push_obj_header(OBJ_REF_DELTA, d.len(), &mut bytes);
-                bytes.extend_from_slice(boid.as_slice());
-                bytes.extend_from_slice(&zlib(&d));
-                deltas += 1;
+/// Where in the header the number of objects is.
+const COUNT_AT: u64 = 8;
+
+impl PackWriter {
+    /// Start a pack in `file`, which must be empty and open for reading and
+    /// writing. `hash_kind` is the repository's object format, sizing object
+    /// ids, base references and the checksum.
+    pub(crate) fn new(file: File, hash_kind: Kind) -> io::Result<Self> {
+        let mut out = BufWriter::with_capacity(1 << 20, file);
+        out.write_all(b"PACK")?;
+        out.write_all(&2u32.to_be_bytes())?;
+        out.write_all(&0u32.to_be_bytes())?;
+        Ok(PackWriter {
+            out,
+            hash_kind,
+            offset: COUNT_AT + 4,
+            index_entries: Vec::new(),
+            deltas: 0,
+            whole: 0,
+        })
+    }
+
+    /// Add an object: as a REF_DELTA when [`choose_delta`] approves of its
+    /// base, else whole. The base must be in the same pack, so that the pack
+    /// is self-contained and needs no thin completion.
+    pub(crate) fn add(&mut self, entry: &PackEntry<'_>) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        match choose_delta(entry, self.hash_kind.len_in_bytes()) {
+            Some((base, delta)) => {
+                push_obj_header(OBJ_REF_DELTA, delta.len(), &mut bytes);
+                bytes.extend_from_slice(base.as_slice());
+                bytes.extend_from_slice(&zlib(&delta));
+                self.deltas += 1;
             }
             None => {
-                push_obj_header(kind_code(e.kind), e.data.len(), &mut bytes);
-                bytes.extend_from_slice(&zlib(&e.data));
-                whole += 1;
+                push_obj_header(kind_code(entry.kind), entry.data.len(), &mut bytes);
+                bytes.extend_from_slice(&zlib(entry.data));
+                self.whole += 1;
             }
         }
-        let mut crc = crc32fast::Hasher::new();
-        crc.update(&bytes[offset as usize..]);
-        index_entries.push(IdxEntry {
-            oid: e.oid,
-            offset,
-            crc32: crc.finalize(),
+        self.out.write_all(&bytes)?;
+        self.index_entries.push(IdxEntry {
+            oid: entry.oid,
+            offset: self.offset,
+            crc32: crc32fast::hash(&bytes),
         });
+        self.offset += bytes.len() as u64;
+        Ok(())
     }
-    if written != count {
-        return Err(format!("pack header said {count} entries, wrote {written}"));
+
+    /// Complete the pack and make it durable.
+    pub(crate) fn finish(self) -> io::Result<PackFile> {
+        let mut file = self.out.into_inner().map_err(|e| e.into_error())?;
+        let count = u32::try_from(self.index_entries.len())
+            .map_err(|_| io::Error::other("too many objects for a pack"))?;
+        file.seek(SeekFrom::Start(COUNT_AT))?;
+        file.write_all(&count.to_be_bytes())?;
+        file.seek(SeekFrom::Start(0))?;
+        let mut hasher = gix::hash::hasher(self.hash_kind);
+        let mut buffer = vec![0; 1 << 20];
+        let mut hashed = 0u64;
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    hasher.update(&buffer[..read]);
+                    hashed += read as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if hashed != self.offset {
+            return Err(io::Error::other(
+                "the pack file changed while it was written",
+            ));
+        }
+        let trailer = hasher
+            .try_finalize()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        file.write_all(trailer.as_slice())?;
+        file.sync_all()?;
+        Ok(PackFile {
+            len: self.offset + trailer.as_slice().len() as u64,
+            trailer,
+            index_entries: self.index_entries,
+            deltas: self.deltas,
+            whole: self.whole,
+        })
     }
-    let trailer = hash_bytes(hash_kind, &bytes);
-    bytes.extend_from_slice(trailer.as_slice());
-    Ok(PackFile {
-        bytes,
-        trailer,
-        index_entries,
-        deltas,
-        whole,
-    })
 }
 
 /// High bit of a v2 index offset slot: set means "index into the 8-byte
@@ -487,6 +535,22 @@ pub(crate) fn write_idx(hash_kind: Kind, pack: &PackFile) -> Result<Vec<u8>, Str
     let idx_sha = hash_bytes(hash_kind, &out);
     out.extend_from_slice(idx_sha.as_slice());
     Ok(out)
+}
+
+/// Write `entries` as a pack at `path`.
+#[cfg(test)]
+pub(crate) fn write_pack(
+    path: &std::path::Path,
+    hash_kind: Kind,
+    entries: &[PackEntry<'_>],
+) -> PackFile {
+    let mut options = File::options();
+    let file = options.read(true).write(true).create_new(true).open(path);
+    let mut writer = PackWriter::new(file.expect("create"), hash_kind).expect("start");
+    for entry in entries {
+        writer.add(entry).expect("add");
+    }
+    writer.finish().expect("finish")
 }
 
 #[cfg(test)]
@@ -614,12 +678,12 @@ mod tests {
         )
     }
 
-    fn blob_entry(data: &[u8], base: Option<(ObjectId, Vec<u8>)>) -> PackEntry {
+    fn blob_entry<'a>(data: &'a [u8], base: Option<(ObjectId, &'a [u8])>) -> PackEntry<'a> {
         let oid = gix::objs::compute_hash(Kind::Sha1, gix::object::Kind::Blob, data).expect("hash");
         PackEntry {
             oid,
             kind: gix::object::Kind::Blob,
-            data: data.to_vec(),
+            data,
             base,
         }
     }
@@ -639,11 +703,13 @@ mod tests {
         delta_target[100..130].copy_from_slice(&rand_bytes(&mut rng, 30));
 
         let e_whole = blob_entry(&whole, None);
-        let e_delta = blob_entry(&delta_target, Some((e_whole.oid, whole.clone())));
-        let expect = [(e_whole.oid, whole), (e_delta.oid, delta_target)];
+        let e_delta = blob_entry(&delta_target, Some((e_whole.oid, &whole)));
+        let expect = [(e_whole.oid, &whole), (e_delta.oid, &delta_target)];
 
         // Base must precede its dependant in a self-contained pack.
-        let pack = write_pack(Kind::Sha1, 2, [e_whole, e_delta]).expect("write pack");
+        let written = dir.path().join("new.pack");
+        let pack = write_pack(&written, Kind::Sha1, &[e_whole, e_delta]);
+        assert_eq!(pack.len, std::fs::metadata(&written).expect("size").len());
         assert_eq!(
             pack.deltas, 1,
             "the edit must delta against the whole entry"
@@ -652,13 +718,13 @@ mod tests {
 
         let pack_dir = repo_path.join("objects/pack");
         let stem = format!("pack-{}", pack.trailer);
-        std::fs::write(pack_dir.join(format!("{stem}.pack")), &pack.bytes).expect("pack");
+        std::fs::rename(&written, pack_dir.join(format!("{stem}.pack"))).expect("pack");
         std::fs::write(pack_dir.join(format!("{stem}.idx")), &idx).expect("idx");
 
         for (oid, data) in &expect {
             let (ok, stdout, stderr) = git(&repo_path, &["cat-file", "blob", &oid.to_string()]);
             assert!(ok, "cat-file {oid}: {stderr}");
-            assert_eq!(stdout, *data, "content of {oid}");
+            assert_eq!(&stdout, *data, "content of {oid}");
         }
         let (ok, _, stderr) = git(&repo_path, &["fsck", "--strict"]);
         assert!(ok, "fsck: {stderr}");
@@ -695,7 +761,10 @@ mod tests {
         // than the whole object, so choose_delta declines it anyway.
         let target = rand_bytes(&mut rng, 2000);
         let unrelated = rand_bytes(&mut rng, 2000);
-        let entry = blob_entry(&target, Some((blob_entry(&unrelated, None).oid, unrelated)));
+        let entry = blob_entry(
+            &target,
+            Some((blob_entry(&unrelated, None).oid, &unrelated)),
+        );
         assert!(choose_delta(&entry, Kind::Sha1.len_in_bytes()).is_none());
     }
 }

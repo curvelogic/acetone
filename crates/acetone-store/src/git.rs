@@ -1219,6 +1219,8 @@ impl GitStore {
                 limit: self.max_chunk_size,
             });
         }
+        #[cfg(test)]
+        crate::consolidate::BODIES_READ.with_borrow_mut(|read| read.push(*hash));
         let object = self.find_object_settled(hash, "reading object for consolidation", true)?;
         let object = object.detach();
         Ok(Some((object.kind, object.data)))
@@ -1242,7 +1244,10 @@ impl GitStore {
     ///
     /// A hash of the other object format names nothing here, and gix
     /// asserts that it is never asked for one.
-    fn find_header(&self, hash: &Hash) -> Result<Option<gix::odb::find::Header>, StoreError> {
+    pub(crate) fn find_header(
+        &self,
+        hash: &Hash,
+    ) -> Result<Option<gix::odb::find::Header>, StoreError> {
         if hash.oid().kind() != self.repo.object_hash() {
             return Ok(None);
         }

@@ -228,7 +228,13 @@ impl GitStore {
             if !seen.insert(oid) {
                 continue;
             }
-            if let Ok(Some((kind, data))) = self.read_any_capped(&Hash::from_oid(oid)) {
+            let hash = Hash::from_oid(oid);
+            // A blob leads nowhere, so its body is not read.
+            let header = self.find_header(&hash);
+            if matches!(header, Ok(Some(header)) if header.kind() == Kind::Blob) {
+                continue;
+            }
+            if let Ok(Some((kind, data))) = self.read_any_capped(&hash) {
                 let _ = push_children(oid, kind, &data, &mut stack);
             }
         }
@@ -545,15 +551,15 @@ impl GitStore {
             })
             .collect();
         lines.sort_unstable();
-        self.replace_side_file(UNREACHABLE_FILE, &lines.concat())
+        self.replace_side_file(UNREACHABLE_FILE, lines.concat().as_bytes())
     }
 
     /// Replace a side file in the common directory through a temporary one, so
     /// that a crash leaves the old contents or the new.
-    pub(crate) fn replace_side_file(&self, name: &str, body: &str) -> Result<(), StoreError> {
+    pub(crate) fn replace_side_file(&self, name: &str, body: &[u8]) -> Result<(), StoreError> {
         let dir = self.repo().common_dir();
         let temp = dir.join(format!("{name}.tmp"));
-        write_synced(&temp, body.as_bytes(), "writing a gc side file")?;
+        write_synced(&temp, body, "writing a gc side file")?;
         std::fs::rename(&temp, dir.join(name))
             .map_err(|e| StoreError::backend("replacing a gc side file", e))?;
         fsync_dir(dir)

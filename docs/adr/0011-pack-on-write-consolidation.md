@@ -119,3 +119,30 @@ bases**, which is acetone's own `gc` and lives in `acetone-store`.
   about representation-only correctness. Compaction of the sidecar (dropping
   hints whose endpoints are unreachable) and an incremental pack/index writer
   are tracked there.
+
+## Update: bounded memory (acetone-627)
+
+The two costs listed under *Deferred scaling* are gone.
+
+- **The pack is written as it is made.** The walk writes each commit, tree and
+  tag into a temporary pack as it reads it and only reads the headers of
+  chunks. The chunks follow, each version chain finished before the next
+  starts, so few bases are held at a time. A run reads
+  each body once, except that something other than a chunk which both the graph
+  and other refs reach is read by both walks. Deleting unreachable objects
+  afterwards (ADR-0095) reads commits and trees again, never chunks.
+- **The index is still built in memory**, at some tens of bytes an object, as
+  is the set of reachable objects.
+- **The hints file is cut down after each run** to the last hint for each
+  reachable chunk, those of other graphs in the repository included, and
+  anything appended since the run began. Losing a hint costs pack size, never
+  data.
+- **Damage found half way** stops the run as before: the temporary pack is
+  deleted, and nothing in use has been changed. A blob that only refs outside
+  the graph reach is no longer read whole or compared with its hash: `gc`
+  neither packs nor deletes it. One whose header cannot be read still stops the
+  run.
+
+Peak memory of a first `gc` over 300,000 nodes (26,905 objects, a 68 MB pack)
+went from 95 MiB to 20 MiB, and of a second from 151 MiB to 85 MiB, which counts
+the mapped pages of the pack it reads.

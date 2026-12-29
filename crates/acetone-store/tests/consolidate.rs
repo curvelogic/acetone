@@ -910,3 +910,93 @@ fn a_run_that_fails_while_unpacking_leaves_its_new_pack_tracked() {
     assert_eq!(pack_count(&repo), 1);
     assert!(old.is_subset(&all_object_oids(&repo)));
 }
+
+/// The hints file keeps what later runs can use: one line for each chunk in the
+/// pack that has a predecessor there.
+#[test]
+fn the_hints_file_is_cut_down_and_the_next_pack_is_the_same() {
+    let (dir, store) = new_store();
+    build_history(&store, 8, 5);
+    let hints = repo_path(&dir).join("acetone-pack-bases");
+    let recorded = std::fs::read(&hints).expect("hints");
+    // The same lines many times over, one about chunks that do not exist, one
+    // that is not text, and one cut short.
+    let mut long = recorded.repeat(20);
+    long.extend_from_slice(format!("{} {}\n", "1".repeat(40), "2".repeat(40)).as_bytes());
+    long.extend_from_slice(b"\xff\xfe not text\n1234");
+    std::fs::write(&hints, &long).expect("write");
+
+    let first = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("gc");
+    assert!(first.deltas > 0);
+    let lines = |bytes: &[u8]| -> BTreeSet<String> {
+        let text = String::from_utf8(bytes.to_vec()).expect("text");
+        text.lines().map(str::to_owned).collect()
+    };
+    let kept = std::fs::read(&hints).expect("hints");
+    assert_eq!(lines(&kept), lines(&recorded));
+    assert_eq!(kept.len(), recorded.len(), "each line once");
+
+    let packs = pack_files(&repo_path(&dir));
+    let second = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("gc");
+    assert_eq!(second.deltas, first.deltas);
+    assert_eq!(pack_files(&repo_path(&dir)), packs);
+    assert_eq!(std::fs::read(&hints).expect("hints"), kept);
+}
+
+/// A run that stops half way through the pack leaves nothing behind, and the
+/// next clears what a killed one could not.
+#[test]
+fn a_half_written_pack_does_not_stay() {
+    let (dir, store) = new_store();
+    let chunks = build_history(&store, 4, 2);
+    let pack_dir = repo_path(&dir).join("objects/pack");
+    let hex = chunks[0].0.to_hex();
+    let object = repo_path(&dir)
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    let sound = std::fs::read(&object).expect("read");
+    std::fs::remove_file(&object).expect("remove");
+    std::fs::write(&object, &sound[..sound.len() / 2]).expect("write");
+    let files = || std::fs::read_dir(&pack_dir).expect("dir").count();
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect_err("a damaged chunk");
+    assert_eq!(files(), 0);
+
+    std::fs::write(&object, &sound).expect("write");
+    let killed = pack_dir.join(format!("pack-{}.pack.tmp", "0".repeat(40)));
+    std::fs::write(&killed, b"PACK half").expect("write");
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("gc");
+    assert!(!killed.exists());
+    git(&repo_path(&dir), &["fsck", "--strict"]);
+}
+
+/// The hints file serves every graph in the repository, so a run for one keeps
+/// what a run for another will need.
+#[test]
+fn a_run_for_one_graph_keeps_the_hints_of_another() {
+    let (dir, store) = new_store();
+    build_history(&store, 6, 4);
+    start_afresh(&store, "refs/heads/other", 90);
+    let hints = repo_path(&dir).join("acetone-pack-bases");
+    let recorded = std::fs::read(&hints).expect("hints").len();
+    store
+        .consolidate_scoped(ConsolidateOptions::default(), &|name| {
+            name == "refs/heads/other"
+        })
+        .expect("gc");
+    assert_eq!(std::fs::read(&hints).expect("hints").len(), recorded);
+    let main = store
+        .consolidate_scoped(ConsolidateOptions::default(), &|name| {
+            name == "refs/heads/main"
+        })
+        .expect("gc");
+    assert_eq!(main.deltas, 18);
+}
