@@ -88,6 +88,20 @@ fine.)
   do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
   A long chain of `WITH` clauses also no longer slows down with each clause.
 
+- **A match starts from its cheapest node, and lookups take values from
+  earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
+  the pattern written from `b`, where it used to read every node. A key or
+  index lookup serves joins, `IN`, computed values, and batches such as
+  `UNWIND $rows AS r MATCH (n:N {id: r.id})`; and it serves a composite key
+  or index whose values are partly in the pattern and partly in the `WHERE`.
+  Rows without an `ORDER BY` may come in another order. A key that is not
+  there still costs a scan of its label, for one key or for one in an `IN`
+  list. Lookup by key does not see a node that bears the label as a secondary
+  one, which only the library can write (acetone-ujss.11); that now holds for
+  joins and `IN` too. Library
+  (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
+  `GraphSource` has a new method, `seek_budget`, with a default.
+
 - **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
   these are refused where the variable is not projected: in `ORDER BY` after
   `DISTINCT` or an aggregation, as in `RETURN DISTINCT m.x AS x ORDER BY
@@ -318,6 +332,12 @@ fine.)
   and `fsck` now share one check that a chunk lies where the tree says, so a
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
+
+- **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
+  `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,
+  whatever its `id`, and the properties of its relationships were ignored too.
+  Such a pattern now also takes each relationship only once, as `MATCH` does.
+  A query with one may return fewer rows than before.
 
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
