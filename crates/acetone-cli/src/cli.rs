@@ -87,9 +87,10 @@ pub enum Command {
     /// A `git clone` does not transfer a co-tenant graph's local-only
     /// state (its marker, its HEAD pointer, local branches). `attach`
     /// recreates them from the remote-tracking refs, or adopts the local
-    /// branches of a bare or mirror clone — idempotent, safe to re-run — so `clone` + `attach` is the whole dance. This is also the
-    /// blessed alternative to running `init` in a clone. With several
-    /// attachable graphs, pick one with the global `--graph` flag.
+    /// branches of a bare or mirror clone — idempotent, safe to re-run —
+    /// so `clone` + `attach` is the whole dance. This is also the blessed
+    /// alternative to running `init` in a clone. With several attachable
+    /// graphs, pick one with the global `--graph` flag.
     Attach,
     /// Show the current branch, head commit and workspace state.
     Status {

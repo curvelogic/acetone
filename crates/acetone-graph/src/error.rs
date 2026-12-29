@@ -75,8 +75,10 @@ pub enum GraphError {
         path: PathBuf,
     },
     /// `attach` found no attachable co-tenant graph (acetone-gufe); the
-    /// reason says which precondition failed (nothing on any remote, the
-    /// named graph absent, or its default branch missing).
+    /// reason says which precondition failed: no graph has branches here,
+    /// local or remote-tracking; the named graph has none; its default branch
+    /// is missing; the only graph's name is reserved; or its `HEAD` holds a
+    /// commit that does not settle which branch to be on.
     #[error("no attachable co-tenant graph: {reason}")]
     NoAttachableGraph {
         /// Which precondition failed, in user terms.

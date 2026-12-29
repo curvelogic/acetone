@@ -191,7 +191,8 @@ pub struct AttachOutcome {
     pub branches_created: Vec<String>,
     /// Whether the graph marker was written (false: already present).
     pub marker_written: bool,
-    /// Whether the graph `HEAD` was created (false: already present).
+    /// Whether the graph `HEAD` was put on a branch: created, or moved off the
+    /// commit it held (false: already on one).
     pub head_set: bool,
 }
 
@@ -3307,16 +3308,24 @@ fn split_graph_branch(name: &str) -> Option<(&str, &str)> {
 type GraphBranches = Vec<(String, Hash)>;
 
 /// The co-tenant branches the remote-tracking refs hold: by remote, then by
-/// graph.
+/// graph. The remote is the longest configured name that fits the ref, since a
+/// name may contain `/`; for refs no configured remote owns, it is the first
+/// component.
 fn remote_graph_branches(
     store: &GitStore,
 ) -> Result<BTreeMap<String, BTreeMap<String, GraphBranches>>, GraphError> {
+    let mut configured = store.remote_names();
+    configured.sort_by_key(|name| std::cmp::Reverse(name.len()));
     let mut by_remote: BTreeMap<String, BTreeMap<String, GraphBranches>> = BTreeMap::new();
     for (name, hash) in store.list_refs("refs/remotes/")? {
-        let Some((remote, rest)) = name
-            .strip_prefix("refs/remotes/")
-            .and_then(|rest| rest.split_once('/'))
-        else {
+        let Some(tracked) = name.strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        let owned = configured.iter().find_map(|remote| {
+            let rest = tracked.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+            Some((remote.as_str(), rest))
+        });
+        let Some((remote, rest)) = owned.or_else(|| tracked.split_once('/')) else {
             continue;
         };
         let Some((graph, branch)) = split_graph_branch(rest) else {

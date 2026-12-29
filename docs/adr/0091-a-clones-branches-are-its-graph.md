@@ -24,7 +24,8 @@ could commit to it, and `attach` refused.
    anything. The error names one of them, and `attach`, and says that another
    name starts a new graph. A remote-tracking branch counts because the graph
    shown would be just as empty, and its first commit could reach the remote
-   only by overwriting the real one.
+   only by overwriting the real one. A remote's name may contain `/`, so both
+   commands match these refs against the configured remotes' names first.
 2. **`attach` adopts local branches** where no remote carries the graph. The
    rules are those for a remote: several graphs need `--graph`, a reserved name
    (ADR-0085) is attached only when named, and `main` must exist. Without

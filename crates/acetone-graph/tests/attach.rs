@@ -654,3 +654,43 @@ fn attach_picks_among_local_graphs_by_the_same_rules() {
     }
     Repository::attach_co_tenant(&bare, Some("workspace")).expect("attach by name");
 }
+
+/// A remote's name may contain `/`. Its graphs are found all the same, by both
+/// commands, even beside a remote whose name is the first part of it.
+#[test]
+fn a_remote_with_a_slash_in_its_name_still_carries_its_graph() {
+    let (dir, _clone) = cloned_co_tenant();
+    let clone = dir.path().join("slashed");
+    git(
+        dir.path(),
+        &["clone", "-o", "team/up", "origin", clone.to_str().unwrap()],
+    );
+    git(&clone, &["remote", "add", "team", "../origin"]);
+
+    let before = all_refs(&clone);
+    match Repository::init_co_tenant(&clone, "g", InitOptions::default()) {
+        Err(GraphError::GraphBranchesExist { branch, .. }) => {
+            assert_eq!(branch, "refs/remotes/team/up/acetone/g/main");
+        }
+        other => panic!("init over an existing graph must refuse: {other:?}"),
+    }
+    assert_eq!(all_refs(&clone), before);
+
+    let outcome = Repository::attach_co_tenant(&clone, None).expect("attach");
+    assert_eq!(outcome.remote.as_deref(), Some("team/up"));
+    assert!(has_node(&Repository::open(&clone).expect("open"), 1));
+}
+
+/// ADR-0091: a graph kept only here does not make a plain `attach` ambiguous
+/// while a remote carries another.
+#[test]
+fn a_local_graph_does_not_make_attaching_a_remote_one_ambiguous() {
+    let (_dir, clone) = cloned_co_tenant();
+    let own = Repository::init_co_tenant(&clone, "own", InitOptions::default()).expect("init");
+    commit_node(&own, 5);
+    drop(own);
+
+    let outcome = Repository::attach_co_tenant(&clone, None).expect("attach");
+    assert_eq!(outcome.graph, "g");
+    assert_eq!(outcome.remote.as_deref(), Some("origin"));
+}
