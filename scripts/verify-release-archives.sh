@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Check release archives before anything points at them.
 #
-# Usage: verify-release-archives.sh <dir> <owner/repo>
+# Usage: verify-release-archives.sh <dir> <owner/repo> <commit>
 #
 # For every `.sha256` file in <dir>: the archive it is named for is there, has
 # that hash, and carries a build attestation from the repository's Release
-# workflow, run on main. Fails on the first that does not, and when there are
-# none.
+# workflow, run on main at <commit> (the full SHA the release's tag names).
+# Fails on the first that does not, and when there are none.
 #
 # Used by .github/workflows/homebrew-bump.yml. Needs `gh`, signed in.
 
@@ -17,9 +17,11 @@ die() {
   exit 1
 }
 
-[ "$#" -eq 2 ] || die "usage: verify-release-archives.sh <dir> <owner/repo>"
+[ "$#" -eq 3 ] || die "usage: verify-release-archives.sh <dir> <owner/repo> <commit>"
 dir=$1
 repo=$2
+commit=$3
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "not a full commit SHA: '$commit'"
 
 shopt -s nullglob
 sums=("$dir"/*.tar.gz.sha256)
@@ -35,7 +37,8 @@ for sum in "${sums[@]}"; do
   gh attestation verify "$archive" --repo "$repo" \
     --signer-workflow "$repo/.github/workflows/release.yml" \
     --source-ref refs/heads/main \
+    --source-digest "$commit" \
     --deny-self-hosted-runners \
-    || die "$archive was not built by the Release workflow on main"
+    || die "$archive was not built by the Release workflow on main at $commit"
   echo "verified $archive"
 done

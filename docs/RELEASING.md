@@ -27,10 +27,10 @@ The flow:
    under `[Unreleased]` as PRs merge so this step is just a rename.
 2. **Build the candidate.** Run the **Release** workflow from the Actions tab
    (`workflow_dispatch`), on `main`, once CI has passed on `main`'s latest
-   commit; it refuses any other branch or commit. It builds `--release` (the workspace
-   `[profile.release]`: `strip`, `lto`, one codegen unit) for each target and
-   attaches a `.tar.gz` + `.sha256` to a **draft** release named `v<version>`,
-   targeting the exact commit it built:
+   commit; it refuses any other branch or commit. It builds `--release` (the
+   workspace `[profile.release]`: `strip`, `lto`, one codegen unit) for each
+   target and attaches a `.tar.gz` + `.sha256` to a **draft** release named
+   `v<version>`, targeting the exact commit it built:
    - `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` — statically
      linked against musl, self-contained (no libc dependency);
    - `aarch64-apple-darwin`, `x86_64-apple-darwin` — the platform binaries (a
@@ -85,13 +85,18 @@ style to match). The archives contain the `acetone` binary at their root, so the
 formula's install is a plain `bin.install "acetone"`.
 
 The bump is automated: publishing a release triggers
-`.github/workflows/homebrew-bump.yml`, which regenerates `Formula/acetone.rb`
-from the release's four `.sha256` assets (via
-`scripts/generate-homebrew-formula.sh`, runnable locally against downloaded
-assets) and opens a PR on the tap for review. It first checks each archive
-against its checksum and its build attestation
-(`scripts/verify-release-archives.sh`). A pre-release does not bump the tap. It can also be run manually from
-the Actions tab with a tag input (e.g. to retry a failed bump).
+`.github/workflows/homebrew-bump.yml`. It downloads the release's four
+archives and their `.sha256` assets, checks each archive against its checksum
+and its build attestation (`scripts/verify-release-archives.sh`: built by the
+Release workflow, on `main`, at the commit the tag names), regenerates
+`Formula/acetone.rb` from the checksums (`scripts/generate-homebrew-formula.sh`,
+runnable locally against downloaded assets), and opens a PR on the tap for
+review.
+
+Publishing a pre-release does not bump the tap, and neither does making a
+published pre-release a full release: run the workflow by hand for that, from
+the Actions tab with the tag as input. A manual run also retries a failed
+bump. It bumps to whatever tag it is given, so do not give it a pre-release's.
 
 Cross-repo write needs a dedicated secret, since the default `GITHUB_TOKEN`
 cannot write to another repository: **`HOMEBREW_TAP_TOKEN`**, a repository

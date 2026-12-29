@@ -51,8 +51,9 @@ jobs:
     steps:
       - name: Check that this is a commit of main with green CI
         # A candidate is built only from reviewed code that CI has passed.
-        # Homebrew's bump checks the same from the other side: it verifies
-        # that the archives were attested by this workflow on main.
+        # Homebrew's bump then verifies that the archives were attested by
+        # this workflow on main; the attestation says nothing about CI, so
+        # that is checked only here.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
