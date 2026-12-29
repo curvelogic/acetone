@@ -277,6 +277,13 @@ fine.)
   symlinked directory climbs from the directory the link points to, as git
   does.
 
+- **The conformance figure counts more disagreements as failures**
+  (ADR-0098). A query that the openCypher TCK refuses at compile time and
+  acetone accepts is now a failure, as is a valid write that acetone refuses;
+  both were reported as unsupported. The engine has not changed. The figure
+  goes from no failures to more than 200, and `docs/conformance.md` breaks
+  them down. The manual now shows that page instead of an older one of its own.
+
 ### Added
 
 - **Discard uncommitted changes.** `acetone discard`, and the daemon's
