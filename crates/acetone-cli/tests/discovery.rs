@@ -71,6 +71,30 @@ fn repo_flag_subdirectory_discovers_root() {
     assert!(stdout(&out).contains("On branch main"));
 }
 
+/// Through a symlink to a subdirectory, the walk climbs from the directory
+/// the link points to, as git's does, not from where the link sits.
+#[cfg(unix)]
+#[test]
+fn symlinked_subdirectory_discovers_the_root_behind_the_link() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo.git");
+    assert!(init(&repo).status.success());
+    let sub = repo.join("some/deep/dir");
+    std::fs::create_dir_all(&sub).expect("mkdir subdir");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("mkdir elsewhere");
+    let link = elsewhere.join("link");
+    std::os::unix::fs::symlink(&sub, &link).expect("symlink");
+
+    let out = acetone(&link, &["status"]);
+    assert!(
+        out.status.success(),
+        "status through a symlink should discover the root: {}",
+        stderr(&out)
+    );
+    assert!(stdout(&out).contains("On branch main"));
+}
+
 /// The same, but through the process cwd and the default `--repo .`.
 #[test]
 fn cwd_subdirectory_with_default_repo_discovers_root() {
