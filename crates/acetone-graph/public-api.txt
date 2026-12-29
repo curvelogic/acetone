@@ -1533,6 +1533,10 @@ pub acetone_graph::merge::GraphViolation::StaleDiscriminator
 pub acetone_graph::merge::GraphViolation::StaleDiscriminator::declared: core::option::Option<alloc::string::String>
 pub acetone_graph::merge::GraphViolation::StaleDiscriminator::edge: alloc::vec::Vec<u8>
 pub acetone_graph::merge::GraphViolation::StaleDiscriminator::minted: core::option::Option<alloc::string::String>
+pub acetone_graph::merge::GraphViolation::StaleKey
+pub acetone_graph::merge::GraphViolation::StaleKey::declared: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub acetone_graph::merge::GraphViolation::StaleKey::minted: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub acetone_graph::merge::GraphViolation::StaleKey::node: alloc::vec::Vec<u8>
 pub acetone_graph::merge::GraphViolation::UniqueViolation
 pub acetone_graph::merge::GraphViolation::UniqueViolation::label: alloc::string::String
 pub acetone_graph::merge::GraphViolation::UniqueViolation::nodes: alloc::vec::Vec<alloc::vec::Vec<u8>>

@@ -1512,7 +1512,8 @@ impl Repository {
     /// [`Transaction::commit`], which takes its own author. The library never
     /// reads an ambient identity (acetone-gid); an identity git cannot store
     /// faithfully is refused with [`StoreError::InvalidSignature`] before the
-    /// merge starts.
+    /// merge starts, and so is a message a commit cannot carry (empty, or
+    /// setting an `Acetone-…` trailer).
     pub fn merge_with_author(
         &self,
         theirs: &str,
@@ -1521,6 +1522,7 @@ impl Repository {
     ) -> Result<MergeOutcome, GraphError> {
         let author = author.unwrap_or_default();
         author.validate()?;
+        acetone_store::validate_message(message, &[])?;
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         // On-a-branch first: merge advances the current branch, so a detached
         // HEAD is unmergeable regardless of workspace state. Reporting
@@ -4199,7 +4201,8 @@ impl<'r> Transaction<'r> {
     /// An identity git cannot store faithfully (empty name, angle brackets,
     /// control characters) fails with `StoreError::InvalidSignature`
     /// (wrapped in [`GraphError::Store`]) **before** any staged write is
-    /// applied, so a refused commit leaves the workspace as it was.
+    /// applied, so a refused commit leaves the workspace as it was. So does
+    /// a message that is empty or sets an `Acetone-…` trailer.
     pub fn commit(
         self,
         message: &str,
@@ -4239,6 +4242,8 @@ impl<'r> Transaction<'r> {
         if let Some(author) = &author {
             author.validate()?;
         }
+        // So is a message or trailer the commit cannot carry.
+        acetone_store::validate_message(message, trailers)?;
         // Committing advances a branch, so a detached-HEAD worktree cannot
         // commit. Resolve the branch *before* applying staged writes, so a
         // detached commit fails cleanly (`NoCurrentBranch`) without partially

@@ -80,8 +80,8 @@ graph, however it was built.
 
 **honest decline** — acetone's response to an unsupported query: a typed
 "not supported" error rather than a wrong answer. The TCK conformance
-classification (see the [conformance appendix](conformance.md)) never counts
-a decline as a pass or a failure-by-wrong-result.
+classification (see the [conformance appendix](conformance.md)) counts
+declining a deferred feature as unsupported, neither a pass nor a failure.
 
 **index** — a declared property index (`idx/<name>` map) over
 `(label, properties)`, built from the current nodes and maintained

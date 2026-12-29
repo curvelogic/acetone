@@ -5,8 +5,9 @@
 - `src/` — the `acetone-tck` crate: Gherkin loading with outline
   expansion, the exact step-vocabulary matcher (unknown steps are hard
   errors), honest scenario classification, and the conformance report.
-- `tests/` — the harness gate: the whole corpus must load and classify,
-  and the load-time normalisation is pinned to its known sites.
+- `tests/` — the whole corpus must load and classify, the load-time
+  normalisation is pinned to its known sites, and the figures in
+  `docs/conformance.md` must be the ones this code gives.
 
 Run it:
 
@@ -14,9 +15,15 @@ Run it:
 cargo run --release -p acetone-tck --bin tck_runner -- --report tck-report.json
 ```
 
-CI runs exactly that per commit and uploads `tck-report.{json,txt}` as
-the `tck-conformance-report` artefact. The job gates on the harness
-completing, never on the pass rate — Gate C sets the bar at the Phase 2
-boundary. Classification semantics (what may count as Passed or Failed
-under the current parse-only backend) are documented in `src/lib.rs` and
-`src/classify.rs`.
+CI runs exactly that per commit and uploads `tck-report.{json,txt}` as the
+`tck-conformance-report` artefact.
+
+When a change moves the figures, `cargo test -p acetone-tck` fails until the
+published page is updated:
+
+```bash
+cargo run --release -p acetone-tck --bin tck_runner -- --bless-page docs/conformance.md
+```
+
+Say in the pull request which scenarios moved and why. What counts as passed,
+failed and unsupported is in `src/classify.rs`; the reasons are in ADR-0098.
