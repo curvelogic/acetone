@@ -1966,9 +1966,17 @@ fn rekey(
     let repo = open(repo_path, graph)?;
     let old = single_key(label, old_key)?;
     let new = single_key(label, new_key)?;
-    let commit = repo
-        .rekey(&old, &new, message)
-        .with_context(|| format!("rekeying {}", format_node_key(&old)))?;
+    let rekeyed = repo.rekey(&old, &new, message);
+    if let Err(acetone_core::graph::GraphError::KeyLengthMismatch { key, .. }) = &rekeyed {
+        let names: Vec<String> = key.iter().map(|name| format_label(name)).collect();
+        bail!(
+            "cannot rekey a {} node: this command takes a key of one property, and the label's \
+             key is ({})",
+            format_label(label),
+            names.join(", ")
+        );
+    }
+    let commit = rekeyed.with_context(|| format!("rekeying {}", format_node_key(&old)))?;
     outln!(
         "rekeyed {} -> {} in {}",
         format_node_key(&old),

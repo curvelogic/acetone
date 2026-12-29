@@ -61,19 +61,15 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
-- **A match starts from its cheapest node, and lookups take values from
-  earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
-  the pattern written from `b`, where it used to read every node. A key or
-  index lookup serves joins, `IN`, computed values, and batches such as
-  `UNWIND $rows AS r MATCH (n:N {id: r.id})`; and it serves a composite key
-  or index whose values are partly in the pattern and partly in the `WHERE`.
-  Rows without an `ORDER BY` may come in another order. A key that is not
-  there still costs a scan of its label, for one key or for one in an `IN`
-  list. Lookup by key does not see a node that bears the label as a secondary
-  one, which only the library can write (acetone-ujss.11); that now holds for
-  joins and `IN` too. Library
-  (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
-  `GraphSource` has a new method, `seek_budget`, with a default.
+- **Breaking: `rekey` and `rename-rel-type` refuse uncommitted changes and a
+  merge in progress** (acetone-dxhx.6), before writing anything. Their commit
+  used to take in whatever else was in the workspace, and a rekey during a
+  merge completed it and dropped both sides of a conflict on that node. **What
+  to do:** commit, `acetone discard`, or finish the merge first. A rekey to
+  the same key, or of a label whose key has several properties, now says so.
+  The library's `rekey` no longer changes a node's label. A rekey reads only
+  the node's own edges, not every edge. Format impact: none. Library: new
+  `GraphError::RekeySameKey`, `RekeyAcrossLabels` and `KeyLengthMismatch`.
 
 - **Breaking: `acetone init --co-tenant` refuses a graph name that already
   has branches in the repository** (ADR-0092, acetone-dxhx.3), local or
@@ -91,6 +87,20 @@ fine.)
   count of all of them; it is now refused as an undefined variable. **What to
   do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
   A long chain of `WITH` clauses also no longer slows down with each clause.
+
+- **A match starts from its cheapest node, and lookups take values from
+  earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
+  the pattern written from `b`, where it used to read every node. A key or
+  index lookup serves joins, `IN`, computed values, and batches such as
+  `UNWIND $rows AS r MATCH (n:N {id: r.id})`; and it serves a composite key
+  or index whose values are partly in the pattern and partly in the `WHERE`.
+  Rows without an `ORDER BY` may come in another order. A key that is not
+  there still costs a scan of its label, for one key or for one in an `IN`
+  list. Lookup by key does not see a node that bears the label as a secondary
+  one, which only the library can write (acetone-ujss.11); that now holds for
+  joins and `IN` too. Library
+  (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
+  `GraphSource` has a new method, `seek_budget`, with a default.
 
 - **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
   these are refused where the variable is not projected: in `ORDER BY` after

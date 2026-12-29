@@ -306,6 +306,33 @@ pub enum GraphError {
         /// Rendered key.
         key: String,
     },
+    /// A rekey named the key the node already has.
+    #[error("cannot rekey {label:?} {key} to the same key: nothing would change")]
+    RekeySameKey {
+        /// Primary label.
+        label: String,
+        /// Rendered key.
+        key: String,
+    },
+    /// A rekey named another label. A rekey changes a node's key; its label is
+    /// part of what the node is.
+    #[error("cannot rekey a {old:?} node to label {new:?}: rekey keeps the label")]
+    RekeyAcrossLabels {
+        /// The node's label.
+        old: String,
+        /// The label asked for.
+        new: String,
+    },
+    /// A key was given with another number of values than its label declares.
+    #[error("label {label:?} has the key {key:?}, which takes {} value(s), not {got}", .key.len())]
+    KeyLengthMismatch {
+        /// Primary label.
+        label: String,
+        /// The declared key properties.
+        key: Vec<String>,
+        /// The number of values given.
+        got: usize,
+    },
     /// A rekey target key is already taken by another node.
     #[error("cannot rekey to {label:?} {key}: a node with that key already exists")]
     RekeyConflict {

@@ -389,7 +389,7 @@ Options:
 ========== acetone rekey --help ==========
 Change a node's key (single-column keys).
 
-A key change is modelled as delete-plus-create in one commit (Invariant #3); incident edges are rewritten onto the new key. `SET` cannot change a key.
+A key change is modelled as delete-plus-create in one commit (Invariant #3); incident edges are rewritten onto the new key. `SET` cannot change a key. Refused while the workspace has uncommitted changes or a merge is in progress.
 
 Usage: acetone rekey [OPTIONS] --message <MESSAGE> <LABEL> <OLD_KEY> <NEW_KEY>
 
