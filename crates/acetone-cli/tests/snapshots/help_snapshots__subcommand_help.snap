@@ -377,7 +377,7 @@ Insert or replace a node (plumbing; single-column keys only)
 Usage: acetone put-node [OPTIONS] <LABEL> <KEY>
 
 Arguments:
-  <LABEL>  Primary label
+  <LABEL>  Primary label; it must be declared
   <KEY>    Key value (parsed as an integer if it looks like one, else a string — see the CLI-level docs)
 
 Options:
