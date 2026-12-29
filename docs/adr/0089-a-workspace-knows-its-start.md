@@ -18,19 +18,20 @@ cannot help at all.
 
 ## Decision
 
-1. **The workspace records its start.** A workspace tree gains
-   `.acetone/base`: the commit its content was taken from, or `unborn`. It is
-   in the tree, not a ref of its own, so it changes in the same swing as the
-   content. A worktree not written in yet takes both from one read of the tip. A workspace equal to the checked-out commit starts from that
-   commit, whatever it recorded.
+1. **The workspace records its start.** A workspace tree gains `.acetone/base`:
+   the commit its content was taken from, or `unborn`. It is in the tree, not a
+   ref of its own, so it changes in the same swing as the content. A worktree
+   not written in yet takes both from one read of the tip. A workspace equal to
+   the checked-out commit starts from that commit, whatever it recorded.
 2. **`commit` refuses when the branch tip is not that start**
    (`GraphError::BranchMoved`), before applying staged writes. This is the
    guard; the rest makes the error arrive early.
-3. **`checkout` refuses a branch another worktree has checked out**, naming
-   the worktree (`GraphError::BranchHeld`). If another worktree's `HEAD` is
-   damaged, it refuses too and names that worktree, not guessing. A bare repository's `HEAD` counts
-   only if acetone has a workspace there. Without that exception, a bare clone
-   used as a home for worktrees would hold its default branch for ever.
+3. **`checkout` refuses a branch another worktree has checked out**, naming the
+   worktree (`GraphError::BranchHeld`). If another worktree's `HEAD` is
+   damaged, it refuses too and names that worktree, not guessing. A bare
+   repository's `HEAD` counts only if acetone has a workspace there. Without
+   that exception, a bare clone used as a home for worktrees would hold its
+   default branch for ever.
 4. **`branch -d` refuses the same**, and deletes only the value it read.
 5. **Stranded changes have a way out.** `checkout` normally refuses a dirty
    workspace. It now carries the changes along when the current branch has

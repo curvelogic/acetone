@@ -380,8 +380,21 @@ fn a_damaged_worktree_entry_is_named() {
             let error = refused.expect_err("cannot tell").to_string();
             let shown = f.wt_path.to_str().expect("path");
             assert!(error.contains(shown), "{damage:?}: {error}");
+            assert!(error.contains("worktree prune"), "{error}");
         }
     }
+
+    // The main worktree can hold the repository itself, so the advice there
+    // must never be to delete it.
+    let f = fixture();
+    f.main.create_branch("side", None).expect("branch");
+    std::fs::write(f.main_path.join("HEAD"), "garbage").expect("write");
+    let refused = f.wt.checkout_branch("side");
+    let error = refused.expect_err("cannot tell").to_string();
+    let main = f.main_path.canonicalize().expect("path");
+    assert!(error.contains(main.to_str().expect("path")), "{error}");
+    assert!(error.contains("repair its HEAD"), "{error}");
+    assert!(!error.contains("delete"), "{error}");
 }
 
 #[test]

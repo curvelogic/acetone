@@ -1011,24 +1011,30 @@ impl GitStore {
         bare_workspace_ref: &str,
     ) -> Result<Vec<PathBuf>, StoreError> {
         // A guard must not fail open, so a damaged entry is an error. It is
-        // somebody else's, so the error says which and how to be rid of it.
-        let damaged = |shown: &Path, e: &dyn std::fmt::Display| {
+        // somebody else's, so the error says which, and how to mend it. Only a
+        // linked worktree may be deleted: the main one can hold the repository.
+        let damaged = |shown: &Path, linked: bool, e: &dyn std::fmt::Display| {
+            let or_delete = if linked {
+                ", or if it is not needed delete its directory and run `git worktree prune`"
+            } else {
+                ""
+            };
             StoreError::corrupt(
                 "another worktree",
                 format!(
                     "cannot tell which branch the worktree at {} has checked out: {e} (repair \
-                     its HEAD, or if it is not needed delete its directory and run \
-                     `git worktree prune`)",
+                     its HEAD{or_delete})",
                     shown.display()
                 ),
             )
         };
-        let on_branch = |repo: &gix::Repository, shown: &Path| -> Result<bool, StoreError> {
-            let head = repo.head().map_err(|e| damaged(shown, &e))?;
-            Ok(head
-                .referent_name()
-                .is_some_and(|name| name.as_bstr() == full_name))
-        };
+        let on_branch =
+            |repo: &gix::Repository, shown: &Path, linked: bool| -> Result<bool, StoreError> {
+                let head = repo.head().map_err(|e| damaged(shown, linked, &e))?;
+                Ok(head
+                    .referent_name()
+                    .is_some_and(|name| name.as_bstr() == full_name))
+            };
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         let same = |a: &Path, b: &Path| real(a) == real(b);
         let mut found = Vec::new();
@@ -1043,7 +1049,7 @@ impl GitStore {
                     .map_err(|e| StoreError::backend("probing worktree ref", e))?
                     .is_some();
             let shown = real(main.workdir().unwrap_or(main.git_dir()));
-            if in_use && on_branch(&main, &shown)? {
+            if in_use && on_branch(&main, &shown, false)? {
                 found.push(shown);
             }
         }
@@ -1060,8 +1066,8 @@ impl GitStore {
                 .unwrap_or_else(|_| proxy.git_dir().to_path_buf());
             let worktree = proxy
                 .into_repo_with_possibly_inaccessible_worktree()
-                .map_err(|e| damaged(&shown, &e))?;
-            if on_branch(&worktree, &shown)? {
+                .map_err(|e| damaged(&shown, true, &e))?;
+            if on_branch(&worktree, &shown, true)? {
                 found.push(shown);
             }
         }
