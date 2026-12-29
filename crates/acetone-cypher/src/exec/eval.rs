@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::ast::QuantifierKind;
 use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::bind::bound::{BoundExpr, BoundPathPattern, VarId};
+use crate::exec::anchor::{Walk, node_at};
+use crate::exec::run::{node_satisfies, properties_satisfy};
 use crate::exec::source::GraphSource;
 use crate::exec::value::{self, MAX_VALUE_DEPTH, NodeValue, Ternary, Value};
 use crate::span::Span;
@@ -739,7 +741,8 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             };
             ctx.governor.hold(state.held_bytes())?;
             let mut items = Vec::new();
-            for matched in crate::exec::run::match_path(pattern, state, ctx)? {
+            let conjuncts = crate::bind::hints::conjuncts(where_clause.as_deref());
+            for matched in crate::exec::run::match_path(pattern, &conjuncts, state, ctx)? {
                 if let Some(pred) = where_clause
                     && truth(&eval(pred, &matched.row, ctx)?, pred.span())? != Some(true)
                 {
@@ -1174,17 +1177,21 @@ fn slice_access(
 
 /// Does any assignment of the pattern's unbound (anonymous) parts exist,
 /// anchored on the row's bound variables? Pattern predicates cannot
-/// introduce variables (binder-enforced), so this is a pure probe.
+/// introduce variables (binder-enforced), so this is a pure probe. It starts
+/// from the first node with a variable, which the row binds, and scans only
+/// where every node is anonymous.
 fn pattern_exists(pattern: &BoundPathPattern, row: &Row, ctx: &EvalCtx) -> Result<bool, ExecError> {
     let pinned: Vec<NodeValue>;
     let scanned: std::rc::Rc<Vec<NodeValue>>;
-    let starts: &[NodeValue] = match &pattern.start.var {
-        Some(var) => match row.get_ref(*var) {
+    let named = (0..=pattern.steps.len()).find(|at| node_at(pattern, *at).var.is_some());
+    let anchor = named.unwrap_or(0);
+    let start = node_at(pattern, anchor);
+    let starts: &[NodeValue] = match start.var {
+        Some(var) => match row.get_ref(var) {
             Value::Node(node) => {
                 pinned = vec![node.clone()];
                 &pinned
             }
-            Value::Null => return Ok(false),
             _ => return Ok(false),
         },
         // An ANONYMOUS start node is a fresh anchor in expression
@@ -1194,43 +1201,41 @@ fn pattern_exists(pattern: &BoundPathPattern, row: &Row, ctx: &EvalCtx) -> Resul
         // (PR #219 review blocker 2 — the sibling path the match_path fix
         // missed; charges are deliberately cache-oblivious, ADR-0069).
         None => {
-            let candidates =
-                ctx.scans
-                    .nodes_by_labels(ctx.graph, &pattern.start.labels, ctx.governor);
+            let candidates = ctx
+                .scans
+                .nodes_by_labels(ctx.graph, &start.labels, ctx.governor);
             ctx.governor.scan(candidates.len())?;
             scanned = candidates;
             &scanned
         }
     };
-    for start in starts {
-        if !pattern
-            .start
-            .labels
-            .iter()
-            .all(|l| start.labels.contains(l))
+    let walk = Walk { pattern, anchor };
+    for node in starts {
+        if node_satisfies(node, start, row, ctx)?
+            && probe_steps(walk, 0, node, node, &mut Vec::new(), row, ctx)?
         {
-            continue;
-        }
-        if probe_steps(&pattern.steps, 0, start, row, ctx)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
+/// Whether the walk's steps from `at` on can be matched. `used` holds the
+/// relationships of the steps before, as a pattern takes each only once.
 fn probe_steps(
-    steps: &[(
-        crate::bind::bound::BoundRelPattern,
-        crate::bind::bound::BoundNodePattern,
-    )],
+    walk: Walk,
     at: usize,
-    from: &crate::exec::value::NodeValue,
+    anchor: &NodeValue,
+    from: &NodeValue,
+    used: &mut Vec<crate::exec::value::EntityId>,
     row: &Row,
     ctx: &EvalCtx,
 ) -> Result<bool, ExecError> {
-    let Some((rel, node)) = steps.get(at) else {
+    let Some(step) = walk.step(at) else {
         return Ok(true);
     };
+    let from = if step.from_anchor { anchor } else { from };
+    let rel = step.rel;
     if rel.var_length.is_some() {
         return Err(ExecError::Unsupported {
             feature: "var-length pattern predicates",
@@ -1240,32 +1245,43 @@ fn probe_steps(
     ctx.governor.poll_clock()?;
     for (rel_value, neighbour) in ctx
         .scans
-        .expand(ctx.graph, &from.id, rel.direction, &rel.types, ctx.governor)
+        .expand(
+            ctx.graph,
+            &from.id,
+            step.direction,
+            &rel.types,
+            ctx.governor,
+        )
         .iter()
     {
         // Every edge considered is an expansion step, here as in
         // match_path (PR #219 review blocker 2). Charged on cache hits
         // too (ADR-0069).
         ctx.governor.hop()?;
-        // A bound relationship variable pins the exact relationship.
-        if let Some(var) = rel.var {
-            match row.get_ref(var) {
-                Value::Relationship(bound) if bound.id == rel_value.id => {}
-                Value::Relationship(_) => continue,
-                _ => continue,
-            }
-        }
-        // A bound node variable pins the neighbour.
-        if let Some(var) = node.var {
-            match row.get_ref(var) {
-                Value::Node(bound) if bound.id == neighbour.id => {}
-                _ => continue,
-            }
-        }
-        if !node.labels.iter().all(|l| neighbour.labels.contains(l)) {
+        if used.contains(&rel_value.id) {
             continue;
         }
-        if probe_steps(steps, at + 1, neighbour, row, ctx)? {
+        // A bound relationship variable pins the exact relationship.
+        if let Some(var) = rel.var
+            && !matches!(row.get_ref(var), Value::Relationship(bound) if bound.id == rel_value.id)
+        {
+            continue;
+        }
+        // A bound node variable pins the neighbour.
+        if let Some(var) = step.to.var
+            && !matches!(row.get_ref(var), Value::Node(bound) if bound.id == neighbour.id)
+        {
+            continue;
+        }
+        if !properties_satisfy(&rel.properties, &rel_value.properties, row, ctx)?
+            || !node_satisfies(neighbour, step.to, row, ctx)?
+        {
+            continue;
+        }
+        used.push(rel_value.id.clone());
+        let found = probe_steps(walk, at + 1, anchor, neighbour, used, row, ctx)?;
+        used.pop();
+        if found {
             return Ok(true);
         }
     }

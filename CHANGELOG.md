@@ -61,6 +61,16 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **A match starts from its cheapest node, and lookups take values from
+  earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
+  the pattern written from `b`, where it used to read every node. A key or
+  index lookup serves joins, `IN`, computed values, and batches such as
+  `UNWIND $rows AS r MATCH (n:N {id: r.id})`; and it serves a composite key
+  or index whose values are partly in the pattern and partly in the `WHERE`.
+  Rows without an `ORDER BY` may come in another order. Library
+  (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
+  `GraphSource` has a new method, `seek_budget`, with a default.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 
@@ -237,6 +247,12 @@ fine.)
   and `fsck` now share one check that a chunk lies where the tree says, so a
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
+
+- **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
+  `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,
+  whatever its `id`, and the properties of its relationships were ignored too.
+  Such a pattern now also takes each relationship only once, as `MATCH` does.
+  A query with one may return fewer rows than before.
 
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,

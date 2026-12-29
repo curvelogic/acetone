@@ -6,16 +6,13 @@
 //! merged manifest *content* — git commit timestamps are wall-clock, so the
 //! merge commit's own hash is not reproducible, but its tree is.
 
-mod common;
-
-use acetone_graph::GraphError;
 use acetone_graph::merge::{MergeConflict, MergeOutcome};
 use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::{GraphError, fsck};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_store::CommitStore;
-use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -158,7 +155,12 @@ fn clean_three_way_merge_creates_a_two_parent_commit() {
 
     // The workspace tracks the merge, and the repository verifies clean.
     assert!(!repo.is_dirty().expect("dirty"));
-    assert_sound(&repo);
+    let report = fsck(&repo).expect("fsck");
+    assert!(
+        !report.has_errors(),
+        "fsck must be clean after a clean merge: {:?}",
+        report.errors().collect::<Vec<_>>()
+    );
 }
 
 #[test]

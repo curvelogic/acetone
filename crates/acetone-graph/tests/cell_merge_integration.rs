@@ -6,8 +6,7 @@
 //! that preserves the auto-merged properties — and re-checks the load-bearing
 //! invariants (merge determinism #4; derived index/edges_rev consistency #5).
 
-mod common;
-
+use acetone_graph::fsck;
 use acetone_graph::merge::{
     ConflictMap, ManifestMerge, MergeConflict, MergeOutcome, merge_manifests,
 };
@@ -18,7 +17,6 @@ use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
 use acetone_prolly::scan;
-use common::assert_sound;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -121,7 +119,10 @@ fn divergent_properties_on_one_node_auto_merge() {
     assert_eq!(prop(&repo, 1, "owner"), Some(s("ops-team")));
     assert_eq!(prop(&repo, 1, "os_version"), Some(s("12")));
     assert_eq!(prop(&repo, 1, "name"), Some(s("web")));
-    assert_sound(&repo);
+    assert!(
+        !fsck::check(&repo).expect("fsck").has_errors(),
+        "auto-merged graph must be fsck-clean"
+    );
 }
 
 #[test]
@@ -172,7 +173,7 @@ fn a_partial_conflict_keeps_auto_merged_properties_and_resolves_the_rest() {
     let tx = repo.begin_write().expect("begin");
     tx.commit("complete", &[], None).expect("commit");
     assert!(repo.merge_head().expect("merge head").is_none());
-    assert_sound(&repo);
+    assert!(!fsck::check(&repo).expect("fsck").has_errors());
 }
 
 #[test]
@@ -334,7 +335,10 @@ fn edge_property_divergence_auto_merges() {
         ),
         "divergent edge properties must merge cleanly, got {outcome:?}"
     );
-    assert_sound(&repo);
+    assert!(
+        !fsck::check(&repo).expect("fsck").has_errors(),
+        "merged edge graph (incl. edges_rev) must be fsck-clean"
+    );
 }
 
 #[test]
@@ -397,7 +401,11 @@ fn a_cell_merged_indexed_property_stays_index_consistent() {
     assert_eq!(prop(&repo, 1, "owner"), Some(s("g")));
 
     // Index consistency: exactly one entry, region=eu → node 1, and fsck clean.
-    assert_sound(&repo);
+    assert!(
+        !fsck::check(&repo).expect("fsck").has_errors(),
+        "the cell-merged indexed property must leave the index consistent: {:?}",
+        fsck::check(&repo).expect("fsck").findings
+    );
     let manifest = repo.workspace_manifest().expect("manifest");
     let root = manifest
         .indexes

@@ -1,10 +1,8 @@
 //! Query execution: a clause pipeline over materialised row sets.
 //!
-//! Heuristic planning per spec §5.3 lives in the pattern matcher's anchor
-//! choice (a bound variable or the most selective scan available); the
-//! spec's scan/expand operators are the matcher's internals rather than
-//! reified structs, and `IndexSeek` awaits physical index maps (Phase 5).
-//! Both are recorded deviations on the bead. Row sets are materialised —
+//! Planning per spec §5.3 is the choice of each pattern's anchor
+//! ([`crate::exec::anchor`], ADR-0100); the spec's scan/expand operators are
+//! the matcher's internals rather than reified structs. Row sets are materialised —
 //! at workbench scale (spec §1) streaming buys nothing yet.
 //!
 //! Relationship uniqueness: per openCypher, a relationship is traversed
@@ -15,11 +13,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::{AtRef, Direction};
 use crate::bind::bound::*;
+use crate::bind::hints::conjuncts;
+use crate::exec::anchor::{Found, Step, Walk, choose, node_at};
 use crate::exec::eval::ResourceLimit;
 use crate::exec::eval::{EvalCtx, ExecError, Row, eval, eval_held, truth};
 use crate::exec::governor::{Governor, QueryLimits};
 use crate::exec::source::{
-    GraphSource, NoProcedures, ProcedureProvider, SeekProbe, SingleVersion, VersionResolver,
+    GraphSource, NoProcedures, ProcedureProvider, SingleVersion, VersionResolver,
 };
 use crate::exec::value::{EntityId, MAX_VALUE_DEPTH, NodeValue, PathValue, RelValue, Value};
 use crate::exec::write::{MutableGraph, WriteChanges, WriteSummary};
@@ -680,7 +680,7 @@ fn merge_clause(
                 used_rels: HashSet::new(),
             };
             governor.hold(state.held_bytes())?;
-            match_path(pattern, state, &ctx)?
+            match_path(pattern, &[], state, &ctx)?
                 .into_iter()
                 .map(|state| state.row)
                 .collect()
@@ -1169,6 +1169,7 @@ fn match_clause(
         }
     }
 
+    let conjuncts = conjuncts(where_clause);
     let mut out = Vec::new();
     for row in rows {
         governor.release(row.held_bytes());
@@ -1187,7 +1188,7 @@ fn match_clause(
                 let state_bytes = state.held_bytes();
                 // Bound the cross-pattern (cartesian) intermediate set too, not
                 // just each pattern's own matches and the final output.
-                for matched in match_path(pattern, state, ctx)? {
+                for matched in match_path(pattern, &conjuncts, state, ctx)? {
                     ctx.governor.row(next.len())?;
                     next.push(matched);
                 }
@@ -1228,48 +1229,44 @@ fn match_clause(
     Ok(out)
 }
 
+/// Every match of `pattern` that `state` allows. `conjuncts` are those of the
+/// `WHERE` its hints were made with; they narrow the lookup, and the caller
+/// still has to apply them.
 pub(crate) fn match_path(
     pattern: &BoundPathPattern,
+    conjuncts: &[&BoundExpr],
     state: MatchState,
     ctx: &EvalCtx,
 ) -> Result<Vec<MatchState>, ExecError> {
-    // Anchor at the leftmost node: a bound variable pins it; otherwise
-    // scan by labels (the heuristic planner's LabelScan/AllNodesScan).
+    let (at, found) = choose(pattern, conjuncts, &state.row, ctx)?;
+    let start = node_at(pattern, at);
     let mut pinned = false;
     let owned: Vec<NodeValue>;
     let shared: std::rc::Rc<Vec<NodeValue>>;
-    let anchors: &[NodeValue] = match pattern.start.var {
-        // Bound variable: pinned (bound null or non-node matches nothing).
-        Some(var) if state.row.contains(var) => match state.row.get_ref(var) {
-            Value::Node(node) => {
-                pinned = true;
-                owned = vec![node.clone()];
-                &owned
-            }
-            _ => return Ok(Vec::new()),
-        },
-        // Fresh or anonymous: a KeySeek/IndexSeek/IndexRange when the
-        // binder attached a hint the source can serve (spec §5.3,
-        // acetone-6g5.3.3), else a LabelScan. Either way `node_satisfies`
-        // below still filters, so a seek only needs to return a
-        // candidate superset. The label-scan materialisation is memoised
-        // per evaluation context (acetone-7qw.6): a fresh anchor in a
-        // pattern comprehension is evaluated once per row, and re-reading
-        // the whole node set from the store each time is what made the
-        // scan budget minutes of real work (ADR-0069). Seek results are
-        // pin-dependent and stay uncached.
-        _ => match seek_anchor(&pattern.start, &state.row, ctx)? {
-            Some(nodes) => {
-                owned = nodes;
-                &owned
-            }
-            None => {
-                shared = ctx
-                    .scans
-                    .nodes_by_labels(ctx.graph, &pattern.start.labels, ctx.governor);
-                &shared
-            }
-        },
+    let anchors: &[NodeValue] = match found {
+        Found::Nothing => return Ok(Vec::new()),
+        Found::Bound(node) => {
+            pinned = true;
+            owned = vec![node];
+            &owned
+        }
+        // `node_satisfies` below still filters, so a lookup only needs to
+        // return a candidate superset.
+        Found::Candidates(nodes) => {
+            owned = nodes;
+            &owned
+        }
+        // Memoised per evaluation context (acetone-7qw.6): a fresh anchor in
+        // a pattern comprehension is evaluated once per row, and re-reading
+        // the node set from the store each time is what made the scan budget
+        // minutes of real work (ADR-0069). Lookups depend on the row, and
+        // stay uncached.
+        Found::Scan => {
+            shared = ctx
+                .scans
+                .nodes_by_labels(ctx.graph, &start.labels, ctx.governor);
+            &shared
+        }
     };
     // Examining anchor candidates is work whether or not any survives
     // filtering. A pattern comprehension may introduce a FRESH anchor and is
@@ -1287,20 +1284,24 @@ pub(crate) fn match_path(
 
     let mut results = Vec::new();
     for anchor in anchors {
-        if !node_satisfies(anchor, &pattern.start, &state.row, ctx)? {
+        if !node_satisfies(anchor, start, &state.row, ctx)? {
             continue;
         }
         let mut row = state.row.clone();
-        if let Some(var) = pattern.start.var {
+        if let Some(var) = start.var {
             row.set(var, Value::Node(anchor.clone()));
         }
         let path_state = PathBuild {
             nodes: vec![anchor.clone()],
             rels: Vec::new(),
+            turn: None,
             bytes: anchor.held_bytes(),
         };
         walk_steps(
-            pattern,
+            Walk {
+                pattern,
+                anchor: at,
+            },
             0,
             anchor.clone(),
             MatchState {
@@ -1315,274 +1316,35 @@ pub(crate) fn match_path(
     Ok(results)
 }
 
-/// The anchor set for a leading node pattern carrying a planner hint:
-/// a primary-key point lookup (`KeySeek`, when every declared key
-/// property is pinned), an equality index seek (`IndexSeek`), or an
-/// ordered index range scan (`IndexRange`). `None` means no usable seek
-/// (no hint, unresolvable values, or the source cannot serve it) — the
-/// caller falls back to a label scan. Results are candidate supersets;
-/// `node_satisfies` and the WHERE still filter.
-fn seek_anchor(
-    pattern: &BoundNodePattern,
-    row: &Row,
-    ctx: &EvalCtx,
-) -> Result<Option<Vec<NodeValue>>, ExecError> {
-    // Hints are ordered candidates, not a single choice: a hint that
-    // DECLINES at runtime (the cost model judged it unselective) falls
-    // through to the next rather than losing the plan entirely — an
-    // equality hint that declined once discarded a far more selective
-    // range the binder had skipped attaching, measured 80-91x worse than
-    // no hint at all (PR #224 review blocker 2).
-    //
-    // With SEVERAL resolvable hints, first-serve is not enough: in the
-    // band where an unselective equality just fits its budget, it used to
-    // win over a far more selective range on the same pattern — measured
-    // 65x off the best available plan (acetone-7qw.10). So: resolve every
-    // hint up front, ask the source to SIZE each (the candidate
-    // enumeration without the point reads), and materialise the smallest.
-    // Unsized probes (a source that cannot count, or a seek that would
-    // decline) keep the original serve-order fallback. Sizing cost: the
-    // candidate enumeration runs once per sized probe plus once for the
-    // winner's materialisation — unmetered work bounded by
-    // 2 x (floor + candidate_cap) per probe, the price ADR-0065's
-    // amendment accepts for never materialising the wrong plan.
-    let mut probes = Vec::new();
-    for hint in &pattern.index_hints {
-        if let Some(probe) = resolve_probe(hint, pattern, row, ctx)? {
-            probes.push(probe);
-        }
-    }
-    if probes.len() > 1 {
-        let mut best: Option<(usize, usize)> = None; // (count, index)
-        for (i, probe) in probes.iter().enumerate() {
-            if let Some(count) = ctx.graph.seek_count(probe) {
-                // Strict `<`: ties keep the earliest (binder-preferred)
-                // hint, so the choice is deterministic in hint order.
-                if best.is_none_or(|(c, _)| count < c) {
-                    best = Some((count, i));
-                }
-            }
-        }
-        if let Some((_, i)) = best {
-            if let Some(nodes) = materialise_probe(&probes[i], ctx) {
-                return Ok(Some(nodes));
-            }
-            // The sized winner declined at materialisation. This is a
-            // ROUTINE path, not a defensive one: sizing is not an
-            // existence check — a KeySeek sizes as its probe-tuple count
-            // (1..16) whether or not the key exists, and nodes_by_key
-            // declines when no probe hits — so the first missing-key pin
-            // lands here (PR #242 review major 3). Sizing units are also
-            // not fully commensurate: a KeySeek's count bounds point
-            // READS while Index/Range counts are exact candidates.
-            for (j, probe) in probes.iter().enumerate() {
-                if j == i {
-                    continue;
-                }
-                if let Some(nodes) = materialise_probe(probe, ctx) {
-                    return Ok(Some(nodes));
-                }
-            }
-            return Ok(None);
-        }
-    }
-    // Zero or one resolvable hint, or nothing sizeable: serve in order.
-    for probe in &probes {
-        if let Some(nodes) = materialise_probe(probe, ctx) {
-            return Ok(Some(nodes));
-        }
-    }
-    Ok(None)
-}
-
-/// Dispatch a resolved probe to the source method that materialises it.
-fn materialise_probe(probe: &SeekProbe, ctx: &EvalCtx) -> Option<Vec<NodeValue>> {
-    match probe {
-        SeekProbe::Key { label, values } => ctx.graph.nodes_by_key(label, values),
-        SeekProbe::Index {
-            name,
-            properties,
-            values,
-        } => {
-            let refs: Vec<&Value> = values.iter().collect();
-            ctx.graph.nodes_by_index(name, properties, &refs)
-        }
-        SeekProbe::Range {
-            name,
-            property,
-            lower,
-            upper,
-        } => ctx.graph.nodes_by_index_range(
-            name,
-            property,
-            lower.as_ref().map(|(v, i)| (v, *i)),
-            upper.as_ref().map(|(v, i)| (v, *i)),
-        ),
-    }
-}
-
-/// Resolve one planner hint into a [`SeekProbe`] — parameter lookups and
-/// inline-map evaluation happen here, once, so sizing and materialisation
-/// share the resolved values. `None` = the hint cannot resolve on this row
-/// (missing parameter, partial pin): fall through, exactly as before.
-fn resolve_probe(
-    hint: &IndexHint,
-    pattern: &BoundNodePattern,
-    row: &Row,
-    ctx: &EvalCtx,
-) -> Result<Option<SeekProbe>, ExecError> {
-    match hint {
-        IndexHint::KeySeek {
-            label,
-            key,
-            values: pinned,
-        } if !key.is_empty() => {
-            let mut key_values = Vec::with_capacity(key.len());
-            match pinned {
-                // WHERE-sourced pins carry their own values
-                // (acetone-7qw.9).
-                Some(bounds) => {
-                    for bound in bounds {
-                        match bound {
-                            RangeBound::Literal(l) => key_values.push(literal_value(l)),
-                            RangeBound::Parameter(p) => match ctx.parameters.get(p) {
-                                Some(v) => key_values.push(v.clone()),
-                                None => return Ok(None),
-                            },
-                        }
-                    }
-                }
-                None => {
-                    let Some(props) = &pattern.properties else {
-                        return Ok(None);
-                    };
-                    let Value::Map(map) = eval(props, row, ctx)? else {
-                        return Ok(None);
-                    };
-                    for name in key {
-                        match map.get(name) {
-                            Some(value) => key_values.push(value.clone()),
-                            // Partial key pin: no point lookup, scan instead.
-                            None => return Ok(None),
-                        }
-                    }
-                }
-            }
-            Ok(Some(SeekProbe::Key {
-                label: label.clone(),
-                values: key_values,
-            }))
-        }
-        IndexHint::KeySeek { .. } => Ok(None),
-        IndexHint::IndexSeek {
-            name,
-            properties,
-            values: pinned,
-            ..
-        } => {
-            // WHERE-sourced pins carry their own values (acetone-7qw.9);
-            // pattern-sourced ones read them from the inline map.
-            let values: Vec<Value> = match pinned {
-                Some(bounds) => {
-                    let mut out = Vec::with_capacity(bounds.len());
-                    for bound in bounds {
-                        match bound {
-                            RangeBound::Literal(l) => out.push(literal_value(l)),
-                            // A missing parameter falls back to a scan; the
-                            // WHERE evaluation raises the proper error.
-                            RangeBound::Parameter(p) => match ctx.parameters.get(p) {
-                                Some(v) => out.push(v.clone()),
-                                None => return Ok(None),
-                            },
-                        }
-                    }
-                    out
-                }
-                None => {
-                    let Some(props) = &pattern.properties else {
-                        return Ok(None);
-                    };
-                    let Value::Map(map) = eval(props, row, ctx)? else {
-                        return Ok(None);
-                    };
-                    let mut values = Vec::with_capacity(properties.len());
-                    for property in properties {
-                        match map.get(property) {
-                            Some(value) => values.push(value.clone()),
-                            // A composite index needs every component pinned.
-                            None => return Ok(None),
-                        }
-                    }
-                    values
-                }
-            };
-            Ok(Some(SeekProbe::Index {
-                name: name.clone(),
-                properties: properties.clone(),
-                values,
-            }))
-        }
-        IndexHint::IndexRange {
-            name,
-            property,
-            lower,
-            upper,
-            ..
-        } => {
-            let resolve = |bound: &Option<(RangeBound, bool)>| -> Option<(Value, bool)> {
-                match bound {
-                    None => None,
-                    Some((RangeBound::Literal(l), inclusive)) => {
-                        Some((literal_value(l), *inclusive))
-                    }
-                    Some((RangeBound::Parameter(p), inclusive)) => ctx
-                        .parameters
-                        .get(p)
-                        .map(|value| (value.clone(), *inclusive)),
-                }
-            };
-            // A missing parameter falls back to a scan here; the WHERE
-            // evaluation raises the MissingParameter error properly. A bound
-            // that was declared but did not resolve must NOT silently widen
-            // the range — that would over-select, which is safe, but it would
-            // also do the work of a scan while claiming to be a seek.
-            let declared_lower = lower.is_some();
-            let declared_upper = upper.is_some();
-            let lower = resolve(lower);
-            let upper = resolve(upper);
-            if (lower.is_none() && declared_lower) || (upper.is_none() && declared_upper) {
-                return Ok(None);
-            }
-            Ok(Some(SeekProbe::Range {
-                name: name.clone(),
-                property: property.clone(),
-                lower,
-                upper,
-            }))
-        }
-    }
-}
-
-/// A literal's runtime value (the `BoundExpr::Literal` evaluation).
-fn literal_value(literal: &crate::ast::Literal) -> Value {
-    match literal {
-        crate::ast::Literal::Null => Value::Null,
-        crate::ast::Literal::Boolean(b) => Value::Bool(*b),
-        crate::ast::Literal::Integer(n) => Value::Int(*n),
-        crate::ast::Literal::Float(x) => Value::Float(*x),
-        crate::ast::Literal::String(s) => Value::String(s.clone()),
-    }
-}
-
+/// The nodes and relationships walked so far, in the order they were walked.
 #[derive(Clone)]
 struct PathBuild {
     nodes: Vec<NodeValue>,
     rels: Vec<RelValue>,
+    /// How many relationships came before the walk went back to the anchor to
+    /// go left, once it has.
+    turn: Option<usize>,
     /// Estimated bytes of both.
     bytes: u64,
 }
 
 impl PathBuild {
+    /// The path in the pattern's written order.
+    fn written_order(&self) -> PathValue {
+        let turn = self.turn.unwrap_or(self.rels.len());
+        let left = self.nodes[turn + 1..].iter().rev();
+        let right = self.nodes[..=turn].iter();
+        PathValue {
+            nodes: left.chain(right).cloned().collect(),
+            rels: self.rels[turn..]
+                .iter()
+                .rev()
+                .chain(&self.rels[..turn])
+                .cloned()
+                .collect(),
+        }
+    }
+
     fn push(&mut self, rel: &RelValue, node: &NodeValue) {
         self.bytes = self
             .bytes
@@ -1595,29 +1357,31 @@ impl PathBuild {
 
 #[allow(clippy::too_many_arguments)]
 fn walk_steps(
-    pattern: &BoundPathPattern,
+    walk: Walk,
     at: usize,
     from: NodeValue,
     state: MatchState,
-    path: PathBuild,
+    mut path: PathBuild,
     ctx: &EvalCtx,
     results: &mut Vec<MatchState>,
 ) -> Result<(), ExecError> {
-    let Some((rel_pattern, node_pattern)) = pattern.steps.get(at) else {
+    let Some(step) = walk.step(at) else {
         let mut done = state;
-        if let Some(var) = pattern.path_var {
-            done.row.set(
-                var,
-                Value::Path(PathValue {
-                    nodes: path.nodes.clone(),
-                    rels: path.rels.clone(),
-                }),
-            );
+        if let Some(var) = walk.pattern.path_var {
+            done.row.set(var, Value::Path(path.written_order()));
         }
         ctx.governor.row(results.len())?;
         ctx.governor.hold(done.held_bytes())?;
         results.push(done);
         return Ok(());
+    };
+
+    let (rel_pattern, node_pattern) = (step.rel, step.to);
+    let from = if step.leftwards && step.from_anchor {
+        path.turn = Some(path.rels.len());
+        path.nodes[0].clone()
+    } else {
+        from
     };
 
     match rel_pattern.var_length {
@@ -1630,7 +1394,7 @@ fn walk_steps(
                 .expand(
                     ctx.graph,
                     &from.id,
-                    rel_pattern.direction,
+                    step.direction,
                     &rel_pattern.types,
                     ctx.governor,
                 )
@@ -1676,7 +1440,7 @@ fn walk_steps(
                 let step_bytes = next.held_bytes().saturating_add(next_path.bytes);
                 ctx.governor.hold(step_bytes)?;
                 walk_steps(
-                    pattern,
+                    walk,
                     at + 1,
                     neighbour.clone(),
                     next,
@@ -1691,10 +1455,9 @@ fn walk_steps(
             let min = bounds.min.unwrap_or(1) as usize;
             let max = bounds.max.map(|m| m as usize).unwrap_or(usize::MAX);
             expand_var_length(
-                pattern,
+                walk,
                 at,
-                rel_pattern,
-                node_pattern,
+                &step,
                 from,
                 state,
                 path,
@@ -1740,10 +1503,9 @@ impl VarHopFrame {
 /// recursive form.
 #[allow(clippy::too_many_arguments)]
 fn expand_var_length(
-    pattern: &BoundPathPattern,
+    walk: Walk,
     at: usize,
-    rel_pattern: &BoundRelPattern,
-    node_pattern: &BoundNodePattern,
+    step: &Step,
     from: NodeValue,
     state: MatchState,
     path: PathBuild,
@@ -1753,6 +1515,7 @@ fn expand_var_length(
     ctx: &EvalCtx,
     results: &mut Vec<MatchState>,
 ) -> Result<(), ExecError> {
+    let (rel_pattern, node_pattern) = (step.rel, step.to);
     // A rel variable already bound in the incoming row pins the exact
     // hop sequence (openCypher bound relationships, TCK Match4 [8]): the
     // pattern matches only the path traversing that list, in order.
@@ -1766,6 +1529,9 @@ fn expand_var_length(
                         // A non-relationship element matches nothing.
                         _ => return Ok(()),
                     }
+                }
+                if step.leftwards {
+                    ids.reverse();
                 }
                 Some(ids)
             }
@@ -1807,10 +1573,11 @@ fn expand_var_length(
             if let Some(var) = rel_pattern.var
                 && pinned.is_none()
             {
-                next.row.set(
-                    var,
-                    Value::List(hops.iter().cloned().map(Value::Relationship).collect()),
-                );
+                let mut rels: Vec<Value> = hops.iter().cloned().map(Value::Relationship).collect();
+                if step.leftwards {
+                    rels.reverse();
+                }
+                next.row.set(var, Value::List(rels));
             }
             let target_ok = match node_pattern.var {
                 Some(var) if next.row.contains(var) => {
@@ -1823,15 +1590,7 @@ fn expand_var_length(
                 None => true,
             };
             if target_ok {
-                walk_steps(
-                    pattern,
-                    at + 1,
-                    from.clone(),
-                    next,
-                    path.clone(),
-                    ctx,
-                    results,
-                )?;
+                walk_steps(walk, at + 1, from.clone(), next, path.clone(), ctx, results)?;
             }
         }
         if hops.len() >= max {
@@ -1846,7 +1605,7 @@ fn expand_var_length(
             .expand(
                 ctx.graph,
                 &from.id,
-                rel_pattern.direction,
+                step.direction,
                 &rel_pattern.types,
                 ctx.governor,
             )
@@ -1897,7 +1656,7 @@ fn expand_var_length(
     Ok(())
 }
 
-fn node_satisfies(
+pub(super) fn node_satisfies(
     node: &NodeValue,
     pattern: &BoundNodePattern,
     row: &Row,
@@ -1938,7 +1697,7 @@ fn rel_satisfies(
     properties_satisfy(&pattern.properties, &rel.properties, row, ctx)
 }
 
-fn properties_satisfy(
+pub(super) fn properties_satisfy(
     pattern_properties: &Option<BoundExpr>,
     actual: &BTreeMap<String, Value>,
     row: &Row,

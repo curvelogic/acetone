@@ -17,7 +17,7 @@ use acetone_model::schema::SchemaEntry;
 
 use crate::ast::Direction;
 use crate::bind::Catalogue;
-use crate::exec::source::GraphSource;
+use crate::exec::source::{CANDIDATE_FLOOR, GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 
 /// A materialised snapshot of a stored graph version, ready to execute
@@ -491,6 +491,40 @@ impl GraphSource for GraphSnapshot {
 
     fn node(&self, id: &EntityId) -> Option<NodeValue> {
         self.by_id.get(id).map(|&i| self.nodes[i].clone())
+    }
+
+    fn seek_budget(&self) -> usize {
+        // A lookup and a scanned node cost about the same in memory.
+        self.nodes.len().max(CANDIDATE_FLOOR)
+    }
+
+    fn seek_count(&self, probe: &SeekProbe) -> Option<usize> {
+        let count = |values: &[Value], entries: &dyn Fn(Vec<u8>) -> usize| {
+            let refs: Vec<&Value> = values.iter().collect();
+            Some(cartesian_probes(&refs)?.into_iter().map(entries).sum())
+        };
+        match probe {
+            SeekProbe::Key { label, values } => count(values, &|probe| {
+                self.by_key
+                    .get(&(label.clone(), probe))
+                    .map_or(0, |nodes| nodes.len())
+            }),
+            SeekProbe::Index {
+                name,
+                properties,
+                values,
+            } => {
+                if self.index_properties.get(name) != Some(properties)
+                    || values.len() != properties.len()
+                {
+                    return None;
+                }
+                let map = self.by_index.get(name)?;
+                count(values, &|probe| map.get(&probe).map_or(0, |n| n.len()))
+            }
+            // Counting a range costs as much as serving it.
+            SeekProbe::Range { .. } => None,
+        }
     }
 
     fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {

@@ -3,17 +3,14 @@
 //! folding in acetone-36y). Builds on the merge-in-progress state machine
 //! (acetone-14c.4a) and the cell-wise conflict model (ADR-0035).
 
-mod common;
-
-use acetone_graph::GraphError;
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::{GraphError, fsck};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, SchemaEntry};
 use acetone_store::{CommitStore, RefStore};
-use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -91,7 +88,7 @@ fn merge_abort_restores_the_branch_tip_and_clears_state() {
     // ours' graph is intact: node 2 and the edge both present, fsck clean.
     let snap = repo.workspace_snapshot().expect("snapshot");
     assert!(snap.get_node(&node(2)).expect("get").is_some());
-    assert_sound(&repo);
+    assert!(!fsck::check(&repo).expect("fsck").has_errors());
 }
 
 #[test]
@@ -126,7 +123,7 @@ fn abort_recovers_a_half_aborted_state_with_no_merge_head() {
     repo.abort_merge().expect("recovering abort");
     assert!(!repo.is_dirty().expect("dirty"));
     assert_eq!(repo.head_commit().expect("head"), Some(ours));
-    assert_sound(&repo);
+    assert!(!fsck::check(&repo).expect("fsck").has_errors());
 }
 
 #[test]
@@ -167,7 +164,7 @@ fn resolving_a_dangling_edge_by_deleting_it_completes_the_merge() {
         .expect("commit");
     assert_eq!(commit.parents, vec![ours, theirs]);
     assert!(repo.merge_head().expect("merge head").is_none());
-    assert_sound(&repo);
+    assert!(!fsck::check(&repo).expect("fsck").has_errors());
 }
 
 #[test]
@@ -184,7 +181,7 @@ fn resolving_a_dangling_edge_by_restoring_the_endpoint_completes_the_merge() {
     assert!(repo.merge_head().expect("merge head").is_none());
     let snap = repo.workspace_snapshot().expect("snapshot");
     assert!(snap.get_node(&node(2)).expect("get").is_some());
-    assert_sound(&repo);
+    assert!(!fsck::check(&repo).expect("fsck").has_errors());
 }
 
 #[test]

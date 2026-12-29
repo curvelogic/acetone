@@ -6,6 +6,7 @@ pub mod binder;
 pub mod bound;
 pub mod catalogue;
 pub mod error;
+pub(crate) mod hints;
 
 pub use binder::{BindMode, bind, bind_with};
 pub use bound::{BoundClause, BoundExpr, BoundQuery, EntityKind, IndexHint, VarId};
@@ -478,94 +479,137 @@ mod tests {
         assert!(command.contains("declare-rel-type \"ev"));
     }
 
+    /// The hints of the first node of the last MATCH, spelled out: `key`, the
+    /// index name, or the bounds, then each pin's place and what it reads.
+    fn hints(query: &str) -> Vec<String> {
+        let bound = bind_strict(query).unwrap();
+        let patterns = bound
+            .clauses
+            .iter()
+            .rev()
+            .find_map(|clause| match clause {
+                BoundClause::Match { patterns, .. } => Some(patterns),
+                _ => None,
+            })
+            .expect("a MATCH");
+        let name = |id: &VarId| bound.variables[id.0 as usize].name.clone();
+        let pin = |pin: &bound::Pin| {
+            let place = match pin.place {
+                bound::PinPlace::Inline(index) => format!("map{index}"),
+                bound::PinPlace::Where { conjunct, on_left } => {
+                    format!("where{conjunct}{}", if on_left { "l" } else { "r" })
+                }
+            };
+            let reads: Vec<String> = pin.reads.iter().map(name).collect();
+            let list = if pin.list { "*" } else { "" };
+            format!("{place}{list}({})", reads.join(","))
+        };
+        let all = |pins: &[Vec<bound::Pin>]| -> String {
+            pins.iter()
+                .map(|pins| pins.iter().map(pin).collect::<Vec<_>>().join("|"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let ends = |bounds: &[(bound::Pin, bool)]| -> String {
+            bounds
+                .iter()
+                .map(|(p, inclusive)| format!("{}{}", pin(p), if *inclusive { "=" } else { "" }))
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        patterns[0]
+            .start
+            .index_hints
+            .iter()
+            .map(|hint| match hint {
+                IndexHint::KeySeek { pins, .. } => format!("key {}", all(pins)),
+                IndexHint::IndexSeek { name, pins, .. } => format!("{name} {}", all(pins)),
+                IndexHint::IndexRange {
+                    name, lower, upper, ..
+                } => format!("{name} [{} .. {}]", ends(lower), ends(upper)),
+            })
+            .collect()
+    }
+
     #[test]
-    fn index_hints_cover_key_and_secondary_indexes() {
-        let bound = bind_strict("MATCH (h:Host {hostname: 'web-01'}) RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::KeySeek {
-                label: "Host".into(),
-                key: vec!["hostname".into()],
-                values: None,
-            })
-        );
-
-        let bound = bind_strict("MATCH (h:Host {os: 'debian'}) RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::IndexSeek {
-                name: "host_os".into(),
-                label: "Host".into(),
-                properties: vec!["os".into()],
-                values: None,
-            })
-        );
-
-        // A computed value pins nothing.
-        let bound = bind_strict("MATCH (a:Host) MATCH (h:Host {os: a.os}) RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[1] else {
-            panic!()
-        };
-        assert!(patterns[0].start.index_hints.is_empty());
+    fn hints_cover_keys_and_indexes_wherever_the_value_is_written() {
+        for (query, expected) in [
+            (
+                "MATCH (h:Host {hostname: 'web-01'}) RETURN h",
+                vec!["key map0()"],
+            ),
+            (
+                "MATCH (h:Host {os: 'debian'}) RETURN h",
+                vec!["host_os map0()"],
+            ),
+            (
+                "MATCH (h:Host) WHERE $h = h.hostname RETURN h",
+                vec!["key where0l()"],
+            ),
+            // The map keeps the last of two values for one property.
+            (
+                "MATCH (h:Host {os: 'a', os: 'b'}) RETURN h",
+                vec!["host_os map1()"],
+            ),
+            // A value from an earlier row, in either place.
+            (
+                "MATCH (a:Host) MATCH (h:Host {os: a.os}) RETURN h",
+                vec!["host_os map0(a)"],
+            ),
+            (
+                "UNWIND $rows AS r MATCH (h:Host) WHERE h.hostname = r.h RETURN h",
+                vec!["key where0r(r)"],
+            ),
+            // What holds for every row is tried before what reads one.
+            (
+                "MATCH (a:Host) MATCH (h:Host) WHERE h.os = a.os AND h.os = 'x' RETURN h",
+                vec!["host_os where1r()|where0r(a)"],
+            ),
+            (
+                "MATCH (h:Host) WHERE h.hostname IN ['a', 'b'] RETURN h",
+                vec!["key where0r*()"],
+            ),
+            // The node's own properties cannot pin it, nor can a list it holds.
+            ("MATCH (h:Host) WHERE h.os = h.hostname RETURN h", vec![]),
+            ("MATCH (h:Host) WHERE 'x' IN h.os RETURN h", vec![]),
+            (
+                "MATCH (h:Host) WHERE h.os = 'a' OR h.os = 'b' RETURN h",
+                vec![],
+            ),
+        ] {
+            assert_eq!(hints(query), expected, "{query}");
+        }
     }
 
     #[test]
     fn where_range_predicates_hint_an_index_range() {
-        use crate::bind::bound::RangeBound;
-        // `os >= 'a' AND os < 'x'` over the declared (Host, os) index.
-        let bound =
-            bind_strict("MATCH (h:Host) WHERE h.os >= 'a' AND h.os < 'x' RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::IndexRange {
-                name: "host_os".into(),
-                label: "Host".into(),
-                property: "os".into(),
-                lower: Some((
-                    RangeBound::Literal(crate::ast::Literal::String("a".into())),
-                    true
-                )),
-                upper: Some((
-                    RangeBound::Literal(crate::ast::Literal::String("x".into())),
-                    false
-                )),
-            })
-        );
-        // The mirrored orientation flips the bound side; parameters count.
-        let bound = bind_strict("MATCH (h:Host) WHERE $min < h.os RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::IndexRange {
-                name: "host_os".into(),
-                label: "Host".into(),
-                property: "os".into(),
-                lower: Some((RangeBound::Parameter("min".into()), false)),
-                upper: None,
-            })
-        );
-        // An unindexed property gains no hint; OR disqualifies.
-        let bound = bind_strict("MATCH (h:Host) WHERE h.hostname > 'a' RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert!(patterns[0].start.index_hints.is_empty());
-        let bound = bind_strict("MATCH (h:Host) WHERE h.os > 'a' OR h.os < 'x' RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert!(patterns[0].start.index_hints.is_empty());
+        for (query, expected) in [
+            (
+                "MATCH (h:Host) WHERE h.os >= 'a' AND h.os < 'x' RETURN h",
+                vec!["host_os [where0r()= .. where1r()]"],
+            ),
+            // The mirrored spelling bounds the other side.
+            (
+                "MATCH (h:Host) WHERE $min < h.os RETURN h",
+                vec!["host_os [where0l() .. ]"],
+            ),
+            (
+                "MATCH (a:Host) MATCH (h:Host) WHERE h.os <= a.os RETURN h",
+                vec!["host_os [ .. where0r(a)=]"],
+            ),
+            // An equality on the same index is the better lookup.
+            (
+                "MATCH (h:Host {os: 'b'}) WHERE h.os > 'a' RETURN h",
+                vec!["host_os map0()"],
+            ),
+            ("MATCH (h:Host) WHERE h.hostname > 'a' RETURN h", vec![]),
+            (
+                "MATCH (h:Host) WHERE h.os > 'a' OR h.os < 'x' RETURN h",
+                vec![],
+            ),
+        ] {
+            assert_eq!(hints(query), expected, "{query}");
+        }
     }
 
     #[test]

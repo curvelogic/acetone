@@ -11,6 +11,7 @@ use crate::ast;
 use crate::bind::bound::*;
 use crate::bind::catalogue::Catalogue;
 use crate::bind::error::{BindError, Suggestion};
+use crate::bind::hints;
 use crate::span::Span;
 use crate::suggest::nearest;
 
@@ -241,7 +242,8 @@ impl<'a> Binder<'a> {
         // The MERGE pattern may be created, so it obeys the CREATE rules
         // (directed single-typed relationships, fresh relationship
         // variables); its variables are then in scope for ON CREATE/MATCH.
-        let pattern = self.create_pattern(&m.pattern)?;
+        let mut pattern = self.create_pattern(&m.pattern)?;
+        hints::attach(std::slice::from_mut(&mut pattern), None, self.catalogue);
         let mut on_create = Vec::new();
         for item in &m.on_create {
             on_create.push(self.set_item(item)?);
@@ -483,6 +485,7 @@ impl<'a> Binder<'a> {
             path_var,
             start,
             steps,
+            own_reads: None,
             span: pattern.span,
         })
     }
@@ -578,16 +581,7 @@ impl<'a> Binder<'a> {
             Some(expr) => Some(self.expr(expr, NO_AGG)?),
             None => None,
         };
-        // Range hints (acetone-6g5.3.3): a WHERE conjunct comparing an
-        // anchor variable's indexed property against a constant lets the
-        // executor range-scan the index instead of label-scanning. The
-        // WHERE still evaluates afterwards — the hint only prunes.
-        if let Some(pred) = &where_clause {
-            // Equality first: it is generally the more selective of the
-            // two when a query offers both (acetone-7qw.9).
-            attach_equality_hints(&mut patterns, pred, self.catalogue);
-            attach_range_hints(&mut patterns, pred, self.catalogue);
-        }
+        hints::attach(&mut patterns, where_clause.as_ref(), self.catalogue);
         Ok(BoundClause::Match {
             optional: m.optional,
             patterns,
@@ -932,6 +926,7 @@ impl<'a> Binder<'a> {
             path_var,
             start,
             steps,
+            own_reads: None,
             span: pattern.span,
         })
     }
@@ -998,7 +993,6 @@ impl<'a> Binder<'a> {
             }
             None => None,
         };
-        let index_hint = self.index_hint(node);
         let mint_surrogate = node.labels.iter().any(|l| {
             self.catalogue
                 .label(l)
@@ -1008,7 +1002,7 @@ impl<'a> Binder<'a> {
             var,
             labels: node.labels.clone(),
             properties,
-            index_hints: index_hint.into_iter().collect(),
+            index_hints: Vec::new(),
             mint_surrogate,
             span: node.span,
         })
@@ -1158,53 +1152,6 @@ impl<'a> Binder<'a> {
         self.note_undeclared_property(&labels, property);
     }
 
-    /// Planner hint: does the pattern's property map pin the leading key
-    /// property (KeySeek on the primary map) or an indexed property
-    /// (IndexSeek)? Only constant-ish values (literals, parameters) count.
-    fn index_hint(&self, node: &ast::NodePattern) -> Option<IndexHint> {
-        let [label] = node.labels.as_slice() else {
-            return None;
-        };
-        let ast::Expr::MapLiteral { entries, .. } = node.properties.as_ref()? else {
-            return None;
-        };
-        let pinned: Vec<&str> = entries
-            .iter()
-            .filter(|(_, value)| {
-                matches!(
-                    value,
-                    ast::Expr::Literal { .. } | ast::Expr::Parameter { .. }
-                )
-            })
-            .map(|(name, _)| name.as_str())
-            .collect();
-        if pinned.is_empty() {
-            return None;
-        }
-        // KeySeek only when EVERY key property is pinned: a partial
-        // prefix cannot point-look-up, and hinting it would displace a
-        // usable IndexSeek/IndexRange (PR #206 review finding 6).
-        if let Some(def) = self.catalogue.label(label) {
-            let key = def.key();
-            if !key.is_empty() && key.iter().all(|k| pinned.iter().any(|p| p == k)) {
-                return Some(IndexHint::KeySeek {
-                    label: label.clone(),
-                    key: key.to_vec(),
-                    values: None,
-                });
-            }
-        }
-        if let Some((name, def)) = self.catalogue.seek_index_on(label, &pinned) {
-            return Some(IndexHint::IndexSeek {
-                name: name.to_string(),
-                label: label.clone(),
-                properties: def.properties().to_vec(),
-                values: None,
-            });
-        }
-        None
-    }
-
     // --- expressions ---------------------------------------------------------
 
     fn expr(&mut self, expr: &ast::Expr, ctx: ExprCtx) -> Result<BoundExpr, BindError> {
@@ -1287,12 +1234,17 @@ impl<'a> Binder<'a> {
                 // so both sub-expressions bind NO_AGG regardless of the
                 // surrounding context (openCypher InvalidAggregation).
                 let saved_scope = self.scope.clone();
-                let bound_pattern = self.path_pattern(pattern, true)?;
+                let mut bound_pattern = self.path_pattern(pattern, true)?;
                 let bound_where = match where_clause {
                     Some(expr) => Some(Box::new(self.expr(expr, NO_AGG)?)),
                     None => None,
                 };
                 let bound_map = Box::new(self.expr(map, NO_AGG)?);
+                hints::attach(
+                    std::slice::from_mut(&mut bound_pattern),
+                    bound_where.as_deref(),
+                    self.catalogue,
+                );
                 self.scope = saved_scope;
                 Ok(BoundExpr::PatternComprehension {
                     pattern: Box::new(bound_pattern),
@@ -1563,254 +1515,6 @@ impl<'a> Binder<'a> {
             args: args?,
             span,
         })
-    }
-}
-
-/// Does the bound expression contain an aggregate at any depth? Iterative
-/// (explicit stack): the AST bound may be up to the parser's depth limit.
-/// Attach `IndexRange` hints (acetone-6g5.3.3): for each anchor pattern
-/// with a fresh single-labelled variable and no stronger hint, a WHERE
-/// conjunct `var.prop </<=/>/>= const` (either orientation) over a
-/// declared index on `(label, prop)` becomes a range hint. Bounds are
-/// constant-ish only (literals, parameters); the predicate itself still
-/// evaluates after matching, so the hint can only prune, never widen.
-/// Attach an equality seek from a `WHERE` clause (acetone-7qw.9).
-///
-/// Only pattern property maps used to pin an index, so `MATCH (n:H {b: 3})`
-/// used the index while `MATCH (n:H) WHERE n.b = 3` — the form most people
-/// write — scanned. Ranges in `WHERE` already attached hints; equality did
-/// not. Runs BEFORE the range pass, since an equality is generally the more
-/// selective of the two when both are available.
-fn attach_equality_hints(
-    patterns: &mut [crate::bind::bound::BoundPathPattern],
-    pred: &BoundExpr,
-    catalogue: &Catalogue,
-) {
-    use std::collections::BTreeMap;
-    let mut pins: BTreeMap<(u32, String), RangeBound> = BTreeMap::new();
-    collect_equality_pins(pred, &mut pins);
-    if pins.is_empty() {
-        return;
-    }
-    for pattern in patterns {
-        let start = &mut pattern.start;
-        let Some(var) = start.var else { continue };
-        let [label] = start.labels.as_slice() else {
-            continue;
-        };
-        let pinned: Vec<&str> = pins
-            .keys()
-            .filter(|(v, _)| *v == var.0)
-            .map(|(_, p)| p.as_str())
-            .collect();
-        if pinned.is_empty() {
-            continue;
-        }
-        let value_of = |property: &str| pins.get(&(var.0, property.to_owned())).cloned();
-        // `MATCH (n:H {b: 0}) WHERE n.b = 0` spells one predicate twice.
-        // Without this, both spellings attach a hint on the same target and
-        // an unselective probe walks the index to the cap twice before
-        // declining (PR #224 review nit 6). The inline pin is already
-        // attached by the time this pass runs, so first-wins is the inline
-        // one — which is the same seek whenever the two spellings agree, and
-        // when they contradict each other neither can match anyway.
-        //
-        // Labels and index names live in separate namespaces, so they are
-        // tested separately: comparing one against the other let an index
-        // sharing a label's name suppress a legitimate `KeySeek` (PR #224
-        // review nit 4).
-        let keyseek_on = |hints: &[IndexHint], label: &str| {
-            hints
-                .iter()
-                .any(|h| matches!(h, IndexHint::KeySeek { label: l, .. } if l == label))
-        };
-        let index_seek_on = |hints: &[IndexHint], name: &str| {
-            hints.iter().any(|h| {
-                matches!(
-                    h,
-                    IndexHint::IndexSeek { name: n, .. } | IndexHint::IndexRange { name: n, .. }
-                        if n == name
-                )
-            })
-        };
-        // KeySeek only when EVERY key property is pinned, mirroring the
-        // pattern-map path's rule.
-        if let Some(def) = catalogue.label(label) {
-            let key = def.key();
-            if !key.is_empty() && key.iter().all(|k| pinned.iter().any(|p| p == k)) {
-                let values: Option<Vec<RangeBound>> = key.iter().map(|k| value_of(k)).collect();
-                if let Some(values) = values {
-                    if !keyseek_on(&start.index_hints, label) {
-                        start.index_hints.push(IndexHint::KeySeek {
-                            label: label.clone(),
-                            key: key.to_vec(),
-                            values: Some(values),
-                        });
-                    }
-                    continue;
-                }
-            }
-        }
-        if let Some((name, def)) = catalogue.seek_index_on(label, &pinned) {
-            let properties = def.properties().to_vec();
-            let values: Option<Vec<RangeBound>> = properties.iter().map(|p| value_of(p)).collect();
-            if let Some(values) = values
-                && !index_seek_on(&start.index_hints, name)
-            {
-                start.index_hints.push(IndexHint::IndexSeek {
-                    name: name.to_string(),
-                    label: label.clone(),
-                    properties,
-                    values: Some(values),
-                });
-            }
-        }
-    }
-}
-
-/// Walk a WHERE's AND-conjuncts collecting `var.prop = const` pins (either
-/// operand order).
-fn collect_equality_pins(
-    expr: &BoundExpr,
-    out: &mut std::collections::BTreeMap<(u32, String), RangeBound>,
-) {
-    let as_prop = |e: &BoundExpr| -> Option<(u32, String)> {
-        let BoundExpr::Property { base, key, .. } = e else {
-            return None;
-        };
-        let BoundExpr::Variable { id, .. } = &**base else {
-            return None;
-        };
-        Some((id.0, key.clone()))
-    };
-    let as_const = |e: &BoundExpr| -> Option<RangeBound> {
-        match e {
-            BoundExpr::Literal { value, .. } => Some(RangeBound::Literal(value.clone())),
-            BoundExpr::Parameter { name, .. } => Some(RangeBound::Parameter(name.clone())),
-            _ => None,
-        }
-    };
-    if let BoundExpr::Binary { op, lhs, rhs, .. } = expr {
-        match op {
-            crate::ast::BinaryOp::And => {
-                collect_equality_pins(lhs, out);
-                collect_equality_pins(rhs, out);
-            }
-            crate::ast::BinaryOp::Eq => {
-                if let (Some(prop), Some(value)) = (as_prop(lhs), as_const(rhs)) {
-                    out.insert(prop, value);
-                } else if let (Some(prop), Some(value)) = (as_prop(rhs), as_const(lhs)) {
-                    out.insert(prop, value);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Attach an `IndexRange` candidate from a `WHERE` clause's range
-/// predicates on the anchor variable. Appends rather than replaces: hints
-/// are ordered candidates, so a declining equality falls through to this
-/// (ADR-0065).
-fn attach_range_hints(
-    patterns: &mut [crate::bind::bound::BoundPathPattern],
-    pred: &BoundExpr,
-    catalogue: &Catalogue,
-) {
-    use std::collections::BTreeMap;
-    let mut bounds: RangeBounds = BTreeMap::new();
-    collect_range_bounds(pred, &mut bounds);
-    if bounds.is_empty() {
-        return;
-    }
-    for pattern in patterns {
-        let start = &mut pattern.start;
-        let Some(var) = start.var else { continue };
-        let [label] = start.labels.as_slice() else {
-            continue;
-        };
-        for ((bound_var, property), (lower, upper)) in &bounds {
-            if *bound_var != var.0 || (lower.is_none() && upper.is_none()) {
-                continue;
-            }
-            if let Some((name, _)) = catalogue.index_on(label.as_str(), property) {
-                start.index_hints.push(IndexHint::IndexRange {
-                    name: name.to_string(),
-                    label: label.to_string(),
-                    property: property.clone(),
-                    lower: lower.clone(),
-                    upper: upper.clone(),
-                });
-                break;
-            }
-        }
-    }
-}
-
-/// Per-(variable, property) collected bounds: (lower, upper).
-type RangeBounds = std::collections::BTreeMap<
-    (u32, String),
-    (Option<(RangeBound, bool)>, Option<(RangeBound, bool)>),
->;
-
-/// Walk a WHERE's AND-conjuncts collecting `var.prop op const` bounds.
-fn collect_range_bounds(expr: &BoundExpr, out: &mut RangeBounds) {
-    let as_prop = |e: &BoundExpr| -> Option<(u32, String)> {
-        let BoundExpr::Property { base, key, .. } = e else {
-            return None;
-        };
-        let BoundExpr::Variable { id, .. } = &**base else {
-            return None;
-        };
-        Some((id.0, key.clone()))
-    };
-    let as_const = |e: &BoundExpr| -> Option<RangeBound> {
-        match e {
-            BoundExpr::Literal { value, .. } => Some(RangeBound::Literal(value.clone())),
-            BoundExpr::Parameter { name, .. } => Some(RangeBound::Parameter(name.clone())),
-            _ => None,
-        }
-    };
-    match expr {
-        BoundExpr::Binary {
-            op: ast::BinaryOp::And,
-            lhs,
-            rhs,
-            ..
-        } => {
-            collect_range_bounds(lhs, out);
-            collect_range_bounds(rhs, out);
-        }
-        BoundExpr::Binary { op, lhs, rhs, .. } => {
-            // (is_lower_bound_for_prop, inclusive) per op with the
-            // property on the left; the mirrored orientation flips it.
-            let shape = match op {
-                ast::BinaryOp::Gt => Some((true, false)),
-                ast::BinaryOp::Ge => Some((true, true)),
-                ast::BinaryOp::Lt => Some((false, false)),
-                ast::BinaryOp::Le => Some((false, true)),
-                _ => None,
-            };
-            let Some((lower_side, inclusive)) = shape else {
-                return;
-            };
-            let (target, bound, is_lower) =
-                if let (Some(p), Some(c)) = (as_prop(lhs), as_const(rhs)) {
-                    (p, c, lower_side)
-                } else if let (Some(c), Some(p)) = (as_const(lhs), as_prop(rhs)) {
-                    (p, c, !lower_side)
-                } else {
-                    return;
-                };
-            let entry = out.entry(target).or_default();
-            let slot = if is_lower { &mut entry.0 } else { &mut entry.1 };
-            // First bound wins; further conjuncts still filter at WHERE
-            // evaluation, so ignoring them is correct, just unpruned.
-            if slot.is_none() {
-                *slot = Some((bound, inclusive));
-            }
-        }
-        _ => {}
     }
 }
 
