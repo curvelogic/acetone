@@ -680,7 +680,10 @@ pub const PROCEDURES: &[ProcedureDef] = &[
         // discriminator than the merged schema declares, acetone-7qw.26 —
         // `label` is the relationship type, `property` and `base` the
         // declared discriminator, `ours` the one it was written under, null
-        // for none), `unique` — re-derived live over the workspace
+        // for none), `stale-key` (a node written under another key than the
+        // merged schema declares, ADR-0096 — `property` is null, and `base`
+        // and `ours` hold the declared key and the one it was written under,
+        // each a list of property names or null), `unique` — re-derived live over the workspace
         // graph once every cell conflict is resolved (ADR-0058), so a
         // violation the merge composed or a resolution introduced is visible
         // before `commit` refuses it. A UNIQUE collision yields one row per
@@ -707,9 +710,8 @@ pub const PROCEDURES: &[ProcedureDef] = &[
             "kind", "label", "key", "property", "base", "ours", "theirs", "node", "entity",
         ],
         // `kind` is a fixed vocabulary (cell / dangling-edge / missing-required
-        // / wrong-type / rel-wrong-type / rel-stale-discriminator / unique),
-        // not repository text, so it
-        // is not an identifier yield.
+        // / wrong-type / rel-wrong-type / rel-stale-discriminator / stale-key
+        // / unique), not repository text, so it is not an identifier yield.
         identifier_yields: &["label", "property"],
     },
 ];

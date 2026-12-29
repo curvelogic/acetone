@@ -2661,6 +2661,93 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
     );
 }
 
+/// ADR-0096 through the shipped surfaces: a node written under a key that the
+/// other branch changed is a `stale-key` item in the `merge` reply and the
+/// report, a row of `acetone.conflicts()`, and a refusal at commit, until it is
+/// deleted.
+#[test]
+fn a_merged_key_change_over_the_other_branchs_nodes_is_a_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    let bin = env!("CARGO_BIN_EXE_acetone");
+    assert!(
+        Command::new(bin)
+            .args(["init", repo.to_str().unwrap()])
+            .output()
+            .expect("init")
+            .status
+            .success()
+    );
+    let run = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    run(&["declare-label", "S", "--key", "id"]);
+    run(&["commit", "-m", "base"]);
+    run(&["branch", "work"]);
+    run(&["declare-label", "S", "--key", "name"]);
+    run(&["commit", "-m", "redeclare"]);
+    run(&["checkout", "work"]);
+    run(&["query", "CREATE (:S {id: 7, name: 'x'})"]);
+    run(&["commit", "-m", "work"]);
+    run(&["checkout", "main"]);
+
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let merged = verb(
+        &mut s,
+        serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "work"}}),
+    );
+    assert_eq!(merged["ok"]["outcome"], "conflicts", "{merged}");
+    let expected = serde_json::json!([{
+        "kind": "stale-key",
+        "label": "S",
+        "key": [7],
+        "property": null,
+        "base": ["name"],
+        "ours": ["id"],
+        "theirs": null,
+    }]);
+    assert_eq!(merged["ok"]["conflicts"], expected, "{merged}");
+    let report: serde_json::Value =
+        serde_json::from_str(&run(&["report", "main", "work", "--json"])).expect("json");
+    assert_eq!(report["conflicts"]["items"], expected, "{report}");
+    let rows = run(&[
+        "query",
+        "CALL acetone.conflicts() YIELD kind, label, key, property, base, ours, node \
+         RETURN kind, label, key, property IS NULL AS p, base[0] AS b, ours[0] AS o, \
+         '_Conflict' IN labels(node) AS n",
+        "--format",
+        "csv",
+    ]);
+    assert_eq!(
+        rows.lines().nth(1),
+        Some("stale-key,S,\"\"\"S\"\" [7]\",true,name,id,true"),
+        "{rows}"
+    );
+
+    let refused = acetone(&repo, &["commit", "-m", "merge"]);
+    assert!(!refused.status.success(), "completion must refuse");
+    let message = String::from_utf8(refused.stderr).expect("utf-8");
+    assert!(
+        message.contains("was written under key (\"id\")"),
+        "{message}"
+    );
+    run(&["query", "MATCH (s:S) DETACH DELETE s"]);
+    run(&["query", "CREATE (:S {id: 7, name: 'x'})"]);
+    run(&["commit", "-m", "merge"]);
+    let rows = run(&[
+        "query",
+        "MATCH (s:S {name: 'x'}) RETURN s.id",
+        "--format",
+        "csv",
+    ]);
+    assert_eq!(rows.trim(), "s.id\n7");
+    assert!(run(&["fsck"]).contains("clean"));
+}
+
 /// The ids a read query's rows carry, in row order (acetone-d5is.2).
 fn read_ids(s: &mut UnixStream, id: u64, params: serde_json::Value) -> Vec<String> {
     write_frame(

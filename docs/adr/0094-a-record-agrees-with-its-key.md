@@ -58,6 +58,6 @@ nothing, so adding one over stored data is a change, and is judged.
 - `acetone reindex` repairs an index that an earlier declaration left wrong.
 - Every node written under a declared label is now decoded at save. That was
   so only where a label declared property types.
-- A merge can still pair one branch's declaration with another's nodes;
-  `acetone-dxhx.7` covers that.
+- A merge can still pair one branch's declaration with another's nodes.
+  ADR-0096 makes each such node a conflict.
 - The on-disk format does not change.
