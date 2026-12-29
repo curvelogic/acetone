@@ -488,3 +488,48 @@ fn a_graph_with_a_reserved_name_still_opens_and_can_be_renamed() {
     assert!(ok(acetone(&repo, &["status"])).contains("clean"));
     ok(acetone(&repo, &["fsck"]));
 }
+
+/// ADR-0091: in a bare clone, `init` refuses and names `attach`, which then
+/// shows the graph that is there.
+#[test]
+fn a_bare_clone_refuses_init_and_attaches_its_own_branches() {
+    let (dir, repo) = code_repo();
+    assert!(
+        acetone(&repo, &["init", "--co-tenant", "g"])
+            .status
+            .success()
+    );
+    for args in [
+        &["declare-label", "N", "--key", "id"][..],
+        &["put-node", "N", "1"],
+        &["commit", "-m", "one node"],
+    ] {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    }
+    assert!(
+        git(dir.path(), &["clone", "--bare", "project", "whole.git"])
+            .status
+            .success()
+    );
+    let bare = dir.path().join("whole.git");
+
+    let out = acetone(&bare, &["init", "--co-tenant", "g"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("run `acetone --graph=g attach`"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = acetone(&bare, &["--graph=g", "attach"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "wrote the graph marker\nset the graph HEAD\nattached graph g\n"
+    );
+    let out = acetone(&bare, &["status"]);
+    assert!(stdout(&out).contains("clean"), "{}", stdout(&out));
+    let out = acetone(&bare, &["query", "MATCH (n:N) RETURN n.id"]);
+    assert!(stdout(&out).contains('1'), "{}", stdout(&out));
+}

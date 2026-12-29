@@ -508,6 +508,19 @@ pub enum GraphError {
         /// The graph name.
         name: String,
     },
+    /// A co-tenant `init` named a graph whose branches are already here,
+    /// though it is not attached: a clone copies the branches and not the
+    /// marker (ADR-0091).
+    #[error(
+        "graph {name:?} already has a branch here, {branch:?}; to use that graph, \
+         run `acetone --graph={name} attach`; to start a new one, choose another name"
+    )]
+    GraphBranchesExist {
+        /// The graph name.
+        name: String,
+        /// One of its branches, as a full ref name.
+        branch: String,
+    },
     /// A co-tenant `init` targeted a repository that already contains a
     /// standalone acetone workspace of its own. Co-tenant init starts a fresh
     /// graph and shares the per-worktree workspace ref, so it cannot be layered

@@ -429,3 +429,228 @@ fn the_standalone_guard_sees_across_worktrees() {
         other => panic!("init --co-tenant from a linked worktree must refuse: {other:?}"),
     }
 }
+
+/// The origin of [`cloned_co_tenant`], cloned again with `kind` (`--bare` or
+/// `--mirror`): the graph's branches arrive as local ones, with no
+/// remote-tracking refs.
+fn cloned_whole(kind: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let (dir, _clone) = cloned_co_tenant();
+    let whole = clone_whole(dir.path(), kind);
+    (dir, whole)
+}
+
+fn clone_whole(dir: &Path, kind: &str) -> std::path::PathBuf {
+    let whole = dir.join("whole.git");
+    git(
+        dir,
+        &[
+            "clone",
+            kind,
+            dir.join("origin").to_str().unwrap(),
+            whole.to_str().unwrap(),
+        ],
+    );
+    whole
+}
+
+/// Every ref in the repository and what it holds.
+fn all_refs(repo: &Path) -> String {
+    git(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+        ],
+    )
+}
+
+fn commit_node(repo: &Repository, key: i64) {
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(key), &NodeRecord::new([], Default::default()))
+        .expect("put");
+    tx.commit(&format!("add {key}"), &[], None).expect("commit");
+}
+
+fn has_node(repo: &Repository, key: i64) -> bool {
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    snapshot.get_node(&node(key)).expect("get").is_some()
+}
+
+/// ADR-0091: `init` over a graph whose branches a clone brought would show an
+/// empty graph over the real one. It refuses, names the branch and the
+/// command, and writes nothing — for local and remote-tracking branches alike.
+#[test]
+fn init_refuses_where_the_graphs_branches_already_are() {
+    let (_dir, clone) = cloned_co_tenant();
+    let (_dir2, bare) = cloned_whole("--bare");
+    for (repo, expected) in [
+        (&clone, "refs/remotes/origin/acetone/g/main"),
+        (&bare, "refs/heads/acetone/g/main"),
+    ] {
+        let before = all_refs(repo);
+        match Repository::init_co_tenant(repo, "g", InitOptions::default()) {
+            Err(e @ GraphError::GraphBranchesExist { .. }) => {
+                let message = e.to_string();
+                assert!(message.contains(expected), "{message}");
+                assert!(message.contains("acetone --graph=g attach"), "{message}");
+            }
+            other => panic!("init over an existing graph must refuse: {other:?}"),
+        }
+        assert_eq!(all_refs(repo), before, "a refused init writes no ref");
+
+        // The refusal's advice works, and so does another name, even one that
+        // starts with this graph's.
+        let outcome = Repository::attach_co_tenant(repo, Some("g")).expect("attach");
+        assert!(outcome.marker_written);
+        Repository::init_co_tenant(repo, "g2", InitOptions::default()).expect("another graph");
+        let repo = Repository::open_graph(repo, "g").expect("open g");
+        assert!(has_node(&repo, 1));
+    }
+
+    // A mirror brings the marker as well, so the graph simply exists.
+    let (_dir3, mirror) = cloned_whole("--mirror");
+    let before = all_refs(&mirror);
+    match Repository::init_co_tenant(&mirror, "g", InitOptions::default()) {
+        Err(GraphError::GraphExists { .. }) => {}
+        other => panic!("init over a mirrored graph must refuse: {other:?}"),
+    }
+    assert_eq!(all_refs(&mirror), before);
+}
+
+#[test]
+fn attach_adopts_the_branches_of_a_bare_clone() {
+    let (_dir, bare) = cloned_whole("--bare");
+    let branch = git(&bare, &["rev-parse", "refs/heads/acetone/g/main"]);
+
+    let outcome = Repository::attach_co_tenant(&bare, None).expect("attach");
+    assert_eq!(outcome.graph, "g");
+    assert_eq!(outcome.remote, None);
+    assert!(outcome.branches_created.is_empty(), "{outcome:?}");
+    assert!(outcome.marker_written && outcome.head_set, "{outcome:?}");
+    assert_eq!(
+        git(&bare, &["rev-parse", "refs/heads/acetone/g/main"]),
+        branch,
+        "attach moves no branch"
+    );
+
+    let repo = Repository::open(&bare).expect("open");
+    assert!(has_node(&repo, 1));
+    assert!(!repo.is_dirty().expect("dirty"));
+    commit_node(&repo, 2);
+    assert!(has_node(&repo, 1), "the commit keeps what was there");
+    assert_eq!(repo.log(None).expect("log").len(), 2);
+    drop(repo);
+
+    let again = Repository::attach_co_tenant(&bare, None).expect("re-attach");
+    assert!(!again.marker_written && !again.head_set, "{again:?}");
+}
+
+/// A mirror clone copies the graph's `HEAD` as a commit, not a branch. Attach
+/// puts it back on the branch at that commit, `main` or not.
+#[test]
+fn attach_puts_a_mirror_clone_back_on_its_branch() {
+    for branch in ["main", "feature"] {
+        let (dir, _clone) = cloned_co_tenant();
+        if branch != "main" {
+            let origin = Repository::open(&dir.path().join("origin")).expect("open origin");
+            origin.create_branch(branch, None).expect("branch");
+            origin.checkout_branch(branch).expect("checkout");
+            commit_node(&origin, 2);
+        }
+        let mirror = clone_whole(dir.path(), "--mirror");
+        let before = Repository::open(&mirror).expect("open mirror");
+        assert_eq!(before.current_branch().expect("branch"), None);
+        drop(before);
+
+        let outcome = Repository::attach_co_tenant(&mirror, None).expect("attach");
+        assert!(!outcome.marker_written && outcome.head_set, "{outcome:?}");
+        let repo = Repository::open(&mirror).expect("open attached");
+        assert_eq!(
+            repo.current_branch().expect("branch"),
+            Some(format!("refs/heads/acetone/g/{branch}"))
+        );
+        assert_eq!(has_node(&repo, 2), branch == "feature");
+        commit_node(&repo, 3);
+        assert!(has_node(&repo, 1));
+        drop(repo);
+
+        let again = Repository::attach_co_tenant(&mirror, None).expect("re-attach");
+        assert!(!again.head_set, "{again:?}");
+    }
+}
+
+/// With no branch at the detached commit, or several, attach does not guess:
+/// it writes nothing and names a command that settles it.
+#[test]
+fn attach_does_not_guess_a_detached_graphs_branch() {
+    let (_dir, mirror) = cloned_whole("--mirror");
+    let old = git(&mirror, &["rev-parse", "refs/heads/acetone/g/main"]);
+    Repository::attach_co_tenant(&mirror, None).expect("attach");
+    commit_node(&Repository::open(&mirror).expect("open"), 2);
+    git(
+        &mirror,
+        &["symbolic-ref", "--delete", "refs/acetone/g/HEAD"],
+    );
+    git(&mirror, &["update-ref", "refs/acetone/g/HEAD", &old]);
+
+    for (branches, expected) in [
+        (&[][..], "no branch is at it"),
+        (&["a", "b"][..], "several branches are at it"),
+    ] {
+        for branch in branches {
+            let name = format!("refs/heads/acetone/g/{branch}");
+            git(&mirror, &["update-ref", &name, &old]);
+        }
+        let before = all_refs(&mirror);
+        match Repository::attach_co_tenant(&mirror, None) {
+            Err(GraphError::NoAttachableGraph { reason }) => {
+                assert!(reason.contains(expected), "{reason}");
+                assert!(reason.contains("checkout <branch>"), "{reason}");
+            }
+            other => panic!("attach must not guess: {other:?}"),
+        }
+        assert_eq!(all_refs(&mirror), before);
+    }
+
+    // The command it names works.
+    let repo = Repository::open(&mirror).expect("open");
+    repo.discard_workspace().expect("discard");
+    repo.checkout_branch("main").expect("checkout");
+    assert!(has_node(&repo, 2));
+}
+
+/// Local graphs follow the rules remote ones do: several are ambiguous, a
+/// reserved name is attached only when named, and `main` is needed.
+#[test]
+fn attach_picks_among_local_graphs_by_the_same_rules() {
+    let (_dir, bare) = cloned_whole("--bare");
+    let tip = git(&bare, &["rev-parse", "refs/heads/acetone/g/main"]);
+    git(&bare, &["update-ref", "refs/heads/acetone/h/dev", &tip]);
+
+    match Repository::attach_co_tenant(&bare, None) {
+        Err(GraphError::AmbiguousAttach { candidates }) => assert_eq!(candidates, ["g", "h"]),
+        other => panic!("two graphs must refuse: {other:?}"),
+    }
+    let before = all_refs(&bare);
+    match Repository::attach_co_tenant(&bare, Some("h")) {
+        Err(GraphError::NoAttachableGraph { reason }) => {
+            assert!(reason.contains("\"main\""), "{reason}");
+        }
+        other => panic!("a graph without main must refuse: {other:?}"),
+    }
+    assert_eq!(all_refs(&bare), before);
+
+    git(&bare, &["update-ref", "-d", "refs/heads/acetone/g/main"]);
+    git(&bare, &["update-ref", "-d", "refs/heads/acetone/h/dev"]);
+    git(
+        &bare,
+        &["update-ref", "refs/heads/acetone/workspace/main", &tip],
+    );
+    match Repository::attach_co_tenant(&bare, None) {
+        Err(GraphError::NoAttachableGraph { reason }) => {
+            assert!(reason.contains("--graph"), "{reason}");
+        }
+        other => panic!("a reserved name must be asked for: {other:?}"),
+    }
+    Repository::attach_co_tenant(&bare, Some("workspace")).expect("attach by name");
+}

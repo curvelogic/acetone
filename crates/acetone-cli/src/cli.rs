@@ -75,6 +75,8 @@ pub enum Command {
         /// Create the graph as a **co-tenant** of an existing git repository,
         /// on its own ref namespace (`refs/heads/acetone/<GRAPH>/*`) alongside
         /// the code, instead of a standalone repository. GRAPH names the graph.
+        /// Refused where that graph's branches are here already, as in a
+        /// clone: use `attach`.
         #[arg(long, value_name = "GRAPH")]
         co_tenant: Option<String>,
         /// Directory to create the repository in (default: --repo, or `.`).
@@ -84,8 +86,8 @@ pub enum Command {
     ///
     /// A `git clone` does not transfer a co-tenant graph's local-only
     /// state (its marker, its HEAD pointer, local branches). `attach`
-    /// recreates them from the remote-tracking refs — idempotent, safe to
-    /// re-run — so `clone` + `attach` is the whole dance. This is also the
+    /// recreates them from the remote-tracking refs, or adopts the local
+    /// branches of a bare or mirror clone — idempotent, safe to re-run — so `clone` + `attach` is the whole dance. This is also the
     /// blessed alternative to running `init` in a clone. With several
     /// attachable graphs, pick one with the global `--graph` flag.
     Attach,
