@@ -25,7 +25,7 @@ pub use source::{
 };
 pub use store_source::StoreBackedSource;
 pub use value::Value;
-pub use write::{MutableGraph, Mutation, WriteChanges, WriteSummary};
+pub use write::{MutableGraph, WriteChanges, WriteSummary};
 
 /// Parse, bind (lenient) and execute a query against a graph — the
 /// convenience path used by tests and the TCK backend.

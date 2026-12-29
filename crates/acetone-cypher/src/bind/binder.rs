@@ -695,11 +695,9 @@ impl<'a> Binder<'a> {
             }
         }
         // Column names must be unique.
-        for (index, (_, name, span)) in bound_items.iter().enumerate() {
-            if bound_items[..index]
-                .iter()
-                .any(|(_, other, _)| other == name)
-            {
+        let mut names = std::collections::HashSet::with_capacity(bound_items.len());
+        for (_, name, span) in &bound_items {
+            if !names.insert(name.as_str()) {
                 return Err(BindError::ColumnNameConflict {
                     name: name.clone(),
                     span: *span,

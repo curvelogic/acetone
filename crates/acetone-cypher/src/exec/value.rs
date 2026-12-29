@@ -41,8 +41,35 @@ const _: () = assert!(
 
 /// Opaque, stable entity identity (in-memory counter bytes or storage key
 /// bytes). Equality of entities is identity, not property equality.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(test), derive(PartialEq, Hash))]
 pub struct EntityId(pub Arc<[u8]>);
+
+/// In this crate's unit tests, comparing two ids counts, so a test can tell a
+/// lookup from a search without a clock.
+#[cfg(test)]
+pub(crate) mod id_comparisons {
+    use super::EntityId;
+    use std::cell::Cell;
+    use std::hash::{Hash, Hasher};
+
+    thread_local! {
+        pub(crate) static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    impl PartialEq for EntityId {
+        fn eq(&self, other: &Self) -> bool {
+            COUNT.with(|count| count.set(count.get() + 1));
+            self.0 == other.0
+        }
+    }
+
+    impl Hash for EntityId {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+}
 
 impl EntityId {
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
@@ -96,6 +123,96 @@ pub enum Value {
     /// regimes all delegate to that string, and it [`decays`](Value::decayed)
     /// to that string the moment an operator or function consumes it.
     Stored(ModelValue),
+}
+
+// --- Estimated size (ADR-0087) ---------------------------------------------
+//
+// The memory limit counts these estimates. They are fixed numbers, not
+// `size_of`, so a query meets the limit at the same point on every machine.
+
+/// One value where it is stored, before anything it points to.
+pub(crate) const VALUE_BYTES: u64 = 96;
+const _: () = assert!(
+    std::mem::size_of::<Value>() <= VALUE_BYTES as usize,
+    "raise VALUE_BYTES: a value has outgrown the estimate"
+);
+/// A `String` or `Vec` header.
+const HEADER_BYTES: u64 = 24;
+
+/// A string where it is stored, with its text.
+fn string_bytes(len: usize) -> u64 {
+    HEADER_BYTES.saturating_add(len as u64)
+}
+
+/// The nodes of a `BTreeMap` of `len` values under keys of `key_bytes`. A
+/// B-tree node has room for 11 entries, and filling a map in key order leaves
+/// about six in each.
+pub(crate) fn map_bytes(len: usize, key_bytes: u64) -> u64 {
+    (len as u64)
+        .div_ceil(6)
+        .saturating_mul(11 * (key_bytes + VALUE_BYTES))
+}
+
+fn properties_bytes(properties: &BTreeMap<String, Value>) -> u64 {
+    properties
+        .iter()
+        .map(|(key, value)| (key.len() as u64).saturating_add(value.heap_bytes()))
+        .fold(
+            map_bytes(properties.len(), HEADER_BYTES),
+            u64::saturating_add,
+        )
+}
+
+impl NodeValue {
+    /// Estimated bytes, the value itself included.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        self.labels
+            .iter()
+            .map(|label| string_bytes(label.len()))
+            .fold(
+                VALUE_BYTES.saturating_add(properties_bytes(&self.properties)),
+                u64::saturating_add,
+            )
+    }
+}
+
+impl RelValue {
+    /// Estimated bytes, the value itself included.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        VALUE_BYTES
+            .saturating_add(self.rel_type.len() as u64)
+            .saturating_add(properties_bytes(&self.properties))
+    }
+}
+
+impl Value {
+    /// Estimated bytes this value holds, itself included.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        VALUE_BYTES.saturating_add(self.heap_bytes())
+    }
+
+    /// Estimated bytes this value points to.
+    pub(crate) fn heap_bytes(&self) -> u64 {
+        match self {
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => 0,
+            Value::String(s) => s.len() as u64,
+            Value::List(items) => items
+                .iter()
+                .map(Value::held_bytes)
+                .fold(0, u64::saturating_add),
+            Value::Map(entries) => properties_bytes(entries),
+            Value::Node(node) => node.held_bytes().saturating_sub(VALUE_BYTES),
+            Value::Relationship(rel) => rel.held_bytes().saturating_sub(VALUE_BYTES),
+            Value::Path(path) => {
+                let nodes = path.nodes.iter().map(NodeValue::held_bytes);
+                let rels = path.rels.iter().map(RelValue::held_bytes);
+                nodes.chain(rels).fold(0, u64::saturating_add)
+            }
+            // Bytes are the only unbounded kind the runtime carries this way.
+            Value::Stored(ModelValue::Bytes(bytes)) => bytes.len() as u64,
+            Value::Stored(_) => 0,
+        }
+    }
 }
 
 /// Render a stored value as the string the runtime used before the carrier

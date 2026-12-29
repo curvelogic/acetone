@@ -37,6 +37,12 @@ fn init(repo: &Path) -> Output {
         .expect("init")
 }
 
+/// Declare `label` with key `id`: `put-node` refuses an undeclared label.
+fn declare(repo: &Path, label: &str) {
+    let out = acetone(repo, &["declare-label", label, "--key", "id"]);
+    assert!(out.status.success(), "declare-label: {}", stderr(&out));
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).expect("stdout is not UTF-8")
 }
@@ -152,6 +158,7 @@ fn init_does_not_discover_enclosing_repository() {
 
     // Writing to the inner repository from its own path is independent of the
     // outer one. Put a node in inner and confirm outer never sees it.
+    declare(&inner, "Marker");
     let out = acetone(&inner, &["put-node", "Marker", "inner"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(&inner, &["status"]);

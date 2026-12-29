@@ -16,6 +16,14 @@ fine.)
 
 ## [Unreleased]
 
+### Added
+
+- **A limit on the memory a query holds** (ADR-0087):
+  `QueryLimits::max_memory_bytes`, 4 GiB by default, with
+  `with_max_memory_bytes` to change it. It counts what the query's rows,
+  values and pending changes hold at one moment, by a fixed estimate, so a
+  query meets it at the same point on every machine.
+
 ### Changed
 
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
@@ -56,6 +64,37 @@ fine.)
   The library's `rekey` no longer changes a node's label. A rekey reads only
   the node's own edges, not every edge. Format impact: none. Library: new
   `GraphError::RekeySameKey`, `RekeyAcrossLabels` and `KeyLengthMismatch`.
+
+- **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
+  which the limit does not count.
+
+- **The time limit covers the whole statement.** `--timeout` and
+  `QueryLimits::wall_clock` now start before parsing, and also bound working
+  out what a write will save. A write that runs out of time changes nothing.
+
+- **Creating many nodes in one statement takes time in proportion to their
+  number**, where it grew with the square of it (acetone-yljb.1).
+
+- **Breaking (library, `acetone-cypher`):** `Mutation` and
+  `MutableGraph::into_log` are gone, as nothing read the log they exposed.
+  `MutableGraph::changes` is now `into_changes` and takes the graph; its
+  lists come in id order. `PersistError` has a new variant, `Limit`, for a
+  write that meets a limit while its changes are checked. **What to do:** add
+  a match arm for it, and call `into_changes` last.
+
+- **Breaking: a node and its label's key can no longer disagree** (ADR-0094,
+  acetone-dxhx.5). `put-node` refuses an undeclared label, as Cypher does.
+  Declaring a label over nodes already stored under it, by any route, is
+  refused if one of them holds another value, or null, for a key property or
+  has a key of another length, and the error lists the nodes. So is writing
+  such a node. Otherwise the declaration now rebuilds the indexes that it
+  changes, which used to go wrong silently: a lookup by the new key could miss
+  a node. `rekey` drops a key property the record repeats, which kept the old
+  value. **What to do:** declare a label before `put-node`; where a
+  declaration is refused, name the key something those records do not hold.
+  Run `acetone reindex` once if an earlier version declared a label over
+  existing nodes. Format impact: none. Library: new
+  `GraphError::KeyDeclarationContradicted` and `NodeContradictsKey`.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
@@ -171,6 +210,23 @@ fine.)
   writer holds the lock, during a merge, an abort and `gc`.
 
 ### Fixed
+
+- **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
+  well-formed object with the wrong contents, left by bit rot or a disk fault,
+  used to be rewritten under a new, valid hash, after which `fsck` said clean.
+  `migrate` now compares every object it reads with its hash, names one that
+  does not match and stops before it moves any branch or tag. If it does, see
+  "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
+- **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
+  ADR-0093). An earlier pack used to stay whenever it held one unreachable
+  object, and it nearly always did, so every run added a pack. Now `gc` writes
+  any unreachable objects out as loose objects and deletes the pack. The first
+  run on an existing repository clears the packs that have built up. A pack
+  stays if another graph or a code branch needs it, if an object in it cannot
+  be read back intact, or if its index is damaged, or is missing along with
+  objects the graph needs; the output says so. Format impact: none.
+  Library: `ConsolidateStats` gains `unpacked` and `kept_packs`.
 
 - **`acetone fsck` reports every record that does not decode**
   (acetone-i0at.2). Garbage in the nodes, schema or conflicts map used to pass

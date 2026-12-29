@@ -1935,9 +1935,16 @@ fn migrate(
 fn gc(repo_path: &Path, graph: Option<&str>) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let stats = repo.gc().context("consolidating the object store")?;
+    let mut notes = String::new();
+    if stats.unpacked > 0 {
+        notes += &format!("; unpacked {} unreachable object(s)", stats.unpacked);
+    }
+    if stats.kept_packs > 0 {
+        notes += &format!("; kept {} earlier pack(s)", stats.kept_packs);
+    }
     outln!(
         "gc: packed {} object(s) ({} delta, {} whole) into {} bytes; \
-         pruned {} loose object(s), {} superseded pack(s)",
+         pruned {} loose object(s), {} superseded pack(s){notes}",
         stats.objects,
         stats.deltas,
         stats.whole,
@@ -2024,9 +2031,20 @@ fn put_node(
     // Constraint guard (acetone-9gw, PR #184 review): plumbing must not
     // bypass what Cypher CREATE and import enforce. Judged against the
     // post-put state with a one-key focus, so an upsert of the same node is
-    // never a self-collision. Undeclared labels stay raw, as before.
+    // never a self-collision. An undeclared label is refused, as Cypher
+    // refuses it: its nodes would have no key to be found by (ADR-0094).
     {
         let snapshot = repo.workspace_snapshot()?;
+        let declared = snapshot.schema_entries()?.iter().any(|entry| {
+            matches!(entry, acetone_core::model::schema::SchemaEntry::Label { name, .. } if name == label)
+        });
+        if !declared {
+            bail!(
+                "unknown label {} (not declared in the schema): declare it and its key first, \
+                 with `acetone declare-label`",
+                format_label(label)
+            );
+        }
         let violations =
             acetone_core::graph::constraints::check_upsert(&snapshot, &node_key, &record)?;
         if !violations.is_empty() {
