@@ -1135,10 +1135,9 @@ fn run_fsck(stream: &mut dyn Transport, repo_path: &Path, id: &Json) -> Result<(
 /// `params.from` and `params.to`, streamed as chunk frames — the JSON
 /// document (`params.json: true`, byte-identical to the CLI's `--json`
 /// output) or its markdown rendering (the default). Both come from the one
-/// builder the CLI uses, so the surfaces cannot drift; free text in the
-/// markdown is raw data the displaying peer sanitises at its own boundary
-/// (the fsck-findings precedent). The terminal `ok` carries the summary
-/// counts.
+/// builder the CLI uses, so the surfaces cannot drift; the
+/// markdown holds everything from the graph in code spans (ADR-0091). The
+/// terminal `ok` carries the summary counts.
 fn run_report(
     stream: &mut dyn Transport,
     repo: &Repository,

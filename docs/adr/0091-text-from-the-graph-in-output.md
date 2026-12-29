@@ -26,11 +26,15 @@ of a fact.
 - **JSON: `\uXXXX`** for characters that change how a line reads. A parser
   gives back the same text.
 - **Trailers: `Acetone-` is reserved.** A message whose own last paragraph
-  would be read as such a trailer is refused. `--trailer` may still set one:
+  would be read as such a trailer is refused, before the operation changes
+  anything. `--trailer` may still set one:
   an importer outside acetone needs to, and it says so openly.
 
 ## Consequences
 
+- The marks in a CSV assume the comma is the separator. A spreadsheet that
+  splits at `;` can still make a formula out of part of a text, and quoting
+  does not stop it, as its quotes only count at the start of a cell.
 - The markdown report's lines change. `report --json` does not.
 - A trailer is still a claim, not a proof: whoever can write commits with git
   can write any trailer. Signatures are the answer to that.

@@ -456,11 +456,12 @@ fn json_of(value: &Value) -> serde_json::Value {
 
 /// `text` as a cell a spreadsheet keeps as text. Spreadsheets run a cell that
 /// starts with `=`, `+`, `-` or `@` (or their full-width forms, or a tab or
-/// carriage return before one) as a formula; a leading apostrophe marks it as
-/// text. A number is left as it is.
+/// line break before one) as a formula; a leading apostrophe marks it as
+/// text. A number is left as it is. This holds for a spreadsheet that splits
+/// cells at commas: one that splits at `;` makes its own cells of the text.
 pub(crate) fn spreadsheet_text(text: String) -> String {
     let formula = text.starts_with([
-        '=', '+', '-', '@', '\t', '\r', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+        '=', '+', '-', '@', '\t', '\r', '\n', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
     ]);
     if formula && text.parse::<f64>().is_err() {
         format!("'{text}")
@@ -633,5 +634,15 @@ mod tests {
         assert_eq!(value["name"], serde_json::json!("web1"));
         // A property this node lacks is absent, not null.
         assert!(value.get("os").is_none());
+    }
+
+    #[test]
+    fn text_that_a_spreadsheet_would_run_is_marked() {
+        for text in ["=1", "+a", "-a", "@a", "\t=1", "\r=1", "\n=1", "\u{ff1d}1"] {
+            assert_eq!(spreadsheet_text(text.into()), format!("'{text}"));
+        }
+        for text in ["a=1", "-1.5", "+2", ""] {
+            assert_eq!(spreadsheet_text(text.into()), text);
+        }
     }
 }

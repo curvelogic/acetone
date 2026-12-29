@@ -219,6 +219,9 @@ pub fn run(
     for (token, value) in &trailers {
         acetone_store::validate_trailer(token, value)?;
     }
+    if let Some(message) = &opts.message {
+        acetone_store::validate_message(message, &trailers)?;
+    }
 
     // Records stream in batches (ADR-0062): extraction interleaves with
     // staging, so a failure mid-stream is cleaned up by

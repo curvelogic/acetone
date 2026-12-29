@@ -78,7 +78,8 @@ pub use consolidate::{ConsolidateOptions, ConsolidateStats};
 pub use error::StoreError;
 pub use git::{
     ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore, GitStoreOptions, MAX_SYMREF_DEPTH,
-    MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors, WorkspaceStart, validate_trailer,
+    MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors, WorkspaceStart, validate_message,
+    validate_trailer,
 };
 pub use hash::Hash;
 pub use store::{

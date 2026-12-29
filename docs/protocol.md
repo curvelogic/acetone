@@ -160,8 +160,8 @@ Streamed frame vocabulary (each carries the request's `id`):
   sync.
 - **`commit`** `{message, trailer?, allow_empty?, author?}` → `ok {"commit":
   <hex>}`. `trailer` is an array of `"Key=value"` strings recorded as
-  commit trailers. A `message` whose last paragraph reads as an
-  `Acetone-…` trailer is refused.
+  commit trailers. A `message` that is empty, or whose last paragraph
+  reads as an `Acetone-…` trailer, is refused and changes nothing.
 - **`author`** (on `commit`, `import` and `merge`) is `{"name":
   <string>, "email": <string>}`, the commit's git author. Absent or
   `null`, the commit is authored by the neutral `acetone
@@ -187,7 +187,8 @@ Streamed frame vocabulary (each carries the request's `id`):
   "The change report" below), and `count` is their number; an
   abort answers `ok {"aborted": true}`. Conflicts are **data**, not
   errors, resolved via `resolve`/writes then `commit` (`message`
-  defaults to `"merge"`). `author` applies to the commit a clean merge
+  defaults to `"merge"`, and is checked before the merge starts, by
+  `commit`'s rule). `author` applies to the commit a clean merge
   writes; a fast-forward writes none, and a conflicted merge is
   completed by `commit`, which takes its own `author`.
   If listing the conflicts fails after the merge has stopped on them,

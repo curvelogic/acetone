@@ -882,4 +882,5 @@ pub fn acetone_store::GitStore::read_head(&self, &str) -> core::result::Result<c
 pub fn acetone_store::GitStore::read_ref(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::set_head(&self, &str, &str) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::write_ref(&self, &str, core::option::Option<&acetone_store::Hash>, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
+pub fn acetone_store::validate_message(&str, &[(alloc::string::String, alloc::string::String)]) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::validate_trailer(&str, &str) -> core::result::Result<(), acetone_store::StoreError>

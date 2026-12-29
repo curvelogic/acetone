@@ -2088,6 +2088,14 @@ fn message_trailers(message: &[u8]) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Check a commit's message and trailers as
+/// [`create_commit`](crate::CommitStore::create_commit) will. For callers
+/// that change a ref before they write the commit: check first, so that a
+/// refused message leaves nothing changed.
+pub fn validate_message(message: &str, trailers: &[(String, String)]) -> Result<(), StoreError> {
+    assemble_message(message, trailers).map(|_| ())
+}
+
 /// Assemble the stored commit message: the message proper plus, if any, a
 /// final paragraph of trailers in git trailer format.
 fn assemble_message(message: &str, trailers: &[(String, String)]) -> Result<String, StoreError> {
@@ -2113,8 +2121,8 @@ fn assemble_message(message: &str, trailers: &[(String, String)]) -> Result<Stri
             return Err(StoreError::InvalidTrailer {
                 token,
                 reason: "acetone records provenance under this name, so the text of a \
-                         message may not set it; give it as a trailer (`--trailer`), or \
-                         reword the message's last paragraph"
+                         message may not set it; reword the message's last paragraph \
+                         (`acetone commit` can set the trailer, with `--trailer`)"
                     .to_owned(),
             });
         }
@@ -2316,7 +2324,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_message_is_rejected_even_with_trailers() {
+    fn message_text_may_not_set_a_reserved_trailer() {
         // The text of a message may carry trailers of its own, but not the
         // ones acetone records provenance with.
         assert!(assemble_message("s\n\nSigned-off-by: A <a@b.c>", &[]).is_ok());
@@ -2340,6 +2348,10 @@ mod tests {
         let given = pairs(&[("Reviewed-by", "B")]);
         let message = assemble_message("s\n\nAcetone-Source: x", &given).unwrap();
         assert_eq!(super::message_trailers(message.as_bytes()), given);
+    }
+
+    #[test]
+    fn empty_message_is_rejected_even_with_trailers() {
         assert!(assemble_message("", &pairs(&[("T", "v")])).is_err());
         assert!(assemble_message("  \n", &[]).is_err());
     }

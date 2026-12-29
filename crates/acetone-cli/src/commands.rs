@@ -2164,12 +2164,9 @@ fn report(repo_path: &Path, graph: Option<&str>, from: &str, to: &str, json: boo
     if json {
         emit_json(&doc);
     } else {
-        // The markdown embeds repository-controlled free text (commit
-        // subjects, labels, property names): sanitise line-wise at the
-        // terminal boundary, as every human path does. The daemon streams
-        // the raw artefact instead — it is data to the peer, and the
-        // displaying side owns its own boundary (the fsck-findings
-        // precedent).
+        // The rendering already escapes what comes from the graph, so the
+        // daemon gives the same text. Sanitising each line is the terminal
+        // boundary every human path has, whatever it is given.
         let md = crate::report::render_markdown(&doc);
         for line in md.trim_end().lines() {
             outln!("{}", sanitise_line(line));
