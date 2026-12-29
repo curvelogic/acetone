@@ -23,11 +23,12 @@ workspace moved: the swing named the ref used before each graph had its own.
    before the swing, and holds its own worktree's writer lock throughout.
    Finishing an interrupted run looks too, before it moves any ref, and keeps
    the journal if it refuses. A worktree without a workspace reads what its
-   `HEAD` names and does not count: on a branch it follows by itself, and with
-   a detached `HEAD` it stays on the old commit, which the backups keep. So the way out is to
-   commit or discard, then delete the workspace ref. `git worktree remove` is
-   not advised: after a commit by acetone it needs `--force`, which would also
-   drop uncommitted code in a repository shared with code.
+   `HEAD` names and does not count: on a branch it follows by itself, and with a
+   detached `HEAD` it stays on the old commit, which the backups keep. So the
+   way out is to commit or discard, then delete the workspace ref.
+   `git worktree remove` is not advised: after a commit by acetone it needs
+   `--force`, which would also drop uncommitted code in a repository shared
+   with code.
 2. **Every branch and tag that moves is backed up**, in the same ref
    transaction, at `refs/acetone/migrate-backups/<n>/heads/<branch>` or
    `…/tags/<tag>`, where `n` counts migrations. For a co-tenant graph the

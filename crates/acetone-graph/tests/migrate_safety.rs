@@ -472,13 +472,10 @@ fn an_error_after_a_resume_tells_of_it() {
     );
 }
 
-/// A merge whose conflicts were all resolved to what this branch had leaves the
-/// workspace as the commit is, but it is still a merge, and the commit it waits
-/// to join would be left on the old history.
-#[test]
-fn migrate_refuses_a_resolved_merge() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (repo, path) = repository(dir.path());
+/// A repository in the middle of a merge whose conflicts were all resolved to
+/// what this branch had, so that the workspace is as the commit is.
+fn resolved_merge(dir: &Path) -> (Repository, PathBuf) {
+    let (repo, path) = repository(dir);
     let set = |value: i64| {
         let mut tx = repo.begin_write().expect("begin");
         let props = BTreeMap::from([("v".to_owned(), Value::Int(value))]);
@@ -490,11 +487,23 @@ fn migrate_refuses_a_resolved_merge() {
     repo.checkout_branch("side/one").expect("checkout");
     set(200);
     repo.checkout_branch("main").expect("checkout");
+    merge_to_ours(&repo);
+    (repo, path)
+}
+
+fn merge_to_ours(repo: &Repository) {
     let outcome = repo.merge("side/one", "merge").expect("merge");
     assert!(matches!(outcome, MergeOutcome::Conflicts(_)));
     repo.resolve_all(ResolveSide::Ours).expect("resolve");
     assert_eq!(repo.workspace_manifest().expect("ws").conflicts, None);
+}
 
+/// The merge is still unfinished, and the commit it waits to join would be left
+/// on the old history.
+#[test]
+fn migrate_refuses_a_resolved_merge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, path) = resolved_merge(dir.path());
     let before = refs(&path);
     let refused = rewrite_history(&repo, &small_chunks());
     assert!(
@@ -505,6 +514,32 @@ fn migrate_refuses_a_resolved_merge() {
     let tx = repo.begin_write().expect("begin");
     tx.commit("merged", &[], None).expect("finish the merge");
     rewrite_history(&repo, &small_chunks()).expect("migrate");
+    assert_sound(&repo);
+}
+
+/// The same merge begun while a migration lies interrupted stops the resume
+/// before any ref moves, and aborting it, as advised, lets it go on.
+#[test]
+fn resuming_refuses_a_resolved_merge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, path) = resolved_merge(dir.path());
+    repo.abort_merge().expect("abort");
+    rewrite_history_with_hook(&repo, &small_chunks(), |_| {
+        Err(GraphError::Migrate("power cut".into()))
+    })
+    .expect_err("stopped");
+    merge_to_ours(&repo);
+
+    let before = refs(&path);
+    let pending = pending_migration(&repo).expect("read");
+    let refused = rewrite_history(&repo, &small_chunks()).expect_err("mid-merge");
+    assert!(refused.to_string().contains("merge --abort"), "{refused}");
+    assert_eq!(refs(&path), before);
+    assert_eq!(pending_migration(&repo).expect("read"), pending);
+
+    repo.abort_merge().expect("abort");
+    let report = rewrite_history(&repo, &small_chunks()).expect("resume");
+    assert_eq!(report.recovered, pending);
     assert_sound(&repo);
 }
 

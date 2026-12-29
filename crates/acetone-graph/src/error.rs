@@ -278,10 +278,10 @@ pub enum GraphError {
         /// commit would move a branch that it has still to move.
         interrupted: bool,
     },
-    /// `migrate` finished an interrupted migration, then could not do what it
-    /// was asked to.
+    /// `migrate` finished an interrupted migration, then failed at the one it
+    /// was asked for.
     #[error(
-        "an interrupted migration was finished first{}, but nothing was done after that",
+        "an interrupted migration was finished first{}, but the new one failed",
         backups.as_ref().map(|at| format!(" (the old history is kept under {at})")).unwrap_or_default()
     )]
     AfterRecovery {

@@ -441,6 +441,15 @@ fn recover_pending(repo: &Repository) -> Result<Option<MigrateJournal>, GraphErr
         .any(|(swing, current)| current.as_ref() != Some(&swing.new));
     if unfinished {
         check_no_other_workspace(repo, true)?;
+        // A merge begun since holds a commit of the old history, and resolved
+        // to this side it leaves the workspace at its journalled value.
+        if repo.merge_head()?.is_some() {
+            return Err(GraphError::Migrate(
+                "cannot finish an interrupted migration during a merge, which could not be \
+                 completed afterwards. Run `acetone merge --abort`, then migrate again"
+                    .into(),
+            ));
+        }
     }
     let mut remaining: Vec<RefSwing> = Vec::new();
     for (swing, current) in journal.swings.iter().zip(current) {

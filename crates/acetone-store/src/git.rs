@@ -1125,10 +1125,10 @@ impl GitStore {
     }
 
     /// The other worktrees of this repository that hold any ref in `names`, as
-    /// paths to show a user, each with the names it holds, the main one first. A linked worktree counts
-    /// whether or not its directory still exists, until `git worktree prune`
-    /// forgets it. One that cannot be read is an error, so that a guard built
-    /// on this does not fail open.
+    /// paths to show a user, each with the names it holds, the main one first.
+    /// A linked worktree counts whether or not its directory still exists,
+    /// until `git worktree prune` forgets it. One that cannot be read is an
+    /// error, so that a guard built on this does not fail open.
     pub fn other_worktrees_with_ref(
         &self,
         names: &[&str],
