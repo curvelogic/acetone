@@ -9,12 +9,15 @@
 //! content (the merge commit's own hash embeds a wall-clock timestamp, so
 //! content — not commit identity — is what must reproduce).
 
+mod common;
+
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use acetone_graph::GraphError;
 use acetone_graph::merge::{ConflictMap, MergeConflict, MergeOutcome};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_graph::{GraphError, fsck};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
@@ -320,12 +323,7 @@ fn merging_into_an_unborn_branch_adopts_theirs_wholesale() {
         dst.workspace_manifest().expect("ws").encode(),
         manifest_bytes(&dst, "seed")
     );
-    let report = fsck(&dst).expect("fsck");
-    assert!(
-        !report.has_errors(),
-        "fsck must be clean after adoption: {:?}",
-        report.errors().collect::<Vec<_>>()
-    );
+    assert_sound(&dst);
     // Determinism/idempotence: re-merging the adopted branch is a no-op.
     match dst.merge("seed", "again").expect("merge again") {
         MergeOutcome::AlreadyUpToDate => {}
