@@ -401,6 +401,13 @@ fine.)
   than its label declares, and `fsck` said clean. The manual says how to repair
   one. Format impact: none.
 
+- **`resolve --all-ours` or `--all-theirs` no longer stops at a relationship
+  whose node that side deleted** (ADR-0028, acetone-dxhx.15). It was refused
+  until the relationship was deleted. The resolution is now saved and names
+  the relationship, and `commit` refuses until it is repaired, as when the
+  merge itself leaves one. The library's `Repository::resolve_all` and the
+  daemon's `resolve` behave the same. Format impact: none.
+
 - **A relationship added and deleted in one transaction no longer needs its
   ends** (acetone-dxhx.14). Such a transaction, which only the library can
   write, was refused with `DanglingEdge` if it also deleted one of the ends,
