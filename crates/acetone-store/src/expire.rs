@@ -30,7 +30,7 @@ use gix::ObjectId;
 use gix::object::Kind;
 
 use crate::consolidate::{fsync_dir, is_valid_pack_stem, remove_if_present, write_synced};
-use crate::error::StoreError;
+use crate::error::{StoreError, reason};
 use crate::git::{
     ACETONE_DIR, ANCHORS_ENTRY, GitStore, MANIFEST_ENTRY, START_ENTRY, SUMMARY_ENTRY,
 };
@@ -294,6 +294,7 @@ impl GitStore {
                         dir.join(name),
                         gix::lock::acquire::Fail::Immediately,
                         Some(dir.clone()),
+                        0,
                     );
                     if lock.is_err() {
                         kept.extend(named);
@@ -512,7 +513,7 @@ impl GitStore {
                 }
                 members.push(shard);
                 for (rest, oid, is_tree) in read(shard)? {
-                    if is_tree || format!("{prefix}{rest}") != oid.to_string() {
+                    if is_tree || format!("{prefix}{rest}") != *oid {
                         return None;
                     }
                     members.push(oid);
@@ -580,13 +581,13 @@ pub(crate) fn push_children(
     match kind {
         Kind::Commit => {
             let commit = gix::objs::CommitRef::from_bytes(data, oid.kind())
-                .map_err(|e| StoreError::corrupt("commit for consolidation", e.to_string()))?;
+                .map_err(|e| StoreError::corrupt("commit for consolidation", reason(&e)))?;
             stack.push(commit.tree());
             stack.extend(commit.parents());
         }
         Kind::Tree => {
             let tree = gix::objs::TreeRef::from_bytes(data, oid.kind())
-                .map_err(|e| StoreError::corrupt("tree for consolidation", e.to_string()))?;
+                .map_err(|e| StoreError::corrupt("tree for consolidation", reason(&e)))?;
             for entry in tree.entries {
                 // A submodule's commit lives in another repository.
                 if !entry.mode.is_commit() {
@@ -596,7 +597,7 @@ pub(crate) fn push_children(
         }
         Kind::Tag => {
             let tag = gix::objs::TagRef::from_bytes(data, oid.kind())
-                .map_err(|e| StoreError::corrupt("tag for consolidation", e.to_string()))?;
+                .map_err(|e| StoreError::corrupt("tag for consolidation", reason(&e)))?;
             stack.push(tag.target());
         }
         Kind::Blob => {}

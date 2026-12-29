@@ -21,10 +21,16 @@ fine.)
 - **A limit on the memory a query holds** (ADR-0087):
   `QueryLimits::max_memory_bytes`, 4 GiB by default, with
   `with_max_memory_bytes` to change it. It counts what the query's rows,
-  values and pending changes hold at one moment, by a fixed estimate, so a
-  query meets it at the same point on every machine.
+  values and pending changes hold at one moment, the index entries a write
+  adds and removes included, by a fixed estimate, so a query meets it at the
+  same point on every machine.
 
 ### Changed
+
+- **`CALL` works in a query that writes** (acetone-i8z), as in
+  `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
+  fail with a message about a provider. A procedure reads what is saved, not
+  what the same query has changed so far.
 
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
   error and exits non-zero** (acetone-i0at.3). Queries answer from these
@@ -55,6 +61,21 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Breaking: `WHERE` after `WITH DISTINCT`, or after a `WITH` that
+  aggregates, reads only what the `WITH` keeps** (acetone-7qw.24), as
+  `ORDER BY` already did. `MATCH (n:P) WITH count(*) AS c WHERE n.id = 1
+  RETURN c` used to test one arbitrary node of the group and answer with the
+  count of all of them; it is now refused as an undefined variable. **What to
+  do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
+  A long chain of `WITH` clauses also no longer slows down with each clause.
+
+- **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
+  these are refused where the variable is not projected: in `ORDER BY` after
+  `DISTINCT` or an aggregation, as in `RETURN DISTINCT m.x AS x ORDER BY
+  size([(n)-->(b) | 1])`, and in a returned expression that also aggregates,
+  as in `RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c`. **What to
+  do:** project the variable too, here `n`.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 
@@ -72,6 +93,20 @@ fine.)
   write that meets a limit while its changes are checked. **What to do:** add
   a match arm for it, and call `into_changes` last.
 
+- **Breaking: a node and its label's key can no longer disagree** (ADR-0094,
+  acetone-dxhx.5). `put-node` refuses an undeclared label, as Cypher does.
+  Declaring a label over nodes already stored under it, by any route, is
+  refused if one of them holds another value, or null, for a key property or
+  has a key of another length, and the error lists the nodes. So is writing
+  such a node. Otherwise the declaration now rebuilds the indexes that it
+  changes, which used to go wrong silently: a lookup by the new key could miss
+  a node. `rekey` drops a key property the record repeats, which kept the old
+  value. **What to do:** declare a label before `put-node`; where a
+  declaration is refused, name the key something those records do not hold.
+  Run `acetone reindex` once if an earlier version declared a label over
+  existing nodes. Format impact: none. Library: new
+  `GraphError::KeyDeclarationContradicted` and `NodeContradictsKey`.
+
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
   verb) is now `report_version` 2: each `conflicts.items[]` entry names
@@ -84,6 +119,50 @@ fine.)
   tagged `{"$type": …}` objects. The markdown report renders from those fields and no longer
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
+
+- **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
+  NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
+  used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to
+  do:** where a query appends the answer of a null test to a list, as in
+  `xs + b IS NULL`, write `xs + (b IS NULL)`.
+
+- **Breaking: some numeric functions answer differently at the edges**
+  (acetone-ujss.2). `toInteger` of a number no integer can hold, or of
+  not-a-number, is an error instead of the nearest integer or 0. `round`
+  takes a tie towards positive infinity, so `round(-2.5)` is -2, not -3.
+  `sum` no longer reports an overflow that a later row or a float would have
+  avoided. `'\u+041'` is no longer accepted as an escape. **What to do:**
+  test a value's range before `toInteger` if it may be out of it, as in
+  `CASE WHEN abs(x) < 9e18 THEN toInteger(x) END`; to round a negative tie
+  away from zero, write `-round(-x)`.
+
+- **Breaking: a `CREATE` or `MERGE` pattern can no longer read what it has
+  not created yet** (acetone-ujss.3). `CREATE (a:P {id: 1, name: a.name})`
+  stored no name; it is now refused, naming the variable. The same goes for a
+  relationship, or the path, read from its own pattern before it exists. An
+  element created earlier in the pattern can still be read. **What to do:**
+  write the value itself, or `SET` it after the `CREATE`.
+
+- **Breaking: `SKIP` and `LIMIT` refuse a variable from the rows before the
+  query runs** (acetone-ujss.3), as openCypher does. `LIMIT n.id` failed
+  later, with a message about null, and `LIMIT coalesce(n.id, 5)` ran as if
+  every `n.id` were null. **What to do:** use a number or a parameter.
+
+- **`SET n = {…}` and `SET n += {…}` accept a map that keeps the key**
+  (acetone-ujss.4). Naming the label used to refuse any whole map, even one
+  that repeated the key as it was. What counts now is whether the key
+  changes, judged when the statement is saved, with or without the label.
+  **Breaking:** that also covers a node the same statement created, so
+  `CREATE (n:P {id: 1}) SET n += $map` with another `id` in the map is
+  refused. **What to do:** create the node with the key it should have.
+  Library: new `BindError::VariableNotYetCreated` and
+  `RowVariableInSkipOrLimit`, and `PersistError::KeyDropped`; `WriteChanges`
+  has a private field, so take one from `MutableGraph::into_changes`.
+
+- **`AND` and `OR` stop at a left side that decides the answer**
+  (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
+  right side written as a number, string, list or map is still an error, as
+  in `false AND 1`.
 
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).
@@ -121,6 +200,17 @@ fine.)
   if a merge commit settled a conflict by hand, check the other properties
   that merge listed for the same node.
 
+- **Breaking: a `CALL` beside other clauses needs `YIELD`** (acetone-i8z), as
+  in openCypher. `CALL acetone.log() MATCH (n) RETURN n` gave no rows, and
+  `MATCH (n) CALL acetone.log()` dropped `n`. **What to do:** name the columns,
+  as in `CALL acetone.log() YIELD commit, subject`; the error lists them. A
+  `CALL` that is the whole query still needs none. Library: new
+  `BindError::CallNeedsYield`.
+
+- **A query that ends in `CALL … YIELD …` gives the columns of every `CALL`
+  in it**, not only the last (acetone-i8z). A `WITH` between them still ends
+  what came before it.
+
 - **Breaking: two worktrees can no longer undo each other's commits**
   (ADR-0089). `checkout` refuses a branch another worktree has checked out,
   and so does `branch -d`. `commit` refuses when the branch has moved off the
@@ -143,6 +233,16 @@ fine.)
   signatures are unchanged, but the curated `acetone-core` surface can
   no longer produce a commit whose committer is the author. Only the
   store-level `NewCommit::committer` field sets a committer directly.
+
+- **acetone now builds on gix 0.90** (acetone-cnbg), the library it reads and
+  writes git repositories with. Stored data and hashes are unchanged. Three
+  things look different. Errors that come from git storage are worded
+  differently, and give the whole chain of causes. The message of a tag
+  signed with SSH or X.509 no longer includes the signature, as was already
+  so for PGP; a tag message holding a `-----BEGIN PGP MESSAGE-----` block now
+  counts as signed. A search for the repository that starts inside a
+  symlinked directory climbs from the directory the link points to, as git
+  does.
 
 ### Added
 
