@@ -1232,6 +1232,31 @@ fn sigterm_drains_a_live_connection_after_its_request() {
     assert!(!socket.exists(), "the socket stays unlinked");
 }
 
+/// The readiness line promises the graceful drain: a SIGTERM sent the moment
+/// it is read is never met by the default disposition (acetone-qw8k). Many
+/// daemons start at once, each on its own repository, because the gap this
+/// guards against is microseconds wide on an idle machine.
+#[test]
+fn sigterm_straight_after_readiness_always_drains() {
+    std::thread::scope(|scope| {
+        for i in 0..32 {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let repo = dir.path().join("repo");
+                let init = acetone(dir.path(), &["init", repo.to_str().unwrap()]);
+                assert!(init.status.success(), "{init:?}");
+                let socket = dir.path().join("acetone.sock");
+                for _ in 0..4 {
+                    let mut daemon = start_daemon(&repo, &socket);
+                    sigterm(&daemon);
+                    let status = wait_exit(&mut daemon, 30);
+                    assert!(status.success(), "daemon {i} drained: {status:?}");
+                }
+            });
+        }
+    });
+}
+
 /// A second SIGTERM during the drain means the host is done waiting: the
 /// daemon exits at once, nonzero, rather than sitting out the grace period
 /// behind an idle peer (PR #276 review SF-1 — SIGTERM must never become a
