@@ -21,10 +21,16 @@ fine.)
 - **A limit on the memory a query holds** (ADR-0087):
   `QueryLimits::max_memory_bytes`, 4 GiB by default, with
   `with_max_memory_bytes` to change it. It counts what the query's rows,
-  values and pending changes hold at one moment, by a fixed estimate, so a
-  query meets it at the same point on every machine.
+  values and pending changes hold at one moment, the index entries a write
+  adds and removes included, by a fixed estimate, so a query meets it at the
+  same point on every machine.
 
 ### Changed
+
+- **`CALL` works in a query that writes** (acetone-i8z), as in
+  `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
+  fail with a message about a provider. A procedure reads what is saved, not
+  what the same query has changed so far.
 
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
   error and exits non-zero** (acetone-i0at.3). Queries answer from these
@@ -99,6 +105,27 @@ fine.)
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
 
+- **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
+  NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
+  used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to
+  do:** where a query appends the answer of a null test to a list, as in
+  `xs + b IS NULL`, write `xs + (b IS NULL)`.
+
+- **Breaking: some numeric functions answer differently at the edges**
+  (acetone-ujss.2). `toInteger` of a number no integer can hold, or of
+  not-a-number, is an error instead of the nearest integer or 0. `round`
+  takes a tie towards positive infinity, so `round(-2.5)` is -2, not -3.
+  `sum` no longer reports an overflow that a later row or a float would have
+  avoided. `'\u+041'` is no longer accepted as an escape. **What to do:**
+  test a value's range before `toInteger` if it may be out of it, as in
+  `CASE WHEN abs(x) < 9e18 THEN toInteger(x) END`; to round a negative tie
+  away from zero, write `-round(-x)`.
+
+- **`AND` and `OR` stop at a left side that decides the answer**
+  (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
+  right side written as a number, string, list or map is still an error, as
+  in `false AND 1`.
+
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).
   Changing a relationship type's discriminator was already refused while
@@ -145,6 +172,17 @@ fine.)
   `exec::WriteChanges` has two new fields. **What to do with an old merge:**
   if a merge commit settled a conflict by hand, check the other properties
   that merge listed for the same node.
+
+- **Breaking: a `CALL` beside other clauses needs `YIELD`** (acetone-i8z), as
+  in openCypher. `CALL acetone.log() MATCH (n) RETURN n` gave no rows, and
+  `MATCH (n) CALL acetone.log()` dropped `n`. **What to do:** name the columns,
+  as in `CALL acetone.log() YIELD commit, subject`; the error lists them. A
+  `CALL` that is the whole query still needs none. Library: new
+  `BindError::CallNeedsYield`.
+
+- **A query that ends in `CALL … YIELD …` gives the columns of every `CALL`
+  in it**, not only the last (acetone-i8z). A `WITH` between them still ends
+  what came before it.
 
 - **Breaking: two worktrees can no longer undo each other's commits**
   (ADR-0089). `checkout` refuses a branch another worktree has checked out,

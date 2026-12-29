@@ -54,5 +54,15 @@ whole or not at all, and one sort, which the memory limit bounds.
   key, those the save makes included. So it may save about half the limit in
   one statement, and less where keys are long: a relationship's key holds the
   keys of both its ends, and is copied six times.
+- A write also counts the index entries it changes, each of which holds the
+  indexed values whole. An entry added is counted once, with three copies more
+  while its index is written, and an entry removed twice. Indexes are written
+  one at a time, so those further copies are counted for the largest only. The
+  records are gone by then, and make room. One statement may so save about a
+  sixth of the limit in long indexed text.
+- The save reads each touched node once and keeps the entries of every index
+  until they are written. Reading the nodes again for each index would hold
+  only one index's entries, but cost that many times the reads; several
+  indexes over the same long text are rare.
 - Tried and rejected: measuring the allocator, which differs by machine and
   build and counts other threads; and a limit on the total ever built, above.

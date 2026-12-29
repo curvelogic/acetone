@@ -4,7 +4,8 @@
 //! and surfaces any breach as a structured [`GraphViolation`] conflict — data,
 //! not an error — leaving the repository untouched at the commit-graph level.
 
-use acetone_graph::fsck;
+mod common;
+
 use acetone_graph::merge::{
     Endpoint, GraphViolation, ManifestMerge, MergeConflict, MergeOutcome, merge_manifests,
 };
@@ -16,6 +17,7 @@ use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_prolly::{BatchOp, apply_batch, scan};
 use acetone_store::GitStore;
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -687,11 +689,7 @@ fn repository_merge_of_an_indexed_repo_commits_and_stays_fsck_clean() {
         MergeOutcome::Merged(_) | MergeOutcome::FastForward(_) => {}
         other => panic!("expected a completed merge, got {other:?}"),
     }
-    assert!(
-        !fsck::check(&repo).expect("fsck").has_errors(),
-        "a merged indexed repository must be fsck-clean: {:?}",
-        fsck::check(&repo).expect("fsck").findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -745,22 +743,14 @@ fn resolving_a_cell_conflict_on_an_indexed_property_keeps_the_index_consistent()
     assert!(repo.merge_head().expect("merge head").is_some());
     // Mid-merge: the conflicted node is absent, so the index carries no entry
     // for it, and fsck's index-consistency check passes over the partial graph.
-    assert!(
-        !fsck::check(&repo).expect("fsck").has_errors(),
-        "mid-merge index must be consistent: {:?}",
-        fsck::check(&repo).expect("fsck").findings
-    );
+    assert_sound(&repo);
 
     repo.resolve_all(ResolveSide::Ours).expect("resolve");
     let tx = repo.begin_write().expect("begin");
     tx.commit("complete", &[], None).expect("commit");
 
     // Post-resolution: exactly one index entry (region = eu → node 1), fsck clean.
-    assert!(
-        !fsck::check(&repo).expect("fsck").has_errors(),
-        "post-resolution index must be consistent: {:?}",
-        fsck::check(&repo).expect("fsck").findings
-    );
+    assert_sound(&repo);
     let merged = repo.workspace_manifest().expect("manifest");
     let root = merged
         .indexes
