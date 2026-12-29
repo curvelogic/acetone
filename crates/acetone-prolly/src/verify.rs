@@ -4,11 +4,11 @@
 //! [`collect_reachable_chunks`](crate::collect_reachable_chunks) — which
 //! only needs child *addresses* and therefore never reads leaves — this
 //! walk reads every chunk's bytes (root, internal nodes and leaves) and
-//! validates each against its position in the tree with the same checks
-//! the read paths apply in `read_node`: the level tag must match the level
-//! the tree claims, the child's last key must equal its parent's boundary
-//! claim, and its first key must lie above the preceding sibling's. A
-//! chunk that fails any check, or that the store cannot return, is a
+//! validates each against its position in the tree with the same check
+//! the read paths apply (`Located` in `node.rs`): the level tag must match
+//! the level the tree claims, the child's last key must equal its parent's
+//! boundary claim, and its first key must lie above the preceding sibling's.
+//! A chunk that fails any check, or that the store cannot return, is a
 //! [`ChunkFault`].
 //!
 //! # Totality (hostile input)
@@ -40,10 +40,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use acetone_store::{Bytes, ChunkStore, Hash};
+use acetone_store::{ChunkStore, Hash};
 
 use crate::Root;
-use crate::node::{Node, decode_node_self};
+use crate::node::{Located, Node, NodeRef, decode_node_self};
 
 /// Why a chunk referenced by a tree fails verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,25 +72,11 @@ pub struct ChunkFault {
     pub reason: String,
 }
 
-/// One pending reference to verify: a chunk address plus the constraints
-/// its position in the tree imposes.
-struct Reference {
-    hash: Hash,
-    /// The level the tree says this chunk sits at.
-    level: u8,
-    /// The parent's claim about this child's largest key (`None` for the
-    /// root, which has no parent).
-    last_key: Option<Bytes>,
-    /// The preceding sibling's largest key: an exclusive lower bound on
-    /// this chunk's smallest key (`None` for a first child or the root).
-    min_key: Option<Bytes>,
-}
-
 /// A cached inner node: enough to re-check any parent's claim about it and
 /// to enumerate its children, without re-reading the chunk.
 struct InnerNode {
     level: u8,
-    children: Vec<(Bytes, Hash)>,
+    children: Vec<NodeRef>,
 }
 
 /// Read and validate every chunk reachable from `root`, returning every
@@ -110,12 +96,7 @@ pub fn verify_reachable<S: ChunkStore>(store: &S, root: &Root) -> Vec<ChunkFault
     // referenced from several places yields one finding.
     let mut reported: HashSet<Hash> = HashSet::new();
 
-    let mut frontier: Vec<Reference> = vec![Reference {
-        hash: root.hash(),
-        level: root.top_level(),
-        last_key: None,
-        min_key: None,
-    }];
+    let mut frontier = vec![Located::root(root)];
 
     while let Some(reference) = frontier.pop() {
         // A chunk we have already decoded as an inner node: re-check this
@@ -131,9 +112,9 @@ pub fn verify_reachable<S: ChunkStore>(store: &S, root: &Root) -> Vec<ChunkFault
         // would need overlapping, non-orderable sibling ranges, which the
         // ancestor check rejects first.
         if let Some(inner) = inner_cache.get(&reference.hash) {
-            let first = inner.children.first().map(|(k, _)| k.as_ref());
-            let last = inner.children.last().map(|(k, _)| k.as_ref());
-            if let Some(reason) = position_fault(inner.level, first, last, &reference) {
+            let first = inner.children.first().map(|r| r.last_key.as_ref());
+            let last = inner.children.last().map(|r| r.last_key.as_ref());
+            if let Some(reason) = position_fault(&reference, inner.level, first, last) {
                 faults.push(ChunkFault {
                     hash: reference.hash,
                     kind: ChunkFaultKind::Corrupt,
@@ -184,7 +165,7 @@ pub fn verify_reachable<S: ChunkStore>(store: &S, root: &Root) -> Vec<ChunkFault
             }
         };
 
-        if let Some(reason) = position_fault(level, node.first_key(), node.last_key(), &reference) {
+        if let Some(reason) = position_fault(&reference, level, node.first_key(), node.last_key()) {
             // Mis-positioned: report it and do not descend (its children's
             // claimed positions would be meaningless).
             faults.push(ChunkFault {
@@ -195,25 +176,8 @@ pub fn verify_reachable<S: ChunkStore>(store: &S, root: &Root) -> Vec<ChunkFault
             continue;
         }
 
-        if let Node::Inner(refs) = node {
-            let children: Vec<(Bytes, Hash)> =
-                refs.iter().map(|r| (r.last_key.clone(), r.hash)).collect();
-            let child_level = level - 1;
-            // The first child inherits *this* node's own lower bound (the
-            // ancestor bound threaded down the left spine); each later child
-            // is bounded below by its preceding sibling's last key. Losing
-            // this inheritance on the first child was a false-clean: a leaf
-            // on the left spine could hold keys below its position and pass.
-            let mut prev: Option<Bytes> = reference.min_key.clone();
-            for (last_key, hash) in &children {
-                frontier.push(Reference {
-                    hash: *hash,
-                    level: child_level,
-                    last_key: Some(last_key.clone()),
-                    min_key: prev.take(),
-                });
-                prev = Some(last_key.clone());
-            }
+        if let Node::Inner(children) = node {
+            frontier.extend((0..children.len()).map(|i| reference.child(&children, i)));
             // Cache after enqueueing: this hash is now "expanded".
             inner_cache.insert(reference.hash, InnerNode { level, children });
         }
@@ -222,33 +186,13 @@ pub fn verify_reachable<S: ChunkStore>(store: &S, root: &Root) -> Vec<ChunkFault
     faults
 }
 
-/// Check a chunk against the constraints its position imposes, mirroring
-/// the checks [`crate::node::read_node`] applies on the read paths. Returns
-/// `Some(reason)` on the first violation, `None` when the chunk sits where
-/// the tree says it does.
+/// [`Located::position_fault`], worded as a finding about the chunk.
 fn position_fault(
+    reference: &Located,
     level: u8,
     first_key: Option<&[u8]>,
     last_key: Option<&[u8]>,
-    reference: &Reference,
 ) -> Option<String> {
-    if level != reference.level {
-        return Some(format!(
-            "level tag {level} where the tree requires level {}",
-            reference.level
-        ));
-    }
-    if let Some(want) = reference.last_key.as_deref() {
-        match last_key {
-            Some(got) if got == want => {}
-            _ => return Some("chunk does not end at the key its parent declares".to_owned()),
-        }
-    }
-    if let Some(min) = reference.min_key.as_deref()
-        && let Some(first) = first_key
-        && first <= min
-    {
-        return Some("chunk contains keys below its position in the tree".to_owned());
-    }
-    None
+    let fault = reference.position_fault(level, first_key, last_key)?;
+    Some(format!("chunk {fault}"))
 }

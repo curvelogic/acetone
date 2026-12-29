@@ -10,11 +10,13 @@
 
 mod common;
 
+use std::ops::Bound;
+
 use proptest::prelude::*;
 
 use acetone_prolly::{
-    BatchOp, ChunkFaultKind, ChunkParams, Hash, Root, apply_batch, bulk_load, empty, get,
-    reachable_chunks, scan, verify_reachable,
+    BatchOp, ChunkFaultKind, ChunkParams, Hash, ProllyError, Root, apply_batch, bulk_load, diff,
+    empty, estimate_entries, get, reachable_chunks, scan, scan_rev, verify_reachable,
 };
 use acetone_store::ChunkStore;
 use common::{Map, MemStore, bulk_entries};
@@ -307,8 +309,7 @@ fn self_referencing_inner_node_cannot_trap_the_walk() {
 #[test]
 fn first_child_spine_bound_is_inherited() {
     // Regression for a proven false-clean: the exclusive lower bound must be
-    // inherited down the FIRST-child spine, exactly as the read paths do
-    // (tree::get / Descent::descend use `prev_last_key.or(min_key_exclusive)`).
+    // inherited down the FIRST-child spine.
     //
     // Tree (honestly content-addressed, no bit-rot):
     //   root L2 [("c", A1), ("zz", B1)]
@@ -354,6 +355,87 @@ fn first_child_spine_bound_is_inherited() {
             .any(|f| f.hash == l0 && f.kind == ChunkFaultKind::Corrupt),
         "verify must flag L0 as corrupt (keys below its position), got {faults:?}"
     );
+}
+
+/// Reads, both scans, diffs and rebuilds refuse a node whose last key is the
+/// one its parent declares but whose first key belongs before it, and say so
+/// before yielding anything from it. Each used to take the node for sound
+/// somewhere: only `get` and `verify_reachable` checked the lower bound.
+#[test]
+fn every_walk_refuses_a_node_with_keys_below_its_position() {
+    let store = MemStore::new();
+    let put = |chunk: Vec<u8>| store.put(&chunk).expect("put");
+    let ab = put(leaf(&[(b"a", b"1"), (b"b", b"1")]));
+    // "a" belongs in the leaf before this one.
+    let misplaced = put(leaf(&[(b"a", b"wrong"), (b"d", b"1")]));
+    let flat = Root::new(
+        put(inner(1, &[(b"b", ab), (b"d", misplaced)])),
+        2,
+        ChunkParams::default(),
+    )
+    .expect("root");
+    // The same one level up: the inner node's own first key is misplaced.
+    let a = put(leaf(&[(b"a", b"wrong")]));
+    let d = put(leaf(&[(b"d", b"1")]));
+    let left = put(inner(1, &[(b"b", ab)]));
+    let right = put(inner(1, &[(b"a", a), (b"d", d)]));
+    let tall = Root::new(
+        put(inner(2, &[(b"b", left), (b"d", right)])),
+        3,
+        ChunkParams::default(),
+    )
+    .expect("root");
+    let other = bulk_load(
+        &store,
+        ChunkParams::default(),
+        [(b"e".to_vec(), b"1".to_vec())],
+    )
+    .expect("other");
+
+    fn refused<T>(what: &str, result: Result<T, ProllyError>) {
+        match result {
+            Err(ProllyError::Corrupt { reason, .. }) => {
+                assert!(reason.contains("below its position"), "{what}: {reason}");
+            }
+            Err(err) => panic!("{what}: {err}"),
+            Ok(_) => panic!("{what}: accepted the misplaced node"),
+        }
+    }
+    for (height, root) in [("flat", &flat), ("tall", &tall)] {
+        let name = |what: &str| format!("{height} {what}");
+        refused(&name("get"), get(&store, root, b"d"));
+        // Entering at the misplaced node, with nothing read before it.
+        let from_c = (Bound::Included(b"c".as_slice()), Bound::Unbounded);
+        let forward = scan(&store, root, from_c).and_then(|mut s| s.next().transpose());
+        refused(&name("scan"), forward);
+        let reverse = scan_rev(&store, root, ..).and_then(|mut s| s.next().transpose());
+        refused(&name("reverse scan"), reverse);
+        // Stepping into it from the node before.
+        let all = scan(&store, root, ..).and_then(|s| s.collect::<Result<Vec<_>, _>>());
+        refused(&name("full scan"), all);
+        for (a, b) in [(root, &other), (&other, root)] {
+            let entries = diff(&store, a, b).and_then(|d| d.collect::<Result<Vec<_>, _>>());
+            refused(&name("diff"), entries);
+        }
+        // The first change lands on the misplaced node. The second lands
+        // before it and re-chunks it. The third leaves it as the only subtree.
+        let put_c = BatchOp::Put(b"c".to_vec(), b"2".to_vec());
+        refused(&name("change to it"), apply_batch(&store, root, [put_c]));
+        let delete = |key: &[u8]| BatchOp::Delete(key.to_vec());
+        refused(
+            &name("change before it"),
+            apply_batch(&store, root, [delete(b"b")]),
+        );
+        if height == "tall" {
+            refused(
+                "tall delete before it",
+                apply_batch(&store, root, [delete(b"a"), delete(b"b")]),
+            );
+            refused("tall anchor walk", reachable_chunks(&store, root));
+        }
+        refused(&name("estimate"), estimate_entries(&store, root));
+        assert!(!verify_reachable(&store, root).is_empty(), "{height}");
+    }
 }
 
 #[test]

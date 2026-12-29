@@ -475,7 +475,7 @@ pub struct acetone_prolly::Scan<'s, S>
 impl<S: acetone_store::store::ChunkStore> core::iter::traits::iterator::Iterator for acetone_prolly::Scan<'_, S>
 pub type acetone_prolly::Scan<'_, S>::Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_prolly::ProllyError>
 pub fn acetone_prolly::Scan<'_, S>::next(&mut self) -> core::option::Option<Self::Item>
-impl<'s, S> !core::marker::Freeze for acetone_prolly::Scan<'s, S>
+impl<'s, S> core::marker::Freeze for acetone_prolly::Scan<'s, S>
 impl<'s, S> core::marker::Send for acetone_prolly::Scan<'s, S> where S: core::marker::Sync
 impl<'s, S> core::marker::Sync for acetone_prolly::Scan<'s, S> where S: core::marker::Sync
 impl<'s, S> core::marker::Unpin for acetone_prolly::Scan<'s, S>

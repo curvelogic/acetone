@@ -35,7 +35,7 @@ use acetone_model::records::{EdgeRecord, NodeRecord, RecordEncodeError};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_model::values::encode_value;
 use acetone_prolly::{
-    BatchOp, ChunkParams, Root, apply_batch, diff as prolly_diff, empty, get,
+    BatchOp, ChunkParams, ProllyError, Root, apply_batch, diff as prolly_diff, empty, get,
     merge as prolly_merge, scan,
 };
 use acetone_store::{ChunkStore, Hash};
@@ -371,7 +371,7 @@ pub enum ManifestMerge {
 /// common `base`. Deterministic and symmetric for a clean merge: the merged
 /// roots depend only on the three inputs' contents, not on which side is
 /// "ours" (Invariant #4). All three must share the repository's chunk
-/// parameters.
+/// parameters; [`ProllyError::ParamsMismatch`] otherwise.
 ///
 /// A map-clean result is then graph-validated ([`validate_merged`]); any
 /// dangling edge or constraint breach the merge introduces demotes it to
@@ -386,11 +386,10 @@ pub fn merge_manifests<S: ChunkStore>(
     // Chunk parameters are fixed per repository (spec §3.2); all three
     // manifests must agree. `to_root(params)` below stamps base's params
     // onto every side, which would defeat the prolly `ParamsMismatch`
-    // guard, so assert the precondition the public API documents.
-    debug_assert!(
-        ours.chunk_params == params && theirs.chunk_params == params,
-        "merge inputs must share chunk parameters (fixed per repository)"
-    );
+    // guard, so check it here.
+    if ours.chunk_params != params || theirs.chunk_params != params {
+        return Err(ProllyError::ParamsMismatch.into());
+    }
     let mut cells = Vec::new();
 
     let schema = merge_one(

@@ -277,3 +277,32 @@ fn stale_ref_lock_error_prints_the_cause_once() {
         "the lock failure must appear exactly once: {text}"
     );
 }
+
+#[test]
+fn an_unindexable_value_prints_its_cause_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = repo_with_schema(dir.path());
+    let declared = acetone(
+        &repo,
+        &[
+            "declare-index",
+            "by_region",
+            "--label",
+            "Company",
+            "--property",
+            "region",
+        ],
+    );
+    assert!(declared.status.success(), "{}", stderr(&declared));
+    let out = acetone(
+        &repo,
+        &[
+            "query",
+            "CREATE (:Company {name: 'A', region: reduce(acc = [], x IN range(1, 128) | [acc])})",
+        ],
+    );
+    assert!(!out.status.success());
+    let text = stderr(&out);
+    assert!(text.contains("cannot be indexed on (region)"), "{text}");
+    assert_eq!(occurrences(&text, "exceeds maximum depth"), 1, "{text}");
+}

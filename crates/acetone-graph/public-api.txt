@@ -567,6 +567,10 @@ pub acetone_graph::error::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::error::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::error::GraphError::TagExists
 pub acetone_graph::error::GraphError::TagExists::name: alloc::string::String
+pub acetone_graph::error::GraphError::Unindexable
+pub acetone_graph::error::GraphError::Unindexable::node: alloc::string::String
+pub acetone_graph::error::GraphError::Unindexable::properties: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::Unindexable::source: acetone_model::graph_keys::GraphKeyError
 pub acetone_graph::error::GraphError::UnresolvedRefspec
 pub acetone_graph::error::GraphError::UnresolvedRefspec::refspec: alloc::string::String
 pub acetone_graph::error::GraphError::ValueEncode(acetone_model::values::ValueEncodeError)
@@ -2468,6 +2472,10 @@ pub acetone_graph::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::GraphError::TagExists
 pub acetone_graph::GraphError::TagExists::name: alloc::string::String
+pub acetone_graph::GraphError::Unindexable
+pub acetone_graph::GraphError::Unindexable::node: alloc::string::String
+pub acetone_graph::GraphError::Unindexable::properties: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::Unindexable::source: acetone_model::graph_keys::GraphKeyError
 pub acetone_graph::GraphError::UnresolvedRefspec
 pub acetone_graph::GraphError::UnresolvedRefspec::refspec: alloc::string::String
 pub acetone_graph::GraphError::ValueEncode(acetone_model::values::ValueEncodeError)

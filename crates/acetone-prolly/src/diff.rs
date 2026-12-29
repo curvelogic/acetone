@@ -15,7 +15,7 @@ use acetone_store::{Bytes, ChunkStore};
 
 use crate::Root;
 use crate::error::ProllyError;
-use crate::node::{Node, NodeRef, read_node};
+use crate::node::{Located, Node};
 
 /// One changed key: `before` is the value in `a`, `after` the value in
 /// `b`; `None` means absent on that side. Equal values are never emitted.
@@ -33,11 +33,8 @@ pub struct DiffEntry {
 struct Region {
     /// Level of the nodes the refs point at.
     level: u8,
-    a: Vec<NodeRef>,
-    b: Vec<NodeRef>,
-    /// True only for the initial region holding the two root references,
-    /// whose `last_key`s are placeholders rather than parent claims.
-    pseudo: bool,
+    a: Vec<Located>,
+    b: Vec<Located>,
 }
 
 /// Ordered stream of differences between two roots. Yields `Err` once and
@@ -62,11 +59,10 @@ pub struct Diff<'s, S> {
 /// Incremental key-merge of one level-0 region: reads each side's next
 /// leaf only when its entry buffer runs dry.
 struct LeafMerge {
-    a_refs: std::vec::IntoIter<NodeRef>,
-    b_refs: std::vec::IntoIter<NodeRef>,
+    a_refs: std::vec::IntoIter<Located>,
+    b_refs: std::vec::IntoIter<Located>,
     a: std::collections::VecDeque<(Bytes, Bytes)>,
     b: std::collections::VecDeque<(Bytes, Bytes)>,
-    pseudo: bool,
 }
 
 impl LeafMerge {
@@ -77,7 +73,6 @@ impl LeafMerge {
             b_refs: region.b.into_iter(),
             a: std::collections::VecDeque::new(),
             b: std::collections::VecDeque::new(),
-            pseudo: region.pseudo,
         }
     }
 
@@ -85,15 +80,13 @@ impl LeafMerge {
     fn top_up<S: ChunkStore>(
         store: &S,
         buf: &mut std::collections::VecDeque<(Bytes, Bytes)>,
-        refs: &mut std::vec::IntoIter<NodeRef>,
-        pseudo: bool,
+        refs: &mut std::vec::IntoIter<Located>,
     ) -> Result<(), ProllyError> {
         while buf.is_empty() {
             let Some(r) = refs.next() else { return Ok(()) };
-            let expect_last = (!pseudo).then_some(r.last_key.as_ref());
-            match read_node(store, &r.hash, 0, expect_last, None)? {
+            match r.read(store)? {
                 Node::Leaf(entries) => buf.extend(entries),
-                Node::Inner(_) => unreachable!("level 0 checked by read_node"),
+                Node::Inner(_) => unreachable!("level 0 checked by the read"),
             }
         }
         Ok(())
@@ -102,8 +95,8 @@ impl LeafMerge {
     /// The next difference in this region, or `None` when it is drained.
     fn next_entry<S: ChunkStore>(&mut self, store: &S) -> Result<Option<DiffEntry>, ProllyError> {
         loop {
-            Self::top_up(store, &mut self.a, &mut self.a_refs, self.pseudo)?;
-            Self::top_up(store, &mut self.b, &mut self.b_refs, self.pseudo)?;
+            Self::top_up(store, &mut self.a, &mut self.a_refs)?;
+            Self::top_up(store, &mut self.b, &mut self.b_refs)?;
             match (self.a.front(), self.b.front()) {
                 (None, None) => return Ok(None),
                 (Some(_), None) => {
@@ -175,52 +168,36 @@ pub fn diff<'s, S: ChunkStore>(
         out.done = true;
         return Ok(out);
     }
-    // Start from pseudo-references to the two roots, expanding the taller
-    // side until both runs point at nodes of the same level.
-    let pseudo = |root: &Root| NodeRef {
-        last_key: Bytes::new(),
-        hash: root.hash,
-    };
+    // Start from the two roots, expanding the taller side until both runs
+    // point at nodes of the same level.
     let mut la = a.top_level();
     let mut lb = b.top_level();
-    let mut ra = vec![pseudo(a)];
-    let mut rb = vec![pseudo(b)];
+    let mut ra = vec![Located::root(a)];
+    let mut rb = vec![Located::root(b)];
     while la > lb {
-        ra = expand(store, &ra, la, true)?;
+        ra = expand(store, &ra)?;
         la -= 1;
     }
     while lb > la {
-        rb = expand(store, &rb, lb, true)?;
+        rb = expand(store, &rb)?;
         lb -= 1;
     }
-    // The initial region skips last-key claim checks: at least one side
-    // still holds a placeholder root reference (and after height
-    // alignment the other side's refs, though real, sit next to it).
-    // Every deeper region carries real claims and is fully checked.
     out.regions.push(Region {
         level: la,
         a: ra,
         b: rb,
-        pseudo: true,
     });
     Ok(out)
 }
 
-/// Read every node in `refs` (which are at `level`) and concatenate their
-/// children. `pseudo` marks root references whose `last_key` is not a real
-/// parent claim and must not be verified.
-fn expand<S: ChunkStore>(
-    store: &S,
-    refs: &[NodeRef],
-    level: u8,
-    pseudo: bool,
-) -> Result<Vec<NodeRef>, ProllyError> {
+/// Read every node in `refs`, which are above level 0, and concatenate their
+/// children.
+fn expand<S: ChunkStore>(store: &S, refs: &[Located]) -> Result<Vec<Located>, ProllyError> {
     let mut out = Vec::new();
     for r in refs {
-        let expect_last = (!pseudo).then_some(r.last_key.as_ref());
-        match read_node(store, &r.hash, level, expect_last, None)? {
-            Node::Inner(children) => out.extend(children),
-            Node::Leaf(_) => unreachable!("level > 0 checked by read_node"),
+        match r.read(store)? {
+            Node::Inner(children) => out.extend((0..children.len()).map(|i| r.child(&children, i))),
+            Node::Leaf(_) => unreachable!("level > 0 checked by the read"),
         }
     }
     Ok(out)
@@ -243,8 +220,8 @@ impl<S: ChunkStore> Diff<'_, S> {
                 self.leaves = Some(LeafMerge::new(region));
                 continue;
             }
-            let ca = expand(self.store, &region.a, region.level, region.pseudo)?;
-            let cb = expand(self.store, &region.b, region.level, region.pseudo)?;
+            let ca = expand(self.store, &region.a)?;
+            let cb = expand(self.store, &region.b)?;
             // Push sub-regions in reverse so the earliest is on top.
             let mut subs = align_regions(&ca, &cb, region.level - 1);
             subs.reverse();
@@ -256,8 +233,8 @@ impl<S: ChunkStore> Diff<'_, S> {
 /// Scan two same-level child runs covering the same key span, skipping
 /// hash-equal children and grouping each maximal mismatched stretch into a
 /// key-aligned region (the two sides re-align where their trailing
-/// `last_key`s agree).
-fn align_regions(a: &[NodeRef], b: &[NodeRef], level: u8) -> Vec<Region> {
+/// `last_key`s agree). Every reference here is a child, so it has one.
+fn align_regions(a: &[Located], b: &[Located], level: u8) -> Vec<Region> {
     let mut regions = Vec::new();
     let mut i = 0usize;
     let mut j = 0usize;
@@ -267,11 +244,11 @@ fn align_regions(a: &[NodeRef], b: &[NodeRef], level: u8) -> Vec<Region> {
             j += 1;
             continue;
         }
-        let mut ra: Vec<NodeRef> = Vec::new();
-        let mut rb: Vec<NodeRef> = Vec::new();
+        let mut ra: Vec<Located> = Vec::new();
+        let mut rb: Vec<Located> = Vec::new();
         loop {
-            let a_span = ra.last().map(|r| r.last_key.as_ref());
-            let b_span = rb.last().map(|r| r.last_key.as_ref());
+            let a_span = ra.last().map(|r| r.last_key.as_deref());
+            let b_span = rb.last().map(|r| r.last_key.as_deref());
             if let (Some(x), Some(y)) = (a_span, b_span)
                 && x == y
             {
@@ -302,7 +279,6 @@ fn align_regions(a: &[NodeRef], b: &[NodeRef], level: u8) -> Vec<Region> {
             level,
             a: ra,
             b: rb,
-            pseudo: false,
         });
     }
     regions
