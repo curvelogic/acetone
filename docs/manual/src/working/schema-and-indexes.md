@@ -301,6 +301,52 @@ not declare a property type at all until the same release that added
 enforcement, so a graph you built with `acetone` commands has never been able
 to reach this state. Neither can any graph written since, whatever built it.
 
+### A node that contradicts its key
+
+A node's key values live in its key, and its other properties beside it. Up to
+0.7.0, `put-node` followed by `declare-label` could leave a node that held one
+of its key properties a second time, with another value. Such a node answers to
+two names: `h.name` reads the value held beside the key, and `h` in a
+relationship or `get-node` goes by the key. A write that keeps the disagreement
+is now refused, and `fsck` names the nodes that have it:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / nodes: node contradicts its label's key: "Host" ["db1"] holds "name" = "db01" beside it; replace the node
+fsck: 0 error(s), 1 advisory(ies)
+```
+
+A null counts as another value, since it hides the key. So does a key with more
+or fewer values than the label declares.
+
+If the label's key is one property, and the node's key one value, `put-node`
+replaces the node and keeps its relationships. Give it every property the node
+should have, as it also drops those you leave out and the node's secondary
+labels:
+
+```console
+$ acetone put-node Host db1 --prop os=linux
+```
+
+Otherwise delete the node in a query, then create it and its relationships
+again. A query sees what the node holds, not its key: here `h.name` is `db01`.
+A key with fewer values than the label's reads as null for the ones it lacks,
+unless the node holds that property beside its key, so list by a value the key
+does have. One with more reads as if it stopped at the label's last. Another node may
+really have the key this one seems to have, so list first, with the condition
+after a `WITH`:
+
+```console
+$ acetone query 'MATCH (h:Host) WITH h WHERE h.name = "db01" RETURN h'
+```
+
+The `WITH` matters. Without it the query may look the key up and show only the
+sound node, though a `DELETE` with the same condition would take both. If the
+list has more than one node, add a property that only the wrong one has. Then
+put `DETACH DELETE h` in place of `RETURN h` and change nothing else. If no
+property tells them apart, that deletes them all: create each again. A commit
+that holds such a node keeps it, and `fsck` goes on naming that commit.
+
 ## Changing schema on a populated graph
 
 Schema declarations are ordinary workspace writes: they take effect
@@ -315,6 +361,21 @@ label level too:
 $ acetone declare-label Host --key serial
 error: saving workspace: cannot change the key of label "Host": nodes already exist under its current key (node identity is immutable — redeclare before adding data, or use migrate)
 ```
+
+A merge is held to the same rule. If one branch redeclares the key of a label
+it has no nodes of, while another branch adds nodes under the old key, the merge
+stops with a `stale-key` conflict for each of those nodes. `CALL
+acetone.conflicts()` gives the key now declared in `base` and the one the node
+was written under in `ours`.
+
+The merged workspace already reads these nodes under the new key, so a query
+shows an old key value under the new name, and in place of a property of that
+name. Before you delete a node, take its old key values from the `key` column,
+where they stand in the order of the names in `ours`. To see its other
+properties and its relationships as they were, query the branch that has it
+with `--at`. Then `DETACH DELETE` it, commit the merge, and create it again
+under the new key. If you would rather keep the old key, run `acetone merge --abort`
+and declare it again on the other branch first.
 
 **2. Redeclaring a label replaces its whole constraint set.** `declare-label`
 is declarative, not additive: the label's constraints become exactly what the

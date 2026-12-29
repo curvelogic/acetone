@@ -54,7 +54,8 @@ severities:
 - **`[error]`** — the version is damaged: some data cannot be read back
   faithfully. `fsck` exits non-zero.
 - **`[advisory]`** — a consistency property is violated but the data is
-  structurally intact (for example, a node breaching a declared constraint,
+  structurally intact (for example, a node breaching a declared constraint
+  or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
   or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
 Error findings you may meet, and where this chapter handles them: a manifest
@@ -68,7 +69,8 @@ canonical tree for its contents
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
-The advisory kinds are constraint breaches and "nothing to verify" refs.
+The advisory kinds are constraint breaches, nodes that contradict their label's
+key, and "nothing to verify" refs.
 
 ## A stale writer lock
 

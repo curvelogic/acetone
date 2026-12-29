@@ -28,6 +28,7 @@
 //! persisting the conflicts map and `resolve` arrive with acetone-14c.4.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::{Manifest, MapRoot};
@@ -194,6 +195,22 @@ pub enum GraphViolation {
         /// The discriminator the edge was written under (`None`: none).
         minted: Option<String>,
     },
+    /// A merged node written under a different key declaration from the one
+    /// the merged schema holds for its label (ADR-0096), the node counterpart
+    /// of `StaleDiscriminator`. One branch declared, changed or dropped the key
+    /// while it had no such node, which is legal, and the other branch wrote
+    /// the node under the old declaration. Left alone, its key values would be
+    /// read as other properties, or as none.
+    StaleKey {
+        /// The offending node's key (encoded).
+        node: Vec<u8>,
+        /// The key the merged schema declares for the node's label (`None`:
+        /// the merge dropped the declaration).
+        declared: Option<Vec<String>>,
+        /// The key the node was written under (`None`: its label was not
+        /// declared).
+        minted: Option<Vec<String>>,
+    },
     /// Two or more merged nodes of `label` share a value for a UNIQUE
     /// property (spec §2). `nodes` are the colliding node keys (encoded),
     /// in key order.
@@ -312,6 +329,30 @@ impl std::fmt::Display for GraphViolation {
                     display_edge_key(edge),
                     disc(minted),
                     disc(declared)
+                )
+            }
+            GraphViolation::StaleKey {
+                node,
+                declared,
+                minted,
+            } => {
+                let key = |k: &Option<Vec<String>>| match k {
+                    Some(names) => {
+                        let names: Vec<String> = names.iter().map(|n| format_label(n)).collect();
+                        format!("key ({})", names.join(", "))
+                    }
+                    None => "no key".to_owned(),
+                };
+                let way_on = match declared {
+                    Some(_) => "delete it, and create it again once the merge is committed",
+                    None => "declare the label again, or delete the node",
+                };
+                write!(
+                    f,
+                    "node {} was written under {} but the merged schema declares {}; {way_on}",
+                    display_node_key(node),
+                    key(minted),
+                    key(declared)
                 )
             }
             GraphViolation::UniqueViolation {
@@ -622,22 +663,24 @@ pub(crate) fn rebuild_reverse<S: ChunkStore>(
 
 /// Validate a map-clean merged manifest against `base` (acetone-14c.3):
 /// referential integrity (no dangling edges) and schema constraints
-/// (existence, declared types, relationship discriminators, UNIQUE),
+/// (existence, declared types, relationship discriminators, node keys, UNIQUE),
 /// re-checked over the keys the merge changed. Returns the violations in
 /// category order (dangling edges, then existence, then declared node types,
-/// then declared relationship types, then stale discriminators, then
-/// UNIQUE), each category in key order — deterministic, so the merge stays a
-/// pure function of its inputs (Invariant #4).
+/// then declared relationship types, then stale discriminators, then stale
+/// node keys, then UNIQUE), each category in key order — deterministic, so the
+/// merge stays a pure function of its inputs (Invariant #4).
 ///
-/// `ours` and `theirs` are the two merged sides. Only the discriminator check
-/// reads them: which declaration an edge was written under is a fact about
-/// the side that wrote it, not about the base or the merged state (ADR-0082).
+/// `ours` and `theirs` are the two merged sides. Only the discriminator and
+/// node key checks read them: which declaration an edge or a node was written
+/// under is a fact about the side that wrote it, not about the base or the
+/// merged state (ADR-0082, ADR-0096).
 ///
 /// Note the persisted conflicts map sorts `WrongType` *last* rather than
 /// third: its entry-key tag is 3;
-/// relationship type breaches carry tag 4 and stale discriminators tag 5,
-/// assigned after UNIQUE's 2 so existing conflict keys did not move. Both orders are deterministic, so Invariant #4
-/// holds either way, but `GraphError::MergeViolations` and
+/// relationship type breaches carry tag 4, stale discriminators tag 5 and
+/// stale node keys tag 6, assigned after UNIQUE's 2 so existing conflict keys
+/// did not move. Both orders are deterministic, so Invariant #4 holds either
+/// way, but `GraphError::MergeViolations` and
 /// `CALL acetone.conflicts()` therefore list the same merge's categories in
 /// different orders.
 ///
@@ -838,6 +881,17 @@ pub(crate) fn validate_merged<S: ChunkStore>(
         &mut violations,
     )?;
 
+    // Node keys (ADR-0096): the merge-time mirror of `check_label_key_stability`.
+    stale_keys(
+        store,
+        &labels,
+        base,
+        ours,
+        theirs,
+        &merged_nodes,
+        &mut violations,
+    )?;
+
     // UNIQUE: group merged nodes by (label, property, value); a group of two
     // or more is a collision. Report it when the merge is responsible — a
     // colliding node changed, or the constraint is newly declared.
@@ -952,6 +1006,104 @@ fn stale_discriminators<S: ChunkStore>(
                     minted: minted.map(str::to_owned),
                 },
             );
+        }
+    }
+    violations.extend(stale.into_values());
+    Ok(())
+}
+
+/// Report every merged node written under a different key declaration from the
+/// one the merged schema holds for its label (ADR-0096).
+///
+/// The reasoning is `stale_discriminators`': a save refuses to change a key
+/// while nodes of the label exist, so a node was written under its side's
+/// declaration, and the merge is responsible exactly when that differs from the
+/// merged schema's. Every such node the merged graph keeps is reported, with
+/// two exceptions, where the save check of ADR-0094 judges instead and only a
+/// node that contradicts the merged key is reported:
+///
+/// - The side did not declare the label. Its key values have no names yet, so
+///   the merge is a first declaration over them.
+/// - The base holds the node, and so does the other side, which has the merged
+///   declaration. That side has already moved the node to the new key, as
+///   far as it can be moved.
+///
+/// Costs a schema read per side and nothing more unless a side disagrees with
+/// the merged schema; then one scan of that side's nodes of each such label.
+/// Emitted in node-key order, each node once.
+fn stale_keys<S: ChunkStore>(
+    store: &S,
+    merged_labels: &BTreeMap<String, LabelDef>,
+    base: &Manifest,
+    ours: &Manifest,
+    theirs: &Manifest,
+    merged_nodes: &Root,
+    violations: &mut Vec<GraphViolation>,
+) -> Result<(), GraphError> {
+    let labels_of = |side: &Manifest| label_defs(store, &side.schema.to_root(side.chunk_params)?);
+    let (our_labels, their_labels) = (labels_of(ours)?, labels_of(theirs)?);
+    let key_in = |labels: &BTreeMap<String, LabelDef>, label: &str| {
+        labels.get(label).map(|def| def.key().to_vec())
+    };
+    let base_nodes = base.nodes.to_root(base.chunk_params)?;
+    let mut stale: BTreeMap<Vec<u8>, GraphViolation> = BTreeMap::new();
+    for (side, side_labels, other, other_labels) in [
+        (ours, &our_labels, theirs, &their_labels),
+        (theirs, &their_labels, ours, &our_labels),
+    ] {
+        let side_nodes = side.nodes.to_root(side.chunk_params)?;
+        let other_nodes = other.nodes.to_root(other.chunk_params)?;
+        let names: BTreeSet<&String> = side_labels.keys().chain(merged_labels.keys()).collect();
+        for label in names {
+            let declared = key_in(merged_labels, label);
+            let minted = key_in(side_labels, label);
+            if declared == minted {
+                continue;
+            }
+            let other_agrees = key_in(other_labels, label) == declared;
+            let prefix = acetone_model::graph_keys::node_label_prefix(label);
+            for item in scan(
+                store,
+                &side_nodes,
+                (Bound::Included(prefix.as_slice()), Bound::Unbounded),
+            )? {
+                let (raw_key, _) = item?;
+                if !raw_key.starts_with(&prefix) {
+                    break;
+                }
+                if stale.contains_key(raw_key.as_ref()) {
+                    continue;
+                }
+                let Some(record) = get(store, merged_nodes, &raw_key)? else {
+                    continue;
+                };
+                let adopted = minted.is_none()
+                    || (other_agrees
+                        && get(store, &base_nodes, &raw_key)?.is_some()
+                        && get(store, &other_nodes, &raw_key)?.is_some());
+                if adopted {
+                    let contradicts = match merged_labels.get(label) {
+                        Some(def) => crate::constraints::key_contradiction(
+                            &NodeKey::decode(&raw_key)?,
+                            &NodeRecord::decode(&record)?,
+                            def,
+                        )
+                        .is_some(),
+                        None => false,
+                    };
+                    if !contradicts {
+                        continue;
+                    }
+                }
+                stale.insert(
+                    raw_key.to_vec(),
+                    GraphViolation::StaleKey {
+                        node: raw_key.to_vec(),
+                        declared: declared.clone(),
+                        minted: minted.clone(),
+                    },
+                );
+            }
         }
     }
     violations.extend(stale.into_values());
