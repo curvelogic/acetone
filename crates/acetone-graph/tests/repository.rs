@@ -873,14 +873,14 @@ fn rekey_moves_a_node_and_its_edges_in_one_commit() {
     let other = node("Host", "other");
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(&other, &record(&[])).expect("node");
-    tx.save().expect("save");
+    tx.commit("other", &[], None).expect("commit");
     assert!(matches!(
         repo.rekey(&new, &other, "clash"),
         Err(GraphError::RekeyConflict { .. })
     ));
     assert!(matches!(
         repo.rekey(&new, &new, "self"),
-        Err(GraphError::RekeyConflict { .. })
+        Err(GraphError::RekeySameKey { .. })
     ));
     assert!(matches!(
         repo.rekey(&node("Host", "ghost"), &node("Host", "z"), "absent"),

@@ -504,6 +504,10 @@ pub acetone_graph::error::GraphError::KeyDeclarationContradicted
 pub acetone_graph::error::GraphError::KeyDeclarationContradicted::label: alloc::string::String
 pub acetone_graph::error::GraphError::KeyDeclarationContradicted::nodes: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::error::GraphError::KeyDeclarationContradicted::total: usize
+pub acetone_graph::error::GraphError::KeyLengthMismatch
+pub acetone_graph::error::GraphError::KeyLengthMismatch::got: usize
+pub acetone_graph::error::GraphError::KeyLengthMismatch::key: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::KeyLengthMismatch::label: alloc::string::String
 pub acetone_graph::error::GraphError::LabelKeyChanged
 pub acetone_graph::error::GraphError::LabelKeyChanged::label: alloc::string::String
 pub acetone_graph::error::GraphError::LockIo
@@ -555,9 +559,15 @@ pub acetone_graph::error::GraphError::PropertyTypeViolation::node: alloc::string
 pub acetone_graph::error::GraphError::PropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::error::GraphError::RecordDecode(acetone_model::records::RecordDecodeError)
 pub acetone_graph::error::GraphError::RecordEncode(acetone_model::records::RecordEncodeError)
+pub acetone_graph::error::GraphError::RekeyAcrossLabels
+pub acetone_graph::error::GraphError::RekeyAcrossLabels::new: alloc::string::String
+pub acetone_graph::error::GraphError::RekeyAcrossLabels::old: alloc::string::String
 pub acetone_graph::error::GraphError::RekeyConflict
 pub acetone_graph::error::GraphError::RekeyConflict::key: alloc::string::String
 pub acetone_graph::error::GraphError::RekeyConflict::label: alloc::string::String
+pub acetone_graph::error::GraphError::RekeySameKey
+pub acetone_graph::error::GraphError::RekeySameKey::key: alloc::string::String
+pub acetone_graph::error::GraphError::RekeySameKey::label: alloc::string::String
 pub acetone_graph::error::GraphError::RelDiscriminatorChanged
 pub acetone_graph::error::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::error::GraphError::RelTypeRenameConflict
@@ -2446,6 +2456,10 @@ pub acetone_graph::GraphError::KeyDeclarationContradicted
 pub acetone_graph::GraphError::KeyDeclarationContradicted::label: alloc::string::String
 pub acetone_graph::GraphError::KeyDeclarationContradicted::nodes: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::GraphError::KeyDeclarationContradicted::total: usize
+pub acetone_graph::GraphError::KeyLengthMismatch
+pub acetone_graph::GraphError::KeyLengthMismatch::got: usize
+pub acetone_graph::GraphError::KeyLengthMismatch::key: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::KeyLengthMismatch::label: alloc::string::String
 pub acetone_graph::GraphError::LabelKeyChanged
 pub acetone_graph::GraphError::LabelKeyChanged::label: alloc::string::String
 pub acetone_graph::GraphError::LockIo
@@ -2497,9 +2511,15 @@ pub acetone_graph::GraphError::PropertyTypeViolation::node: alloc::string::Strin
 pub acetone_graph::GraphError::PropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::GraphError::RecordDecode(acetone_model::records::RecordDecodeError)
 pub acetone_graph::GraphError::RecordEncode(acetone_model::records::RecordEncodeError)
+pub acetone_graph::GraphError::RekeyAcrossLabels
+pub acetone_graph::GraphError::RekeyAcrossLabels::new: alloc::string::String
+pub acetone_graph::GraphError::RekeyAcrossLabels::old: alloc::string::String
 pub acetone_graph::GraphError::RekeyConflict
 pub acetone_graph::GraphError::RekeyConflict::key: alloc::string::String
 pub acetone_graph::GraphError::RekeyConflict::label: alloc::string::String
+pub acetone_graph::GraphError::RekeySameKey
+pub acetone_graph::GraphError::RekeySameKey::key: alloc::string::String
+pub acetone_graph::GraphError::RekeySameKey::label: alloc::string::String
 pub acetone_graph::GraphError::RelDiscriminatorChanged
 pub acetone_graph::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::GraphError::RelTypeRenameConflict
