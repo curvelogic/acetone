@@ -3,6 +3,7 @@
 //! a provider-pluggable [`source::GraphSource`].
 
 pub mod adapter;
+mod anchor;
 pub mod eval;
 pub mod functions;
 pub mod governor;
