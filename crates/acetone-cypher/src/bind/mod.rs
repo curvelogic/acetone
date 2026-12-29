@@ -182,6 +182,48 @@ mod tests {
         );
     }
 
+    /// As above, for patterns that differ only in which variable they name
+    /// twice, or in where a child stands after them. When these shared a
+    /// digest, every sort key was compared with every projected one.
+    #[test]
+    fn grouping_key_validation_stays_linear_on_patterns() {
+        let chain: String = (0..60).map(|i| format!("--(a{i})")).collect();
+        let list = |tail: &str, alias: bool| {
+            let items: Vec<String> = (0..600)
+                .map(|i| {
+                    let alias = if alias {
+                        format!(" AS k{i}")
+                    } else {
+                        String::new()
+                    };
+                    format!("[(n){chain}{tail}]{alias}")
+                })
+                .collect();
+            items.join(", ")
+        };
+        for (projected, repeated) in [
+            ("--(a0) | 1", "--(a1) | 1"),
+            (" | [1][0..]", " | [1][..0]"),
+            (
+                " | CASE 1 WHEN 2 THEN 3 END",
+                " | CASE WHEN 1 THEN 2 ELSE 3 END",
+            ),
+        ] {
+            let query = format!(
+                "MATCH (n) RETURN DISTINCT n AS z, {} ORDER BY {}",
+                list(projected, true),
+                list(repeated, false)
+            );
+            let started = std::time::Instant::now();
+            bind_lenient(&query).expect("valid");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{repeated}: bind took {:?}",
+                started.elapsed()
+            );
+        }
+    }
+
     #[test]
     fn order_by_and_aggregation_scoping_families() {
         // acetone-1qj: the four TCK-pinned compile-time error families.
@@ -244,9 +286,9 @@ mod tests {
             "MATCH (n)-[:R]->(m) RETURN DISTINCT m.n AS z, \
              [(n)-[:R]->(b {n: m.n}) | 1] AS l \
              ORDER BY [(n)-[:R]->(b {n: m.n}) | 1]",
-            "MATCH (n)-[:R]->(m) RETURN m.n AS z, \
+            "MATCH (n)-[:R]->(m) RETURN n, m.n AS z, \
              size([(n)-[:R]->(b) | m.n]) + count(*) AS c",
-            "MATCH (n)-[:R]->(m) RETURN DISTINCT m.n AS z \
+            "MATCH (n)-[:R]->(m) RETURN DISTINCT n, m.n AS z \
              ORDER BY CASE WHEN (n)-[:R]->({n: m.n}) THEN 1 ELSE 0 END",
             // PR #244 review major 1: bound-tree matching makes
             // parenthesisation, backticks, whitespace and formatting
@@ -274,6 +316,167 @@ mod tests {
              ORDER BY reduce(a = 0, q IN [1,2] | a + n.x)",
             "MATCH (n) RETURN DISTINCT all(q IN [1,2] WHERE q > n.x) AS b \
              ORDER BY all(q IN [1,2] WHERE q > n.x)",
+        ] {
+            assert!(bind_lenient(query).is_ok(), "must stay valid: {query}");
+        }
+    }
+
+    /// acetone-7qw.24: a WHERE after DISTINCT or an aggregation, like ORDER
+    /// BY, reads only what the projection kept.
+    #[test]
+    fn where_after_grouping_reads_only_what_was_projected() {
+        for (query, name) in [
+            ("MATCH (n) WITH count(*) AS c WHERE n.id = 1 RETURN c", "n"),
+            (
+                "MATCH (n) WITH n.x AS x, count(n) AS c WHERE n.y > 0 RETURN x",
+                "n",
+            ),
+            (
+                "MATCH (n) WITH DISTINCT n.x AS x WHERE n.y > 0 RETURN x",
+                "n",
+            ),
+            (
+                "MATCH (n) WITH DISTINCT n.x AS x WHERE n.x > 0 AND n.y > 0 RETURN x",
+                "n",
+            ),
+            // What a pattern names is read too, wherever it stands in it.
+            ("MATCH (n) WITH count(*) AS c WHERE (n)-->() RETURN c", "n"),
+            (
+                "MATCH (n), (m) WITH n, count(*) AS c WHERE (n)-->(m) RETURN c",
+                "m",
+            ),
+            (
+                "MATCH (n)-[r]->() WITH n, count(*) AS c WHERE (n)-[r]->() RETURN c",
+                "r",
+            ),
+            (
+                "MATCH (n) WITH count(*) AS c WHERE size([(n)-->(b) | b]) > 0 RETURN c",
+                "n",
+            ),
+            (
+                "MATCH (n)-->(m) WITH DISTINCT m.x AS x WHERE size([(m)-->(b) | 1]) > 0 RETURN x",
+                "m",
+            ),
+            (
+                "MATCH (n)-->(m) RETURN DISTINCT m.x AS x \
+                 ORDER BY CASE WHEN (n)-->({x: m.x}) THEN 1 ELSE 0 END",
+                "n",
+            ),
+        ] {
+            match bind_lenient(query).unwrap_err() {
+                BindError::UndefinedVariable { name: found, .. } => {
+                    assert_eq!(found, name, "{query}");
+                }
+                other => panic!("{query}: {other:?}"),
+            }
+        }
+        let query = "MATCH (n)-->(m) RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c";
+        assert!(matches!(
+            bind_lenient(query).unwrap_err(),
+            BindError::AmbiguousAggregation { .. }
+        ));
+        for query in [
+            "MATCH (n) WITH n.x AS x, count(*) AS c WHERE n.x > 0 AND c > 1 RETURN x",
+            "MATCH (n) WITH DISTINCT n.x + 1 AS x WHERE n.x + 1 > 2 RETURN x",
+            "MATCH (n) WITH n, count(*) AS c WHERE n.y > 0 AND (n)-->() RETURN c",
+            "MATCH (n) WITH n AS m, count(*) AS c WHERE (n)-->() AND n.x = m.x RETURN c",
+            "MATCH (n) WITH n, count(*) AS c WHERE size([(n)-->(b) WHERE b.x = c | b.x]) > 0 RETURN c",
+            "MATCH (n) WITH collect(n) AS ns WHERE any(q IN ns WHERE (q)-->()) RETURN ns",
+            "MATCH (n) WITH n, count(*) AS c WHERE size([p = (n)-->() | length(p)]) > 0 RETURN c",
+            // Without grouping, WHERE may read what WITH drops.
+            "MATCH (n) WITH n.x AS x WHERE n.y > 0 AND (n)-->() RETURN x",
+        ] {
+            assert!(bind_lenient(query).is_ok(), "must stay valid: {query}");
+        }
+    }
+
+    /// Patterns match a projected key by shape, with the variables they
+    /// introduce matched by position (acetone-7qw.24).
+    #[test]
+    fn a_projected_pattern_may_be_repeated() {
+        let bind = |projected: &str, repeated: &str| {
+            bind_lenient(&format!(
+                "MATCH (n)-[r]->(m) RETURN DISTINCT {projected} AS v ORDER BY {repeated}"
+            ))
+        };
+        let first = "[(n)-[e:A|B*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]";
+        for (projected, repeated) in [
+            (first, first),
+            // The names a comprehension introduces do not matter.
+            (
+                first,
+                "[(n)-[f:A|B*1..2]->(c:L {x: m.x}) WHERE c.y = m.y | c.x + m.y]",
+            ),
+            ("[p = (n)-->() | length(p)]", "[q = (n)-->() | length(q)]"),
+            ("[(a)-->(a) | a.x]", "[(b)-->(b) | b.x]"),
+            ("(n)-->(m)", "(n)-->(m)"),
+            (
+                "[q IN [1, 2] | [(n)-->(b) WHERE b.x = q | b.x]]",
+                "[s IN [1, 2] | [(n)-->(c) WHERE c.x = s | c.x]]",
+            ),
+            (
+                "[q IN collect(n) | 1]",
+                "size([q IN collect(n) | 1]) + count(*)",
+            ),
+        ] {
+            assert!(
+                bind(projected, repeated).is_ok(),
+                "{projected} / {repeated}"
+            );
+        }
+        for repeated in [
+            "[(m)-[e:A|B*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)<-[e:A|B*1..2]-(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..3]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:K {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.y}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.x}) | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.x})-->() WHERE b.y = m.y | b.x + m.y]",
+        ] {
+            assert!(bind(first, repeated).is_err(), "{repeated}");
+        }
+        for (projected, repeated) in [
+            ("[(n)-->(b)-->(c) | b.x]", "[(n)-->(b)-->(c) | c.x]"),
+            ("[(n)-->(a)-->(b) | a.x]", "[(n)-->(a)-->(a) | a.x]"),
+            ("[(n)-->(a)-->(a) | a.x]", "[(n)-->(a)-->(b) | a.x]"),
+            ("[(n)-->(a)-->(a) | 1]", "[(n)-->(a)-->(b) | 1]"),
+            ("[(n)-->(a)-->(b) | 1]", "[(n)-->(a)-->(a) | 1]"),
+            ("[(n)-->(b) | b.x]", "[(n)-->(m) | m.x]"),
+            ("(n)-->(m)", "(m)-->(n)"),
+        ] {
+            assert!(
+                bind(projected, repeated).is_err(),
+                "{projected} / {repeated}"
+            );
+        }
+    }
+
+    /// TCK ReturnOrderBy6 [5] and WithOrderBy4 [20], and their neighbours.
+    #[test]
+    fn a_sort_key_that_aggregates_reads_only_simple_keys() {
+        for query in [
+            "MATCH (a)--(b) RETURN a.x + b.x, count(*) AS c ORDER BY a.x + b.x + count(*)",
+            "MATCH (a)--(b) WITH a.x + b.x AS s, count(*) AS c ORDER BY a.x + b.x + count(*) RETURN s",
+        ] {
+            assert!(
+                matches!(
+                    bind_lenient(query).unwrap_err(),
+                    BindError::AmbiguousAggregation { .. }
+                ),
+                "{query}"
+            );
+        }
+        let err = bind_lenient("MATCH (a)--(b) RETURN count(b.x) AS c ORDER BY a.x + count(b.x)")
+            .unwrap_err();
+        assert!(matches!(err, BindError::UndefinedVariable { .. }), "{err}");
+        for query in [
+            "MATCH (a)--(b) RETURN a.x AS x, count(b.x) AS c ORDER BY x + count(b.x)",
+            "MATCH (a)--(b) RETURN a.x AS x, count(b.x) AS c ORDER BY a.x + count(b.x)",
+            "MATCH (a)--(b) RETURN 1 AS one, a.x + 1 AS y, a.x AS x, count(*) AS c \
+             ORDER BY 1 + (a.x + 1) + count(*)",
         ] {
             assert!(bind_lenient(query).is_ok(), "must stay valid: {query}");
         }

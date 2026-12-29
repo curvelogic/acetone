@@ -309,6 +309,10 @@ $ acetone query 'MATCH (s:Service)-[:RUNS_ON]->(h:Host) WITH s, count(h) AS n WH
 2 rows
 ```
 
+That `WHERE` runs on the counted rows, so it can read only what the `WITH`
+keeps: here `s` and `n`, but not `h`. Conditions on a dropped variable belong
+in a `WHERE` before the `WITH`.
+
 **Top-N.** `WITH` also takes `ORDER BY` and `LIMIT`, so "the team owning the
 most services" is one pipeline:
 
