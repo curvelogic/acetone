@@ -190,7 +190,7 @@ answer exists:
 $ acetone merge bump-identity -m "merge bump-identity"
 merge produced 1 conflict(s):
   node "Service" ["identity"] property "version"
-resolve with `acetone resolve --all-ours|--all-theirs` (or write the conflicted entities), then `acetone commit` to complete — or `acetone merge --abort` to back out
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
 error: merge conflicts remain
 ```
 
@@ -205,7 +205,7 @@ $ acetone status
 On branch main
 HEAD: bce960e3498f2360d5e808b31288eb0ae7f245e0
 workspace: dirty
-merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or write the conflicted entities directly), or `acetone merge --abort`
+merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`
 nodes: 12, edges: 15, schema entries: 7
 ```
 
@@ -255,16 +255,49 @@ reproduces exactly the same result, conflict included:
 $ acetone merge bump-identity -m "merge bump-identity"
 merge produced 1 conflict(s):
   node "Service" ["identity"] property "version"
-resolve with `acetone resolve --all-ours|--all-theirs` (or write the conflicted entities), then `acetone commit` to complete — or `acetone merge --abort` to back out
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
 error: merge conflicts remain
 ```
 
 ## Resolving
 
-Cell conflicts are resolved either by **ordinary writes** (just `SET` the
-value you want on the conflicted entity) or wholesale with `acetone resolve`,
-taking every conflicted value from one side. Identity 2.5.0 genuinely
-shipped, so take the incoming side:
+Cell conflicts are resolved either by **ordinary writes** (`SET` the value
+you want on each conflicted property, or `REMOVE` it) or wholesale with
+`acetone resolve`, taking every conflicted value from one side. The two mix:
+`resolve` takes a side only for what is still conflicted.
+
+A write resolves only the properties it names. Say a merge conflicts on both
+`owner` and `tier` of one service, because each branch changed both:
+
+```console
+$ acetone merge handover -m "merge handover"
+merge produced 2 conflict(s):
+  node "Service" ["search"] property "owner"
+  node "Service" ["search"] property "tier"
+…
+```
+
+Until it is resolved, a conflicted property has no value in the workspace.
+Setting `owner` leaves `tier` in conflict, and `commit` refuses until that is
+decided too:
+
+```console
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s.owner = "discovery"'
+1 property set
+$ acetone status
+…
+merge: in progress, 1 conflict(s) to resolve (`acetone resolve --all-ours|--all-theirs`, or SET or REMOVE each conflicted property), or `acetone merge --abort`
+…
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s.tier = "critical"'
+1 property set
+$ acetone commit -m "merge handover"
+committed 9a7018f3aa1a13f360f6b6773f1be175b6dba959
+```
+
+Deleting the node or relationship resolves all its conflicts.
+
+Back in the registry, there is only `version` to settle. Identity 2.5.0
+genuinely shipped, so take the incoming side:
 
 ```console
 $ acetone resolve --all-theirs
