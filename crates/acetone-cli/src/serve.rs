@@ -952,6 +952,10 @@ fn run_query(
                     "columns": result.columns, "values": values,
                 }});
                 if let Err(e) = write_frame(stream, &frame) {
+                    // Nothing can follow a row that the peer took only in part.
+                    if e.is::<std::io::Error>() {
+                        return Err(e);
+                    }
                     return write_frame(
                         stream,
                         &json!({"id": id, "error": {
@@ -2545,6 +2549,34 @@ mod tests {
         let (stopped, _theirs) = reader.join().expect("reader");
         let held = ended.duration_since(stopped);
         assert!(held < ours.grace * 3 / 2, "held for {held:?}");
+    }
+
+    /// A row that was cut short is not answered with an error frame: that would
+    /// wait for the peer once more, and arrive inside the row.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_reader_that_stops_inside_a_row_ends_the_query() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = Repository::init(dir.path(), Default::default()).expect("init");
+        let (mut ours, mut theirs) = pair();
+        ours.grace = Duration::from_secs(1);
+        let request = json!({"params": {
+            "cypher": "RETURN $text AS text",
+            "parameters": {"text": "x".repeat(4 * 1024 * 1024)},
+        }});
+        let reader = std::thread::spawn(move || {
+            theirs.read_exact(&mut [0; 512 * 1024]).expect("part of it");
+            (Instant::now(), theirs)
+        });
+        assert!(run_query(&mut ours, &repo, &request, &json!(1), 60).is_err());
+        let ended = Instant::now();
+        drop(ours);
+        let (stopped, mut theirs) = reader.join().expect("reader");
+        let held = ended.duration_since(stopped);
+        assert!(held < Duration::from_millis(1500), "held for {held:?}");
+        let mut rest = Vec::new();
+        theirs.read_to_end(&mut rest).expect("the rest");
+        assert!(rest.iter().all(|b| *b == b'x'), "only the row was sent");
     }
 
     /// The last wait is cut to the time that is left.
