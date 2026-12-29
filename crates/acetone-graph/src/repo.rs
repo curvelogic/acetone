@@ -1205,8 +1205,9 @@ impl Repository {
     /// Rekey a node: change its identity from `old` to `new`. A key change
     /// is modelled as delete-plus-create (Invariant #3, spec §5.9): in one
     /// transaction the old node and its incident edges are removed and
-    /// recreated under the new key with the same records, then committed —
-    /// a single commit whose diff shows the transition. Errors if `old` is
+    /// recreated under the new key with the same records, less any key
+    /// property the node's record repeats (ADR-0094), then committed — a
+    /// single commit whose diff shows the transition. Errors if `old` is
     /// absent, if `new` already exists, or if `old == new`.
     pub fn rekey(&self, old: &NodeKey, new: &NodeKey, message: &str) -> Result<Hash, GraphError> {
         if old == new {
