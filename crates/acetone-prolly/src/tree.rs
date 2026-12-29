@@ -397,6 +397,46 @@ fn promote(outputs: Vec<OutItem>, opened: &[OpenedInner], next_level: u8) -> Vec
     items
 }
 
+/// The canonical root for a map whose every surviving entry lies under one
+/// untouched subtree.
+///
+/// A bulk load stops at the lowest level that chunks to a single node, so
+/// a canonical root is a leaf or has at least two children. A subtree taken
+/// from inside a larger tree need not: its node may be a parent of one
+/// child, which was fine beneath a sibling and is one level too tall as a
+/// root. Step down through such nodes to the one a fresh build would stop
+/// at.
+///
+/// Only a sole *subtree* needs this. A sole chunk at level 0 is a leaf, and
+/// a sole chunk above it was formed from the two or more outputs of the
+/// level below, so it has at least two children.
+fn collapse_root<S: ChunkStore>(
+    store: &S,
+    node: NodeRef,
+    level: u8,
+    params: ChunkParams,
+) -> Result<Root, ProllyError> {
+    let mut node = node;
+    let mut level = level;
+    while level > 0 {
+        let Node::Inner(mut refs) =
+            read_node(store, &node.hash, level, Some(&node.last_key), None)?
+        else {
+            unreachable!("level > 0 checked by read_node")
+        };
+        if refs.len() > 1 {
+            break;
+        }
+        node = refs.pop().expect("decode rejects empty inner nodes");
+        level -= 1;
+    }
+    Ok(Root {
+        hash: node.hash,
+        height: u32::from(level) + 1,
+        params,
+    })
+}
+
 /// Chunk level after level until a single root remains.
 fn build_levels<S: ChunkStore>(
     store: &S,
@@ -419,11 +459,7 @@ fn build_levels<S: ChunkStore>(
                     node,
                     level: sub_level,
                     ..
-                } => Root {
-                    hash: node.hash,
-                    height: u32::from(sub_level) + 1,
-                    params,
-                },
+                } => collapse_root(store, node, sub_level, params)?,
             });
         }
         if u32::from(level) + 1 >= MAX_HEIGHT {

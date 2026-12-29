@@ -7,7 +7,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use acetone_prolly::{ChunkParams, Root};
 use acetone_store::{Bytes, ChunkStore, Hash, StoreError};
+use proptest::prelude::*;
 
 // ---------------------------------------------------------------------------
 // In-memory ChunkStore
@@ -198,4 +200,86 @@ pub fn bulk_entries(n: usize, seed: u64) -> Map {
         m.insert(key, fill_bytes(vseed, vlen));
     }
     m
+}
+
+// ---------------------------------------------------------------------------
+// Chunk-parameter profiles
+// ---------------------------------------------------------------------------
+
+/// The chunk parameters acetone writes into every new repository
+/// (`acetone_graph::default_chunk_params`, which this crate cannot depend
+/// on). `ChunkParams::default()` is a different profile: same minimum and
+/// mask, a quarter of the maximum.
+pub fn shipped_params() -> ChunkParams {
+    ChunkParams::new(1024, 12, 65536).expect("shipped params")
+}
+
+/// Valid parameter profiles: the shipped one, the library default, and
+/// three awkward ones. Tiny chunks give high boundary churn, exercising the
+/// splice constantly, and reach three levels at a few hundred entries.
+pub fn param_profiles() -> Vec<ChunkParams> {
+    vec![
+        shipped_params(),
+        ChunkParams::default(),
+        ChunkParams::new(64, 6, 512).expect("tiny chunks"),
+        ChunkParams::new(900, 4, 1024).expect("min-dominated"),
+        ChunkParams::new(256, 20, 2048).expect("max-dominated"),
+    ]
+}
+
+/// Any one of [`param_profiles`], for properties whose maps are small.
+pub fn any_params() -> impl Strategy<Value = ChunkParams> {
+    prop::sample::select(param_profiles())
+}
+
+/// A profile with a bulk map size to go with it, weighted so that a useful
+/// share of cases reaches three levels under every profile. The shipped and
+/// default profiles need some 15,000 entries for that, so those cases are
+/// kept rare enough to stay cheap.
+pub fn params_and_size() -> impl Strategy<Value = (ChunkParams, usize)> {
+    let tiny = ChunkParams::new(64, 6, 512).expect("tiny chunks");
+    prop_oneof![
+        3 => (any_params(), 0usize..600),
+        5 => (Just(tiny), 100usize..1200),
+        1 => (Just(shipped_params()), 14_000usize..18_000),
+        1 => (Just(ChunkParams::default()), 14_000usize..18_000),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Tree shape
+// ---------------------------------------------------------------------------
+
+/// The last key of every leaf under `root`, in key order. A range that
+/// starts or ends just after one of these leaves whole subtrees untouched
+/// on that side, which an arbitrary cut almost never does. Reads the chunk
+/// format directly (pinned by `golden.rs`), since node decoding is private.
+pub fn leaf_ends(store: &MemStore, root: &Root) -> Vec<Vec<u8>> {
+    fn take<'a>(bytes: &mut &'a [u8], n: usize) -> &'a [u8] {
+        let (head, tail) = bytes.split_at(n);
+        *bytes = tail;
+        head
+    }
+    fn take_u32(bytes: &mut &[u8]) -> usize {
+        u32::from_be_bytes(take(bytes, 4).try_into().expect("four bytes")) as usize
+    }
+
+    let mut level = vec![(Vec::new(), root.hash())];
+    for _ in 1..root.height() {
+        let mut next = Vec::new();
+        for (_, hash) in &level {
+            let raw = store.raw(hash).expect("inner node present");
+            let mut bytes = raw.as_ref();
+            take(&mut bytes, 1);
+            for _ in 0..take_u32(&mut bytes) {
+                let key_len = take_u32(&mut bytes);
+                let key = take(&mut bytes, key_len).to_vec();
+                let hash_len = usize::from(take(&mut bytes, 1)[0]);
+                let child = Hash::from_bytes(take(&mut bytes, hash_len)).expect("child address");
+                next.push((key, child));
+            }
+        }
+        level = next;
+    }
+    level.into_iter().map(|(key, _)| key).collect()
 }

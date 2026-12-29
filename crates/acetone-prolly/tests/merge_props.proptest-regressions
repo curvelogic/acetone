@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cf20916e4e9e719badfa6686ca870802ec233450c51f444bbca05df7b624d2ab # shrinks to (params, n) = (ChunkParams { min_bytes: 64, mask_bits: 6, max_bytes: 512 }, 923), seed = 695059674363656794, split = Index(0), kept_leaves = 1

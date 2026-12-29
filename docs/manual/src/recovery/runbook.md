@@ -61,7 +61,9 @@ that is missing or does not decode, a ref whose target is not a readable
 acetone commit ([damaged refs](#damaged-refs)), a chunk that is absent
 ([missing object](#a-missing-object)) or unreadable
 ([corrupt object](#a-corrupt-object)), a map whose stored tree is not the
-canonical tree for its contents, and an edge referencing an absent endpoint.
+canonical tree for its contents
+([a map not in canonical form](#a-map-not-in-canonical-form)), and an edge
+referencing an absent endpoint.
 The advisory kinds — edge-map asymmetry, index inconsistency and
 "nothing to verify" refs — are consistency drifts, not damage; index
 inconsistency is repaired by `acetone reindex` (edge-map asymmetry has no
@@ -227,6 +229,32 @@ Then point your tooling at the recovered repository and retire the damaged
 one. Anything committed before the last backup refresh is recovered
 exactly; uncommitted workspace changes are lost (they never travel — see
 [Backup and restore](#backup-and-restore)).
+
+## A map not in canonical form
+
+**Symptom.** `acetone fsck` reports an error ending "map root is not the
+canonical prolly tree for its contents". Every node and edge reads back
+correctly.
+
+**Cause.** Up to 0.7.0, one batch that deleted nearly everything at the
+start of a large map could store its tree one level taller than a fresh
+build of the same contents. A tool other than acetone can write such a tree
+too. The harm is that two versions with equal contents have different
+hashes, so commit, merge and diff can see a change where there is none.
+
+**Fix.** The next write to that map puts the workspace right by itself:
+commit it as usual. To repair versions already committed, rebuild every map
+under the current chunk parameters:
+
+```console
+$ acetone migrate
+$ acetone fsck
+fsck: clean
+```
+
+`migrate` gives new hashes to the commits that held such a tree and to
+every commit after them, so treat it like any other history rewrite if you
+have pushed the branch. The rest of history keeps its hashes.
 
 ## Damaged refs
 

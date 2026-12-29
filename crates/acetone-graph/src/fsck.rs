@@ -1240,7 +1240,8 @@ fn check_canonical(
             origin,
             Some(map_id),
             "map root is not the canonical prolly tree for its contents \
-             (history-independence violation, Invariant #1)"
+             (history-independence violation, Invariant #1); \
+             `acetone migrate` rebuilds it"
                 .to_owned(),
         );
     }
