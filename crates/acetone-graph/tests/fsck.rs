@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use acetone_graph::fsck::{self, FindingKind, MapId, Severity};
 use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::{Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::MapRoot;
@@ -173,8 +174,8 @@ fn physically_corrupted_loose_object_is_reported_corrupt() {
     let repo = init_repo(dir.path());
     commit_many_nodes(&repo, 2500);
     let victim = a_non_root_nodes_chunk(&repo);
-    // Overwrite the loose object's on-disk bytes: git's zlib/hash checks
-    // fail on read, so the store cannot return the chunk — a corrupt signal.
+    // Overwrite the loose object's on-disk bytes: they no longer
+    // inflate, so the store cannot return the chunk — a corrupt signal.
     let path = loose_object_path(&repo, &victim);
     fs::remove_file(&path).expect("remove");
     fs::write(&path, b"\xff\xff\xff not a valid loose object \x00\x01\x02").expect("write garbage");
@@ -323,7 +324,7 @@ fn non_commit_branch_tip_is_a_commit_finding() {
 }
 
 #[test]
-fn asymmetric_edge_maps_are_an_advisory_not_an_error() {
+fn asymmetric_edge_maps_are_an_error() {
     // Hand-build a manifest whose forward edge map has an edge the reverse
     // map does not, bypassing Transaction (which maintains symmetry).
     let dir = tempfile::tempdir().expect("tempdir");
@@ -373,74 +374,12 @@ fn asymmetric_edge_maps_are_an_advisory_not_an_error() {
     write_anchored_workspace(&repo, &manifest, "refs/acetone/workspaces/asym");
 
     let report = fsck::check(&repo).expect("fsck");
-    let advisories: Vec<_> = report.advisories().collect();
-    assert!(
-        advisories
-            .iter()
-            .any(|f| f.kind == FindingKind::EdgeAsymmetry),
-        "expected an EdgeAsymmetry advisory, got {:?}",
-        report.findings
-    );
-    // The chunks are all structurally sound, so no error-severity finding
-    // may come from the asymmetric workspace.
-    assert!(
-        report
-            .findings
-            .iter()
-            .filter(
-                |f| matches!(&f.origin, acetone_graph::Origin::Workspace { reference }
-                if reference == "refs/acetone/workspaces/asym")
-            )
-            .all(|f| f.severity == Severity::Advisory),
-        "asymmetry must be advisory, not error: {:?}",
-        report.findings
-    );
-}
-
-#[test]
-fn undecodable_edge_entries_surface_as_advisory_not_silence() {
-    // A structurally valid edge chunk (verify_reachable is happy) whose
-    // *value* is not a valid edge record: Snapshot::edges() fails to decode.
-    // fsck must surface this, not silently pass the repository as clean.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let repo = init_repo(dir.path());
-    let store = repo.store();
-
-    let base = repo.workspace_manifest().expect("manifest");
-    let empty_fwd = base.edges_fwd.to_root(base.chunk_params).expect("root");
-    let key = EdgeKey::new(node("Host", "a"), "LINK", node("Host", "b"), Value::Null).expect("key");
-    let fwd = apply_batch(
-        store,
-        &empty_fwd,
-        vec![BatchOp::Put(
-            key.encode_fwd().expect("encode"),
-            b"this is not a valid edge record".to_vec(),
-        )],
-    )
-    .expect("apply_batch");
-    let mut manifest = base.clone();
-    manifest.edges_fwd = MapRoot::from_root(&fwd);
-    write_anchored_workspace(&repo, &manifest, "refs/acetone/workspaces/badedge");
-
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        !report.is_clean(),
-        "an undecodable edge entry must not read as clean"
-    );
-    assert!(
-        report.advisories().any(|f| {
-            f.kind == FindingKind::EdgeAsymmetry
-                && matches!(&f.origin, acetone_graph::Origin::Workspace { reference }
-                    if reference == "refs/acetone/workspaces/badedge")
-        }),
-        "expected an edge advisory for the bad-edge workspace, got {:?}",
-        report.findings
-    );
-    assert!(
-        !report.has_errors(),
-        "the structurally sound chunk is not an error-severity finding: {:?}",
-        report.findings
-    );
+    // The chunks are all structurally sound, so this is the only error.
+    let errors: Vec<_> = report.errors().collect();
+    assert_eq!(errors.len(), 1, "{:?}", report.findings);
+    assert_eq!(errors[0].kind, FindingKind::EdgeAsymmetry);
+    assert_eq!(errors[0].map, Some(MapId::EdgesRev));
+    assert!(errors[0].detail.contains("1 missing"), "{}", errors[0]);
 }
 
 #[test]
@@ -488,10 +427,10 @@ fn shared_root_hash_with_wrong_height_is_not_memoised_clean() {
 }
 
 #[test]
-fn reverse_only_edge_is_a_missing_forward_advisory() {
+fn a_reverse_edge_with_no_forward_edge_is_an_error() {
     // Hand-build a manifest whose reverse edge map has an edge the forward
     // map lacks — the mirror of the asymmetry test, exercising the
-    // missing_forward direction.
+    // stale direction.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init_repo(dir.path());
     let store = repo.store();
@@ -510,15 +449,10 @@ fn reverse_only_edge_is_a_missing_forward_advisory() {
     write_anchored_workspace(&repo, &manifest, "refs/acetone/workspaces/revonly");
 
     let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        report
-            .advisories()
-            .any(|f| f.kind == FindingKind::EdgeAsymmetry
-                && f.detail.contains("no matching forward")),
-        "expected a missing-forward edge advisory, got {:?}",
-        report.findings
-    );
-    assert!(!report.has_errors(), "asymmetry is advisory, not error");
+    let errors: Vec<_> = report.errors().collect();
+    assert_eq!(errors.len(), 1, "{:?}", report.findings);
+    assert_eq!(errors[0].kind, FindingKind::EdgeAsymmetry);
+    assert!(errors[0].detail.contains("1 stale"), "{}", errors[0]);
 }
 
 #[test]
@@ -723,9 +657,9 @@ fn dangling_symbolic_ref_is_a_named_advisory() {
 
 #[test]
 fn shared_edge_map_pair_across_versions_is_checked_once() {
-    // acetone-7fe: the edge-symmetry advisory is memoised by the
+    // acetone-7fe: the reverse-edge check is memoised by the
     // (edges_fwd, edges_rev) root pair, so a history of commits sharing one
-    // (asymmetric) edge-map pair produces exactly ONE advisory — attributed
+    // (asymmetric) edge-map pair produces exactly ONE error — attributed
     // to the first version that reaches it — instead of re-scanning (and
     // re-reporting) every commit.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -815,9 +749,10 @@ fn shared_edge_map_pair_across_versions_is_checked_once() {
         "the shared edge pair must be checked once across the three commits, got {:?}",
         report.findings
     );
-    assert!(
-        !report.has_errors(),
-        "asymmetry is advisory; nothing else may be wrong: {:?}",
+    assert_eq!(
+        report.errors().count(),
+        1,
+        "nothing else may be wrong: {:?}",
         report.findings
     );
 }
@@ -963,7 +898,7 @@ fn a_dangling_edge_is_a_referential_integrity_error() {
     )
     .expect("apply_batch fwd");
     // Mirror into edges_rev so the only EDGE finding is the dangling edge, not an
-    // asymmetry advisory.
+    // asymmetry.
     let rev = apply_batch(
         store,
         &base.edges_rev.to_root(params).expect("root"),
@@ -1473,4 +1408,70 @@ fn pre_huo_worktree_workspace_is_an_anchor_incomplete_error() {
         "names the class and the working remedy: {}",
         incomplete[0].detail
     );
+}
+
+#[test]
+fn a_root_one_level_too_tall_is_reported_and_repaired() {
+    // Before acetone-i0at.7 a batch delete could store a root that is a
+    // parent of one child. It reads back correctly, but a fresh build of the
+    // same contents stops at the child, so the hashes differ. Forge that
+    // shape and check both repairs the runbook gives: the next write to the
+    // map, and a no-flag `migrate` for versions already committed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let store = repo.store();
+    let base = repo.workspace_manifest().expect("manifest");
+
+    let key = node("N", "only").encode().expect("encode");
+    let record = NodeRecord::new([], Default::default())
+        .encode()
+        .expect("rec");
+    let put = BatchOp::Put(key.clone(), record);
+    let canonical = apply_batch(
+        store,
+        &empty(store, base.chunk_params).expect("empty"),
+        vec![put.clone()],
+    )
+    .expect("canonical tree");
+    assert_eq!(canonical.height(), 1);
+
+    let digest = canonical.hash();
+    let mut parent = vec![1u8];
+    parent.extend_from_slice(&1u32.to_be_bytes());
+    parent.extend_from_slice(&u32::try_from(key.len()).expect("short key").to_be_bytes());
+    parent.extend_from_slice(&key);
+    parent.push(u8::try_from(digest.as_bytes().len()).expect("short digest"));
+    parent.extend_from_slice(digest.as_bytes());
+    let tall = acetone_prolly::Root::new(
+        store.put(&parent).expect("put"),
+        canonical.height() + 1,
+        base.chunk_params,
+    )
+    .expect("root");
+
+    let mut manifest = base.clone();
+    manifest.nodes = MapRoot::from_root(&tall);
+    write_anchored_workspace(&repo, &manifest, "refs/acetone/workspaces/tall");
+    let report = fsck::check(&repo).expect("fsck");
+    let kinds: Vec<_> = report.findings.iter().map(|f| &f.kind).collect();
+    assert_eq!(kinds, [&FindingKind::HistoryIndependence]);
+    assert!(report.has_errors());
+
+    let rewritten = apply_batch(store, &tall, vec![put]).expect("write");
+    assert_eq!(rewritten, canonical, "any write to the map repairs it");
+
+    store
+        .delete_ref("refs/acetone/workspaces/tall")
+        .expect("drop the extra workspace");
+    write_anchored_workspace(&repo, &manifest, WORKTREE_WORKSPACE_REF_NAME);
+    repo.begin_write()
+        .expect("begin")
+        .commit("a tall tree", &[], None)
+        .expect("commit");
+    assert!(fsck::check(&repo).expect("fsck").has_errors());
+    rewrite_history(&repo, &Rechunk::new(base.chunk_params)).expect("migrate");
+    let migrated = repo.workspace_manifest().expect("manifest");
+    assert_eq!(migrated.nodes, MapRoot::from_root(&canonical));
+    let report = fsck::check(&repo).expect("fsck");
+    assert!(!report.has_errors(), "{:?}", report.findings);
 }

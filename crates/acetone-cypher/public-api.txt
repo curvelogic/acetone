@@ -4129,6 +4129,8 @@ pub acetone_cypher::exec::write::WriteChanges::created_rels: alloc::vec::Vec<ace
 pub acetone_cypher::exec::write::WriteChanges::deleted_nodes: alloc::vec::Vec<acetone_cypher::exec::value::EntityId>
 pub acetone_cypher::exec::write::WriteChanges::deleted_rels: alloc::vec::Vec<acetone_cypher::exec::value::RelValue>
 pub acetone_cypher::exec::write::WriteChanges::modified_rels: alloc::vec::Vec<acetone_cypher::exec::value::RelValue>
+pub acetone_cypher::exec::write::WriteChanges::named_node_properties: std::collections::hash::map::HashMap<acetone_cypher::exec::value::EntityId, acetone_graph::conflicts::NamedProperties>
+pub acetone_cypher::exec::write::WriteChanges::named_rel_properties: std::collections::hash::map::HashMap<acetone_cypher::exec::value::EntityId, acetone_graph::conflicts::NamedProperties>
 pub acetone_cypher::exec::write::WriteChanges::upserted_nodes: alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 impl core::default::Default for acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::WriteChanges::default() -> acetone_cypher::exec::write::WriteChanges
@@ -4954,6 +4956,8 @@ pub acetone_cypher::exec::WriteChanges::created_rels: alloc::vec::Vec<acetone_cy
 pub acetone_cypher::exec::WriteChanges::deleted_nodes: alloc::vec::Vec<acetone_cypher::exec::value::EntityId>
 pub acetone_cypher::exec::WriteChanges::deleted_rels: alloc::vec::Vec<acetone_cypher::exec::value::RelValue>
 pub acetone_cypher::exec::WriteChanges::modified_rels: alloc::vec::Vec<acetone_cypher::exec::value::RelValue>
+pub acetone_cypher::exec::WriteChanges::named_node_properties: std::collections::hash::map::HashMap<acetone_cypher::exec::value::EntityId, acetone_graph::conflicts::NamedProperties>
+pub acetone_cypher::exec::WriteChanges::named_rel_properties: std::collections::hash::map::HashMap<acetone_cypher::exec::value::EntityId, acetone_graph::conflicts::NamedProperties>
 pub acetone_cypher::exec::WriteChanges::upserted_nodes: alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 impl core::default::Default for acetone_cypher::exec::write::WriteChanges
 pub fn acetone_cypher::exec::write::WriteChanges::default() -> acetone_cypher::exec::write::WriteChanges

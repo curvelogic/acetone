@@ -282,6 +282,27 @@ fn the_keys_a_write_copies_are_counted() {
     }
 }
 
+/// The names a statement decides on are kept for each node, removed ones too,
+/// though nothing else of them is left.
+#[test]
+fn the_names_a_write_decides_on_are_counted() {
+    let (_dir, repo) = repo();
+    declare(&repo, &[label("N", BTreeMap::new())]);
+    let session = Session::new(&repo);
+    session
+        .run("UNWIND range(1, 100) AS i CREATE (:N {id: i})")
+        .expect("create");
+    let name = "x".repeat(100_000);
+    let remove = format!("MATCH (n:N) REMOVE n.{name}");
+    let run = |mib: u64| {
+        let limits = QueryLimits::default().with_max_memory_bytes(mib * MIB);
+        session.run_with(&remove, &BTreeMap::new(), &limits)
+    };
+    let error = run(25).expect_err("four copies of 10 MB");
+    assert!(error.to_string().contains("memory"), "{error}");
+    run(100).expect("it fits");
+}
+
 /// The clock is read while the statement runs and again before it is saved,
 /// so a write out of time leaves the workspace and the writer lock alone.
 #[test]

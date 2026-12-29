@@ -24,7 +24,7 @@ Commands:
   declare-label     Declare a primary label's key and constraints (schema)
   declare-rel-type  Declare a relationship type (schema)
   declare-index     Declare a property index over `(label, properties)`
-  reindex           Rebuild every declared index from the nodes map
+  reindex           Rebuild every declared index and the reverse edge map
   schema            Show the declared schema — labels and keys, relationship types and indexes
   graph             Inspect the co-tenant graphs this repository hosts (acetone-j6ui)
   import            Import a source file into the graph

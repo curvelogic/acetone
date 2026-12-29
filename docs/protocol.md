@@ -280,8 +280,10 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 cap), `internal`, and the ref-verb refusals mapped from typed graph
 errors: `dirty-workspace`, `no-such-branch`, `branch-exists`,
 `no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
-branch; send the full ref path), `nothing-to-commit`, `merge-in-progress`,
-`concurrent-modification`, and `invalid-author` (a `params.author` git
+branch; send the full ref path), `branch-held` (another worktree has it
+checked out), `branch-moved` (the workspace started from an older commit of
+its branch; retrying does not help), `nothing-to-commit`,
+`merge-in-progress`, `concurrent-modification`, and `invalid-author` (a `params.author` git
 cannot store). New kinds may be added; clients should treat
 unknown kinds as terminal errors.
 

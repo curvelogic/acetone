@@ -1544,6 +1544,10 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
         GraphError::NoCurrentBranch => "no-current-branch",
         GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
         GraphError::NothingToCommit => "nothing-to-commit",
+        GraphError::BranchHeld { .. } => "branch-held",
+        // Not "concurrent-modification": a retry is refused again until the
+        // workspace is discarded or its changes are moved to another branch.
+        GraphError::BranchMoved { .. } => "branch-moved",
         GraphError::MergeInProgress | GraphError::DiscardDuringMerge => "merge-in-progress",
         GraphError::Store(StoreError::InvalidSignature { .. }) => "invalid-author",
         // "concurrent-modification" (a ref/workspace moved under us — reload

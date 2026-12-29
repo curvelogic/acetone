@@ -152,6 +152,24 @@ pub(crate) fn build_full<S: ChunkStore>(
     )?))
 }
 
+/// `manifest` with every derived map rebuilt from its source: each declared
+/// index from `nodes`, and `edges_rev` from `edges_fwd` (Invariant #5). The
+/// incoming derived maps are not read.
+pub(crate) fn rebuild_derived<S: ChunkStore>(
+    store: &S,
+    manifest: Manifest,
+) -> Result<Manifest, GraphError> {
+    let params = manifest.chunk_params;
+    let entries = crate::merge::schema_entries(store, &manifest.schema.to_root(params)?)?;
+    let edges_rev =
+        crate::merge::rebuild_reverse(store, &manifest.edges_fwd.to_root(params)?, params)?;
+    Ok(Manifest {
+        indexes: rebuild_all(store, &manifest, &entries)?,
+        edges_rev: MapRoot::from_root(&edges_rev),
+        ..manifest
+    })
+}
+
 /// Rebuild every declared index map for `manifest` from its `nodes` map.
 /// Deterministic and history-independent, so it reproduces exactly the roots
 /// incremental maintenance would (Invariant #5).

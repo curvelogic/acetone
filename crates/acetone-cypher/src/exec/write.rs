@@ -17,6 +17,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use acetone_graph::conflicts::NamedProperties;
+
 use crate::ast::Direction;
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -73,6 +75,44 @@ pub struct WriteChanges {
     /// Relationships to delete, carrying endpoints and type so the edge key
     /// can be rebuilt.
     pub deleted_rels: Vec<RelValue>,
+    /// The properties `SET` and `REMOVE` named on each node, so that during a
+    /// merge a write resolves the conflicts it decided and no others
+    /// (ADR-0088). A final state cannot carry this: a removed property and an
+    /// untouched conflicted one are both absent from it.
+    pub named_node_properties: HashMap<EntityId, NamedProperties>,
+    /// The relationship counterpart of [`Self::named_node_properties`].
+    pub named_rel_properties: HashMap<EntityId, NamedProperties>,
+}
+
+/// Record that a statement named `properties` on `id`, or every property when
+/// it replaced the whole map. Returns the estimated bytes this adds, for every
+/// copy: here, in [`WriteChanges`], in the transaction and in its save.
+fn name_properties<'k>(
+    named: &mut HashMap<EntityId, NamedProperties>,
+    id: &EntityId,
+    properties: impl IntoIterator<Item = &'k String>,
+    replaced: bool,
+) -> u64 {
+    let mut bytes = 0u64;
+    let entry = named.entry(id.clone()).or_insert_with(|| {
+        bytes = ENTRY_BYTES.saturating_add(id.0.len() as u64);
+        NamedProperties::none()
+    });
+    if replaced {
+        *entry = NamedProperties::All;
+    } else {
+        for property in properties {
+            if let NamedProperties::Only(names) = &*entry
+                && !names.contains(property)
+            {
+                bytes = bytes
+                    .saturating_add(ENTRY_BYTES)
+                    .saturating_add(property.len() as u64);
+                entry.name(property);
+            }
+        }
+    }
+    bytes.saturating_mul(4)
 }
 
 /// A read-only base graph plus an overlay of pending creates. Reads merge
@@ -100,6 +140,10 @@ pub struct MutableGraph<'a> {
     deleted_rels: HashMap<EntityId, RelValue>,
     /// Estimated bytes of all of the above, against the memory limit.
     bytes: u64,
+    /// See [`WriteChanges::named_node_properties`].
+    named_nodes: HashMap<EntityId, NamedProperties>,
+    /// See [`WriteChanges::named_rel_properties`].
+    named_rels: HashMap<EntityId, NamedProperties>,
     summary: WriteSummary,
     /// Monotonic counter for synthesising overlay identities. Shared
     /// across nodes and relationships so no two overlay elements collide.
@@ -118,6 +162,8 @@ impl<'a> MutableGraph<'a> {
             deleted_nodes: HashSet::new(),
             deleted_rels: HashMap::new(),
             bytes: 0,
+            named_nodes: HashMap::new(),
+            named_rels: HashMap::new(),
             summary: WriteSummary::default(),
             next_id: 0,
         }
@@ -251,6 +297,9 @@ impl<'a> MutableGraph<'a> {
                 node.properties.remove(&key);
             }
         }
+        self.bytes =
+            self.bytes
+                .saturating_add(name_properties(&mut self.named_nodes, id, [&key], false));
         self.summary.properties_set += 1;
         self.store_node(node.clone());
         Some(node)
@@ -278,6 +327,12 @@ impl<'a> MutableGraph<'a> {
             }
             written += 1;
         }
+        self.bytes = self.bytes.saturating_add(name_properties(
+            &mut self.named_nodes,
+            id,
+            properties.keys(),
+            !merge,
+        ));
         self.summary.properties_set += written;
         self.store_node(node.clone());
         Some(node)
@@ -329,6 +384,12 @@ impl<'a> MutableGraph<'a> {
                 rel.properties.remove(&key);
             }
         }
+        self.bytes = self.bytes.saturating_add(name_properties(
+            &mut self.named_rels,
+            &rel.id,
+            [&key],
+            false,
+        ));
         self.summary.properties_set += 1;
         self.store_rel(rel.clone());
         rel
@@ -354,6 +415,12 @@ impl<'a> MutableGraph<'a> {
             }
             written += 1;
         }
+        self.bytes = self.bytes.saturating_add(name_properties(
+            &mut self.named_rels,
+            &rel.id,
+            properties.keys(),
+            !merge,
+        ));
         self.summary.properties_set += written;
         self.store_rel(rel.clone());
         rel
@@ -479,6 +546,8 @@ impl<'a> MutableGraph<'a> {
             created_rels,
             modified_rels,
             deleted_rels,
+            named_node_properties: self.named_nodes.clone(),
+            named_rel_properties: self.named_rels.clone(),
         }
     }
 }

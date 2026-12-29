@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use acetone_store::{
     ChunkStore, CommitStore, ConsolidateOptions, GitStore, GitStoreOptions, Hash, NewCommit,
-    ObjectFormat, RefStore,
+    ObjectFormat, RefStore, StoreError,
 };
 use common::{git, new_store, repo_path};
 
@@ -564,4 +564,78 @@ fn an_orphan_pack_left_by_an_interrupted_supersede_is_retired_next_run() {
     assert!(!healed.contains(&orphan_stem), "{healed:?}");
     assert_eq!(pack_count(&repo), 1, "the live pack stays");
     git(&repo, &["fsck", "--strict"]);
+}
+
+/// An installed pack is trusted for its bytes, not its name. Damage in a part
+/// no read touches (the pack's trailer, the index's checksums) goes unseen
+/// while the objects are walked, and `gc` is about to delete the loose copies,
+/// so it must replace the damaged file first.
+#[test]
+fn a_damaged_installed_pack_is_replaced_before_loose_copies_go() {
+    for extension in ["pack", "idx"] {
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        let all = build_history(&store, 8, 4);
+        let mut keep_loose = ConsolidateOptions::default();
+        keep_loose.prune_loose = false;
+        store.consolidate(keep_loose).expect("first consolidate");
+
+        let pack = pack_files(&repo).pop().expect("one pack");
+        let damaged = pack.with_extension(extension);
+        let good = std::fs::read(&damaged).expect("read");
+        let mut bad = good.clone();
+        *bad.last_mut().expect("not empty") ^= 0xff;
+        std::fs::write(&damaged, &bad).expect("damage");
+
+        let store = GitStore::open(&repo).expect("reopen");
+        let stats = store
+            .consolidate(ConsolidateOptions::default())
+            .expect("second consolidate");
+        assert!(stats.pruned_loose > 0, "the loose copies are deleted");
+        assert_eq!(
+            std::fs::read(&damaged).expect("read"),
+            good,
+            "{extension} was not replaced"
+        );
+        git(&repo, &["fsck", "--strict"]);
+        let store = GitStore::open(&repo).expect("reopen");
+        for (hash, data) in &all {
+            let got = store.get(hash).expect("get").expect("present");
+            assert_eq!(got.as_ref(), data.as_slice(), "chunk {hash} preserved");
+        }
+    }
+}
+
+/// A verifying handle compares contents with the address in either hash
+/// format; an ordinary one does not.
+#[test]
+fn a_verifying_handle_rejects_contents_that_do_not_hash_to_the_address() {
+    for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo.git");
+        let mut options = GitStoreOptions::default();
+        options.object_format = format;
+        let store = GitStore::create_with(&repo, options).expect("create");
+        let (one, two) = (
+            store.put(b"one").expect("put"),
+            store.put(b"two").expect("put"),
+        );
+        let loose = |hash: &Hash| {
+            let hex = hash.to_hex();
+            repo.join("objects").join(&hex[..2]).join(&hex[2..])
+        };
+        let bytes = std::fs::read(loose(&one)).expect("read");
+        std::fs::remove_file(loose(&two)).expect("remove");
+        std::fs::write(loose(&two), bytes).expect("write");
+
+        let verifying = store.verifying_reads();
+        assert!(verifying.get(&one).expect("intact").is_some());
+        match verifying.get(&two) {
+            Err(StoreError::HashMismatch { expected, actual }) => {
+                assert_eq!((expected, actual), (two, one));
+            }
+            other => panic!("expected a hash mismatch, got {other:?}"),
+        }
+        assert_eq!(&store.get(&two).expect("get").expect("present")[..], b"one");
+    }
 }

@@ -387,9 +387,11 @@ $ acetone query 'MATCH (h:Host {region: "eu-west", os: "linux"}) RETURN h.name O
 Indexes are **derived data**: built from the nodes map at declaration time,
 maintained transactionally with every write thereafter, and — by another
 load-bearing invariant — exactly reproducible from their sources.
-`acetone reindex` rebuilds every declared index and must produce
-byte-identical results; it is a no-op on a healthy repository and the repair
-for any index divergence `fsck` reports:
+`acetone reindex` rebuilds every declared index, and the reverse edge map,
+which is derived in the same way. It must produce byte-identical results; it
+is a no-op on a healthy repository and
+[the repair](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map) when
+`fsck` reports that one is wrong:
 
 ```console
 $ acetone reindex

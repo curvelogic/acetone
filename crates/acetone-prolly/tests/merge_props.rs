@@ -18,7 +18,7 @@ use acetone_prolly::{
     BatchOp, ChunkParams, Conflict, MergeOutcome, ProllyError, Root, apply_batch, bulk_load, get,
     merge, scan,
 };
-use common::{Map, MemStore, bulk_entries, fill_bytes};
+use common::{Map, MemStore, bulk_entries, fill_bytes, leaf_ends, params_and_size};
 
 fn cases(default: u32) -> ProptestConfig {
     let cases = std::env::var("PROPTEST_CASES")
@@ -35,7 +35,11 @@ fn cases(default: u32) -> ProptestConfig {
 }
 
 fn build(store: &MemStore, map: &Map) -> Root {
-    bulk_load(store, ChunkParams::default(), map.clone()).expect("bulk_load")
+    build_with(store, ChunkParams::default(), map)
+}
+
+fn build_with(store: &MemStore, params: ChunkParams, map: &Map) -> Root {
+    bulk_load(store, params, map.clone()).expect("bulk_load")
 }
 
 fn scan_all(store: &MemStore, root: &Root) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -131,12 +135,13 @@ fn fresh_key() -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
-/// A base map plus two edit scripts. Scripts mix index-addressed hits on
-/// base keys (guaranteeing overlap, hence conflicts) with fresh keys.
+/// Chunk parameters and a base map, plus two edit scripts. Scripts mix
+/// index-addressed hits on base keys (guaranteeing overlap, hence
+/// conflicts) with fresh keys.
 #[allow(clippy::type_complexity)]
 fn merge_case() -> impl Strategy<
     Value = (
-        Map,
+        (ChunkParams, Map),
         Vec<(prop::sample::Index, Edit)>,
         Vec<(Vec<u8>, Edit)>,
         Vec<(prop::sample::Index, Edit)>,
@@ -144,7 +149,8 @@ fn merge_case() -> impl Strategy<
     ),
 > {
     (
-        (0usize..400, any::<u64>()).prop_map(|(n, seed)| bulk_entries(n, seed)),
+        (params_and_size(), any::<u64>())
+            .prop_map(|((params, n), seed)| (params, bulk_entries(n, seed))),
         vec((any::<prop::sample::Index>(), option::of(value())), 0..16),
         vec((fresh_key(), option::of(value())), 0..10),
         vec((any::<prop::sample::Index>(), option::of(value())), 0..16),
@@ -189,7 +195,7 @@ proptest! {
 
     #[test]
     fn merge_matches_reference_semantics(
-        (base, o_hits, o_fresh, t_hits, t_fresh) in merge_case(),
+        ((params, base), o_hits, o_fresh, t_hits, t_fresh) in merge_case(),
     ) {
         let store = MemStore::new();
         let o_script = to_script(&base, &o_hits, &o_fresh);
@@ -197,9 +203,9 @@ proptest! {
         let ours_map = apply_script(&base, &o_script);
         let theirs_map = apply_script(&base, &t_script);
 
-        let r_base = build(&store, &base);
-        let r_ours = build(&store, &ours_map);
-        let r_theirs = build(&store, &theirs_map);
+        let r_base = build_with(&store, params, &base);
+        let r_ours = build_with(&store, params, &ours_map);
+        let r_theirs = build_with(&store, params, &theirs_map);
 
         let outcome = merge(&store, &r_base, &r_ours, &r_theirs).expect("merge");
         let (expected_map, expected_conflicts) = reference_merge(&base, &ours_map, &theirs_map);
@@ -210,7 +216,7 @@ proptest! {
             scan_all(&store, &outcome.root),
             expected_map.clone().into_iter().collect::<Vec<_>>()
         );
-        prop_assert_eq!(&outcome.root, &build(&store, &expected_map));
+        prop_assert_eq!(&outcome.root, &build_with(&store, params, &expected_map));
 
         // Conflict records: right keys, right order, right three values.
         let got_keys: Vec<Vec<u8>> =
@@ -239,7 +245,7 @@ proptest! {
 
     #[test]
     fn merge_is_deterministic_across_builds_and_stores(
-        (base, o_hits, o_fresh, t_hits, t_fresh) in merge_case(),
+        ((params, base), o_hits, o_fresh, t_hits, t_fresh) in merge_case(),
         residue_seed in any::<u64>(),
     ) {
         let o_script = to_script(&base, &o_hits, &o_fresh);
@@ -247,16 +253,16 @@ proptest! {
 
         // Store 1: sides built by bulk load.
         let s1 = MemStore::new();
-        let b1 = build(&s1, &base);
-        let o1 = build(&s1, &apply_script(&base, &o_script));
-        let t1 = build(&s1, &apply_script(&base, &t_script));
+        let b1 = build_with(&s1, params, &base);
+        let o1 = build_with(&s1, params, &apply_script(&base, &o_script));
+        let t1 = build_with(&s1, params, &apply_script(&base, &t_script));
         let m1 = merge(&s1, &b1, &o1, &t1).expect("merge 1");
 
         // Store 2: different residue, sides built by batch application on
         // top of base (a different history to the same roots).
         let s2 = MemStore::new();
-        build(&s2, &bulk_entries(40, residue_seed));
-        let b2 = build(&s2, &base);
+        build_with(&s2, params, &bulk_entries(40, residue_seed));
+        let b2 = build_with(&s2, params, &base);
         let o2 = apply_batch(&s2, &b2, script_ops(&o_script)).expect("ours via batch");
         let t2 = apply_batch(&s2, &b2, script_ops(&t_script)).expect("theirs via batch");
         prop_assert_eq!(&o1.hash(), &o2.hash(), "side roots must agree first");
@@ -265,6 +271,79 @@ proptest! {
 
         prop_assert_eq!(&m1.root, &m2.root, "merged roots diverged");
         prop_assert_eq!(&m1.conflicts, &m2.conflicts, "conflict streams diverged");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property 2b — swapping the sides swaps only the sides
+// ---------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(cases(32))]
+
+    /// Neither side is preferred: `merge(b, x, y)` and `merge(b, y, x)` give
+    /// the same root and the same conflicts with `ours` and `theirs`
+    /// exchanged.
+    #[test]
+    fn swapping_sides_swaps_only_the_sides(
+        ((params, base), o_hits, o_fresh, t_hits, t_fresh) in merge_case(),
+    ) {
+        let store = MemStore::new();
+        let r_base = build_with(&store, params, &base);
+        let o_script = to_script(&base, &o_hits, &o_fresh);
+        let t_script = to_script(&base, &t_hits, &t_fresh);
+        let r_ours = apply_batch(&store, &r_base, script_ops(&o_script)).expect("ours");
+        let r_theirs = apply_batch(&store, &r_base, script_ops(&t_script)).expect("theirs");
+
+        let forward = merge(&store, &r_base, &r_ours, &r_theirs).expect("merge");
+        let backward = merge(&store, &r_base, &r_theirs, &r_ours).expect("swapped merge");
+        prop_assert_eq!(&forward.root, &backward.root);
+        let swapped: Vec<Conflict> = backward
+            .conflicts
+            .into_iter()
+            .map(|c| Conflict { key: c.key, base: c.base, ours: c.theirs, theirs: c.ours })
+            .collect();
+        prop_assert_eq!(&forward.conflicts, &swapped);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property 2c — two halves of a large deletion merge to a fresh build
+// ---------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(cases(64))]
+
+    /// Each side deletes part of the run before the last few leaves, so only
+    /// the merge has the whole run gone and only its root can be too tall.
+    #[test]
+    fn merged_leading_deletions_match_a_fresh_build(
+        (params, n) in params_and_size(),
+        seed in any::<u64>(),
+        split in any::<prop::sample::Index>(),
+        kept_leaves in 1usize..6,
+    ) {
+        let store = MemStore::new();
+        let base = bulk_entries(n, seed);
+        let r_base = build_with(&store, params, &base);
+        let ends = leaf_ends(&store, &r_base);
+        let doomed: Vec<&Vec<u8>> = match ends.len().checked_sub(kept_leaves + 1) {
+            Some(i) => base.keys().take_while(|k| **k <= ends[i]).collect(),
+            None => Vec::new(),
+        };
+        let (left, right) = doomed.split_at(split.index(doomed.len() + 1));
+        let delete = |keys: &[&Vec<u8>]| {
+            let ops: Vec<BatchOp> = keys.iter().map(|k| BatchOp::Delete(k.to_vec())).collect();
+            apply_batch(&store, &r_base, ops).expect("delete")
+        };
+        let outcome = merge(&store, &r_base, &delete(left), &delete(right)).expect("merge");
+        prop_assert!(outcome.conflicts.is_empty());
+
+        let mut kept = base.clone();
+        for k in &doomed {
+            kept.remove(*k);
+        }
+        prop_assert_eq!(outcome.root, build_with(&store, params, &kept));
     }
 }
 

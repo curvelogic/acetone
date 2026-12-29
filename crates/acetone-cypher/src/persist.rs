@@ -280,9 +280,14 @@ pub(crate) fn persist_changes_within(
         let key = NodeKey::decode(id.0.as_ref())?;
         txn.delete_node(&key)?;
     }
-    for (key, record) in node_records {
+    for (node, (key, record)) in changes.upserted_nodes.iter().zip(node_records) {
         governor.poll_clock()?;
         txn.put_node(&key, &record)?;
+        if let Some(named) = changes.named_node_properties.get(&node.id) {
+            // Kept by the transaction, and then by the save.
+            governor.hold(key_bytes(&key.encode()?).saturating_mul(2))?;
+            txn.resolve_node(&key, named.clone())?;
+        }
     }
     // A CREATE cannot make a duplicate/parallel edge: acetone v0.1 has no
     // query-reachable discriminator, so two edges with the same (src, type, dst)
@@ -361,6 +366,10 @@ pub(crate) fn persist_changes_within(
         let record = EdgeRecord::new(properties);
         check_rel_types(catalogue, &edge, &record)?;
         txn.put_edge(&edge, &record)?;
+        if let Some(named) = changes.named_rel_properties.get(&rel.id) {
+            governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2))?;
+            txn.resolve_edge(&edge, named.clone())?;
+        }
     }
     Ok(())
 }
@@ -1277,6 +1286,8 @@ mod time_limit_tests {
             created_rels: Vec::new(),
             modified_rels: Vec::new(),
             deleted_rels: Vec::new(),
+            named_node_properties: HashMap::new(),
+            named_rel_properties: HashMap::new(),
         };
         let catalogue = catalogue_from_schema(schema.to_vec());
         let snapshot = repo.workspace_snapshot().expect("snapshot");

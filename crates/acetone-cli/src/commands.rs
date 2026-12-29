@@ -498,8 +498,8 @@ pub(crate) fn status(repo_path: &Path, graph: Option<&str>, json: bool) -> Resul
         } else {
             outln!(
                 "merge: in progress, {remaining} conflict(s) to resolve \
-                 (`acetone resolve --all-ours|--all-theirs`, or write the \
-                 conflicted entities directly), or `acetone merge --abort`"
+                 (`acetone resolve --all-ours|--all-theirs`, or SET or \
+                 REMOVE each conflicted property), or `acetone merge --abort`"
             );
         }
     }
@@ -538,7 +538,8 @@ pub(crate) fn commit(
         if cell_remaining > 0 {
             bail!(
                 "cannot commit: {cell_remaining} unresolved conflict(s) — \
-                 resolve with `acetone resolve --all-ours|--all-theirs`"
+                 resolve with `acetone resolve --all-ours|--all-theirs`, or SET or \
+                 REMOVE each conflicted property"
             );
         }
     }
@@ -952,8 +953,8 @@ fn merge(
                 );
             } else {
                 outln!(
-                    "resolve with `acetone resolve --all-ours|--all-theirs` (or write \
-                     the conflicted entities), then `acetone commit` to complete — or \
+                    "resolve with `acetone resolve --all-ours|--all-theirs` (or SET or \
+                     REMOVE each conflicted property), then `acetone commit` to complete — or \
                      `acetone merge --abort` to back out"
                 );
             }
@@ -1910,8 +1911,8 @@ fn migrate(
     let repo = open(repo_path, graph)?;
     // Each unspecified parameter defaults to the repo's current value, so a
     // no-flag `migrate` re-chunks under the same parameters — a repair that
-    // leaves every hash unchanged (history-independence), never a silent
-    // profile change.
+    // leaves every hash unchanged (history-independence) unless a map was
+    // not stored in canonical form, never a silent profile change.
     let current = repo
         .workspace_manifest()
         .context("reading the current chunk parameters")?

@@ -14,26 +14,30 @@ chapters left it.
 workspaces, branches and tags** — annotated tags are peeled and symbolic refs
 followed, so nothing ref-shaped escapes the sweep — it verifies:
 
+- **object hashes** — the contents of every object it reads hash to the name
+  the object is stored under;
 - **manifest decode** — each commit's manifest parses at its recorded format
   version;
 - **chunk reachability** — every chunk each prolly tree references is present
   in the object store;
+- **records** — every node, relationship, schema, index and conflict entry
+  decodes;
 - **prolly-tree structure** — trees are well-formed, and a
-  history-independence spot-check confirms each map is in canonical form (a
-  non-canonical map is an error: it would break the identical-content ⇒
-  identical-hash invariant);
+  history-independence check confirms the node, edge, reverse edge and index
+  maps are in canonical form (a non-canonical map is an error: it would break
+  the identical-content ⇒ identical-hash invariant);
 - **graph consistency** — no dangling edges (you saw this catch a real one
   mid-merge in the [history chapter](history-branch-merge.md), where it
   named the exact edge the commit error would not);
-- **derived-data consistency** — edge-map symmetry (`edges_rev` mirrors
-  `edges_fwd`) and index agreement with the nodes map;
+- **derived data** — the reverse edge map is exactly the one `edges_fwd`
+  implies, and each index exactly the one the nodes map implies;
 - **schema constraints** — nodes breaching a declared `--require` or
   `--unique` constraint are named, per version.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
-exit status is non-zero. **Advisories** cover the derived-data and
-constraint checks — index divergence is repairable in place by
-[`acetone reindex`](schema-and-indexes.md), and a constraint breach (possible
+exit status is non-zero. That includes a wrong index or reverse edge map,
+because queries answer from them; [`acetone reindex`](schema-and-indexes.md)
+rebuilds both. **Advisories** cover the constraint checks: a breach (possible
 in repositories written before writes, imports and declarations all enforced
 constraints) is a data problem to fix with ordinary writes, not a corruption
 of record. A healthy repository is one word:
@@ -91,7 +95,9 @@ What to know about its behaviour:
 - **Representation-only, guaranteed.** Consolidation never changes any
   object's bytes, so every object ID — and every prolly root above it — is
   preserved exactly. A stored copy is deleted only after the object is
-  confirmed present in the freshly written pack.
+  confirmed present in the freshly written pack. Every object is checked
+  against its hash first: if one is damaged, gc names it, stops, and deletes
+  no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
 - **Unreachable objects are left alone.** The 238 objects remaining above are
   mostly superseded intermediate workspace states no longer reachable from
   any ref. gc does not prune what it did not pack — unreferenced loose
@@ -245,8 +251,12 @@ new chunk-size parameters (a future format-version bump plugs into the same
 engine). Run with no flags it re-chunks under the repository's *current*
 parameters — and here the history-independence invariant makes a quietly
 spectacular guarantee: rebuilding every tree from scratch reproduces
-byte-identical roots, so every commit hash comes out **unchanged**. A no-flag
-migrate is therefore a safe repair pass:
+byte-identical roots, so every commit hash comes out **unchanged**. (The
+exceptions are what the repair is for, and `fsck` reports both as errors: a map
+[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
+and [a wrong index or reverse edge map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map).)
+A no-flag migrate is therefore a safe
+repair pass:
 
 ```console
 $ acetone migrate

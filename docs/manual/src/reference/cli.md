@@ -122,7 +122,9 @@ Turn the workspace's staged changes into a commit. Refuses when the workspace
 has no changes since HEAD — including, on a brand-new repository, an empty
 root commit; there is no `--allow-empty` yet. `--trailer` adds a `KEY=VALUE`
 commit trailer and may be repeated. During a merge, `commit` re-validates and
-completes the merge.
+completes the merge. Refused when the branch has moved off the commit the
+workspace started from, because the commit would overwrite what others changed (see
+[Several worktrees](../working/history-branch-merge.md#several-worktrees)).
 
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone
 uses `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` when both are set (one alone is
@@ -156,7 +158,8 @@ current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
 `--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
 commit or graph data is deleted, so the branch's commits stay reachable by
-hash — and the checked-out branch is refused. Takes `--json`.
+hash. A branch that this or another worktree has checked out is refused.
+Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
 commit hash, start with `-` or `refs/`, or be a path prefix of an existing
@@ -182,7 +185,8 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 
 ### `acetone checkout <BRANCH>`
 
-Switch the checked-out branch.
+Switch the checked-out branch. Refused while the workspace has uncommitted
+changes, and for a branch another worktree has checked out.
 
 ### `acetone discard`
 
@@ -206,7 +210,8 @@ and a branch checked out; fast-forwards when possible, otherwise a clean
 three-way merge writes a two-parent merge commit. Conflicts — cell-level (a
 key edited incompatibly) or graph-level (a dangling edge or broken schema
 constraint) — enter a merge-in-progress state: resolve cell conflicts with
-`acetone resolve --all-ours|--all-theirs` or by writing the entities, repair
+`acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
+conflicted property (a write resolves only the properties it names), repair
 graph violations by editing the graph, then `acetone commit` to complete (it
 re-validates first). `merge --abort` discards the merge and restores the
 pre-merge branch tip; `REF` may be omitted only with `--abort`. `--author`
@@ -329,8 +334,12 @@ NaN-blind.
 
 ### `acetone reindex`
 
-Rebuild every declared index from the nodes map. A no-op when the indexes are
-already consistent; repairs any divergence `fsck` reports.
+Rebuild the workspace's derived maps from their sources: every declared index
+from the nodes map, and the reverse edge map from the forward one. A no-op
+when they are already right. Repairs an index or reverse edge map that `fsck`
+reports in the workspace; commit the result. For one in a committed version,
+run [`acetone migrate`](#acetone-migrate---min-bytes-n---mask-bits-n---max-bytes-n).
+Refused during a merge.
 
 ### `acetone schema [--at <REF>]`
 
@@ -483,28 +492,36 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 
 ### `acetone fsck`
 
-Verify repository integrity: manifest decode, chunk reachability and
-prolly-tree structure for every version reachable from workspaces, branches
-and tags; edge-map symmetry, index consistency and declared-constraint
-breaches as advisories; and a history-independence spot-check (a
-non-canonical map is an error). Exits non-zero when any error-severity
-finding exists. See the [recovery runbook](../recovery/runbook.md).
+Verify repository integrity: that every object read hashes to its name,
+manifest decode, chunk reachability and prolly-tree structure for every
+version reachable from workspaces, branches and tags; that every record
+decodes; that the reverse edge map and every index are exactly what the edges
+and nodes imply; and that the node, edge, reverse edge and index maps are
+stored in canonical form. All of those are errors. Declared-constraint
+breaches are advisories. Exits non-zero when any error-severity finding
+exists. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
 chunks against their predecessors and prune superseded loose objects and
-packs. Representation-only — preserves every object exactly. Run periodically
-after churn to reclaim space.
+packs. Representation-only — preserves every object exactly. Each object is
+compared with its hash first: if one is damaged, gc names it and stops, with
+no pack written and no object deleted. Run periodically after churn to
+reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`
 
 Rewrite all history under new chunk parameters, producing new hashes
 (ADR-0025). A version-preserving re-chunk — `format_version` is unchanged —
-that re-encodes every version and rebuilds the commit graph, preserving each
+that re-encodes every version, rebuilding its indexes and reverse edge map
+from the nodes and edges, and rebuilds the commit graph, preserving each
 commit's message, author and committer. Each flag defaults to the
 repository's current value, so a no-flag `migrate` re-chunks under the same
-parameters (a repair that leaves hashes unchanged, by history-independence).
+parameters (a repair: hashes come out unchanged, by history-independence,
+except where a map was
+[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
+or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
 head.
 

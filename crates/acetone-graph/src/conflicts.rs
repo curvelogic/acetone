@@ -16,6 +16,9 @@
 //! repair (or a violation introduced *after* persistence, by a resolution) is
 //! always reflected. The encoding is unchanged from ADR-0020/0041.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_prolly::{BatchOp, ChunkParams, Root, apply_batch, empty, scan};
 use acetone_store::ChunkStore;
 
@@ -85,6 +88,133 @@ pub(crate) struct PersistedEntries {
     pub graph_markers: usize,
 }
 
+/// Which of a node's or relationship's properties a write named, and so which
+/// of its property conflicts the write resolves (ADR-0088).
+///
+/// A conflicted property is missing from the merged record, so a record alone
+/// cannot tell "removed on purpose" from "never mentioned". The writer says
+/// which, through [`Transaction::resolve_node`] and
+/// [`Transaction::resolve_edge`].
+///
+/// [`Transaction::resolve_node`]: crate::repo::Transaction::resolve_node
+/// [`Transaction::resolve_edge`]: crate::repo::Transaction::resolve_edge
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamedProperties {
+    /// Every property: the write replaced the whole property map.
+    All,
+    /// These properties, whether given a value or removed.
+    Only(BTreeSet<String>),
+}
+
+impl NamedProperties {
+    /// Names nothing yet.
+    pub fn none() -> Self {
+        NamedProperties::Only(BTreeSet::new())
+    }
+
+    /// Add one property.
+    pub fn name(&mut self, property: impl Into<String>) {
+        if let NamedProperties::Only(names) = self {
+            names.insert(property.into());
+        }
+    }
+
+    /// Add everything `other` names.
+    pub fn extend(&mut self, other: &NamedProperties) {
+        match (&mut *self, other) {
+            (NamedProperties::All, _) => {}
+            (_, NamedProperties::All) => *self = NamedProperties::All,
+            (NamedProperties::Only(names), NamedProperties::Only(more)) => {
+                names.extend(more.iter().cloned());
+            }
+        }
+    }
+
+    fn contains(&self, property: &str) -> bool {
+        match self {
+            NamedProperties::All => true,
+            NamedProperties::Only(names) => names.contains(property),
+        }
+    }
+}
+
+/// What one save did to one key.
+struct Written {
+    /// The key itself was put or deleted, which settles a whole-record
+    /// conflict (its existence, or a schema entry).
+    record: bool,
+    /// The properties the staged record carries a value for.
+    carried: BTreeSet<String>,
+    /// The properties the writer named, and `All` once the key was deleted.
+    named: NamedProperties,
+}
+
+/// Every key a save writes, and which conflicts on it, if it has any, the save
+/// resolves. Built from the staged operations before they are applied.
+#[derive(Default)]
+pub(crate) struct WrittenKeys(BTreeMap<(ConflictMap, Vec<u8>), Written>);
+
+impl WrittenKeys {
+    fn entry(&mut self, map: ConflictMap, key: &[u8]) -> &mut Written {
+        self.0.entry((map, key.to_vec())).or_insert(Written {
+            record: false,
+            carried: BTreeSet::new(),
+            named: NamedProperties::none(),
+        })
+    }
+
+    /// Record the staged operations on one map, in order.
+    pub(crate) fn add_ops(&mut self, map: ConflictMap, ops: &[BatchOp]) -> Result<(), GraphError> {
+        for op in ops {
+            match op {
+                BatchOp::Put(key, value) => {
+                    let carried = match map {
+                        // Schema conflicts are whole-record only.
+                        ConflictMap::Schema => BTreeSet::new(),
+                        ConflictMap::Nodes => {
+                            let record = NodeRecord::decode(value)?;
+                            record.properties().keys().cloned().collect()
+                        }
+                        ConflictMap::Edges => {
+                            let record = EdgeRecord::decode(value)?;
+                            record.properties().keys().cloned().collect()
+                        }
+                    };
+                    let written = self.entry(map, key);
+                    written.record = true;
+                    // The last put is the one that lands.
+                    written.carried = carried;
+                }
+                BatchOp::Delete(key) => {
+                    let written = self.entry(map, key);
+                    written.record = true;
+                    written.named = NamedProperties::All;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the properties a writer named on one key.
+    pub(crate) fn add_named(&mut self, map: ConflictMap, key: &[u8], named: &NamedProperties) {
+        self.entry(map, key).named.extend(named);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether this save resolves the conflict on `(map, key, property)`.
+    fn resolves(&self, map: ConflictMap, key: Vec<u8>, property: Option<&str>) -> bool {
+        self.0
+            .get(&(map, key))
+            .is_some_and(|written| match property {
+                None => written.record,
+                Some(name) => written.carried.contains(name) || written.named.contains(name),
+            })
+    }
+}
+
 /// Append a length-prefixed field, so a run of them cannot alias. Keys and
 /// property names are bounded far below 4 GiB by the graph's own encodings, so
 /// the `u32` prefix never truncates.
@@ -99,7 +229,7 @@ fn push_field(key: &mut Vec<u8>, bytes: &[u8]) {
 
 /// The `[KIND_CELL][map_tag][key_len][key]` prefix every conflict entry for a
 /// `(map, key)` pair shares — a node/edge may carry several per-property
-/// conflicts, all resolved together when the key is written. The map key is
+/// conflicts, each resolved on its own. The map key is
 /// length-prefixed so the property suffix cannot alias into it.
 fn cell_key_prefix(map: ConflictMap, key: &[u8]) -> Vec<u8> {
     let mut prefix = Vec::with_capacity(2 + 4 + key.len());
@@ -225,7 +355,7 @@ fn read_field<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
 /// Decode a persisted-map entry key: a cell conflict decodes fully; a
 /// graph-violation entry is an advisory marker (`None` — its violation is
 /// re-derived live, not decoded; see [`PersistedEntries`]).
-fn decode_entry(key: &[u8]) -> Result<Option<WorkspaceConflict>, GraphError> {
+pub(crate) fn decode_entry(key: &[u8]) -> Result<Option<WorkspaceConflict>, GraphError> {
     let invalid = || GraphError::CorruptConflicts {
         reason: "conflicts-map entry key is malformed",
     };
@@ -270,29 +400,23 @@ pub fn build_conflicts_map<S: ChunkStore>(
     Ok(apply_batch(store, &base, ops)?)
 }
 
-/// Clear the cell-conflict entries for the `written` `(map, key)` pairs from
-/// the conflicts map — a write to a conflicted key resolves it (spec §6,
+/// Clear the cell-conflict entries that `written` resolves (spec §6,
 /// acetone-14c.4c). A single node/edge may carry several per-property conflicts
-/// (ADR-0035); writing the record resolves the record, so *every* entry sharing
-/// that key's prefix is dropped. Clearing a key that is not a conflict is a
-/// harmless no-op, so callers can pass every key they wrote. Returns the reduced
+/// (ADR-0035); a write clears only those on properties it names or carries a
+/// value for, so the others stay outstanding (ADR-0088). A whole-record
+/// conflict clears when its key is written or deleted. Returns the reduced
 /// root, or `None` when no conflicts remain (the merge is fully resolved).
-pub fn clear_written<S: ChunkStore>(
+pub(crate) fn clear_written<S: ChunkStore>(
     store: &S,
     root: &Root,
-    written: &[(ConflictMap, Vec<u8>)],
+    written: &WrittenKeys,
 ) -> Result<Option<Root>, GraphError> {
-    let prefixes: Vec<Vec<u8>> = written
-        .iter()
-        .map(|(map, key)| cell_key_prefix(*map, key))
-        .collect();
-    // Delete every persisted entry whose bytes begin with a written key's
-    // prefix. A scan is needed because per-property entries share a prefix but
-    // are distinct exact keys; `apply_batch` deletes only exact keys.
     let mut ops: Vec<BatchOp> = Vec::new();
     for item in scan(store, root, ..)? {
         let (entry, _) = item?;
-        if prefixes.iter().any(|p| entry.starts_with(p)) {
+        if let Some(WorkspaceConflict::Cell { map, key, property }) = decode_entry(&entry)?
+            && written.resolves(map, key, property.as_deref())
+        {
             ops.push(BatchOp::Delete(entry.to_vec()));
         }
     }
