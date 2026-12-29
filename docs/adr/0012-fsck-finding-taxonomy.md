@@ -183,8 +183,10 @@ packed it and deleted the original.
   `StoreError::HashMismatch`, reported under the kind the unreadable object
   already had.
 - `gc` checks each object as it walks and again as it packs, and stops before
-  it writes or deletes anything. It also compares an already installed pack
-  with the bytes it would write, where it used to trust the file name.
+  it writes a pack or deletes any object. (It has already removed the anchor
+  refs of deleted worktrees, which it does first.) It also compares an already
+  installed pack with the bytes it would write, where it used to trust the
+  file name.
 - Ordinary reads stay unchecked, because they would pay on every query.
 - There is no flag to turn the check off or on. On 200,000 nodes and 200,000
   edges (98 MB loose) `fsck` went from about 2.5 to 3.0 seconds and `gc` from

@@ -1,7 +1,7 @@
 //! Objects that are well formed but wrong: the bytes stored under an address
 //! are another valid object, so git's checks on read pass and only hashing
 //! finds them (ADR-0012). `fsck` must name each one, and `gc` must refuse
-//! before it writes or deletes anything, whether the object is loose or
+//! before it writes a pack or deletes any object, whether the object is loose or
 //! packed.
 
 use std::collections::BTreeMap;

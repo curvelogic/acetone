@@ -14,6 +14,8 @@ chapters left it.
 workspaces, branches and tags** — annotated tags are peeled and symbolic refs
 followed, so nothing ref-shaped escapes the sweep — it verifies:
 
+- **object hashes** — the contents of every object it reads hash to the name
+  the object is stored under;
 - **manifest decode** — each commit's manifest parses at its recorded format
   version;
 - **chunk reachability** — every chunk each prolly tree references is present
@@ -95,7 +97,7 @@ What to know about its behaviour:
   preserved exactly. A stored copy is deleted only after the object is
   confirmed present in the freshly written pack. Every object is checked
   against its hash first: if one is damaged, gc names it, stops, and deletes
-  nothing ([recovery](../recovery/runbook.md#a-corrupt-object)).
+  no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
 - **Unreachable objects are left alone.** The 238 objects remaining above are
   mostly superseded intermediate workspace states no longer reachable from
   any ref. gc does not prune what it did not pack — unreferenced loose

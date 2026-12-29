@@ -47,6 +47,7 @@
 //! last written before huo (a bare manifest blob) is read transparently
 //! and rewritten as a tree on its next content change.
 
+use crate::conflicts::{NamedProperties, WrittenKeys};
 use crate::diff::{EdgeChange, GraphDiff, NodeChange};
 use crate::error::GraphError;
 use crate::lock::WriteLock;
@@ -1933,6 +1934,7 @@ impl Repository {
             nodes: Vec::new(),
             edges_fwd: Vec::new(),
             edges_rev: Vec::new(),
+            named: Vec::new(),
         })
     }
 
@@ -3175,10 +3177,18 @@ pub struct Transaction<'r> {
     nodes: Vec<BatchOp>,
     edges_fwd: Vec<BatchOp>,
     edges_rev: Vec<BatchOp>,
+    /// Properties named by [`Transaction::resolve_node`] and
+    /// [`Transaction::resolve_edge`], by encoded key.
+    named: Vec<(ConflictMap, Vec<u8>, NamedProperties)>,
 }
 
 impl<'r> Transaction<'r> {
     /// Insert or replace a node.
+    ///
+    /// During a merge this resolves the node's conflicts on the properties
+    /// `record` carries a value for, and no others: a property that is
+    /// conflicted and absent from `record` stays conflicted. To resolve one by
+    /// removing it, name it with [`resolve_node`](Self::resolve_node).
     pub fn put_node(&mut self, key: &NodeKey, record: &NodeRecord) -> Result<(), GraphError> {
         self.nodes
             .push(BatchOp::Put(key.encode()?, record.encode()?));
@@ -3192,7 +3202,33 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
-    /// Insert or replace an edge, maintaining both edge maps.
+    /// Say which of a node's properties this transaction decided on, removed
+    /// ones included, so that saving it resolves the merge conflicts on them
+    /// (ADR-0088). It writes no property, so pair it with
+    /// [`put_node`](Self::put_node); outside a merge it does nothing.
+    pub fn resolve_node(
+        &mut self,
+        key: &NodeKey,
+        properties: NamedProperties,
+    ) -> Result<(), GraphError> {
+        self.named
+            .push((ConflictMap::Nodes, key.encode()?, properties));
+        Ok(())
+    }
+
+    /// The relationship counterpart of [`resolve_node`](Self::resolve_node).
+    pub fn resolve_edge(
+        &mut self,
+        key: &EdgeKey,
+        properties: NamedProperties,
+    ) -> Result<(), GraphError> {
+        self.named
+            .push((ConflictMap::Edges, key.encode_fwd()?, properties));
+        Ok(())
+    }
+
+    /// Insert or replace an edge, maintaining both edge maps. During a merge
+    /// it resolves conflicts as [`put_node`](Self::put_node) does.
     pub fn put_edge(&mut self, key: &EdgeKey, record: &EdgeRecord) -> Result<(), GraphError> {
         self.edges_fwd
             .push(BatchOp::Put(key.encode_fwd()?, record.encode()?));
@@ -3228,7 +3264,8 @@ impl<'r> Transaction<'r> {
         !(self.schema.is_empty()
             && self.nodes.is_empty()
             && self.edges_fwd.is_empty()
-            && self.edges_rev.is_empty())
+            && self.edges_rev.is_empty()
+            && self.named.is_empty())
     }
 
     /// Enforce declared property types over the node records staged in this
@@ -3430,24 +3467,19 @@ impl<'r> Transaction<'r> {
             .collect();
         let schema_changed = !self.schema.is_empty();
         // By-write conflict resolution (spec §6, acetone-14c.4c): while a merge
-        // is in progress, writing a conflicted key resolves it. Collect the
-        // keys written this save (before the ops are consumed) so the
-        // conflicts map can be reduced by them below.
-        let written: Vec<(ConflictMap, Vec<u8>)> = if self.manifest.conflicts.is_some() {
-            let mut w = Vec::new();
-            for op in &self.schema {
-                w.push((ConflictMap::Schema, batch_op_key(op).to_vec()));
+        // is in progress, writing a conflicted property resolves it. Collect
+        // what this save writes (before the ops are consumed) so the
+        // conflicts map can be reduced by it below.
+        let named = std::mem::take(&mut self.named);
+        let mut written = WrittenKeys::default();
+        if self.manifest.conflicts.is_some() {
+            written.add_ops(ConflictMap::Schema, &self.schema)?;
+            written.add_ops(ConflictMap::Nodes, &self.nodes)?;
+            written.add_ops(ConflictMap::Edges, &self.edges_fwd)?;
+            for (map, key, properties) in &named {
+                written.add_named(*map, key, properties);
             }
-            for op in &self.nodes {
-                w.push((ConflictMap::Nodes, batch_op_key(op).to_vec()));
-            }
-            for op in &self.edges_fwd {
-                w.push((ConflictMap::Edges, batch_op_key(op).to_vec()));
-            }
-            w
-        } else {
-            Vec::new()
-        };
+        }
         let conflicts = match self.manifest.conflicts {
             Some(root) if !written.is_empty() => {
                 crate::conflicts::clear_written(store, &root.to_root(params)?, &written)?

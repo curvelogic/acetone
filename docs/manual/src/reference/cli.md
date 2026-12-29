@@ -206,7 +206,8 @@ and a branch checked out; fast-forwards when possible, otherwise a clean
 three-way merge writes a two-parent merge commit. Conflicts — cell-level (a
 key edited incompatibly) or graph-level (a dangling edge or broken schema
 constraint) — enter a merge-in-progress state: resolve cell conflicts with
-`acetone resolve --all-ours|--all-theirs` or by writing the entities, repair
+`acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
+conflicted property (a write resolves only the properties it names), repair
 graph violations by editing the graph, then `acetone commit` to complete (it
 re-validates first). `merge --abort` discards the merge and restores the
 pre-merge branch tip; `REF` may be omitted only with `--abort`. `--author`
@@ -479,10 +480,10 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 
 ### `acetone fsck`
 
-Verify repository integrity: manifest decode, chunk reachability and
-prolly-tree structure for every version reachable from workspaces, branches
-and tags; that the reverse edge map and every index are exactly what the
-edges and nodes imply; and that the node, edge, reverse edge and index maps
+Verify repository integrity: that every object read hashes to its name,
+manifest decode, chunk reachability and prolly-tree structure for every
+version reachable from workspaces, branches and tags; that the reverse edge
+map and every index are exactly what the edges and nodes imply; and that the node, edge, reverse edge and index maps
 are stored in canonical form. All of those are errors. Declared-constraint
 breaches are advisories. Exits non-zero when any error-severity finding
 exists. See the [recovery runbook](../recovery/runbook.md).
@@ -491,8 +492,10 @@ exists. See the [recovery runbook](../recovery/runbook.md).
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
 chunks against their predecessors and prune superseded loose objects and
-packs. Representation-only — preserves every object exactly. Run periodically
-after churn to reclaim space.
+packs. Representation-only — preserves every object exactly. Each object is
+compared with its hash first: if one is damaged, gc names it and stops, with
+no pack written and no object deleted. Run periodically after churn to
+reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`
 
