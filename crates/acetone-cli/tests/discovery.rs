@@ -37,6 +37,12 @@ fn init(repo: &Path) -> Output {
         .expect("init")
 }
 
+/// Declare `label` with key `id`: `put-node` refuses an undeclared label.
+fn declare(repo: &Path, label: &str) {
+    let out = acetone(repo, &["declare-label", label, "--key", "id"]);
+    assert!(out.status.success(), "declare-label: {}", stderr(&out));
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).expect("stdout is not UTF-8")
 }
@@ -60,6 +66,30 @@ fn repo_flag_subdirectory_discovers_root() {
     assert!(
         out.status.success(),
         "status from a subdirectory should discover the root: {}",
+        stderr(&out)
+    );
+    assert!(stdout(&out).contains("On branch main"));
+}
+
+/// Through a symlink to a subdirectory, the walk climbs from the directory
+/// the link points to, as git's does, not from where the link sits.
+#[cfg(unix)]
+#[test]
+fn symlinked_subdirectory_discovers_the_root_behind_the_link() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo.git");
+    assert!(init(&repo).status.success());
+    let sub = repo.join("some/deep/dir");
+    std::fs::create_dir_all(&sub).expect("mkdir subdir");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("mkdir elsewhere");
+    let link = elsewhere.join("link");
+    std::os::unix::fs::symlink(&sub, &link).expect("symlink");
+
+    let out = acetone(&link, &["status"]);
+    assert!(
+        out.status.success(),
+        "status through a symlink should discover the root: {}",
         stderr(&out)
     );
     assert!(stdout(&out).contains("On branch main"));
@@ -152,6 +182,7 @@ fn init_does_not_discover_enclosing_repository() {
 
     // Writing to the inner repository from its own path is independent of the
     // outer one. Put a node in inner and confirm outer never sees it.
+    declare(&inner, "Marker");
     let out = acetone(&inner, &["put-node", "Marker", "inner"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(&inner, &["status"]);

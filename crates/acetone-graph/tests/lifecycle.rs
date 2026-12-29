@@ -10,7 +10,7 @@ use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_store::RefStore;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn init_repo(dir: &Path) -> Repository {
     Repository::init(&dir.join("graph.git"), InitOptions::default()).expect("init")
@@ -33,24 +33,36 @@ fn commit_node(repo: &Repository, key: &str, cores: i64, message: &str) -> aceto
     tx.commit(message, &[], None).expect("commit")
 }
 
-/// Run a git command in `dir`; return whether it succeeded (worktree tests
-/// skip gracefully where `git worktree` is unavailable).
-fn git_ok(dir: &Path, args: &[&str]) -> bool {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn git_out(dir: &Path, args: &[&str]) -> String {
+/// Run a git command in `dir`, which must succeed, and return its output.
+fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .current_dir(dir)
         .args(args)
         .output()
-        .expect("git");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("utf-8")
+        .trim()
+        .to_owned()
+}
+
+/// Every file under `root` with its contents.
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(root).expect("read_dir") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.insert(path.clone(), std::fs::read(&path).expect("read file"));
+        }
+    }
+    found
 }
 
 // ---------------------------------------------------------------------------
@@ -156,14 +168,11 @@ fn open_of_a_fresh_worktree_writes_nothing_and_takes_no_lock() {
     commit_node(&repo, "web1", 8, "seed");
 
     let wt = dir.path().join("wt-fresh");
-    if !git_ok(
+    git(
         &git_path,
         &["worktree", "add", wt.to_str().unwrap(), DEFAULT_BRANCH],
-    ) {
-        eprintln!("SKIP open_of_a_fresh_worktree_writes_nothing: no `git worktree add`");
-        return;
-    }
-    let wt_git_dir = std::path::PathBuf::from(git_out(&wt, &["rev-parse", "--absolute-git-dir"]));
+    );
+    let wt_git_dir = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]));
 
     // Hold the worktree's single-writer lock across open: a read-only open
     // must not want it (previously the first open bootstrapped under the
@@ -240,7 +249,7 @@ fn open_and_read_work_on_a_read_only_filesystem_copy() {
 
     /// Restores write permission on drop so the tempdir can be removed even
     /// when an assertion fails mid-test.
-    struct RestorePerms(std::path::PathBuf);
+    struct RestorePerms(PathBuf);
     impl Drop for RestorePerms {
         fn drop(&mut self) {
             set_readonly(&self.0, false);
@@ -255,16 +264,13 @@ fn open_and_read_work_on_a_read_only_filesystem_copy() {
     // A fresh linked worktree that acetone has never opened: the strongest
     // read-only case (no workspace ref exists to read).
     let wt = dir.path().join("wt-ro");
-    let have_worktree = git_ok(
+    git(
         &git_path,
         &["worktree", "add", wt.to_str().unwrap(), DEFAULT_BRANCH],
     );
-    if !have_worktree {
-        eprintln!("SKIP open_and_read_work_on_a_read_only_filesystem_copy: no `git worktree add`");
-        return;
-    }
     drop(repo);
 
+    let before = files(dir.path());
     set_readonly(dir.path(), true);
     let _restore = RestorePerms(dir.path().to_path_buf());
 
@@ -273,6 +279,12 @@ fn open_and_read_work_on_a_read_only_filesystem_copy() {
     assert!(snap.get_node(&node("web1")).expect("get").is_some());
     assert!(!wt_repo.is_dirty().expect("dirty"));
     assert_eq!(wt_repo.head_commit().expect("head"), Some(seed));
+
+    // Root ignores the permission bits, so also see that nothing was written.
+    assert!(
+        files(dir.path()) == before,
+        "opening and reading must leave every file as it was"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -104,6 +104,19 @@ impl Catalogue {
                 .any(|d| d.label() == label && d.properties().iter().any(|p| p == property))
     }
 
+    /// Every declared index, in name order.
+    pub(crate) fn indexes(&self) -> impl Iterator<Item = &IndexDef> {
+        self.indexes.values()
+    }
+
+    /// Every label's declared key properties, by label.
+    pub(crate) fn label_keys(&self) -> BTreeMap<String, Vec<String>> {
+        self.labels
+            .iter()
+            .map(|(name, def)| (name.clone(), def.key().to_vec()))
+            .collect()
+    }
+
     /// The declared index best serving an equality seek over `pinned`
     /// properties of `label` (single or composite, acetone-0c7): every
     /// indexed property must be pinned; the longest (most selective)

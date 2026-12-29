@@ -12,7 +12,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::error::StoreError;
+use crate::error::{StoreError, reason};
 use crate::git::GitStore;
 
 /// What is wrong with a file in a pack directory.
@@ -199,7 +199,7 @@ impl GitStore {
         hasher.update(&held[..keep - hash_len]);
         let sum = hasher
             .try_finalize()
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+            .map_err(|e| std::io::Error::other(reason(&e)))?;
         if sum.as_slice() != &held[keep - hash_len..] {
             return Ok(Err(
                 "the file does not match its checksum: it was cut short or changed",

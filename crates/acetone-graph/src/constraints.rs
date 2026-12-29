@@ -154,6 +154,41 @@ impl fmt::Display for ConstraintViolations {
 /// in deterministic (memcomparable) order.
 pub type NodeSet = BTreeMap<Vec<u8>, (NodeKey, NodeRecord)>;
 
+/// How one node contradicts the key its label declares (ADR-0094), rendered
+/// for an error message, or `None` if it does not. The key holds the key
+/// properties, so a record may repeat one of them but not say otherwise. A null
+/// says otherwise: reads take what the record holds, so it would hide the key.
+pub(crate) fn key_contradiction(
+    node: &NodeKey,
+    record: &NodeRecord,
+    def: &LabelDef,
+) -> Option<String> {
+    use acetone_model::display::{format_label, format_node_key, format_value};
+    let names = def.key();
+    let values = node.key();
+    if names.len() != values.len() {
+        let names: Vec<String> = names.iter().map(|name| format_label(name)).collect();
+        return Some(format!(
+            "{} has {} key value{}, but the key is ({})",
+            format_node_key(node),
+            values.len(),
+            if values.len() == 1 { "" } else { "s" },
+            names.join(", "),
+        ));
+    }
+    names.iter().zip(values).find_map(|(name, value)| {
+        let held = record.properties().get(name)?;
+        (held != value).then(|| {
+            format!(
+                "{} holds {} = {} beside it",
+                format_node_key(node),
+                format_label(name),
+                format_value(held),
+            )
+        })
+    })
+}
+
 /// Every declared-type breach in one node — `(property, declared, actual)`,
 /// in declared-property order (ADR-0066).
 ///
@@ -352,8 +387,9 @@ pub fn check_upsert(
             }
             _ => None,
         });
-    // Fast path: an undeclared or unconstrained label has nothing to check —
-    // plumbing writes to schema-less labels stay raw, like `put_node` itself.
+    // Fast path: an undeclared or unconstrained label has nothing to check.
+    // Whether an undeclared one may be written at all is the caller's
+    // decision (ADR-0094).
     // `types` counts as a constraint (ADR-0066) — the third place this
     // term was missed. Without it the error a caller sees for the same
     // breach depended on whether the label happened to declare something
