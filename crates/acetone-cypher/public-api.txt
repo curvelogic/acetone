@@ -2291,6 +2291,10 @@ pub mod acetone_cypher::bind::error
 pub enum acetone_cypher::bind::error::BindError
 pub acetone_cypher::bind::error::BindError::AmbiguousAggregation
 pub acetone_cypher::bind::error::BindError::AmbiguousAggregation::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::CallNeedsYield
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::columns: alloc::string::String
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::procedure: &'static str
+pub acetone_cypher::bind::error::BindError::CallNeedsYield::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict::name: alloc::string::String
 pub acetone_cypher::bind::error::BindError::ColumnNameConflict::span: acetone_cypher::span::Span
@@ -2324,6 +2328,9 @@ pub acetone_cypher::bind::error::BindError::NoVariablesInScope::span: acetone_cy
 pub acetone_cypher::bind::error::BindError::ProcedureNotFound
 pub acetone_cypher::bind::error::BindError::ProcedureNotFound::name: alloc::string::String
 pub acetone_cypher::bind::error::BindError::ProcedureNotFound::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::RowVariableInSkipOrLimit
+pub acetone_cypher::bind::error::BindError::RowVariableInSkipOrLimit::name: alloc::string::String
+pub acetone_cypher::bind::error::BindError::RowVariableInSkipOrLimit::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::SetKeyProperty
 pub acetone_cypher::bind::error::BindError::SetKeyProperty::label: alloc::string::String
 pub acetone_cypher::bind::error::BindError::SetKeyProperty::property: alloc::string::String
@@ -2351,6 +2358,9 @@ pub acetone_cypher::bind::error::BindError::UnknownYieldColumn::span: acetone_cy
 pub acetone_cypher::bind::error::BindError::VariableAlreadyBound
 pub acetone_cypher::bind::error::BindError::VariableAlreadyBound::name: alloc::string::String
 pub acetone_cypher::bind::error::BindError::VariableAlreadyBound::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::VariableNotYetCreated
+pub acetone_cypher::bind::error::BindError::VariableNotYetCreated::name: alloc::string::String
+pub acetone_cypher::bind::error::BindError::VariableNotYetCreated::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::VariableTypeConflict
 pub acetone_cypher::bind::error::BindError::VariableTypeConflict::actual: &'static str
 pub acetone_cypher::bind::error::BindError::VariableTypeConflict::expected: &'static str
@@ -2466,6 +2476,10 @@ pub type acetone_cypher::bind::error::Suggestion::Output = T
 pub enum acetone_cypher::bind::BindError
 pub acetone_cypher::bind::BindError::AmbiguousAggregation
 pub acetone_cypher::bind::BindError::AmbiguousAggregation::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::CallNeedsYield
+pub acetone_cypher::bind::BindError::CallNeedsYield::columns: alloc::string::String
+pub acetone_cypher::bind::BindError::CallNeedsYield::procedure: &'static str
+pub acetone_cypher::bind::BindError::CallNeedsYield::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::ColumnNameConflict
 pub acetone_cypher::bind::BindError::ColumnNameConflict::name: alloc::string::String
 pub acetone_cypher::bind::BindError::ColumnNameConflict::span: acetone_cypher::span::Span
@@ -2499,6 +2513,9 @@ pub acetone_cypher::bind::BindError::NoVariablesInScope::span: acetone_cypher::s
 pub acetone_cypher::bind::BindError::ProcedureNotFound
 pub acetone_cypher::bind::BindError::ProcedureNotFound::name: alloc::string::String
 pub acetone_cypher::bind::BindError::ProcedureNotFound::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::RowVariableInSkipOrLimit
+pub acetone_cypher::bind::BindError::RowVariableInSkipOrLimit::name: alloc::string::String
+pub acetone_cypher::bind::BindError::RowVariableInSkipOrLimit::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::SetKeyProperty
 pub acetone_cypher::bind::BindError::SetKeyProperty::label: alloc::string::String
 pub acetone_cypher::bind::BindError::SetKeyProperty::property: alloc::string::String
@@ -2526,6 +2543,9 @@ pub acetone_cypher::bind::BindError::UnknownYieldColumn::span: acetone_cypher::s
 pub acetone_cypher::bind::BindError::VariableAlreadyBound
 pub acetone_cypher::bind::BindError::VariableAlreadyBound::name: alloc::string::String
 pub acetone_cypher::bind::BindError::VariableAlreadyBound::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::VariableNotYetCreated
+pub acetone_cypher::bind::BindError::VariableNotYetCreated::name: alloc::string::String
+pub acetone_cypher::bind::BindError::VariableNotYetCreated::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::VariableTypeConflict
 pub acetone_cypher::bind::BindError::VariableTypeConflict::actual: &'static str
 pub acetone_cypher::bind::BindError::VariableTypeConflict::expected: &'static str
@@ -5263,6 +5283,9 @@ pub acetone_cypher::persist::PersistError::DuplicateKeyInStatement::label: alloc
 pub acetone_cypher::persist::PersistError::Graph(acetone_graph::error::GraphError)
 pub acetone_cypher::persist::PersistError::Identity(alloc::string::String)
 pub acetone_cypher::persist::PersistError::Key(acetone_model::graph_keys::GraphKeyError)
+pub acetone_cypher::persist::PersistError::KeyDropped
+pub acetone_cypher::persist::PersistError::KeyDropped::label: alloc::string::String
+pub acetone_cypher::persist::PersistError::KeyDropped::property: alloc::string::String
 pub acetone_cypher::persist::PersistError::KeyImmutable
 pub acetone_cypher::persist::PersistError::KeyImmutable::label: alloc::string::String
 pub acetone_cypher::persist::PersistError::KeyValueType

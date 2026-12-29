@@ -352,7 +352,13 @@ fn lex_string(input: &str, at: usize, quote: char) -> Result<(String, usize), Pa
                         let hex = input.get(hex_at..hex_at + digits).ok_or_else(|| {
                             lex_error("truncated unicode escape", at + 1 + off, input.len())
                         })?;
-                        let code = u32::from_str_radix(hex, 16).map_err(|_| {
+                        // from_str_radix would take a leading '+'.
+                        let code = if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            u32::from_str_radix(hex, 16).ok()
+                        } else {
+                            None
+                        }
+                        .ok_or_else(|| {
                             lex_error("invalid unicode escape", at + 1 + off, hex_at + digits)
                         })?;
                         let ch = char::from_u32(code).ok_or_else(|| {
@@ -614,6 +620,31 @@ mod tests {
         assert!(matches!(lex(r#"'\q'"#), Err(ParseError::Lex { .. })));
         assert!(matches!(lex(r#"'\u12'"#), Err(ParseError::Lex { .. })));
         assert!(matches!(lex(r#"'\uD800'"#), Err(ParseError::Lex { .. })));
+    }
+
+    #[test]
+    fn unicode_escapes_take_only_hex_digits() {
+        for source in [r"'\u+041'", r"'\u-041'", r"'\U+0000041'", r"'\u 041'"] {
+            let err = lex(source).unwrap_err();
+            assert_eq!(err.to_string(), "invalid unicode escape", "{source}");
+        }
+        assert_eq!(
+            kinds(r"'\u00e9\u00E9'"),
+            vec![TokenKind::Str("éé".into()), TokenKind::Eof]
+        );
+    }
+
+    /// openCypher once read `017` as octal; its grammar now has `0o17` for
+    /// that and takes any digits as decimal.
+    #[test]
+    fn a_leading_zero_does_not_make_an_integer_octal() {
+        for (source, value) in [("017", 17), ("08", 8), ("00", 0), ("0o17", 15)] {
+            assert_eq!(
+                kinds(source),
+                vec![TokenKind::Integer(value), TokenKind::Eof],
+                "{source}"
+            );
+        }
     }
 
     #[test]

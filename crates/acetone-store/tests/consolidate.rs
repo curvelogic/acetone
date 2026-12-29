@@ -172,6 +172,45 @@ fn consolidation_is_representation_only_and_deltifies() {
     git(&repo, &["fsck", "--strict"]);
 }
 
+/// `refs/replace/X` makes git (and gix, by default) return another object
+/// when asked for X. A store that followed it would read the wrong bytes, and
+/// consolidation would pack them under X's id and prune the real X.
+#[test]
+fn replacement_refs_change_neither_reads_nor_consolidation() {
+    for own_config in [None, Some("true")] {
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        let all = build_history(&store, 4, 2);
+        drop(store);
+        let (replaced, original) = &all[0];
+        let (other, _) = &all[1];
+        git(&repo, &["replace", &replaced.to_hex(), &other.to_hex()]);
+        if let Some(value) = own_config {
+            git(&repo, &["config", "core.useReplaceRefs", value]);
+        }
+
+        let store = GitStore::open(&repo).expect("open");
+        let read = |store: &GitStore| store.get(replaced).expect("get").expect("present");
+        assert_eq!(
+            read(&store).as_ref(),
+            original.as_slice(),
+            "a read returns the object asked for (own config: {own_config:?})"
+        );
+
+        let stats = store
+            .consolidate(ConsolidateOptions::default())
+            .expect("consolidate");
+        assert!(stats.pruned_loose > 0, "loose objects must be pruned");
+        let store = GitStore::open(&repo).expect("reopen");
+        assert_eq!(
+            read(&store).as_ref(),
+            original.as_slice(),
+            "the object survives consolidation (own config: {own_config:?})"
+        );
+        git(&repo, &["--no-replace-objects", "fsck", "--strict"]);
+    }
+}
+
 /// The `.pack` files under `objects/pack`.
 fn pack_files(repo: &std::path::Path) -> Vec<std::path::PathBuf> {
     let dir = repo.join("objects").join("pack");
