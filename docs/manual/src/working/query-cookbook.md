@@ -309,6 +309,10 @@ $ acetone query 'MATCH (s:Service)-[:RUNS_ON]->(h:Host) WITH s, count(h) AS n WH
 2 rows
 ```
 
+That `WHERE` runs on the counted rows, so it can read only what the `WITH`
+keeps: here `s` and `n`, but not `h`. Conditions on a dropped variable belong
+in a `WHERE` before the `WITH`.
+
 **Top-N.** `WITH` also takes `ORDER BY` and `LIMIT`, so "the team owning the
 most services" is one pipeline:
 
@@ -777,6 +781,14 @@ identity — or the `acetone rekey` utility:
 ```console
 $ acetone query 'MATCH (s:Service {name: "search"}) SET s.name = "find"'
 error: line 1, column 40: cannot modify key property 'name' of label 'Service' (node identity is immutable; SET/REMOVE must not touch key properties)
+```
+
+`SET n = {…}` replaces every property at once, so its map must repeat the key
+as it is. This one leaves the key out:
+
+```console
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s = {tier: "core"}'
+error: this statement would leave a "Service" node without its key property "name", which must stay as it is (node identity is immutable). If it uses `SET n = {…}`, which replaces every property, the map must repeat the key
 ```
 
 **Bulk insert.** `UNWIND` a list of maps and `CREATE` from each row:

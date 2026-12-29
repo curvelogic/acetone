@@ -5,7 +5,7 @@
 //! `MAX_AST_DEPTH` — the binder inherits that stack-safety guarantee and
 //! never recurses deeper than the AST it is given.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast;
 use crate::bind::bound::*;
@@ -57,10 +57,13 @@ pub fn bind_with(
         mode,
         variables: Vec::new(),
         scope: HashMap::new(),
+        uncreated: Vec::new(),
+        rows_end_at: None,
         undeclared_expr_labels: Vec::new(),
         autodeclare,
         autodeclared_rel_types: Vec::new(),
         undeclared_shape_properties: Vec::new(),
+        comprehension_vars: HashSet::new(),
     };
     let mut clauses = Vec::new();
     for clause in &query.clauses {
@@ -109,6 +112,15 @@ struct Binder<'a> {
     variables: Vec<VarBinding>,
     /// Names currently visible.
     scope: HashMap<String, VarId>,
+    /// Variables of the CREATE or MERGE pattern being bound that name
+    /// something not yet created when the property map in hand is evaluated:
+    /// the entity the map belongs to, the relationship leading to it, and the
+    /// path. Reading one would give null, or nothing at all.
+    uncreated: Vec<VarId>,
+    /// While SKIP or LIMIT binds, the first variable that is not a row's.
+    /// Lower ones belong to the rows, and a bound on the whole result cannot
+    /// read them; higher ones are the expression's own.
+    rows_end_at: Option<VarId>,
     /// Labels used in expression position (`n:Label`) that the non-empty
     /// catalogue does not declare. TCK semantics require these to
     /// evaluate false/null rather than error, so they surface as
@@ -122,6 +134,10 @@ struct Binder<'a> {
     /// suggestion. Open shape (ADR-0070): collected for advisories, never
     /// errors.
     undeclared_shape_properties: Vec<(String, String, Option<String>)>,
+    /// The variables pattern comprehensions introduce, as opposed to the
+    /// outer ones their patterns anchor on. The grouping-key rule and its
+    /// comparator treat the first as local and the second as references.
+    comprehension_vars: HashSet<u32>,
 }
 
 /// Expression context: where aggregates may appear.
@@ -174,6 +190,33 @@ impl<'a> Binder<'a> {
             name,
             self.catalogue.property_names(label).into_iter(),
         ))
+    }
+
+    /// Refuse a variable that is in scope by name but has no value where the
+    /// expression being bound is evaluated.
+    fn check_readable(&self, id: VarId, name: &str, span: Span) -> Result<(), BindError> {
+        if self.uncreated.contains(&id) {
+            return Err(BindError::VariableNotYetCreated {
+                name: name.to_string(),
+                span,
+            });
+        }
+        if self.rows_end_at.is_some_and(|end| id.0 < end.0) {
+            return Err(BindError::RowVariableInSkipOrLimit {
+                name: name.to_string(),
+                span,
+            });
+        }
+        Ok(())
+    }
+
+    /// Bind a SKIP or LIMIT expression, which has one value for the whole
+    /// result.
+    fn row_bound(&mut self, expr: &ast::Expr) -> Result<BoundExpr, BindError> {
+        self.rows_end_at = Some(VarId(self.variables.len() as u32));
+        let bound = self.expr(expr, NO_AGG)?;
+        self.rows_end_at = None;
+        Ok(bound)
     }
 
     /// Restore a name to its pre-shadow binding (or remove it) after a
@@ -290,13 +333,12 @@ impl<'a> Binder<'a> {
             }
             ast::SetItem::Replace { var, value, span } => {
                 let target = self.entity_target(var, *span, true)?;
-                // Replacing the whole map would wipe key properties.
-                if let Some((label, property)) = self.keyed_label(target) {
-                    return Err(BindError::SetKeyProperty {
-                        label,
-                        property,
-                        span: *span,
-                    });
+                // Whether the map keeps the key is judged on its value, when
+                // the change is saved.
+                if let ast::Expr::MapLiteral { entries, .. } = value {
+                    for (property, _) in entries {
+                        self.note_undeclared_set_property(target, property);
+                    }
                 }
                 let value = self.expr(value, NO_AGG)?;
                 Ok(BoundSetItem::Replace {
@@ -307,11 +349,8 @@ impl<'a> Binder<'a> {
             }
             ast::SetItem::Merge { var, value, span } => {
                 let target = self.entity_target(var, *span, true)?;
-                // A `+=` map literal that names a key property is rejected;
-                // a parameter map is checked at run time (mex.3).
                 if let ast::Expr::MapLiteral { entries, .. } = value {
                     for (property, _) in entries {
-                        self.reject_key_property(target, property, *span)?;
                         self.note_undeclared_set_property(target, property);
                     }
                 }
@@ -402,8 +441,8 @@ impl<'a> Binder<'a> {
     }
 
     /// In Strict mode, reject touching a key property of a statically-known
-    /// label (Invariant #3; the runtime case where the label is unknown is
-    /// enforced later, mex.3).
+    /// label (Invariant #3). A whole-map SET, and a target whose label is not
+    /// known here, are judged when the change is saved (mex.3).
     fn reject_key_property(
         &self,
         target: VarId,
@@ -423,22 +462,6 @@ impl<'a> Binder<'a> {
             }
         }
         Ok(())
-    }
-
-    /// The first (label, key-property) of a statically-known keyed label on
-    /// `target`, in Strict mode — used to reject whole-map replacement.
-    fn keyed_label(&self, target: VarId) -> Option<(String, String)> {
-        if self.mode != BindMode::Strict {
-            return None;
-        }
-        for label in &self.variables[target.0 as usize].labels {
-            if let Some(def) = self.catalogue.label(label)
-                && let Some(key) = def.key().first()
-            {
-                return Some((label.clone(), key.clone()));
-            }
-        }
-        None
     }
 
     fn create_clause(&mut self, c: &ast::CreateClause) -> Result<BoundClause, BindError> {
@@ -472,13 +495,21 @@ impl<'a> Binder<'a> {
             }
             None => None,
         };
+        // The path exists once all of its elements do.
+        let outer = self.uncreated.len();
+        self.uncreated.extend(path_var);
         let start = self.create_node_pattern(&pattern.start)?;
         let mut steps = Vec::new();
         for (rel, node) in &pattern.steps {
+            // A relationship is created after both of its nodes, so its
+            // target cannot read it either.
+            let before = self.uncreated.len();
             let rel = self.create_rel_pattern(rel)?;
             let node = self.create_node_pattern(node)?;
+            self.uncreated.truncate(before);
             steps.push((rel, node));
         }
+        self.uncreated.truncate(outer);
         Ok(BoundPathPattern {
             path_var,
             start,
@@ -505,7 +536,17 @@ impl<'a> Binder<'a> {
                 span: node.span,
             });
         }
-        self.node_pattern(node, true)
+        // A fresh name is the next variable `node_pattern` declares, and its
+        // own property map cannot read it.
+        let before = self.uncreated.len();
+        if let Some(name) = &node.variable
+            && !self.scope.contains_key(name)
+        {
+            self.uncreated.push(VarId(self.variables.len() as u32));
+        }
+        let bound = self.node_pattern(node, true)?;
+        self.uncreated.truncate(before);
+        Ok(bound)
     }
 
     fn create_rel_pattern(&mut self, rel: &ast::RelPattern) -> Result<BoundRelPattern, BindError> {
@@ -555,6 +596,7 @@ impl<'a> Binder<'a> {
             }
             None => None,
         };
+        self.uncreated.extend(var);
         let properties = match &rel.properties {
             Some(expr) => Some(self.expr(expr, NO_AGG)?),
             None => None,
@@ -755,29 +797,26 @@ impl<'a> Binder<'a> {
                 .filter(|(expr, _, _)| contains_aggregate(expr))
                 .map(|(expr, _, _)| expr)
                 .collect();
-            let index = KeyIndex::build(&keys, &probes);
+            let check = GroupingCheck {
+                keys: KeyIndex::build(&keys, &probes, &self.comprehension_vars),
+                output_ids: HashSet::new(),
+                fresh: &self.comprehension_vars,
+                variables: &self.variables,
+            };
             for (expr, _, span) in &bound_items {
                 if contains_aggregate(expr) {
-                    validate_grouping_refs(
-                        expr,
-                        &index,
-                        &[],
-                        RefErrorMode::Ambiguous,
-                        *span,
-                        &mut Vec::new(),
-                        &self.variables,
-                    )?;
+                    check.walk(expr, RefErrorMode::Ambiguous, *span, &mut Vec::new())?;
                 }
             }
         }
 
         // SKIP/LIMIT bind before re-scoping and cannot aggregate.
         let skip = match &p.skip {
-            Some(expr) => Some(self.expr(expr, NO_AGG)?),
+            Some(expr) => Some(self.row_bound(expr)?),
             None => None,
         };
         let limit = match &p.limit {
-            Some(expr) => Some(self.expr(expr, NO_AGG)?),
+            Some(expr) => Some(self.row_bound(expr)?),
             None => None,
         };
 
@@ -817,9 +856,7 @@ impl<'a> Binder<'a> {
         // the projected names afterwards. The union is REFERENCE
         // resolution only — after DISTINCT or aggregation the grouping-key
         // rule below constrains what a resolved reference may actually be
-        // (acetone-1qj; formerly a conceded over-accept, now enforced).
-        // WITH … WHERE remains unvalidated against the grouping rule — a
-        // recorded residual (PR #244 review finding 7.1, bead filed).
+        // (acetone-1qj, acetone-7qw.24).
         let union_scope: HashMap<String, VarId> = self
             .scope
             .iter()
@@ -843,42 +880,41 @@ impl<'a> Binder<'a> {
             .map(|sort| Ok((self.expr(&sort.expr, order_ctx)?, sort.descending)))
             .collect();
         let order_by = order_by_result?;
+        let where_clause = match &p.where_clause {
+            Some(expr) => Some(self.expr(expr, NO_AGG)?),
+            None => None,
+        };
         if p.distinct || aggregating {
             // Reference targets: every item for DISTINCT (each projected
             // expression is a dedup key); non-aggregate items when
             // aggregating. Aliases resolve to output VarIds because the
             // union scope lets new names win, so the walk accepts them by
-            // id. NOTE (PR #244 review finding 7): ORDER BY permits a
-            // WHOLE match on a complex projected expression — needed for
-            // the DISTINCT case — which will admit WithOrderBy4 [20] /
-            // ReturnOrderBy6 [5] (TCK: AmbiguousAggregationExpression)
-            // once aggregate-outside-projection execution lands; those
-            // scenarios are held Unsupported today by that limitation
-            // alone (bead filed at review).
+            // id.
             let keys: Vec<&BoundExpr> = items
                 .iter()
                 .filter(|item| !aggregating || !contains_aggregate(&item.expr))
                 .map(|item| &item.expr)
                 .collect();
-            let probes: Vec<&BoundExpr> = order_by.iter().map(|(bound, _)| bound).collect();
-            let index = KeyIndex::build(&keys, &probes);
-            let output_ids: Vec<u32> = new_scope.values().map(|v| v.0).collect();
-            for (bound, _) in &order_by {
-                validate_grouping_refs(
-                    bound,
-                    &index,
-                    &output_ids,
-                    RefErrorMode::Undefined,
-                    p.span,
-                    &mut Vec::new(),
-                    &self.variables,
-                )?;
+            let probes: Vec<&BoundExpr> = order_by
+                .iter()
+                .map(|(bound, _)| bound)
+                .chain(&where_clause)
+                .collect();
+            let check = GroupingCheck {
+                keys: KeyIndex::build(&keys, &probes, &self.comprehension_vars),
+                output_ids: new_scope.values().map(|v| v.0).collect(),
+                fresh: &self.comprehension_vars,
+                variables: &self.variables,
+            };
+            for bound in probes {
+                let mode = if contains_aggregate(bound) {
+                    RefErrorMode::UndefinedBesideAggregate
+                } else {
+                    RefErrorMode::Undefined
+                };
+                check.walk(bound, mode, bound.span(), &mut Vec::new())?;
             }
         }
-        let where_clause = match &p.where_clause {
-            Some(expr) => Some(self.expr(expr, NO_AGG)?),
-            None => None,
-        };
 
         // Re-scope: only the projected names survive.
         self.scope = new_scope;
@@ -977,6 +1013,7 @@ impl<'a> Binder<'a> {
                             });
                         }
                     }
+                    self.check_readable(id, name, node.span)?;
                     Some(id)
                 }
                 None => {
@@ -1048,7 +1085,10 @@ impl<'a> Binder<'a> {
                     match kind {
                         EntityKind::Relationship
                         | EntityKind::RelationshipList
-                        | EntityKind::Value => Some(id),
+                        | EntityKind::Value => {
+                            self.check_readable(id, name, rel.span)?;
+                            Some(id)
+                        }
                         EntityKind::Node => {
                             return Err(BindError::VariableTypeConflict {
                                 name: name.clone(),
@@ -1218,7 +1258,10 @@ impl<'a> Binder<'a> {
                 span: *span,
             }),
             ast::Expr::Variable { name, span } => match self.scope.get(name) {
-                Some(&id) => Ok(BoundExpr::Variable { id, span: *span }),
+                Some(&id) => {
+                    self.check_readable(id, name, *span)?;
+                    Ok(BoundExpr::Variable { id, span: *span })
+                }
                 None => Err(BindError::UndefinedVariable {
                     name: name.clone(),
                     span: *span,
@@ -1287,7 +1330,10 @@ impl<'a> Binder<'a> {
                 // so both sub-expressions bind NO_AGG regardless of the
                 // surrounding context (openCypher InvalidAggregation).
                 let saved_scope = self.scope.clone();
+                let first_new = self.variables.len() as u32;
                 let bound_pattern = self.path_pattern(pattern, true)?;
+                self.comprehension_vars
+                    .extend(pattern_vars(&bound_pattern).filter(|var| *var >= first_new));
                 let bound_where = match where_clause {
                     Some(expr) => Some(Box::new(self.expr(expr, NO_AGG)?)),
                     None => None,
@@ -1819,8 +1865,10 @@ fn collect_range_bounds(expr: &BoundExpr, out: &mut RangeBounds) {
 /// `same_bound` trees get equal digests — including alpha-equivalent
 /// iteration constructs, whose locals hash by stack position exactly as
 /// the correspondence stack pairs them — and spans never contribute.
-/// Patterns digest by node address (conservatively unique), mirroring
-/// `same_bound`'s conservative-unequal arm. Hashing is `DefaultHasher`
+/// A variable a comprehension's pattern introduces hashes by the place where
+/// the pattern first names it; the others hash as variables do. Every arm
+/// also hashes how many children it has and which optional ones are there, so
+/// trees that differ only in where a child stands do not collide. Hashing is `DefaultHasher`
 /// (SipHash, randomly keyed per process), so bucket collisions are not
 /// craftable; a digest match is always CONFIRMED with `same_bound`.
 ///
@@ -1830,7 +1878,12 @@ fn collect_range_bounds(expr: &BoundExpr, out: &mut RangeBounds) {
 /// structural comparison against every key at every node (which measured
 /// quadratic in query size, outside the wall clock: binding runs before
 /// the Governor exists).
-fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize, u64>) -> u64 {
+fn digest_tree(
+    expr: &BoundExpr,
+    fresh: &HashSet<u32>,
+    locals: &mut Vec<u32>,
+    out: &mut HashMap<usize, u64>,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let addr = expr as *const BoundExpr as usize;
@@ -1868,38 +1921,39 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
         BoundExpr::Property { base, key, .. } => {
             5u8.hash(&mut h);
             key.hash(&mut h);
-            digest_tree(base, locals, out).hash(&mut h);
+            digest_tree(base, fresh, locals, out).hash(&mut h);
         }
         BoundExpr::Unary { op, operand, .. } => {
             6u8.hash(&mut h);
             format!("{op:?}").hash(&mut h);
-            digest_tree(operand, locals, out).hash(&mut h);
+            digest_tree(operand, fresh, locals, out).hash(&mut h);
         }
         BoundExpr::Binary { op, lhs, rhs, .. } => {
             7u8.hash(&mut h);
             format!("{op:?}").hash(&mut h);
-            digest_tree(lhs, locals, out).hash(&mut h);
-            digest_tree(rhs, locals, out).hash(&mut h);
+            digest_tree(lhs, fresh, locals, out).hash(&mut h);
+            digest_tree(rhs, fresh, locals, out).hash(&mut h);
         }
         BoundExpr::IsNull {
             operand, negated, ..
         } => {
             8u8.hash(&mut h);
             negated.hash(&mut h);
-            digest_tree(operand, locals, out).hash(&mut h);
+            digest_tree(operand, fresh, locals, out).hash(&mut h);
         }
         BoundExpr::HasLabels {
             subject, labels, ..
         } => {
             9u8.hash(&mut h);
             labels.hash(&mut h);
-            digest_tree(subject, locals, out).hash(&mut h);
+            digest_tree(subject, fresh, locals, out).hash(&mut h);
         }
         BoundExpr::Function { def, args, .. } => {
             10u8.hash(&mut h);
             def.name.hash(&mut h);
+            args.len().hash(&mut h);
             for arg in args {
-                digest_tree(arg, locals, out).hash(&mut h);
+                digest_tree(arg, fresh, locals, out).hash(&mut h);
             }
         }
         BoundExpr::Aggregate {
@@ -1908,8 +1962,9 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
             11u8.hash(&mut h);
             def.name.hash(&mut h);
             distinct.hash(&mut h);
+            arg.is_some().hash(&mut h);
             if let Some(arg) = arg {
-                digest_tree(arg, locals, out).hash(&mut h);
+                digest_tree(arg, fresh, locals, out).hash(&mut h);
             }
         }
         BoundExpr::Case {
@@ -1919,43 +1974,47 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
             ..
         } => {
             12u8.hash(&mut h);
+            (operand.is_some(), whens.len(), else_expr.is_some()).hash(&mut h);
             if let Some(operand) = operand {
-                digest_tree(operand, locals, out).hash(&mut h);
+                digest_tree(operand, fresh, locals, out).hash(&mut h);
             }
             for (condition, value) in whens {
-                digest_tree(condition, locals, out).hash(&mut h);
-                digest_tree(value, locals, out).hash(&mut h);
+                digest_tree(condition, fresh, locals, out).hash(&mut h);
+                digest_tree(value, fresh, locals, out).hash(&mut h);
             }
             if let Some(else_expr) = else_expr {
-                digest_tree(else_expr, locals, out).hash(&mut h);
+                digest_tree(else_expr, fresh, locals, out).hash(&mut h);
             }
         }
         BoundExpr::ListLiteral { items, .. } => {
             13u8.hash(&mut h);
+            items.len().hash(&mut h);
             for item in items {
-                digest_tree(item, locals, out).hash(&mut h);
+                digest_tree(item, fresh, locals, out).hash(&mut h);
             }
         }
         BoundExpr::MapLiteral { entries, .. } => {
             14u8.hash(&mut h);
+            entries.len().hash(&mut h);
             for (key, value) in entries {
                 key.hash(&mut h);
-                digest_tree(value, locals, out).hash(&mut h);
+                digest_tree(value, fresh, locals, out).hash(&mut h);
             }
         }
         BoundExpr::Index { base, index, .. } => {
             15u8.hash(&mut h);
-            digest_tree(base, locals, out).hash(&mut h);
-            digest_tree(index, locals, out).hash(&mut h);
+            digest_tree(base, fresh, locals, out).hash(&mut h);
+            digest_tree(index, fresh, locals, out).hash(&mut h);
         }
         BoundExpr::Slice { base, from, to, .. } => {
             16u8.hash(&mut h);
-            digest_tree(base, locals, out).hash(&mut h);
+            (from.is_some(), to.is_some()).hash(&mut h);
+            digest_tree(base, fresh, locals, out).hash(&mut h);
             if let Some(from) = from {
-                digest_tree(from, locals, out).hash(&mut h);
+                digest_tree(from, fresh, locals, out).hash(&mut h);
             }
             if let Some(to) = to {
-                digest_tree(to, locals, out).hash(&mut h);
+                digest_tree(to, fresh, locals, out).hash(&mut h);
             }
         }
         BoundExpr::ListComprehension {
@@ -1966,13 +2025,14 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
             ..
         } => {
             17u8.hash(&mut h);
-            digest_tree(list, locals, out).hash(&mut h);
+            (where_clause.is_some(), map.is_some()).hash(&mut h);
+            digest_tree(list, fresh, locals, out).hash(&mut h);
             locals.push(variable.0);
             if let Some(where_clause) = where_clause {
-                digest_tree(where_clause, locals, out).hash(&mut h);
+                digest_tree(where_clause, fresh, locals, out).hash(&mut h);
             }
             if let Some(map) = map {
-                digest_tree(map, locals, out).hash(&mut h);
+                digest_tree(map, fresh, locals, out).hash(&mut h);
             }
             locals.pop();
         }
@@ -1985,9 +2045,9 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
         } => {
             18u8.hash(&mut h);
             format!("{kind:?}").hash(&mut h);
-            digest_tree(list, locals, out).hash(&mut h);
+            digest_tree(list, fresh, locals, out).hash(&mut h);
             locals.push(variable.0);
-            digest_tree(predicate, locals, out).hash(&mut h);
+            digest_tree(predicate, fresh, locals, out).hash(&mut h);
             locals.pop();
         }
         BoundExpr::Reduce {
@@ -1999,11 +2059,11 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
             ..
         } => {
             19u8.hash(&mut h);
-            digest_tree(init, locals, out).hash(&mut h);
-            digest_tree(list, locals, out).hash(&mut h);
+            digest_tree(init, fresh, locals, out).hash(&mut h);
+            digest_tree(list, fresh, locals, out).hash(&mut h);
             locals.push(accumulator.0);
             locals.push(variable.0);
-            digest_tree(body, locals, out).hash(&mut h);
+            digest_tree(body, fresh, locals, out).hash(&mut h);
             locals.pop();
             locals.pop();
         }
@@ -2013,58 +2073,104 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
             map,
             ..
         } => {
-            // The pattern NODE digests by address — conservatively unique,
-            // mirroring same_bound's always-unequal arm (two pattern nodes
-            // never whole-match). But its CHILDREN must still be digested,
-            // under exactly the locals discipline validate_grouping_refs
-            // uses, because the walk recurses into them and runs
-            // whole_match at every node — a missing digest is a false
-            // NEGATIVE that silently narrows what binds (PR #254 review
-            // blocker: free captures inside pattern bodies stopped
-            // whole-matching their grouping keys).
+            // The children digest under exactly the locals discipline
+            // `GroupingCheck::walk` uses, because the walk recurses into
+            // them and runs whole_match at every node: a missing digest
+            // silently narrows what binds (PR #254 review blocker).
             20u8.hash(&mut h);
-            addr.hash(&mut h);
+            where_clause.is_some().hash(&mut h);
+            digest_pattern_shape(pattern, fresh, locals, &mut h);
             let depth = locals.len();
-            locals.extend(pattern.start.var.iter().map(|v| v.0));
-            for (rel, node) in &pattern.steps {
-                locals.extend(rel.var.iter().map(|v| v.0));
-                locals.extend(node.var.iter().map(|v| v.0));
+            locals.extend(pattern_vars(pattern).filter(|var| fresh.contains(var)));
+            for e in pattern_properties(pattern) {
+                digest_tree(e, fresh, locals, out).hash(&mut h);
             }
-            for e in
-                pattern
-                    .start
-                    .properties
-                    .iter()
-                    .chain(pattern.steps.iter().flat_map(|(rel, node)| {
-                        rel.properties.iter().chain(node.properties.iter())
-                    }))
-                    .chain(where_clause.as_deref())
-                    .chain(std::iter::once(&**map))
-            {
-                digest_tree(e, locals, out);
+            if let Some(where_clause) = where_clause {
+                digest_tree(where_clause, fresh, locals, out).hash(&mut h);
             }
+            digest_tree(map, fresh, locals, out).hash(&mut h);
             locals.truncate(depth);
         }
         BoundExpr::PatternPredicate { pattern, .. } => {
-            // Same shape; property maps only, mirroring
-            // push_bound_children (pattern predicates introduce no
-            // variables — binder-enforced — so property maps reference the
-            // row and digest under the OUTER locals).
             21u8.hash(&mut h);
-            addr.hash(&mut h);
-            for e in pattern.start.properties.iter().chain(
-                pattern
-                    .steps
-                    .iter()
-                    .flat_map(|(rel, node)| rel.properties.iter().chain(node.properties.iter())),
-            ) {
-                digest_tree(e, locals, out);
+            digest_pattern_shape(pattern, fresh, locals, &mut h);
+            for e in pattern_properties(pattern) {
+                digest_tree(e, fresh, locals, out).hash(&mut h);
             }
         }
     }
     let digest = h.finish();
     out.insert(addr, digest);
     digest
+}
+
+/// The parts of a pattern outside its property maps, for [`digest_tree`].
+/// `locals` holds the enclosing constructs' variables only.
+fn digest_pattern_shape(
+    pattern: &BoundPathPattern,
+    fresh: &HashSet<u32>,
+    locals: &[u32],
+    h: &mut impl std::hash::Hasher,
+) {
+    use std::hash::Hash;
+    let mut introduced: HashMap<u32, usize> = HashMap::new();
+    let mut var = |id: &Option<VarId>, h: &mut _| match id {
+        None => 0u8.hash(h),
+        // By first occurrence, so patterns that repeat their variables in
+        // different places do not share a digest: a query could otherwise
+        // fill one bucket with keys that all have to be compared.
+        Some(id) if fresh.contains(&id.0) && !locals.contains(&id.0) => {
+            let next = introduced.len();
+            (1u8, *introduced.entry(id.0).or_insert(next)).hash(h);
+        }
+        Some(id) => match locals.iter().rev().position(|l| *l == id.0) {
+            Some(depth) => (2u8, depth).hash(h),
+            None => (3u8, id.0).hash(h),
+        },
+    };
+    let mut h = h;
+    var(&pattern.path_var, &mut h);
+    let labels_and_map = |node: &BoundNodePattern, h: &mut _| {
+        node.labels.hash(h);
+        node.properties.is_some().hash(h);
+    };
+    var(&pattern.start.var, &mut h);
+    labels_and_map(&pattern.start, &mut h);
+    pattern.steps.len().hash(&mut h);
+    for (rel, end) in &pattern.steps {
+        var(&rel.var, &mut h);
+        rel.types.hash(&mut h);
+        rel.direction.hash(&mut h);
+        rel.var_length.map(|v| (v.min, v.max)).hash(&mut h);
+        rel.properties.is_some().hash(&mut h);
+        var(&end.var, &mut h);
+        labels_and_map(end, &mut h);
+    }
+}
+
+/// Every named variable of a pattern, in order, repeats included.
+fn pattern_vars(pattern: &BoundPathPattern) -> impl Iterator<Item = u32> {
+    pattern
+        .path_var
+        .iter()
+        .chain(&pattern.start.var)
+        .chain(
+            pattern
+                .steps
+                .iter()
+                .flat_map(|(rel, node)| rel.var.iter().chain(&node.var)),
+        )
+        .map(|var| var.0)
+}
+
+/// Every property map of a pattern, in order.
+fn pattern_properties(pattern: &BoundPathPattern) -> impl Iterator<Item = &BoundExpr> {
+    pattern.start.properties.iter().chain(
+        pattern
+            .steps
+            .iter()
+            .flat_map(|(rel, node)| rel.properties.iter().chain(&node.properties)),
+    )
 }
 
 /// Span-insensitive structural equality over bound expressions — the
@@ -2076,16 +2182,82 @@ fn digest_tree(expr: &BoundExpr, locals: &mut Vec<u32>, out: &mut HashMap<usize,
 /// locally-declared `VarId`s differ per binding site, so two ids are also
 /// equal when they are a corresponding local pair (PR #244 re-review:
 /// without this, `ORDER BY` repeating a projected comprehension that
-/// captures a free outer variable was rejected). Patterns remain
-/// conservatively unequal — safe for the pattern's OWN variables (the
-/// validation walk pushes them as locals) but not for other free
-/// variables captured in the body, so ORDER BY repeating such a pattern
-/// comprehension verbatim over-rejects (recorded in acetone-7qw.24).
-fn same_bound(a: &BoundExpr, b: &BoundExpr) -> bool {
-    same_bound_in(a, b, &mut Vec::new())
+/// captures a free outer variable was rejected). The variables a pattern
+/// comprehension introduces (`fresh`) correspond by position in the same
+/// way (acetone-7qw.24).
+fn same_bound(a: &BoundExpr, b: &BoundExpr, fresh: &HashSet<u32>) -> bool {
+    same_bound_in(a, b, fresh, &mut Vec::new())
 }
 
-fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> bool {
+/// Whether two patterns are the same apart from their property maps. Pushes
+/// the correspondence of the variables they introduce onto `pairs`.
+fn same_pattern_shape(
+    a: &BoundPathPattern,
+    b: &BoundPathPattern,
+    fresh: &HashSet<u32>,
+    pairs: &mut Vec<(u32, u32)>,
+) -> bool {
+    let outer = pairs.len();
+    let mut forward: HashMap<u32, u32> = HashMap::new();
+    let mut backward: HashMap<u32, u32> = HashMap::new();
+    let mut var = |a: &Option<VarId>, b: &Option<VarId>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let (a, b) = (a.0, b.0);
+            if a == b || pairs[..outer].contains(&(a, b)) {
+                return true;
+            }
+            match (forward.get(&a), backward.get(&b)) {
+                (Some(to), Some(from)) => *to == b && *from == a,
+                (None, None) if fresh.contains(&a) && fresh.contains(&b) => {
+                    forward.insert(a, b);
+                    backward.insert(b, a);
+                    pairs.push((a, b));
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    var(&a.path_var, &b.path_var)
+        && var(&a.start.var, &b.start.var)
+        && a.start.labels == b.start.labels
+        && a.steps.len() == b.steps.len()
+        && a.steps.iter().zip(&b.steps).all(|((ar, an), (br, bn))| {
+            var(&ar.var, &br.var)
+                && ar.types == br.types
+                && ar.direction == br.direction
+                && ar.var_length == br.var_length
+                && var(&an.var, &bn.var)
+                && an.labels == bn.labels
+        })
+}
+
+/// Whether two patterns' property maps are the same, position by position.
+fn same_pattern_properties(
+    a: &BoundPathPattern,
+    b: &BoundPathPattern,
+    fresh: &HashSet<u32>,
+    pairs: &mut Vec<(u32, u32)>,
+) -> bool {
+    let mut same = |a: &Option<BoundExpr>, b: &Option<BoundExpr>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same_bound_in(a, b, fresh, pairs),
+        _ => false,
+    };
+    same(&a.start.properties, &b.start.properties)
+        && a.steps.iter().zip(&b.steps).all(|((ar, an), (br, bn))| {
+            same(&ar.properties, &br.properties) && same(&an.properties, &bn.properties)
+        })
+}
+
+fn same_bound_in(
+    a: &BoundExpr,
+    b: &BoundExpr,
+    fresh: &HashSet<u32>,
+    pairs: &mut Vec<(u32, u32)>,
+) -> bool {
     use BoundExpr as E;
     match (a, b) {
         (E::Literal { value: a, .. }, E::Literal { value: b, .. }) => a == b,
@@ -2100,7 +2272,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
             E::Property {
                 base: bb, key: bk, ..
             },
-        ) => ak == bk && same_bound_in(ab, bb, pairs),
+        ) => ak == bk && same_bound_in(ab, bb, fresh, pairs),
         (
             E::Unary {
                 op: ao,
@@ -2112,7 +2284,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 operand: ba,
                 ..
             },
-        ) => ao == bo && same_bound_in(aa, ba, pairs),
+        ) => ao == bo && same_bound_in(aa, ba, fresh, pairs),
         (
             E::Binary {
                 op: ao,
@@ -2126,7 +2298,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 rhs: br,
                 ..
             },
-        ) => ao == bo && same_bound_in(al, bl, pairs) && same_bound_in(ar, br, pairs),
+        ) => ao == bo && same_bound_in(al, bl, fresh, pairs) && same_bound_in(ar, br, fresh, pairs),
         (
             E::IsNull {
                 operand: aa,
@@ -2138,7 +2310,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 negated: bn,
                 ..
             },
-        ) => an == bn && same_bound_in(aa, ba, pairs),
+        ) => an == bn && same_bound_in(aa, ba, fresh, pairs),
         (
             E::HasLabels {
                 subject: aa,
@@ -2150,7 +2322,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 labels: bl,
                 ..
             },
-        ) => al == bl && same_bound_in(aa, ba, pairs),
+        ) => al == bl && same_bound_in(aa, ba, fresh, pairs),
         (
             E::Function {
                 def: ad, args: aa, ..
@@ -2161,7 +2333,10 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
         ) => {
             ad.name == bd.name
                 && aa.len() == ba.len()
-                && aa.iter().zip(ba).all(|(x, y)| same_bound_in(x, y, pairs))
+                && aa
+                    .iter()
+                    .zip(ba)
+                    .all(|(x, y)| same_bound_in(x, y, fresh, pairs))
         }
         (
             E::Aggregate {
@@ -2181,7 +2356,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 && adi == bdi
                 && match (aa, ba) {
                     (None, None) => true,
-                    (Some(x), Some(y)) => same_bound_in(x, y, pairs),
+                    (Some(x), Some(y)) => same_bound_in(x, y, fresh, pairs),
                     _ => false,
                 }
         }
@@ -2203,25 +2378,29 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                        y: &Option<Box<BoundExpr>>,
                        pairs: &mut Vec<(u32, u32)>| match (x, y) {
                 (None, None) => true,
-                (Some(x), Some(y)) => same_bound_in(x, y, pairs),
+                (Some(x), Some(y)) => same_bound_in(x, y, fresh, pairs),
                 _ => false,
             };
             opt(ao, bo, pairs)
                 && opt(ae, be, pairs)
                 && aw.len() == bw.len()
                 && aw.iter().zip(bw).all(|((ac, av), (bc, bv))| {
-                    same_bound_in(ac, bc, pairs) && same_bound_in(av, bv, pairs)
+                    same_bound_in(ac, bc, fresh, pairs) && same_bound_in(av, bv, fresh, pairs)
                 })
         }
         (E::ListLiteral { items: aa, .. }, E::ListLiteral { items: ba, .. }) => {
-            aa.len() == ba.len() && aa.iter().zip(ba).all(|(x, y)| same_bound_in(x, y, pairs))
+            aa.len() == ba.len()
+                && aa
+                    .iter()
+                    .zip(ba)
+                    .all(|(x, y)| same_bound_in(x, y, fresh, pairs))
         }
         (E::MapLiteral { entries: aa, .. }, E::MapLiteral { entries: ba, .. }) => {
             aa.len() == ba.len()
                 && aa
                     .iter()
                     .zip(ba)
-                    .all(|((ak, av), (bk, bv))| ak == bk && same_bound_in(av, bv, pairs))
+                    .all(|((ak, av), (bk, bv))| ak == bk && same_bound_in(av, bv, fresh, pairs))
         }
         (
             E::Index {
@@ -2234,7 +2413,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 index: bi,
                 ..
             },
-        ) => same_bound_in(ab, bb, pairs) && same_bound_in(ai, bi, pairs),
+        ) => same_bound_in(ab, bb, fresh, pairs) && same_bound_in(ai, bi, fresh, pairs),
         (
             E::Slice {
                 base: ab,
@@ -2253,10 +2432,10 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                        y: &Option<Box<BoundExpr>>,
                        pairs: &mut Vec<(u32, u32)>| match (x, y) {
                 (None, None) => true,
-                (Some(x), Some(y)) => same_bound_in(x, y, pairs),
+                (Some(x), Some(y)) => same_bound_in(x, y, fresh, pairs),
                 _ => false,
             };
-            same_bound_in(ab, bb, pairs) && opt(af, bf, pairs) && opt(at, bt, pairs)
+            same_bound_in(ab, bb, fresh, pairs) && opt(af, bf, pairs) && opt(at, bt, pairs)
         }
         (
             E::ListComprehension {
@@ -2274,7 +2453,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 ..
             },
         ) => {
-            if !same_bound_in(al, bl, pairs) {
+            if !same_bound_in(al, bl, fresh, pairs) {
                 return false;
             }
             pairs.push((av.0, bv.0));
@@ -2282,7 +2461,7 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                        y: &Option<Box<BoundExpr>>,
                        pairs: &mut Vec<(u32, u32)>| match (x, y) {
                 (None, None) => true,
-                (Some(x), Some(y)) => same_bound_in(x, y, pairs),
+                (Some(x), Some(y)) => same_bound_in(x, y, fresh, pairs),
                 _ => false,
             };
             let eq = opt(aw, bw, pairs) && opt(am, bm, pairs);
@@ -2305,11 +2484,11 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 ..
             },
         ) => {
-            if ak != bk || !same_bound_in(al, bl, pairs) {
+            if ak != bk || !same_bound_in(al, bl, fresh, pairs) {
                 return false;
             }
             pairs.push((av.0, bv.0));
-            let eq = same_bound_in(ap, bp, pairs);
+            let eq = same_bound_in(ap, bp, fresh, pairs);
             pairs.pop();
             eq
         }
@@ -2331,17 +2510,46 @@ fn same_bound_in(a: &BoundExpr, b: &BoundExpr, pairs: &mut Vec<(u32, u32)>) -> b
                 ..
             },
         ) => {
-            if !same_bound_in(ai, bi, pairs) || !same_bound_in(al, bl, pairs) {
+            if !same_bound_in(ai, bi, fresh, pairs) || !same_bound_in(al, bl, fresh, pairs) {
                 return false;
             }
             pairs.push((aa.0, ba.0));
             pairs.push((av.0, bv.0));
-            let eq = same_bound_in(ae, be, pairs);
+            let eq = same_bound_in(ae, be, fresh, pairs);
             pairs.pop();
             pairs.pop();
             eq
         }
-        // Patterns: conservatively unequal — see the doc comment.
+        (
+            E::PatternComprehension {
+                pattern: ap,
+                where_clause: aw,
+                map: am,
+                ..
+            },
+            E::PatternComprehension {
+                pattern: bp,
+                where_clause: bw,
+                map: bm,
+                ..
+            },
+        ) => {
+            let depth = pairs.len();
+            let eq = same_pattern_shape(ap, bp, fresh, pairs)
+                && same_pattern_properties(ap, bp, fresh, pairs)
+                && match (aw, bw) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => same_bound_in(x, y, fresh, pairs),
+                    _ => false,
+                }
+                && same_bound_in(am, bm, fresh, pairs);
+            pairs.truncate(depth);
+            eq
+        }
+        (E::PatternPredicate { pattern: ap, .. }, E::PatternPredicate { pattern: bp, .. }) => {
+            same_pattern_shape(ap, bp, fresh, pairs)
+                && same_pattern_properties(ap, bp, fresh, pairs)
+        }
         _ => false,
     }
 }
@@ -2435,37 +2643,40 @@ fn push_bound_children<'e>(expr: &'e BoundExpr, out: &mut Vec<&'e BoundExpr>) {
     }
 }
 
-/// The grouping-key reference walk over a BOUND expression
-/// (acetone-1qj): a node matching one of `keys` (structurally,
-/// span-insensitively — for `RefErrorMode::Ambiguous` only simple
-/// variable/property nodes may match; ORDER BY may whole-match) is a
-/// projected grouping key and stops the walk; aggregates stop it (their
-/// arguments are aggregated); a `Variable` is accepted when it is an
-/// output alias (`output_ids`) or an iteration-local; anything else that
-/// reaches a `Variable` errors per `mode`. `variables` supplies the name
-/// for the `UndefinedVariable` rendering.
 /// The pre-indexed grouping keys: digest -> keys in that bucket, plus the
-/// per-node digests of the expression under validation. Probing is an
+/// per-node digests of the expressions under validation. Probing is an
 /// O(1) average lookup confirmed by `same_bound` (Phase 10 security
 /// review MAJOR 2 — the linear scan measured quadratic in query size).
 struct KeyIndex<'k> {
     buckets: HashMap<u64, Vec<&'k BoundExpr>>,
     digests: HashMap<usize, u64>,
+    /// The keys that are plain variables, which patterns name by id.
+    variables: HashSet<u32>,
+    fresh: &'k HashSet<u32>,
 }
 
 impl<'k> KeyIndex<'k> {
-    fn build(keys: &[&'k BoundExpr], probes: &[&BoundExpr]) -> Self {
+    fn build(keys: &[&'k BoundExpr], probes: &[&BoundExpr], fresh: &'k HashSet<u32>) -> Self {
         let mut buckets: HashMap<u64, Vec<&'k BoundExpr>> = HashMap::new();
+        let mut variables = HashSet::new();
         let mut scratch = HashMap::new();
         for key in keys {
-            let digest = digest_tree(key, &mut Vec::new(), &mut scratch);
+            let digest = digest_tree(key, fresh, &mut Vec::new(), &mut scratch);
             buckets.entry(digest).or_default().push(*key);
+            if let BoundExpr::Variable { id, .. } = key {
+                variables.insert(id.0);
+            }
         }
         let mut digests = HashMap::new();
         for probe in probes {
-            digest_tree(probe, &mut Vec::new(), &mut digests);
+            digest_tree(probe, fresh, &mut Vec::new(), &mut digests);
         }
-        KeyIndex { buckets, digests }
+        KeyIndex {
+            buckets,
+            digests,
+            variables,
+            fresh,
+        }
     }
 
     fn whole_match(&self, expr: &BoundExpr) -> bool {
@@ -2475,162 +2686,198 @@ impl<'k> KeyIndex<'k> {
         };
         self.buckets
             .get(digest)
-            .is_some_and(|bucket| bucket.iter().any(|key| same_bound(key, expr)))
+            .is_some_and(|bucket| bucket.iter().any(|key| same_bound(key, expr, self.fresh)))
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_grouping_refs(
-    expr: &BoundExpr,
-    keys: &KeyIndex,
-    output_ids: &[u32],
-    mode: RefErrorMode,
-    item_span: Span,
-    locals: &mut Vec<u32>,
-    variables: &[crate::bind::bound::VarBinding],
-) -> Result<(), BindError> {
-    let simple = matches!(
-        expr,
-        BoundExpr::Variable { .. } | BoundExpr::Property { .. }
-    );
-    let whole_match_ok = match mode {
-        RefErrorMode::Ambiguous => simple,
-        RefErrorMode::Undefined => true,
-    };
-    if whole_match_ok && keys.whole_match(expr) {
-        return Ok(());
-    }
-    match expr {
-        BoundExpr::Aggregate { .. } => Ok(()),
-        BoundExpr::Literal { .. } | BoundExpr::Parameter { .. } => Ok(()),
-        BoundExpr::Variable { id, span } => {
-            if locals.contains(&id.0) || output_ids.contains(&id.0) {
+/// The grouping-key rule over BOUND expressions (acetone-1qj): after an
+/// aggregation or DISTINCT, an expression may read only what the projection
+/// kept. A node matching one of `keys` (structurally, span-insensitively) is
+/// a projected grouping key and stops the walk; aggregates stop it (their
+/// arguments are aggregated); a variable, whether read or named by a
+/// pattern, is accepted when it is an output alias or an iteration-local,
+/// and anything else errors per the [`RefErrorMode`].
+struct GroupingCheck<'k> {
+    keys: KeyIndex<'k>,
+    output_ids: HashSet<u32>,
+    /// The variables pattern comprehensions introduce.
+    fresh: &'k HashSet<u32>,
+    /// Supplies the name an `UndefinedVariable` reports.
+    variables: &'k [VarBinding],
+}
+
+impl GroupingCheck<'_> {
+    fn walk(
+        &self,
+        expr: &BoundExpr,
+        mode: RefErrorMode,
+        item_span: Span,
+        locals: &mut Vec<u32>,
+    ) -> Result<(), BindError> {
+        let simple = matches!(
+            expr,
+            BoundExpr::Variable { .. } | BoundExpr::Property { .. }
+        );
+        let mut mode = mode;
+        let mut item_span = item_span;
+        if (simple || !matches!(mode, RefErrorMode::Ambiguous)) && self.keys.whole_match(expr) {
+            if simple || matches!(mode, RefErrorMode::Undefined) {
                 return Ok(());
             }
-            Err(match mode {
-                RefErrorMode::Ambiguous => BindError::AmbiguousAggregation { span: item_span },
-                RefErrorMode::Undefined => BindError::UndefinedVariable {
-                    name: variables
-                        .get(id.0 as usize)
-                        .map(|v| v.name.clone())
-                        .unwrap_or_default(),
-                    span: *span,
-                },
-            })
+            // A complex projected expression beside an aggregate: what it
+            // reads must be projected on its own (TCK ReturnOrderBy6 [5],
+            // WithOrderBy4 [20]).
+            mode = RefErrorMode::Ambiguous;
+            item_span = expr.span();
         }
-        BoundExpr::ListComprehension {
-            variable,
-            list,
-            where_clause,
-            map,
-            ..
-        } => {
-            validate_grouping_refs(list, keys, output_ids, mode, item_span, locals, variables)?;
-            locals.push(variable.0);
-            let result = where_clause
-                .as_deref()
-                .map_or(Ok(()), |e| {
-                    validate_grouping_refs(e, keys, output_ids, mode, item_span, locals, variables)
-                })
-                .and_then(|()| {
-                    map.as_deref().map_or(Ok(()), |e| {
-                        validate_grouping_refs(
-                            e, keys, output_ids, mode, item_span, locals, variables,
-                        )
-                    })
-                });
-            locals.pop();
-            result
-        }
-        BoundExpr::Quantifier {
-            variable,
-            list,
-            predicate,
-            ..
-        } => {
-            validate_grouping_refs(list, keys, output_ids, mode, item_span, locals, variables)?;
-            locals.push(variable.0);
-            let result = validate_grouping_refs(
-                predicate, keys, output_ids, mode, item_span, locals, variables,
-            );
-            locals.pop();
-            result
-        }
-        BoundExpr::Reduce {
-            accumulator,
-            init,
-            variable,
-            list,
-            expr: body,
-            ..
-        } => {
-            validate_grouping_refs(init, keys, output_ids, mode, item_span, locals, variables)?;
-            validate_grouping_refs(list, keys, output_ids, mode, item_span, locals, variables)?;
-            locals.push(accumulator.0);
-            locals.push(variable.0);
-            let result =
-                validate_grouping_refs(body, keys, output_ids, mode, item_span, locals, variables);
-            locals.pop();
-            locals.pop();
-            result
-        }
-        BoundExpr::PatternComprehension {
-            pattern,
-            where_clause,
-            map,
-            ..
-        } => {
-            // Pattern variables shadow outer names for the body — a
-            // deliberate over-acceptance in the safe direction (PR #244
-            // review finding 7.3).
-            let depth = locals.len();
-            locals.extend(pattern.start.var.iter().map(|v| v.0));
-            for (rel, node) in &pattern.steps {
-                locals.extend(rel.var.iter().map(|v| v.0));
-                locals.extend(node.var.iter().map(|v| v.0));
+        match expr {
+            BoundExpr::Aggregate { .. }
+            | BoundExpr::Literal { .. }
+            | BoundExpr::Parameter { .. } => Ok(()),
+            BoundExpr::Variable { id, span } => {
+                self.reference(id.0, *span, mode, item_span, locals)
             }
-            let mut result = Ok(());
-            for e in
-                pattern
-                    .start
-                    .properties
-                    .iter()
-                    .chain(pattern.steps.iter().flat_map(|(rel, node)| {
-                        rel.properties.iter().chain(node.properties.iter())
-                    }))
+            BoundExpr::ListComprehension {
+                variable,
+                list,
+                where_clause,
+                map,
+                ..
+            } => {
+                self.walk(list, mode, item_span, locals)?;
+                locals.push(variable.0);
+                for e in where_clause.iter().chain(map) {
+                    self.walk(e, mode, item_span, locals)?;
+                }
+                locals.pop();
+                Ok(())
+            }
+            BoundExpr::Quantifier {
+                variable,
+                list,
+                predicate,
+                ..
+            } => {
+                self.walk(list, mode, item_span, locals)?;
+                locals.push(variable.0);
+                self.walk(predicate, mode, item_span, locals)?;
+                locals.pop();
+                Ok(())
+            }
+            BoundExpr::Reduce {
+                accumulator,
+                init,
+                variable,
+                list,
+                expr: body,
+                ..
+            } => {
+                self.walk(init, mode, item_span, locals)?;
+                self.walk(list, mode, item_span, locals)?;
+                locals.push(accumulator.0);
+                locals.push(variable.0);
+                self.walk(body, mode, item_span, locals)?;
+                locals.truncate(locals.len() - 2);
+                Ok(())
+            }
+            BoundExpr::PatternComprehension {
+                pattern,
+                where_clause,
+                map,
+                ..
+            } => {
+                self.anchors(pattern, mode, item_span, locals)?;
+                let depth = locals.len();
+                locals.extend(pattern_vars(pattern).filter(|var| self.fresh.contains(var)));
+                for e in pattern_properties(pattern)
                     .chain(where_clause.as_deref())
                     .chain(std::iter::once(&**map))
+                {
+                    self.walk(e, mode, item_span, locals)?;
+                }
+                locals.truncate(depth);
+                Ok(())
+            }
+            BoundExpr::PatternPredicate { pattern, .. } => {
+                self.anchors(pattern, mode, item_span, locals)?;
+                for e in pattern_properties(pattern) {
+                    self.walk(e, mode, item_span, locals)?;
+                }
+                Ok(())
+            }
+            other => {
+                let mut children: Vec<&BoundExpr> = Vec::new();
+                push_bound_children(other, &mut children);
+                for child in children {
+                    self.walk(child, mode, item_span, locals)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Check the outer variables a pattern names; those it introduces are
+    /// not references. `locals` holds the enclosing constructs' variables.
+    fn anchors(
+        &self,
+        pattern: &BoundPathPattern,
+        mode: RefErrorMode,
+        item_span: Span,
+        locals: &[u32],
+    ) -> Result<(), BindError> {
+        let nodes = std::iter::once(&pattern.start).chain(pattern.steps.iter().map(|(_, n)| n));
+        let rels = pattern.steps.iter().map(|(rel, _)| (&rel.var, rel.span));
+        for (var, span) in nodes.map(|node| (&node.var, node.span)).chain(rels) {
+            if let Some(VarId(id)) = var
+                && !self.fresh.contains(id)
+                && !self.keys.variables.contains(id)
             {
-                result =
-                    validate_grouping_refs(e, keys, output_ids, mode, item_span, locals, variables);
-                if result.is_err() {
-                    break;
+                self.reference(*id, span, mode, item_span, locals)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn reference(
+        &self,
+        id: u32,
+        span: Span,
+        mode: RefErrorMode,
+        item_span: Span,
+        locals: &[u32],
+    ) -> Result<(), BindError> {
+        if locals.contains(&id) || self.output_ids.contains(&id) {
+            return Ok(());
+        }
+        Err(match mode {
+            RefErrorMode::Ambiguous => BindError::AmbiguousAggregation { span: item_span },
+            RefErrorMode::Undefined | RefErrorMode::UndefinedBesideAggregate => {
+                BindError::UndefinedVariable {
+                    name: self
+                        .variables
+                        .get(id as usize)
+                        .map(|v| v.name.clone())
+                        .unwrap_or_default(),
+                    span,
                 }
             }
-            locals.truncate(depth);
-            result
-        }
-        other => {
-            let mut children: Vec<&BoundExpr> = Vec::new();
-            push_bound_children(other, &mut children);
-            for child in children {
-                validate_grouping_refs(
-                    child, keys, output_ids, mode, item_span, locals, variables,
-                )?;
-            }
-            Ok(())
-        }
+        })
     }
 }
 
 /// Which error a disallowed reference raises (acetone-1qj): a projection
-/// item's mixture is `AmbiguousAggregationExpression`; an ORDER BY
-/// reference that fails to reduce is `UndefinedVariable` (the name has no
+/// item's mixture is `AmbiguousAggregationExpression`; a reference in ORDER
+/// BY or WHERE that fails to reduce is `UndefinedVariable` (the name has no
 /// value in the post-projection row).
 #[derive(Clone, Copy)]
 enum RefErrorMode {
+    /// Only a variable or a property access may match a key.
     Ambiguous,
+    /// Any expression may match a key.
     Undefined,
+    /// As `Undefined`, in a sort key that also aggregates: a complex match
+    /// is ambiguous unless its own references are projected.
+    UndefinedBesideAggregate,
 }
 
 fn contains_aggregate(expr: &BoundExpr) -> bool {
@@ -2723,4 +2970,128 @@ fn contains_aggregate(expr: &BoundExpr) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every shape the digest must tell apart, or a query built from the
+    /// pair could make every sort key be compared with every projected one.
+    #[test]
+    fn different_shapes_have_different_digests() {
+        let shapes = [
+            "n[1..]",
+            "n[..1]",
+            "n[1..1]",
+            "n[..]",
+            "n[1]",
+            "CASE 1 WHEN 2 THEN 3 END",
+            "CASE WHEN 1 THEN 2 ELSE 3 END",
+            "CASE 1 WHEN 2 THEN 3 ELSE 4 END",
+            "CASE WHEN 1 THEN 2 WHEN 3 THEN 4 END",
+            "CASE 1 WHEN 2 THEN 3 WHEN 4 THEN 5 END",
+            "CASE WHEN 1 THEN 2 WHEN 3 THEN 4 ELSE 5 END",
+            "[x IN n WHERE x]",
+            "[x IN n | x]",
+            "[x IN n]",
+            "[x IN n WHERE x | x]",
+            "all(x IN n WHERE x)",
+            "any(x IN n WHERE x)",
+            "reduce(a = 1, x IN n | a)",
+            "reduce(a = 1, x IN n | x)",
+            "[1, 2]",
+            "[[1, 2]]",
+            "[[1], 2]",
+            "{a: 1, b: 2}",
+            "{a: {b: 2}}",
+            "coalesce(1, 2)",
+            "coalesce(1, 2, 2)",
+            "n IS NULL",
+            "n IS NOT NULL",
+            "n.a",
+            "n:a",
+            "n + 1",
+            "n - 1",
+            "1 - n",
+            "-n",
+            "NOT n",
+            "$n",
+            "(n)-->()",
+            "(n)<--()",
+            "(n)--()",
+            "(n)-->(m)",
+            "(m)-->(n)",
+            "(n)-->()-->()",
+            "(n)-[:a]->()",
+            "(n)-[:a|b]->()",
+            "(n)-[*]->()",
+            "(n)-[*1..]->()",
+            "(n)-[*..1]->()",
+            "(n:a)-->()",
+            "(n)-->(:a)",
+            "(n {a: 1})-->()",
+            "(n)-->({a: 1})",
+            "(n)-[{a: 1}]->()",
+            "[(n)-->(a) | 1]",
+            "[(n)-->() | 1]",
+            "[(n)-[a]->() | 1]",
+            "[a = (n)-->() | 1]",
+            "[(n)-->(a) WHERE 1 | 1]",
+            "[(n)-->(a) WHERE 1 | a]",
+            "[(n)-->(a) | a]",
+            "[(n)-->(a)-->(b) | 1]",
+            "[(n)-->(a)-->(b) | a]",
+            "[(n)-->(a)-->(b) | b]",
+            "[(n)-->(a)-->(a) | 1]",
+            "[(n)-->(a)-->(b)-->(a) | 1]",
+            "[(n)-->(a)-->(b)-->(b) | 1]",
+        ];
+        let source = format!("MATCH (n)-->(m) RETURN {}", shapes.join(", "));
+        let query = crate::parser::parse(&source).expect("parses");
+        let bound =
+            super::bind(&source, &query, &Catalogue::empty(), BindMode::Lenient).expect("binds");
+        let Some(BoundClause::Return(projection)) = bound.clauses.last() else {
+            panic!("ends in RETURN");
+        };
+        // `n` and `m` are bound first.
+        let fresh: HashSet<u32> = (2..1000).collect();
+        let mut seen: HashMap<u64, &str> = HashMap::new();
+        for (item, shape) in projection.items.iter().zip(shapes) {
+            let digest = digest_tree(&item.expr, &fresh, &mut Vec::new(), &mut HashMap::new());
+            if let Some(other) = seen.insert(digest, shape) {
+                panic!("{shape} and {other} share a digest");
+            }
+        }
+    }
+
+    /// The digest already tells these apart, so only the comparator itself
+    /// shows whether it would.
+    #[test]
+    fn the_comparator_matches_introduced_variables_one_to_one() {
+        let same = |a: &str, b: &str| {
+            let source = format!("MATCH (n)-->(m) RETURN {a} AS a, {b} AS b");
+            let query = crate::parser::parse(&source).expect("parses");
+            let bound = super::bind(&source, &query, &Catalogue::empty(), BindMode::Lenient)
+                .expect("binds");
+            let Some(BoundClause::Return(projection)) = bound.clauses.last() else {
+                panic!("{source}");
+            };
+            // `n` and `m` are bound first.
+            let fresh: HashSet<u32> = (2..100).collect();
+            same_bound(&projection.items[0].expr, &projection.items[1].expr, &fresh)
+        };
+        assert!(same("[(n)-->(a)-->(b) | 1]", "[(n)-->(c)-->(d) | 1]"));
+        assert!(same("[(n)-->(a)-->(a) | 1]", "[(n)-->(c)-->(c) | 1]"));
+        for (a, b) in [
+            ("[(n)-->(a)-->(a) | 1]", "[(n)-->(c)-->(d) | 1]"),
+            ("[(n)-->(a)-->(b) | 1]", "[(n)-->(c)-->(c) | 1]"),
+            ("[(n)-->(a)-->(b)-->(a) | 1]", "[(n)-->(c)-->(d)-->(d) | 1]"),
+            ("[(n)-->(a) | 1]", "[(m)-->(a) | 1]"),
+            ("[(n)-->(a) | 1]", "[(n)-->(m) | 1]"),
+            ("(n)-->(m)", "(m)-->(n)"),
+        ] {
+            assert!(!same(a, b), "{a} / {b}");
+        }
+    }
 }
