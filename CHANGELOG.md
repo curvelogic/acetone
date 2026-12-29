@@ -93,6 +93,20 @@ fine.)
   write that meets a limit while its changes are checked. **What to do:** add
   a match arm for it, and call `into_changes` last.
 
+- **Breaking: a node and its label's key can no longer disagree** (ADR-0094,
+  acetone-dxhx.5). `put-node` refuses an undeclared label, as Cypher does.
+  Declaring a label over nodes already stored under it, by any route, is
+  refused if one of them holds another value, or null, for a key property or
+  has a key of another length, and the error lists the nodes. So is writing
+  such a node. Otherwise the declaration now rebuilds the indexes that it
+  changes, which used to go wrong silently: a lookup by the new key could miss
+  a node. `rekey` drops a key property the record repeats, which kept the old
+  value. **What to do:** declare a label before `put-node`; where a
+  declaration is refused, name the key something those records do not hold.
+  Run `acetone reindex` once if an earlier version declared a label over
+  existing nodes. Format impact: none. Library: new
+  `GraphError::KeyDeclarationContradicted` and `NodeContradictsKey`.
+
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
   verb) is now `report_version` 2: each `conflicts.items[]` entry names
