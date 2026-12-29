@@ -567,12 +567,17 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
                 }
             };
             let mut out = Vec::new();
+            // The copy of the row the body sees, and in it a copy of the item.
             let mut inner = row.clone();
+            ctx.governor.hold(inner.held_bytes())?;
             for item in items {
+                let item_bytes = item.held_bytes();
+                ctx.governor.hold(item_bytes)?;
                 inner.set(*variable, item.clone());
                 if let Some(predicate) = where_clause
                     && truth(&eval(predicate, &inner, ctx)?, *span)? != Some(true)
                 {
+                    ctx.governor.release(item_bytes);
                     continue;
                 }
                 // Charge each produced element (linear work) against the
@@ -580,11 +585,13 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
                 // bounded without over-charging quadratically.
                 ctx.governor.collection_push(out.len())?;
                 let value = match map {
-                    Some(map) => eval_held(map, &inner, ctx)?,
-                    None => {
-                        ctx.governor.hold(item.held_bytes())?;
-                        item
+                    Some(map) => {
+                        let value = eval_held(map, &inner, ctx)?;
+                        ctx.governor.release(item_bytes);
+                        value
                     }
+                    // Kept, so it stays counted.
+                    None => item,
                 };
                 // Construction-time depth cap (acetone-19x).
                 ensure_nestable(&value, *span)?;
@@ -631,10 +638,11 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
                     });
                 }
             };
+            let mut inner = row.clone();
+            ctx.governor.hold(inner.held_bytes())?;
             // `mark` leaves out the accumulator, which each step replaces.
             let mark = ctx.governor.held();
             let mut acc = eval_held(init, row, ctx)?;
-            let mut inner = row.clone();
             for (index, item) in items.into_iter().enumerate() {
                 // Charge each fold step so a reduce over a large list is
                 // CPU-accounted, not just bounded by the source list's size.
@@ -700,6 +708,7 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
                 row: row.clone(),
                 used_rels: std::collections::HashSet::new(),
             };
+            ctx.governor.hold(state.held_bytes())?;
             let mut items = Vec::new();
             for matched in crate::exec::run::match_path(pattern, state, ctx)? {
                 if let Some(pred) = where_clause
@@ -1244,16 +1253,20 @@ fn quantify(
     let mut t = 0usize;
     let mut n = 0usize;
     let mut inner = row.clone();
+    ctx.governor.hold(inner.held_bytes())?;
     for (index, item) in items.iter().enumerate() {
         // Charge each predicate evaluation so a quantifier over a large list
         // is CPU-accounted.
         ctx.governor.collection_push(index)?;
+        let item_bytes = item.held_bytes();
+        ctx.governor.hold(item_bytes)?;
         inner.set(variable, item.clone());
         match truth(&eval(predicate, &inner, ctx)?, span)? {
             Some(true) => t += 1,
             Some(false) => {}
             None => n += 1,
         }
+        ctx.governor.release(item_bytes);
     }
     let f = items.len() - t - n;
     let value = match kind {

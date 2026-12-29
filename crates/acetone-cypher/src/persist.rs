@@ -150,7 +150,8 @@ pub enum PersistError {
     Key(#[from] GraphKeyError),
     #[error(transparent)]
     Graph(#[from] GraphError),
-    /// The statement ran out of time while its changes were being worked out.
+    /// The statement met a limit on time or memory while its changes were
+    /// being worked out.
     #[error(transparent)]
     Limit(#[from] ExecError),
 }
@@ -170,7 +171,7 @@ pub fn persist_changes(
     persist_changes_within(changes, txn, catalogue, base, &governor)
 }
 
-/// As [`persist_changes`], stopping when `governor`'s time runs out. Nothing
+/// As [`persist_changes`], stopping at `governor`'s limits on time and memory. Nothing
 /// is saved then: the caller drops the transaction.
 pub(crate) fn persist_changes_within(
     changes: &WriteChanges,
@@ -206,6 +207,8 @@ pub(crate) fn persist_changes_within(
         // write-back because the read adapter carries them as `Value::Stored`
         // (ADR-0038), so no base-record re-read is needed.
         let decoded_id = NodeKey::decode(node.id.0.as_ref());
+        // The record, and then its encoding, which replaces it.
+        governor.hold(node.held_bytes())?;
         let (key, record) = node_key_and_record(node, catalogue)?;
 
         match &decoded_id {
@@ -267,9 +270,9 @@ pub(crate) fn persist_changes_within(
         let key = NodeKey::decode(id.0.as_ref())?;
         txn.delete_node(&key)?;
     }
-    for (key, record) in &node_records {
+    for (key, record) in node_records {
         governor.poll_clock()?;
-        txn.put_node(key, record)?;
+        txn.put_node(&key, &record)?;
     }
     // A CREATE cannot make a duplicate/parallel edge: acetone v0.1 has no
     // query-reachable discriminator, so two edges with the same (src, type, dst)
@@ -295,6 +298,7 @@ pub(crate) fn persist_changes_within(
         }
         for rel in &changes.created_rels {
             governor.poll_clock()?;
+            governor.hold(rel.held_bytes())?;
             let edge = created_edge_key(rel, &entity_to_key, catalogue)?;
             if !existing.insert(edge.encode_fwd()?) {
                 return Err(PersistError::DuplicateEdge {
@@ -314,6 +318,7 @@ pub(crate) fn persist_changes_within(
     }
     for rel in &changes.modified_rels {
         governor.poll_clock()?;
+        governor.hold(rel.held_bytes())?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
         let mut properties = convert_map(&rel.properties)?;
         // The discriminator is identity (spec §2): a SET that changes it

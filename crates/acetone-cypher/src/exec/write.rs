@@ -7,7 +7,7 @@
 //! pending changes and itself implements [`GraphSource`], so a `MATCH`
 //! after a `CREATE` sees the created elements.
 //!
-//! For persistence, [`MutableGraph::changes`]
+//! For persistence, [`MutableGraph::into_changes`]
 //! summarises the query's *net effect* as final entity states — the shape
 //! `crate::persist` replays into acetone-graph `put_node`/`put_edge`/
 //! `delete_*` (mex.2); persisting final states, not each granular op,
@@ -25,6 +25,9 @@ use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 /// above the memcomparable key encoder's whole type-tag space (0x00..=0x0c),
 /// so an overlay id can never equal a storage-derived key (acetone-j5m).
 pub(crate) const OVERLAY_ID_TAG: u8 = 0xFF;
+
+/// Estimated bytes of one entity id in a map or set, with its text.
+const ENTRY_BYTES: u64 = 96;
 
 /// The cumulative side effects of a write query — the openCypher
 /// "side effects" the TCK verifies, and what the CLI reports after a write
@@ -147,7 +150,10 @@ impl<'a> MutableGraph<'a> {
             labels,
             properties,
         };
-        self.bytes = self.bytes.saturating_add(node.held_bytes());
+        self.bytes = self
+            .bytes
+            .saturating_add(node.held_bytes())
+            .saturating_add(ENTRY_BYTES);
         self.created_index
             .insert(node.id.clone(), self.created_nodes.len());
         self.created_nodes.push(node.clone());
@@ -170,7 +176,10 @@ impl<'a> MutableGraph<'a> {
             end,
             properties,
         };
-        self.bytes = self.bytes.saturating_add(rel.held_bytes());
+        self.bytes = self
+            .bytes
+            .saturating_add(rel.held_bytes())
+            .saturating_add(ENTRY_BYTES);
         self.created_index
             .insert(rel.id.clone(), self.created_rels.len());
         self.created_rels.push(rel.clone());
@@ -387,6 +396,7 @@ impl<'a> MutableGraph<'a> {
     /// relationships (plain DELETE) or has already detached them.
     pub fn delete_node(&mut self, id: &EntityId) {
         if self.deleted_nodes.insert(id.clone()) {
+            self.bytes = self.bytes.saturating_add(ENTRY_BYTES);
             self.summary.nodes_deleted += 1;
         }
     }
@@ -409,74 +419,59 @@ impl<'a> MutableGraph<'a> {
         &self.summary
     }
 
-    /// The net effect of this query as final entity states (acetone-mex.2).
-    /// A created node that was also deleted, or a base node/relationship
-    /// only read, contributes nothing.
-    pub fn changes(&self) -> WriteChanges {
-        let created_node_ids: HashSet<&EntityId> =
-            self.created_nodes.iter().map(|n| &n.id).collect();
-        let created_rel_ids: HashSet<&EntityId> = self.created_rels.iter().map(|r| &r.id).collect();
+    /// The net effect of this query as final entity states (acetone-mex.2),
+    /// each list in id order. A created node that was also deleted, or a base
+    /// node/relationship only read, contributes nothing.
+    ///
+    /// Takes the graph, so that each entity is moved and not copied.
+    pub fn into_changes(self) -> WriteChanges {
+        let MutableGraph {
+            created_nodes,
+            created_rels,
+            created_index,
+            mut node_overrides,
+            mut rel_overrides,
+            deleted_nodes,
+            deleted_rels,
+            ..
+        } = self;
 
-        let mut seen = HashSet::new();
-        let mut upserted_nodes = Vec::new();
-        // Created nodes first (final state via any later override)...
-        for node in &self.created_nodes {
-            if self.deleted_nodes.contains(&node.id) {
-                continue;
-            }
-            if seen.insert(node.id.clone())
-                && let Some(current) = self.current_node(&node.id)
-            {
-                upserted_nodes.push(current);
-            }
-        }
-        // ...then modified base nodes (overrides not already covered).
-        for (id, node) in &self.node_overrides {
-            if self.deleted_nodes.contains(id) {
-                continue;
-            }
-            if seen.insert(id.clone()) {
-                upserted_nodes.push(node.clone());
-            }
-        }
-
-        // A deleted base node has a decodable storage identity; a deleted
-        // created node never persisted, so omit it.
-        let deleted_nodes = self
-            .deleted_nodes
-            .iter()
-            .filter(|id| !created_node_ids.contains(id))
-            .cloned()
+        // Created nodes in their final state (via any later override), then
+        // modified base nodes: the overrides that are left.
+        let mut upserted_nodes: Vec<NodeValue> = created_nodes
+            .into_iter()
+            .map(|node| node_overrides.remove(&node.id).unwrap_or(node))
             .collect();
+        upserted_nodes.extend(node_overrides.into_values());
+        upserted_nodes.retain(|node| !deleted_nodes.contains(&node.id));
+        upserted_nodes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
 
-        let mut seen_rels = HashSet::new();
-        let mut created_rels = Vec::new();
-        for rel in &self.created_rels {
-            if self.deleted_rels.contains_key(&rel.id) {
-                continue;
-            }
-            if seen_rels.insert(rel.id.clone()) {
-                created_rels.push(self.overlay_rel(rel.clone()));
-            }
-        }
-        // Overrides not already covered by a create are SET on base-matched
-        // edges (updates), not new edges.
-        let mut modified_rels = Vec::new();
-        for (id, rel) in &self.rel_overrides {
-            if self.deleted_rels.contains_key(id) {
-                continue;
-            }
-            if seen_rels.insert(id.clone()) {
-                modified_rels.push(rel.clone());
-            }
-        }
-
-        let deleted_rels = self
-            .deleted_rels
-            .iter()
-            .filter(|(id, _)| !created_rel_ids.contains(id))
-            .map(|(_, rel)| rel.clone())
+        // Overrides not covered by a create are SET on base-matched edges
+        // (updates), not new edges.
+        let mut created_rels: Vec<RelValue> = created_rels
+            .into_iter()
+            .map(|rel| rel_overrides.remove(&rel.id).unwrap_or(rel))
+            .filter(|rel| !deleted_rels.contains_key(&rel.id))
             .collect();
+        created_rels.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        let mut modified_rels: Vec<RelValue> = rel_overrides
+            .into_values()
+            .filter(|rel| !deleted_rels.contains_key(&rel.id))
+            .collect();
+        modified_rels.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+
+        // A deleted base entity has a decodable storage identity; a deleted
+        // created one never persisted, so omit it.
+        let mut deleted_nodes: Vec<EntityId> = deleted_nodes
+            .into_iter()
+            .filter(|id| !created_index.contains_key(id))
+            .collect();
+        deleted_nodes.sort_unstable();
+        let mut deleted_rels: Vec<RelValue> = deleted_rels
+            .into_values()
+            .filter(|rel| !created_index.contains_key(&rel.id))
+            .collect();
+        deleted_rels.sort_unstable_by(|a, b| a.id.cmp(&b.id));
 
         WriteChanges {
             upserted_nodes,
@@ -663,6 +658,51 @@ mod tests {
                 "encoder must never start a key with the overlay sentinel"
             );
         }
+    }
+
+    /// Counts comparisons of ids, not time: 2,000 nodes searched one after
+    /// another would need two million.
+    #[test]
+    fn a_created_node_is_looked_up_and_not_searched_for() {
+        use crate::exec::value::id_comparisons::COUNT;
+        let empty = EmptyGraph;
+        let mut graph = MutableGraph::new(&empty);
+        let n = 2_000;
+        let before = COUNT.with(|count| count.get());
+        let nodes: Vec<_> = (0..n)
+            .map(|_| graph.create_node(vec!["A".into()], BTreeMap::new()))
+            .collect();
+        for node in &nodes {
+            let set = graph.set_node_property(&node.id, "a".into(), Some(Value::Int(1)));
+            assert!(set.is_some());
+        }
+        let changes = graph.into_changes();
+        assert_eq!(changes.upserted_nodes.len(), n as usize);
+        let comparisons = COUNT.with(|count| count.get()) - before;
+        assert!(comparisons <= 20 * n, "{comparisons} comparisons");
+    }
+
+    #[test]
+    fn changes_come_out_in_id_order() {
+        let mut base = MemoryGraph::new();
+        let nodes: Vec<_> = (0..20)
+            .map(|_| base.add_node(["N"], BTreeMap::new()))
+            .collect();
+        let mut graph = MutableGraph::new(&base);
+        let created = graph.create_node(vec!["N".into()], BTreeMap::new());
+        for id in nodes.iter().rev().take(10) {
+            graph.set_node_property(id, "a".into(), Some(Value::Int(1)));
+        }
+        for id in nodes.iter().take(10) {
+            graph.delete_node(id);
+        }
+        let changes = graph.into_changes();
+        let upserted: Vec<_> = changes.upserted_nodes.iter().map(|n| &n.id).collect();
+        assert_eq!(upserted.len(), 11);
+        assert!(upserted.contains(&&created.id));
+        assert!(upserted.is_sorted());
+        assert_eq!(changes.deleted_nodes.len(), 10);
+        assert!(changes.deleted_nodes.is_sorted());
     }
 
     #[test]

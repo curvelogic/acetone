@@ -274,7 +274,14 @@ impl Governor {
     pub(crate) fn hold(&self, bytes: u64) -> Result<(), ExecError> {
         self.held.set(self.held.get().saturating_add(bytes));
         self.check_memory(0)?;
-        self.advance_clock(bytes / BYTES_PER_POLL_UNIT)
+        // At least one, so that evaluating many small values reads the clock.
+        self.advance_clock(1 + bytes / BYTES_PER_POLL_UNIT)
+    }
+
+    /// `was` bytes that [`Self::hold`] counted are now `is`.
+    pub(crate) fn recount(&self, was: u64, is: u64) -> Result<(), ExecError> {
+        self.release(was);
+        self.hold(is)
     }
 
     /// Stop counting `bytes` that [`Self::hold`] counted.
@@ -473,6 +480,13 @@ mod tests {
         for _ in 0..(CLOCK_POLL_STRIDE + 1) {
             gov.hop().unwrap(); // crosses a poll stride without a deadline
         }
+    }
+
+    #[test]
+    fn many_small_values_read_the_clock() {
+        let governor = Governor::new(QueryLimits::default().with_wall_clock(Some(Duration::ZERO)));
+        let stopped = (0..CLOCK_POLL_STRIDE).find_map(|_| governor.hold(1).err());
+        assert_eq!(limit(stopped.expect("stops")), ResourceLimit::WallClock);
     }
 
     #[test]

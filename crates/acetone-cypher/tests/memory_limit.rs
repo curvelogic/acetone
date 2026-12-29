@@ -54,6 +54,12 @@ fn chain(n: usize) -> MemoryGraph {
     graph
 }
 
+/// `body` inside itself, `deep` times, over a row that holds a long list.
+fn nested(body: &str, deep: usize) -> String {
+    let inner = (0..deep).fold("1".to_owned(), |inner, _| body.replace("{}", &inner));
+    format!("MATCH (a:N {{i: 0}}) WITH a, range(1, 50000) AS big RETURN {inner}, size(big)")
+}
+
 /// Each of these keeps more than 16 MiB, in a different place.
 #[test]
 fn whatever_a_query_keeps_is_counted() {
@@ -81,6 +87,11 @@ fn whatever_a_query_keeps_is_counted() {
         // Paths: 300 long, so their total grows with the square of that.
         "MATCH p = (a:N {i: 0})-[*]->(b) RETURN count(p)",
         "MATCH (a:N {i: 0}) RETURN size([p = (a)-[*]->(b) | p])",
+        // The copy of the row that each nested body sees: 5 MiB each time.
+        &nested("[x IN [1] | {}]", 4),
+        &nested("reduce(s = 0, x IN [1] | {})", 4),
+        &nested("any(x IN [1] WHERE {} IS NOT NULL)", 4),
+        &nested("[(a)-->() | {}]", 2),
     ] {
         match run(&graph, cypher, 16) {
             Err(error) if is_memory(&error) => {}
@@ -107,6 +118,9 @@ fn what_a_query_has_finished_with_is_not_counted() {
         "UNWIND range(1, 100) AS i MATCH (n:N) WHERE n.i = i RETURN count(n)",
         "UNWIND range(1, 30) AS i OPTIONAL MATCH (a:N)-->(b:N) WHERE a.i < 0 RETURN count(b)",
         "MATCH (a:N)-->(b)-->(c) RETURN count(*)",
+        "UNWIND range(1, 70) AS i WITH $text + i AS t WITH t AS u RETURN count(u)",
+        "WITH range(1, 20000) AS l RETURN size([i IN l | size([x IN [i] | x])])",
+        "UNWIND range(1, 90) AS i WITH $text + i AS t RETURN DISTINCT size(t)",
         "MATCH (n:N) WITH n WITH n WITH n WITH n WITH n WITH n RETURN count(n)",
     ] {
         run(&graph, cypher, 16).unwrap_or_else(|error| panic!("{cypher}: {error}"));
@@ -191,6 +205,28 @@ fn a_write_is_held_to_the_memory_limit_and_changes_nothing() {
         assert!(error.to_string().contains("memory"), "{cypher}: {error}");
         assert_eq!(count(&repo), "Int(0)");
     }
+    // Ten MiB of changes, and as much again in the records made from them.
+    let anonymous = "UNWIND range(1, 100) AS i CREATE (:N {id: i, text: $text})";
+    // The same changes, with a copy in the row and one in the path.
+    let named: Vec<String> = (0..100)
+        .map(|i| format!("(n{i}:N {{id: {i}, text: $text}})"))
+        .collect();
+    let named = format!("CREATE {}", named.join("-[:R]->"));
+    for (cypher, mib) in [(anonymous, 16), (&named, 25)] {
+        let limits = QueryLimits::default().with_max_memory_bytes(mib * MIB);
+        let error = session
+            .run_with(cypher, &parameters, &limits)
+            .expect_err(cypher);
+        assert!(error.to_string().contains("memory"), "{error}");
+        assert_eq!(count(&repo), "Int(0)");
+    }
+    let limits = QueryLimits::default().with_max_memory_bytes(25 * MIB);
+    session
+        .run_with(anonymous, &parameters, &limits)
+        .expect("it fits");
+    session
+        .run("MATCH (n:N) DELETE n")
+        .expect("delete them again");
     // Setting one property again and again replaces, and does not add.
     session
         .run_with(

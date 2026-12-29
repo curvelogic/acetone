@@ -50,10 +50,14 @@ fine.)
   out what a write will save. A write that runs out of time changes nothing.
 
 - **Creating many nodes in one statement takes time in proportion to their
-  number**, where it grew with the square of it.
+  number**, where it grew with the square of it (acetone-yljb.1).
 
-- **Breaking (library): `Mutation` and `MutableGraph::into_log` are gone.**
-  Nothing read the log they exposed; use `MutableGraph::changes`.
+- **Breaking (library, `acetone-cypher`):** `Mutation` and
+  `MutableGraph::into_log` are gone, as nothing read the log they exposed.
+  `MutableGraph::changes` is now `into_changes` and takes the graph; its
+  lists come in id order. `PersistError` has a new variant, `Limit`, for a
+  write that meets a limit while its changes are checked. **What to do:** add
+  a match arm for it, and call `into_changes` last.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`

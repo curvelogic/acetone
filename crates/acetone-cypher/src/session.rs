@@ -281,6 +281,7 @@ impl<'r> Session<'r> {
         crate::persist::persist_changes_within(
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
+        drop(changes);
         // The last check: saving is one step that either happens or does not.
         governor.poll_clock()?;
         txn.save()?;

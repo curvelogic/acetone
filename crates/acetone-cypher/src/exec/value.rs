@@ -41,8 +41,35 @@ const _: () = assert!(
 
 /// Opaque, stable entity identity (in-memory counter bytes or storage key
 /// bytes). Equality of entities is identity, not property equality.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(test), derive(PartialEq, Hash))]
 pub struct EntityId(pub Arc<[u8]>);
+
+/// In this crate's unit tests, comparing two ids counts, so a test can tell a
+/// lookup from a search without a clock.
+#[cfg(test)]
+pub(crate) mod id_comparisons {
+    use super::EntityId;
+    use std::cell::Cell;
+    use std::hash::{Hash, Hasher};
+
+    thread_local! {
+        pub(crate) static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    impl PartialEq for EntityId {
+        fn eq(&self, other: &Self) -> bool {
+            COUNT.with(|count| count.set(count.get() + 1));
+            self.0 == other.0
+        }
+    }
+
+    impl Hash for EntityId {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+}
 
 impl EntityId {
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {

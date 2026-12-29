@@ -35,9 +35,10 @@ are the better way to pass it.
 
 **The time limit covers the whole statement.** The clock starts before
 parsing, is read between clauses and at each expansion as well as every 4,096
-work units, and copying counts towards that. It is read for each entity while
-a write's changes are checked and staged. The last check is just before the
-save, which happens whole or not at all, and is not interrupted.
+work units; each expression evaluated counts as one, and copying as more. It is
+read for each assignment, each entity while a write's changes are checked and
+staged, and at the end. Two steps are not interrupted: the save, which happens
+whole or not at all, and one sort, which the memory limit bounds.
 
 ## Consequences
 
@@ -46,5 +47,7 @@ save, which happens whole or not at all, and is not interrupted.
   million rows with single small nodes comes to about 2.6 GiB.
 - `Mutation`, `MutableGraph::into_log` and the log behind them are gone. No
   caller read the log, and it held a second copy of every change.
+- A write counts its changes and then the records made from them, so it may
+  save about half the limit in one statement.
 - Tried and rejected: measuring the allocator, which differs by machine and
   build and counts other threads; and a limit on the total ever built, above.
