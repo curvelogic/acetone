@@ -390,10 +390,11 @@ nodes: 12, edges: 15, schema entries: 7
 
 Nothing is lost: `main` and all its history are intact; HEAD just points at
 a branch name with no commits. The workspace (still holding your real data)
-now differs from that unborn branch's nothing, hence `dirty`. This state has
-a trap: **a `commit` here would create the misspelled branch** with your
-whole graph as a parentless first commit. Diagnose with git if in doubt —
-`git symbolic-ref HEAD` prints where HEAD really points (`refs/heads/mian`).
+now differs from that unborn branch's nothing, hence `dirty`. `commit` refuses
+here, because the workspace started from a commit this branch does not have.
+Do not run `discard`: it would reset the workspace to the unborn branch's empty
+graph. Diagnose with git if in doubt — `git symbolic-ref HEAD` prints where
+HEAD really points (`refs/heads/mian`).
 
 **Recovery.** Check out the branch you meant. The dirty guard measures
 *content*, not the dirty flag — and the workspace content here *is* `main`'s
@@ -409,9 +410,10 @@ workspace: clean
 nodes: 12, edges: 15, schema entries: 7
 ```
 
-(If the workspace had also held real uncommitted changes, checkout would
-refuse as usual; the escape is then `git symbolic-ref HEAD refs/heads/main`
-— pointing HEAD back by hand, which is exactly what the typo mispointed.)
+If the workspace also holds real uncommitted changes, the same `checkout main`
+keeps them, because `main` is still at the commit they started from. If `main`
+has moved since, see
+[Several worktrees](../working/history-branch-merge.md#several-worktrees).
 
 ## An interrupted checkout
 
@@ -475,9 +477,8 @@ fsck: clean
 Checking out any branch whose content differs still refuses, as the symptom
 showed — the guard narrows only when it can prove nothing is lost.
 
-Note the ordering is itself a safety property: from the interrupted state, a
-`commit` would have recorded the target's committed content onto the old
-branch — explicit and recoverable history, never silent data loss.
+Nor can a `commit` do harm from the interrupted state: it refuses, because the
+workspace started from the target's commit and not from the old branch's.
 
 ## Undoing changes: the happy side of the runbook
 
@@ -497,8 +498,10 @@ workspace: dirty
 nodes: 12, edges: 15, schema entries: 7
 ```
 
-There is no `discard` command, and `checkout` deliberately refuses to throw
-work away:
+`acetone discard` drops the changes for good and leaves the workspace at the
+branch's commit. If that is what you want, stop here. If you might want them
+back, take the longer way below. `checkout` is not a way to drop them: it
+deliberately refuses to throw work away:
 
 ```console
 $ acetone branch parked
@@ -507,7 +510,7 @@ $ acetone checkout parked
 error: checking out branch "parked": workspace has uncommitted changes; commit them first
 ```
 
-So the discard route is: **commit the unwanted state, then wind the branch
+The longer way is: **commit the unwanted state, then wind the branch
 back**. The unwanted work becomes an ordinary (unreferenced) commit — which
 also means the "discard" is itself undoable until it is garbage-collected.
 

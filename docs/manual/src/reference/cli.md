@@ -122,7 +122,9 @@ Turn the workspace's staged changes into a commit. Refuses when the workspace
 has no changes since HEAD — including, on a brand-new repository, an empty
 root commit; there is no `--allow-empty` yet. `--trailer` adds a `KEY=VALUE`
 commit trailer and may be repeated. During a merge, `commit` re-validates and
-completes the merge.
+completes the merge. Refused when the branch has moved off the commit the
+workspace started from, because the commit would overwrite what others changed (see
+[Several worktrees](../working/history-branch-merge.md#several-worktrees)).
 
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone
 uses `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` when both are set (one alone is
@@ -156,7 +158,8 @@ current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
 `--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
 commit or graph data is deleted, so the branch's commits stay reachable by
-hash — and the checked-out branch is refused. Takes `--json`.
+hash. A branch that this or another worktree has checked out is refused.
+Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
 commit hash, start with `-` or `refs/`, or be a path prefix of an existing
@@ -182,7 +185,8 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 
 ### `acetone checkout <BRANCH>`
 
-Switch the checked-out branch.
+Switch the checked-out branch. Refused while the workspace has uncommitted
+changes, and for a branch another worktree has checked out.
 
 ### `acetone discard`
 

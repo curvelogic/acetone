@@ -4309,3 +4309,68 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
     ok(&["merge", "--abort"]);
     assert!(ok(&["discard"]).contains("nothing to discard"));
 }
+
+#[test]
+fn two_worktrees_cannot_undo_each_others_commits() {
+    // acetone-dxhx.2, as the manual's "Several worktrees" tells it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    assert!(init(&one).status.success());
+    let run = |repo: &Path, args: &[&str]| {
+        let out = acetone(repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let git = |repo: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_string()
+    };
+    run(&one, &["declare-label", "H", "--key", "n"]);
+    run(&one, &["query", "CREATE (:H {n: 1})"]);
+    run(&one, &["commit", "-m", "one"]);
+    let start = git(&one, &["rev-parse", "main"]);
+    let wt = two.to_str().unwrap();
+    git(&one, &["worktree", "add", "--detach", wt]);
+
+    let refused = acetone(&two, &["checkout", "main"]);
+    assert!(!refused.status.success());
+    let held = format!(
+        "checked out in the worktree at {}",
+        one.canonicalize().expect("path").display()
+    );
+    assert!(stderr(&refused).contains(&held), "{}", stderr(&refused));
+
+    git(&two, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    run(&two, &["query", "CREATE (:H {n: 3})"]);
+    run(&one, &["query", "CREATE (:H {n: 2})"]);
+    run(&one, &["commit", "-m", "two"]);
+    let refused = acetone(&two, &["commit", "-m", "three"]);
+    assert!(!refused.status.success());
+    let advice = format!("`acetone branch <new> {start}`");
+    assert!(stderr(&refused).contains(&advice), "{}", stderr(&refused));
+
+    run(&two, &["branch", "rescue", &start]);
+    run(&two, &["checkout", "rescue"]);
+    run(&two, &["commit", "-m", "three"]);
+    assert!(!acetone(&one, &["branch", "-d", "rescue"]).status.success());
+    run(&one, &["merge", "rescue"]);
+    let rows = run(
+        &one,
+        &[
+            "query",
+            "--format",
+            "csv",
+            "MATCH (h:H) RETURN h.n ORDER BY h.n",
+        ],
+    );
+    assert_eq!(
+        rows.split_whitespace().collect::<Vec<_>>(),
+        ["h.n", "1", "2", "3"]
+    );
+}
