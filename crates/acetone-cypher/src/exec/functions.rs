@@ -402,16 +402,23 @@ pub fn call(
         },
         _ if name.eq_ignore_ascii_case("toInteger") => match arg(0) {
             Value::Int(n) => Ok(Value::Int(n)),
-            Value::Float(x) => float_to_integer(x, span),
+            Value::Float(x) => {
+                float_to_integer(x).ok_or_else(|| no_integer_holds(&Value::Float(x).format(), span))
+            }
             Value::String(s) => {
                 let text = s.trim();
                 if let Ok(n) = text.parse::<i64>() {
                     return Ok(Value::Int(n));
                 }
+                // A whole number that did not fit must not go through a
+                // float, which could round it back into range.
+                let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+                let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
                 match text.parse::<f64>() {
                     // Rust also reads words such as "inf" and "nan" here.
-                    Ok(x) if text.contains(|c: char| c.is_ascii_digit()) => {
-                        float_to_integer(x, span)
+                    Ok(x) if digits.contains(|c: char| c.is_ascii_digit()) => {
+                        let n = if whole { None } else { float_to_integer(x) };
+                        n.ok_or_else(|| no_integer_holds(&Value::String(s).format(), span))
                     }
                     _ => Ok(Value::Null),
                 }
@@ -453,24 +460,26 @@ pub fn call(
     }
 }
 
-/// `x` without its fraction, or an error where no integer holds it.
-fn float_to_integer(x: f64, span: Span) -> Result<Value, ExecError> {
+/// `x` without its fraction, where an integer holds that.
+fn float_to_integer(x: f64) -> Option<Value> {
     // -2^63 is a float; the largest integer is not, so the upper bound is
     // the float after it.
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
     let whole = x.trunc();
-    if (-LIMIT..LIMIT).contains(&whole) {
-        return Ok(Value::Int(whole as i64));
-    }
-    Err(ExecError::InvalidArgument {
+    (-LIMIT..LIMIT)
+        .contains(&whole)
+        .then_some(Value::Int(whole as i64))
+}
+
+fn no_integer_holds(value: &str, span: Span) -> ExecError {
+    ExecError::InvalidArgument {
         message: format!(
-            "toInteger() cannot convert {}: integers span {} to {}",
-            Value::Float(x).format(),
+            "toInteger() cannot convert {value}: integers span {} to {}",
             i64::MIN,
             i64::MAX
         ),
         span,
-    })
+    }
 }
 
 fn numeric_to_float(value: Value, span: Span) -> Result<f64, ExecError> {

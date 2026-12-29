@@ -466,24 +466,6 @@ fn lex_number(input: &str, at: usize) -> Result<(TokenKind, usize), ParseError> 
             )),
         }
     } else {
-        // openCypher reads `017` as octal, most readers as seventeen, so
-        // neither is guessed.
-        if width > 1 && text.starts_with('0') {
-            let decimal = match text.trim_start_matches('0') {
-                "" => "0",
-                digits => digits,
-            };
-            let octal = if text.contains(['8', '9']) || decimal == "0" {
-                String::new()
-            } else {
-                format!(", or 0o{decimal} for octal")
-            };
-            return Err(lex_error(
-                format!("an integer cannot start with 0: write {decimal}{octal}"),
-                at,
-                at + width,
-            ));
-        }
         match text.parse::<i64>() {
             Ok(n) => Ok((TokenKind::Integer(n), width)),
             // `text` is all ASCII digits, so failure here is overflow. A
@@ -652,23 +634,17 @@ mod tests {
         );
     }
 
+    /// openCypher once read `017` as octal; its grammar now has `0o17` for
+    /// that and takes any digits as decimal.
     #[test]
-    fn an_integer_with_a_leading_zero_is_refused_with_a_hint() {
-        for (source, hint) in [
-            ("017", "write 17, or 0o17 for octal"),
-            ("0017", "write 17, or 0o17 for octal"),
-            ("08", "write 8"),
-            ("00", "write 0"),
-        ] {
-            let err = lex(source).unwrap_err();
-            let message = format!("an integer cannot start with 0: {hint}");
-            assert_eq!(err.to_string(), message, "{source}");
-            assert_eq!((err.span().start, err.span().end), (0, source.len()));
+    fn a_leading_zero_does_not_make_an_integer_octal() {
+        for (source, value) in [("017", 17), ("08", 8), ("00", 0), ("0o17", 15)] {
+            assert_eq!(
+                kinds(source),
+                vec![TokenKind::Integer(value), TokenKind::Eof],
+                "{source}"
+            );
         }
-        assert_eq!(kinds("0"), vec![TokenKind::Integer(0), TokenKind::Eof]);
-        assert_eq!(kinds("0o17"), vec![TokenKind::Integer(15), TokenKind::Eof]);
-        assert_eq!(kinds("00.5"), vec![TokenKind::Float(0.5), TokenKind::Eof]);
-        assert_eq!(kinds("01e2"), vec![TokenKind::Float(100.0), TokenKind::Eof]);
     }
 
     #[test]

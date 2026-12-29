@@ -85,21 +85,26 @@ fine.)
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
 
-- **Breaking: `IS NULL` covers a whole sum, and an integer may not start
-  with a zero** (acetone-ujss.1, acetone-ujss.2). `a + b IS NOT NULL` now
-  means `(a + b) IS NOT NULL`, as in the openCypher grammar; it used to mean
-  `a + (b IS NOT NULL)`, a type error. `017` was read as 17 where openCypher
-  reads octal, so it is refused with both spellings in the message: write
-  `17` or `0o17`.
+- **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
+  NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
+  used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to
+  do:** where a query appends the answer of a null test to a list, as in
+  `xs + b IS NULL`, write `xs + (b IS NULL)`.
 
 - **Breaking: some numeric functions answer differently at the edges**
   (acetone-ujss.2). `toInteger` of a number no integer can hold, or of
   not-a-number, is an error instead of the nearest integer or 0. `round`
   takes a tie towards positive infinity, so `round(-2.5)` is -2, not -3.
   `sum` no longer reports an overflow that a later row or a float would have
-  avoided. `AND` and `OR` do not evaluate a right side that cannot change
-  the answer, so `x = 0 OR 4 / x = 2` no longer divides by zero. `'\u+041'`
-  is no longer accepted as an escape.
+  avoided. `'\u+041'` is no longer accepted as an escape. **What to do:**
+  test a value's range before `toInteger` if it may be out of it, as in
+  `CASE WHEN abs(x) < 9e18 THEN toInteger(x) END`; to round a negative tie
+  away from zero, write `-round(-x)`.
+
+- **`AND` and `OR` stop at a left side that decides the answer**
+  (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
+  right side written as a number, string, list or map is still an error, as
+  in `false AND 1`.
 
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).

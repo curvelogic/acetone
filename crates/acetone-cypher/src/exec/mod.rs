@@ -155,6 +155,9 @@ mod tests {
             ("toInteger(-1.9)", "-1"),
             ("toInteger('1.9e1')", "19"),
             ("toInteger('9223372036854775807')", "9223372036854775807"),
+            ("toInteger('-9223372036854775808')", "-9223372036854775808"),
+            ("toInteger(' +7 ')", "7"),
+            ("toInteger('-')", "null"),
             // Words are not numbers.
             ("toInteger('inf')", "null"),
             ("toInteger('-Infinity')", "null"),
@@ -180,9 +183,16 @@ mod tests {
             let message = fails(&format!("RETURN toInteger({value})"));
             assert!(message.contains("toInteger() cannot convert"), "{message}");
         }
-        for value in ["1e300", "9223372036854775808", "1e999"] {
+        for value in [
+            "1e300",
+            "9223372036854775808",
+            "-9223372036854775809",
+            "-9223372036854776832",
+            "1e999",
+        ] {
             let message = fails(&format!("RETURN toInteger('{value}')"));
-            assert!(message.contains("toInteger() cannot convert"), "{message}");
+            let expected = format!("toInteger() cannot convert \"{value}\"");
+            assert!(message.contains(&expected), "{message}");
         }
 
         let max = i64::MAX;
