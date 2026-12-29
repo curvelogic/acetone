@@ -83,9 +83,13 @@ pub enum PersistError {
         dst: String,
     },
     #[error(
-        "SET must not change the key property of {label:?} (node identity is immutable; a key change is a delete-plus-create — see rekey). A map that replaces every property must repeat the key"
+        "SET must not change the key property of {label:?} (node identity is immutable; a key change is a delete-plus-create — see rekey)"
     )]
     KeyImmutable { label: String },
+    #[error(
+        "this statement would leave a {label:?} node without its key property {property:?}, which must stay as it is (node identity is immutable). `SET n = {{…}}` replaces every property, so its map must repeat the key"
+    )]
+    KeyDropped { label: String, property: String },
     #[error("node {label:?} {key} is missing required property {property:?}")]
     MissingRequired {
         label: String,
@@ -214,9 +218,7 @@ pub(crate) fn persist_changes_within(
         // write-back because the read adapter carries them as `Value::Stored`
         // (ADR-0038), so no base-record re-read is needed.
         let decoded_id = NodeKey::decode(node.id.0.as_ref());
-        if let Some(label) = changed_key(node, decoded_id.as_ref().ok(), changes, catalogue)? {
-            return Err(PersistError::KeyImmutable { label });
-        }
+        check_key_kept(node, decoded_id.as_ref().ok(), changes, catalogue)?;
         // The record, and then its encoding, which replaces it.
         governor.hold(node.held_bytes())?;
         records_held = records_held.saturating_add(node.held_bytes());
@@ -511,30 +513,40 @@ fn check_rel_types(
     Ok(())
 }
 
-/// The label whose key this statement changed or dropped on `node`, if it did
-/// (Invariant #3). A stored node's key is in its id, and a created node's is
-/// what it was created with: a property it was created without is still free.
-/// A stored node that changed label is left to the comparison of whole keys.
-fn changed_key(
+/// Refuse a statement that changed or dropped `node`'s key (Invariant #3). A
+/// stored node's key is in its id, and a created node's is what it was created
+/// with: a property it was created without is still free. A stored node that
+/// changed label is left to the comparison of whole keys.
+fn check_key_kept(
     node: &NodeValue,
     stored: Option<&NodeKey>,
     changes: &WriteChanges,
     catalogue: &Catalogue,
-) -> Result<Option<String>, PersistError> {
-    let kept = |name: &String, before: &ModelValue| -> Result<bool, PersistError> {
-        Ok(match node.properties.get(name) {
-            Some(now) => convert_value(now)? == *before,
-            None => false,
-        })
+) -> Result<(), PersistError> {
+    let check = |label: &str, name: &String, before: &ModelValue| {
+        let Some(now) = node.properties.get(name) else {
+            return Err(PersistError::KeyDropped {
+                label: label.to_string(),
+                property: name.clone(),
+            });
+        };
+        let now = convert_value(now)?;
+        // NaN differs from itself. It is no key either, and the key says so.
+        let nan = |value: &ModelValue| matches!(value, ModelValue::Float(f) if f.is_nan());
+        if now == *before || (nan(&now) && nan(before)) {
+            Ok(())
+        } else {
+            Err(PersistError::KeyImmutable {
+                label: label.to_string(),
+            })
+        }
     };
     if let Some(key) = stored {
         if let Some(def) = catalogue.label(key.label())
             && node.labels.iter().any(|label| label == key.label())
         {
             for (name, before) in def.key().iter().zip(key.key()) {
-                if !kept(name, before)? {
-                    return Ok(Some(key.label().to_string()));
-                }
+                check(key.label(), name, before)?;
             }
         }
     } else if let Some(created) = changes.created_as.get(&node.id) {
@@ -542,17 +554,17 @@ fn changed_key(
             let Some(def) = catalogue.label(label) else {
                 continue;
             };
+            if !node.labels.contains(label) {
+                continue;
+            }
             for name in def.key() {
-                if let Some(before) = created.properties.get(name)
-                    && node.labels.contains(label)
-                    && !kept(name, &convert_value(before)?)?
-                {
-                    return Ok(Some(label.clone()));
+                if let Some(before) = created.properties.get(name) {
+                    check(label, name, &convert_value(before)?)?;
                 }
             }
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Derive `(NodeKey, NodeRecord)` from a runtime node, using the schema to

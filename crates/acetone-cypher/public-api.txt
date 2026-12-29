@@ -5275,6 +5275,9 @@ pub acetone_cypher::persist::PersistError::DuplicateKeyInStatement::label: alloc
 pub acetone_cypher::persist::PersistError::Graph(acetone_graph::error::GraphError)
 pub acetone_cypher::persist::PersistError::Identity(alloc::string::String)
 pub acetone_cypher::persist::PersistError::Key(acetone_model::graph_keys::GraphKeyError)
+pub acetone_cypher::persist::PersistError::KeyDropped
+pub acetone_cypher::persist::PersistError::KeyDropped::label: alloc::string::String
+pub acetone_cypher::persist::PersistError::KeyDropped::property: alloc::string::String
 pub acetone_cypher::persist::PersistError::KeyImmutable
 pub acetone_cypher::persist::PersistError::KeyImmutable::label: alloc::string::String
 pub acetone_cypher::persist::PersistError::KeyValueType

@@ -784,7 +784,7 @@ as it is. This one leaves the key out:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "search"}) SET s = {tier: "core"}'
-error: SET must not change the key property of "Service" (node identity is immutable; a key change is a delete-plus-create — see rekey). A map that replaces every property must repeat the key
+error: this statement would leave a "Service" node without its key property "name", which must stay as it is (node identity is immutable). `SET n = {…}` replaces every property, so its map must repeat the key
 ```
 
 **Bulk insert.** `UNWIND` a list of maps and `CREATE` from each row:

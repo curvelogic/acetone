@@ -121,6 +121,9 @@ fine.)
   **Breaking:** that also covers a node the same statement created, so
   `CREATE (n:P {id: 1}) SET n += $map` with another `id` in the map is
   refused. **What to do:** create the node with the key it should have.
+  Library: new `BindError::VariableNotYetCreated` and
+  `RowVariableInSkipOrLimit`, and `PersistError::KeyDropped`; `WriteChanges`
+  has a private field, so take one from `MutableGraph::into_changes`.
 
 - **`AND` and `OR` stop at a left side that decides the answer**
   (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A

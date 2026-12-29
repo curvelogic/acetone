@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use acetone_cypher::session::{Outcome, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::schema::{LabelDef, SchemaEntry};
+use proptest::prelude::*;
 
 fn repo() -> (tempfile::TempDir, Repository) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -21,6 +22,10 @@ fn repo() -> (tempfile::TempDir, Repository) {
         (
             "Pair",
             LabelDef::new(vec!["a".into(), "b".into()], BTreeMap::new(), [], []),
+        ),
+        (
+            "Single",
+            LabelDef::new(vec!["a".into()], BTreeMap::new(), [], []),
         ),
         ("Note", LabelDef::surrogate(BTreeMap::new(), [], [])),
     ] {
@@ -94,10 +99,98 @@ fn a_map_that_changes_or_drops_the_key_is_refused() {
         run(&repo, "CREATE (:P {id: 1, name: 'old', extra: true})").expect("create");
         let err = run(&repo, query).expect_err(query);
         assert!(
-            err.contains("SET must not change the key property"),
+            err.contains("SET must not change the key property")
+                || err.contains("without its key property"),
             "{query}: {err}"
         );
         assert_eq!(stored(&repo), [["1", "\"old\"", "true"]], "{query}");
+    }
+}
+
+#[test]
+fn a_key_fault_is_named_for_what_it_is() {
+    let (_dir, repo) = repo();
+    run(&repo, "CREATE (:P {id: 1})").expect("create");
+    for (query, expected) in [
+        (
+            "MATCH (n:P) SET n = {name: 'x'}",
+            "without its key property \"id\"",
+        ),
+        ("MATCH (n) REMOVE n.id", "without its key property \"id\""),
+        ("MATCH (n) SET n.id = 2", "SET must not change the key"),
+        // The value was never a key, and no SET changed it.
+        ("CREATE (n:P {id: 0.0/0.0}) SET n.name = 'x'", "NaN"),
+    ] {
+        let err = run(&repo, query).expect_err(query);
+        assert!(err.contains(expected), "{query}: {err}");
+        assert_eq!(err.contains("map"), expected.contains("without"), "{err}");
+    }
+}
+
+/// What a map says about one property: not named, null, or a value.
+fn entry() -> impl Strategy<Value = Option<&'static str>> {
+    prop_oneof![
+        1 => Just(None),
+        1 => Just(Some("null")),
+        4 => prop::sample::select(vec!["1", "2", "'1'"]).prop_map(Some),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Invariant 3: whatever map is written, onto a stored or a created node,
+    /// each part of its key stays as it was or the statement is refused and
+    /// changes nothing.
+    #[test]
+    fn a_whole_map_never_changes_a_key(
+        composite in any::<bool>(),
+        stored in any::<bool>(),
+        named in any::<bool>(),
+        merge in any::<bool>(),
+        map in [entry(), entry(), entry()],
+    ) {
+        // `b` is part of Pair's key, and an ordinary property of Single.
+        let (label, key) = if composite { ("Pair", 2) } else { ("Single", 1) };
+        let names = ["a", "b", "c"];
+        let before = ["1", "2", "'1'"];
+        let written = names
+            .iter()
+            .zip(&map)
+            .filter_map(|(name, value)| value.map(|value| format!("{name}: {value}")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let op = if merge { "+=" } else { "=" };
+        let set = format!("SET n {op} {{{written}}}");
+        let create = format!("CREATE (n:{label} {{a: 1, b: 2, c: '1'}})");
+
+        let after: Vec<&str> = before
+            .iter()
+            .zip(&map)
+            .map(|(old, new)| new.unwrap_or(if merge { old } else { "null" }))
+            .collect();
+        let keeps_key = after[..key] == before[..key];
+
+        let (_dir, repo) = repo();
+        let result = if stored {
+            run(&repo, &create).expect("create");
+            let pattern = if named { format!("(n:{label})") } else { "(n)".into() };
+            run(&repo, &format!("MATCH {pattern} {set}"))
+        } else {
+            run(&repo, &format!("{create} {set}"))
+        };
+        prop_assert_eq!(result.is_ok(), keeps_key, "{} {:?}", set, result);
+
+        let rows = run(&repo, "MATCH (n) RETURN n.a, n.b, n.c").expect("read");
+        let shown = |values: &[&str]| -> Vec<String> {
+            values.iter().map(|v| v.replace('\'', "\"")).collect()
+        };
+        let expected = match (keeps_key, stored) {
+            (true, _) => vec![shown(&after)],
+            (false, true) => vec![shown(&before)],
+            (false, false) => vec![],
+        };
+        prop_assert_eq!(rows, expected);
     }
 }
 
