@@ -95,8 +95,9 @@ What to know about its behaviour:
 - **Representation-only, guaranteed.** Consolidation never changes any
   object's bytes, so every object ID — and every prolly root above it — is
   preserved exactly. A stored copy is deleted only after the object is
-  confirmed present in the freshly written pack. Every object is checked
-  against its hash first: if one is damaged, gc names it, stops, and deletes
+  confirmed present in the freshly written pack, or written out as a loose
+  object. Every reachable object is checked against its hash first: if one is
+  damaged, gc names it, stops, and deletes
   no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
 - **Unreachable objects are left alone.** The 238 objects remaining above are
   mostly superseded intermediate workspace states no longer reachable from
@@ -104,9 +105,10 @@ What to know about its behaviour:
   objects are harmless, and leaving them is part of crash safety.
 - **One pack.** Each run replaces the pack before it. Objects in the old pack
   that nothing reaches any more are written out as loose objects first, and the
-  output counts them. An earlier pack stays only if another graph or a code
-  branch needs an object in it, or if one cannot be read back intact; the
-  output says how many stayed.
+  output counts them. An earlier pack stays if another graph or a code branch
+  needs an object in it, if one cannot be read back intact, or if its index is
+  damaged, or is missing along with objects the graph needs. The output says how
+  many stayed.
 - **Idempotent.** A second run repacks to the same result and prunes nothing:
 
   ```console

@@ -16,7 +16,8 @@
 //! intended: the pack writer validates every delta against the true object
 //! bytes before emitting it ([`crate::pack`]), and pruning deletes a stored
 //! representation only after confirming the object is in the freshly written
-//! pack. A wrong or stale base hint can only cost delta quality, never
+//! pack, or, for one in an earlier pack that nothing reaches, after writing it
+//! out as a loose object (ADR-0093). A wrong or stale base hint can only cost delta quality, never
 //! correctness.
 //!
 //! # No git subprocess
@@ -64,7 +65,7 @@ pub struct ConsolidateOptions {
     pub prune_loose: bool,
     /// Delete earlier consolidation packs this store wrote. Everything
     /// reachable in them is in the new pack; anything else is written out as a
-    /// loose object first (ADR-0091).
+    /// loose object first (ADR-0093).
     pub prune_superseded_packs: bool,
 }
 
@@ -96,8 +97,8 @@ pub struct ConsolidateStats {
     /// Unreachable objects written out as loose objects from the packs deleted.
     pub unpacked: usize,
     /// Prior consolidation packs kept: a ref outside the graph needs an object
-    /// the new pack does not have, an object could not be read back intact, or
-    /// the pack has no index and reachable objects are missing.
+    /// the new pack does not have, an object could not be read back intact, the
+    /// index is damaged, or it is lost and reachable objects are missing.
     pub kept_packs: usize,
 }
 
@@ -160,8 +161,8 @@ impl GitStore {
     /// partial run leaves the old representations intact, because pruning
     /// happens only after the new pack is durably `fsync`ed.
     ///
-    /// Every object is checked against its address as it is read, for the walk
-    /// and again for the pack. One that does not match fails the run with
+    /// Every reachable object is checked against its address as it is read, for
+    /// the walk and again for the pack. One that does not match fails the run with
     /// [`StoreError::HashMismatch`] before anything is written or deleted.
     ///
     /// Consolidations are **serialised** through a dedicated lock file
@@ -435,7 +436,10 @@ impl GitStore {
                         StoreError::corrupt("tree for consolidation", e.to_string())
                     })?;
                     for entry in tree.entries {
-                        stack.push(entry.oid.to_owned());
+                        // A submodule's commit lives in another repository.
+                        if !entry.mode.is_commit() {
+                            stack.push(entry.oid.to_owned());
+                        }
                     }
                 }
                 Kind::Tag => {
@@ -573,7 +577,7 @@ impl GitStore {
     }
 
     /// Delete prior consolidation packs, then record the new pack as the
-    /// current one (ADR-0091).
+    /// current one (ADR-0093).
     ///
     /// The new pack holds everything the graph reaches. What else a prior pack
     /// holds is either reachable from a ref outside the graph (`guard`), and
@@ -599,6 +603,7 @@ impl GitStore {
         // A pack that stays must also stay tracked, so a later run can retire
         // it; forgetting it would leak it permanently.
         let mut survivors: Vec<String> = Vec::new();
+        let mut written: HashSet<ObjectId> = HashSet::new();
         for stem in self.read_pack_stems()? {
             if stem == new_stem {
                 continue;
@@ -606,17 +611,16 @@ impl GitStore {
             let idx_path = dir.join(format!("{stem}.idx"));
             let pack_path = dir.join(format!("{stem}.pack"));
             let retire = match std::fs::read(&idx_path) {
-                Ok(bytes) => {
-                    let mut rest = idx_oids(&bytes, self.object_hash())?;
-                    rest.retain(|oid| !packed.contains(oid));
-                    let unpacked = if rest.iter().any(|oid| guard.contains(oid)) {
-                        None
-                    } else {
-                        self.write_loose(&rest)?
-                    };
-                    retired.unpacked += unpacked.unwrap_or(0);
-                    unpacked.is_some()
-                }
+                // A damaged index cannot say what its pack holds, so the pack
+                // stays.
+                Ok(bytes) => match idx_oids(&bytes, self.object_hash()) {
+                    Ok(mut rest) => {
+                        rest.retain(|oid| !packed.contains(oid));
+                        !rest.iter().any(|oid| guard.contains(oid))
+                            && self.write_loose(&rest, &mut written)?
+                    }
+                    Err(_) => false,
+                },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     complete || !pack_path.exists()
                 }
@@ -642,26 +646,40 @@ impl GitStore {
                 survivors.push(stem);
             }
         }
+        retired.unpacked = written.len();
         survivors.push(new_stem.to_owned());
         self.write_pack_stems(&survivors)?;
         Ok(retired)
     }
 
-    /// Write each object out as a loose object, durably, and return how many.
-    /// `None` if one could not be read back intact: its pack must then stay.
+    /// Write each object out as a loose object, durably, and add it to
+    /// `written`; one already there is skipped. Returns false, having written
+    /// nothing, if an object cannot be read back intact: its pack must stay.
     ///
     /// Each is written even if a loose copy exists, since nothing has checked
     /// that copy, and with a fresh modification time.
-    fn write_loose(&self, oids: &[ObjectId]) -> Result<Option<usize>, StoreError> {
+    fn write_loose(
+        &self,
+        oids: &[ObjectId],
+        written: &mut HashSet<ObjectId>,
+    ) -> Result<bool, StoreError> {
         use gix::objs::Write as _;
 
         let objects_dir = self.repo().common_dir().join("objects");
         let loose = gix::odb::loose::Store::at(&objects_dir, self.object_hash(), None);
         let err = |e| StoreError::backend("syncing an unpacked object", e);
+        let oids: Vec<&ObjectId> = oids.iter().filter(|oid| !written.contains(*oid)).collect();
+        // Check them all before writing any: a pack that stays would otherwise
+        // leave loose copies behind on every run.
+        for oid in &oids {
+            if !matches!(self.read_any_capped(&Hash::from_oid(**oid)), Ok(Some(_))) {
+                return Ok(false);
+            }
+        }
         let mut dirs: HashSet<PathBuf> = HashSet::new();
-        for oid in oids {
-            let Ok(Some((kind, data))) = self.read_any_capped(&Hash::from_oid(*oid)) else {
-                return Ok(None);
+        for oid in &oids {
+            let Ok(Some((kind, data))) = self.read_any_capped(&Hash::from_oid(**oid)) else {
+                return Ok(false);
             };
             loose
                 .write_buf(kind, &data)
@@ -681,7 +699,8 @@ impl GitStore {
         for dir in &dirs {
             fsync_dir(dir)?;
         }
-        Ok(Some(oids.len()))
+        written.extend(oids);
+        Ok(true)
     }
 
     /// Append a pack stem to the sidecar list, so a later run can supersede it.
@@ -964,6 +983,12 @@ fn idx_oids(bytes: &[u8], hash_kind: gix::hash::Kind) -> Result<Vec<ObjectId>, S
         .ok_or_else(|| corrupt("oid table overflow"))?;
     if bytes.len() < table_end {
         return Err(corrupt("truncated oid table"));
+    }
+    // The count above decides which objects are saved before the pack is
+    // deleted, so check the whole file against its trailing checksum.
+    let (body, checksum) = bytes.split_at(bytes.len() - hash_len);
+    if pack::hash_bytes(hash_kind, body).as_slice() != checksum {
+        return Err(corrupt("checksum mismatch"));
     }
     let mut oids = Vec::with_capacity(count);
     for i in 0..count {

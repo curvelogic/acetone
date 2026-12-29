@@ -1,6 +1,6 @@
 # ADR-0011: Production pack-on-write via periodic gc consolidation
 
-*Status: accepted; decision 4 amended by ADR-0091 · Date: 2026-07-04 · Bead: acetone-63m.13*
+*Status: accepted; decision 4 amended by ADR-0093 · Date: 2026-07-04 · Bead: acetone-63m.13*
 
 ## Context
 

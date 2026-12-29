@@ -1,4 +1,4 @@
-# ADR-0091: `gc` retires its earlier packs, and writes out what nothing reaches
+# ADR-0093: `gc` retires its earlier packs, and writes out what nothing reaches
 
 *Status: accepted (Phase 14, `acetone-i0at.5`) · Date: 2026-12-29 · Amends ADR-0011 (decision 4) and ADR-0053*
 
@@ -27,8 +27,10 @@ After installing the new pack, `gc` looks at each earlier pack it wrote:
 2. Otherwise each object that the new pack lacks is read, checked against its
    hash, written out as a loose object and fsynced. Then the pack is deleted,
    index first.
-3. If one of those objects cannot be read back intact, the pack stays. So does
-   a pack whose index is missing, when the walk of the graph found objects
+3. If one of those objects cannot be read back intact, the pack stays and
+   nothing is written out. So does a pack whose index does not match its own
+   checksum, since the index cannot then say what the pack holds. So does a
+   pack whose index is missing, when the walk of the graph found objects
    missing: the pack may be the only copy. If nothing is missing, a pack
    without an index is deleted as the remains of an interrupted run.
 
@@ -38,7 +40,8 @@ write are git's business, as before.
 
 ## Consequences
 
-- One `gc` leaves one pack for each graph, however many ran before it.
+- One `gc` leaves one pack for each graph, however many ran before it, unless
+  graphs share objects (last point).
 - `gc` still never deletes the last copy of an object, with one exception: a
   pack that lost its index some other way than an interrupted run may hold
   unreachable objects, and they go with it. Unreachable objects accumulate
@@ -50,5 +53,7 @@ write are git's business, as before.
   second pack for unreachable objects would avoid it, at the price of tracking
   their ages.
 - An object that leaves this graph while a ref outside it still reaches it
-  keeps one earlier pack in place until that ref goes or the object is packed
-  again.
+  keeps the earlier pack that holds it, until that ref goes or this graph
+  reaches the object again. If a graph keeps dropping objects that another one
+  uses, a pack can stay for each. Releasing a pack because another pack holds
+  the object too would mean trusting that other copy, and is left out.

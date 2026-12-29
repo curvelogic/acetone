@@ -536,6 +536,13 @@ fn an_orphan_pack_left_by_an_interrupted_supersede_is_retired_next_run() {
     let (dir, store) = new_store();
     let repo = repo_path(&dir);
     build_history(&store, 8, 2);
+    // A branch with a submodule names a commit this repository never has. That
+    // is not a missing object, and must not keep the orphan.
+    let gitlink = format!("160000,{},sub", "12".repeat(20));
+    git(&repo, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    let tree = git(&repo, &["write-tree"]);
+    let commit = git(&repo, &["commit-tree", tree.trim(), "-m", "submodule"]);
+    git(&repo, &["update-ref", "refs/heads/code", commit.trim()]);
     store
         .consolidate(ConsolidateOptions::default())
         .expect("first consolidate");
@@ -732,7 +739,71 @@ fn a_pack_with_a_damaged_unreachable_object_is_kept() {
             .expect("consolidate");
         assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
         assert!(pack.exists());
+        // The pack has the sound objects still, so none is copied out.
+        assert_eq!(stats.unpacked, 0);
+        assert_eq!(loose_object_count(&repo), 0);
     }
+}
+
+/// An index that does not match its checksum cannot say what its pack holds,
+/// so the pack stays. One whose object count reads zero used to look empty, and
+/// its pack was deleted with everything in it.
+#[test]
+fn a_pack_with_a_damaged_index_is_kept() {
+    let zero_count: fn(&mut Vec<u8>) = |idx| idx[8 + 1020..8 + 1024].fill(0);
+    let cut_short: fn(&mut Vec<u8>) = |idx| idx.truncate(100);
+    let empty: fn(&mut Vec<u8>) = Vec::clear;
+    for damage in [zero_count, cut_short, empty] {
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        build_history(&store, 8, 1);
+        store
+            .consolidate(ConsolidateOptions::default())
+            .expect("first consolidate");
+        let pack = pack_files(&repo).pop().expect("one pack");
+        let idx = pack.with_extension("idx");
+        let mut bytes = std::fs::read(&idx).expect("read");
+        damage(&mut bytes);
+        std::fs::remove_file(&idx).expect("remove");
+        std::fs::write(&idx, &bytes).expect("damage");
+
+        let store = GitStore::open(&repo).expect("reopen");
+        start_afresh(&store, "refs/heads/main", 50);
+        let stats = store
+            .consolidate(ConsolidateOptions::default())
+            .expect("consolidate");
+        assert_eq!((stats.pruned_packs, stats.kept_packs), (0, 1));
+        assert!(pack.exists());
+    }
+}
+
+/// An object in several earlier packs is written out, and counted, once.
+#[test]
+fn an_object_in_several_retired_packs_is_unpacked_once() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let mut keep_packs = ConsolidateOptions::default();
+    keep_packs.prune_superseded_packs = false;
+    build_history(&store, 8, 2);
+    for (i, name) in ["refs/heads/a", "refs/heads/b", "refs/heads/c"]
+        .into_iter()
+        .enumerate()
+    {
+        start_afresh(&store, name, 20 + i);
+        store
+            .consolidate(keep_packs.clone())
+            .expect("consolidate, keeping packs");
+    }
+    assert_eq!(pack_count(&repo), 3);
+
+    for name in ["main", "a", "b", "c"] {
+        start_afresh(&store, &format!("refs/heads/{name}"), 50);
+    }
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!((stats.pruned_packs, stats.kept_packs), (3, 0));
+    assert_eq!(stats.unpacked, loose_object_count(&repo));
 }
 
 /// A pack whose index is lost looks like one half removed by an interrupted
@@ -778,7 +849,14 @@ fn a_pack_holding_an_object_under_the_wrong_address_is_kept() {
     let mut bytes = std::fs::read(&idx).expect("read");
     // The first address follows the 8-byte header and the 1,024-byte fan-out
     // table. Change its last byte, which leaves the table sorted.
+    // The index's own checksum is made to match, so only hashing the object
+    // can tell.
     bytes[8 + 1024 + 19] ^= 0x01;
+    let body = bytes.len() - 20;
+    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+    hasher.update(&bytes[..body]);
+    let sum = hasher.try_finalize().expect("hash");
+    bytes[body..].copy_from_slice(sum.as_slice());
     std::fs::remove_file(&idx).expect("remove");
     std::fs::write(&idx, &bytes).expect("damage");
 
