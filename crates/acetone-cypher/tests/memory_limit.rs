@@ -282,6 +282,72 @@ fn the_keys_a_write_copies_are_counted() {
     }
 }
 
+fn manifest(repo: &Repository) -> Vec<u8> {
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    snapshot.manifest().encode()
+}
+
+/// A save copies an indexed value into the index, several times over, so a
+/// statement that fits without the index can be too much with it.
+#[test]
+fn the_index_entries_a_write_makes_are_counted() {
+    let parameters = BTreeMap::from([("text".to_owned(), Value::String("x".repeat(100_000)))]);
+    let limits = |mib: u64| QueryLimits::default().with_max_memory_bytes(mib * MIB);
+    // 10 MB of text.
+    let create = "UNWIND range(1, 100) AS i CREATE (:N {id: i, text: $text + i})";
+    let replace = "MATCH (n:N) SET n.text = $text + 'y' + n.id";
+    let remove = "MATCH (n:N) REMOVE n.text";
+    for indexed in [false, true] {
+        let (_dir, repo) = repo();
+        let types = BTreeMap::from([("text".to_owned(), PropertyType::String)]);
+        declare(&repo, &[label("N", types)]);
+        if indexed {
+            let def = IndexDef::new("N", vec!["text".into()]).expect("index");
+            let name = "by_text".into();
+            declare(&repo, &[SchemaEntry::Index { name, def }]);
+        }
+        let session = Session::new(&repo);
+        for (cypher, mib) in [(create, 30), (replace, 40), (remove, 12)] {
+            let before = manifest(&repo);
+            let small = session.run_with(cypher, &parameters, &limits(mib));
+            if indexed {
+                let error = small.expect_err(cypher);
+                assert!(error.to_string().contains("memory"), "{error}");
+                assert_eq!(manifest(&repo), before, "{cypher}");
+                session
+                    .run_with(cypher, &parameters, &limits(100))
+                    .expect(cypher);
+            } else {
+                small.expect(cypher);
+            }
+        }
+    }
+}
+
+/// Counting the entries comes before the save, and refuses what the save would.
+#[test]
+fn a_value_no_index_entry_can_hold_is_refused() {
+    let (_dir, repo) = repo();
+    let def = IndexDef::new("N", vec!["deep".into()]).expect("index");
+    let name = "by_deep".into();
+    declare(
+        &repo,
+        &[
+            label("N", BTreeMap::new()),
+            SchemaEntry::Index { name, def },
+        ],
+    );
+    let deep = (0..acetone_model::keys::MAX_DEPTH)
+        .fold(Value::List(Vec::new()), |v, _| Value::List(vec![v]));
+    let parameters = BTreeMap::from([("deep".to_owned(), deep)]);
+    let session = Session::new(&repo);
+    let run = |cypher| session.run_with(cypher, &parameters, &QueryLimits::default());
+    let error = run("CREATE (:N {id: 1, deep: $deep})").expect_err("refused");
+    assert!(error.to_string().contains("deep"), "{error}");
+    assert_eq!(count(&repo), "Int(0)");
+    run("CREATE (:N {id: 1, other: $deep})").expect("not indexed");
+}
+
 /// The names a statement decides on are kept for each node, removed ones too,
 /// though nothing else of them is left.
 #[test]

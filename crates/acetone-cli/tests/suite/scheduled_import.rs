@@ -5,29 +5,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("utf8")
-}
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
-}
+use crate::common::{acetone, init, stderr, stdout};
 
 /// Import a snapshot and return the committed hash, or `None` for a no-op.
 fn import_snapshot(repo: &Path, dir: &Path, name: &str, body: &str) -> Option<String> {
@@ -64,7 +43,7 @@ fn import_snapshot(repo: &Path, dir: &Path, name: &str, body: &str) -> Option<St
 fn scheduled_import_simulation() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     // Schema: a keyed Host label with an index (so the whole Phase 5 surface —
     // import, indexes, diff — is exercised).
