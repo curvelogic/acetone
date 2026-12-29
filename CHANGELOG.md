@@ -21,8 +21,9 @@ fine.)
 - **A limit on the memory a query holds** (ADR-0087):
   `QueryLimits::max_memory_bytes`, 4 GiB by default, with
   `with_max_memory_bytes` to change it. It counts what the query's rows,
-  values and pending changes hold at one moment, by a fixed estimate, so a
-  query meets it at the same point on every machine.
+  values and pending changes hold at one moment, the index entries a write
+  adds and removes included, by a fixed estimate, so a query meets it at the
+  same point on every machine.
 
 ### Changed
 

@@ -23,7 +23,7 @@
 //! drift, `fsck` recomputes with the current schema and flags the divergence,
 //! and `reindex` repairs it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acetone_model::Value;
 use acetone_model::graph_keys::{GraphKeyError, IndexEntry, NodeKey};
@@ -39,7 +39,7 @@ use crate::error::GraphError;
 /// A label → its declared key-property tuple. Used to source an indexed value
 /// that happens to be a key property (which lives in the node key, not the
 /// record, since records exclude key properties — Invariant #3).
-pub(crate) type LabelKeys = BTreeMap<String, Vec<String>>;
+pub type LabelKeys = BTreeMap<String, Vec<String>>;
 
 /// The declared indexes and label key tuples of a schema-entry set.
 pub(crate) fn schema_index_info(entries: &[SchemaEntry]) -> (Vec<(String, IndexDef)>, LabelKeys) {
@@ -114,6 +114,23 @@ pub(crate) fn index_entry_key(
             source,
         }),
     }
+}
+
+/// The entry a node loses and the one it gains in one index when its record
+/// goes from `before` to `after`: both `None` when its entry stays as it is.
+/// The save writes these, and a query's memory limit counts them (ADR-0087).
+pub fn changed_entries(
+    node_key: &NodeKey,
+    before: Option<&NodeRecord>,
+    after: Option<&NodeRecord>,
+    def: &IndexDef,
+    label_keys: &LabelKeys,
+) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), GraphError> {
+    // A stored value no key can hold has no entry to delete. Failing on it
+    // would block the write that corrects it.
+    let old = index_entry_key(node_key, before, def, label_keys).unwrap_or(None);
+    let new = index_entry_key(node_key, after, def, label_keys)?;
+    Ok(if old == new { (None, None) } else { (old, new) })
 }
 
 /// A node record read from a map root by its encoded key.
@@ -211,56 +228,43 @@ pub(crate) fn maintain<S: ChunkStore>(
     index_defs: &[(String, IndexDef)],
     label_keys: &LabelKeys,
 ) -> Result<BTreeMap<String, MapRoot>, GraphError> {
-    // Read each touched node's before/after record once, decoding its key.
-    let mut keys: Vec<Vec<u8>> = touched.to_vec();
-    keys.sort();
-    keys.dedup();
-    let mut touched_states = Vec::with_capacity(keys.len());
-    for encoded in &keys {
-        let node_key = NodeKey::decode(encoded)?;
-        let before = record_at(store, params, base_nodes, encoded)?;
-        let after = record_at(store, params, new_nodes, encoded)?;
-        touched_states.push((node_key, before, after));
+    // One pass over the touched nodes, reading each one's records once and
+    // keeping only the entries they give: the records together can be far
+    // larger, and a query's memory limit counts the entries (ADR-0087).
+    let mut ops: Vec<Vec<BatchOp>> = index_defs.iter().map(|_| Vec::new()).collect();
+    if index_defs
+        .iter()
+        .any(|(name, _)| base_indexes.contains_key(name))
+    {
+        let keys: BTreeSet<&[u8]> = touched.iter().map(Vec::as_slice).collect();
+        for encoded in keys {
+            let node_key = NodeKey::decode(encoded)?;
+            let before = record_at(store, params, base_nodes, encoded)?;
+            let after = record_at(store, params, new_nodes, encoded)?;
+            for ((name, def), ops) in index_defs.iter().zip(&mut ops) {
+                if !base_indexes.contains_key(name) {
+                    continue;
+                }
+                let (removed, added) =
+                    changed_entries(&node_key, before.as_ref(), after.as_ref(), def, label_keys)?;
+                ops.extend(removed.map(BatchOp::Delete));
+                ops.extend(added.map(|key| BatchOp::Put(key, Vec::new())));
+            }
+        }
     }
 
     let mut out = BTreeMap::new();
-    for (name, def) in index_defs {
-        match base_indexes.get(name) {
-            Some(base_root) => {
-                let mut ops = Vec::new();
-                for (node_key, before, after) in &touched_states {
-                    // A stored value no key can hold has no entry to delete.
-                    // Failing on it would block the write that corrects it.
-                    let old_entry =
-                        index_entry_key(node_key, before.as_ref(), def, label_keys).unwrap_or(None);
-                    let new_entry = index_entry_key(node_key, after.as_ref(), def, label_keys)?;
-                    if old_entry != new_entry {
-                        if let Some(k) = old_entry {
-                            ops.push(BatchOp::Delete(k));
-                        }
-                        if let Some(k) = new_entry {
-                            ops.push(BatchOp::Put(k, Vec::new()));
-                        }
-                    }
-                }
-                let root = if ops.is_empty() {
-                    *base_root
-                } else {
-                    MapRoot::from_root(&acetone_prolly::apply_batch(
-                        store,
-                        &base_root.to_root(params)?,
-                        ops,
-                    )?)
-                };
-                out.insert(name.clone(), root);
-            }
-            None => {
-                out.insert(
-                    name.clone(),
-                    build_full(store, params, new_nodes, def, label_keys)?,
-                );
-            }
-        }
+    for ((name, def), ops) in index_defs.iter().zip(ops) {
+        let root = match base_indexes.get(name) {
+            Some(base_root) if ops.is_empty() => *base_root,
+            Some(base_root) => MapRoot::from_root(&acetone_prolly::apply_batch(
+                store,
+                &base_root.to_root(params)?,
+                ops,
+            )?),
+            None => build_full(store, params, new_nodes, def, label_keys)?,
+        };
+        out.insert(name.clone(), root);
     }
     Ok(out)
 }
