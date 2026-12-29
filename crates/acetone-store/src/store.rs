@@ -8,6 +8,7 @@
 use bytes::Bytes;
 
 use crate::error::StoreError;
+use crate::git::AnchorTree;
 use crate::hash::Hash;
 
 /// Content-addressed chunk storage.
@@ -279,6 +280,9 @@ pub struct NewCommit<'a> {
     /// chunk data is copied, and shards shared between versions deduplicate as
     /// tree objects.
     pub anchors: &'a [Hash],
+    /// The same set as a tree that is already in the store. When set,
+    /// [`Self::anchors`] is not used.
+    pub anchor_tree: Option<AnchorTree>,
     /// Author identity (git-native). Defaults to the neutral
     /// [`Signature::default`].
     pub author: Signature,
@@ -304,6 +308,7 @@ impl<'a> NewCommit<'a> {
             trailers: &[],
             parents: &[],
             anchors: &[],
+            anchor_tree: None,
             author: Signature::default(),
             committer: Signature::default(),
         }

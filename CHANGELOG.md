@@ -26,6 +26,16 @@ fine.)
 
 ### Changed
 
+- **Saving or committing one change no longer slows down as the graph grows**
+  (acetone-taf, ADR-0096). At 400,000 nodes a commit took 78 ms and now takes
+  4 ms, and a `put-node` went from 10 ms to 5 ms: about the same as on an empty
+  graph. The `README.md` in a commit's tree no longer says how many nodes and
+  relationships the version has, which took a scan of both; use `MATCH (n)
+  RETURN count(n)`. If `fsck` finds a workspace chunk that is not anchored,
+  `reindex` now repairs it; a save may not. Format impact: none. Library: new
+  `acetone_prolly::chunk_set_change`, `NewCommit::anchor_tree`, and `AnchorTree`
+  with the `GitStore` methods that make one.
+
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
   error and exits non-zero** (acetone-i0at.3). Queries answer from these
   maps, so a wrong one gives wrong rows; until now it was only an advisory.

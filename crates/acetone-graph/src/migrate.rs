@@ -99,7 +99,7 @@ use acetone_store::{
 use crate::error::GraphError;
 use crate::refns::GraphRefNamespace;
 use crate::repo::{
-    Repository, WORKTREE_WORKSPACE_REF, manifest_chunk_set, read_manifest_chunk, summarise,
+    COMMIT_README, Repository, WORKTREE_WORKSPACE_REF, manifest_chunk_set, read_manifest_chunk,
 };
 
 /// A transform applied to every graph version during a migration: it maps one
@@ -471,7 +471,6 @@ pub fn rewrite_history(
                 store.get(chunk)?;
             }
         }
-        let summary = summarise(store, &new_manifest)?;
         let new_parents: Vec<Hash> = commit
             .parents
             .iter()
@@ -483,7 +482,7 @@ pub fn rewrite_history(
             .collect::<Result<_, _>>()?;
         let mut spec = RewriteCommit::new(
             &manifest_bytes,
-            &summary,
+            COMMIT_README,
             &commit.message,
             &commit.author,
             &commit.committer,

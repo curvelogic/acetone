@@ -28,6 +28,7 @@
 //! untrusted bytes — which is why every decode path here returns `Result`
 //! and object sizes are checked against a hard cap before materialisation.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
@@ -474,11 +475,146 @@ impl GitStore {
         start: Option<&WorkspaceStart>,
     ) -> Result<Hash, StoreError> {
         let manifest_id = self.write_blob_capped(manifest, "writing workspace manifest")?;
-        let mut entries = self.acetone_entries(manifest_id.oid(), anchors)?;
+        let mut entries = acetone_entries(manifest_id.oid(), self.write_anchor_tree(anchors)?);
         if let Some(start) = start {
             entries.insert(0, self.write_start_entry(start)?);
         }
         self.write_workspace_root(entries)
+    }
+
+    /// [`write_workspace_tree_from`](Self::write_workspace_tree_from) with an
+    /// anchor tree that is already in the store.
+    pub fn write_workspace_tree_over(
+        &self,
+        manifest: &[u8],
+        anchors: Option<AnchorTree>,
+        start: Option<&WorkspaceStart>,
+    ) -> Result<Hash, StoreError> {
+        let manifest_id = self.write_blob_capped(manifest, "writing workspace manifest")?;
+        let mut entries = acetone_entries(manifest_id.oid(), anchors);
+        if let Some(start) = start {
+            entries.insert(0, self.write_start_entry(start)?);
+        }
+        self.write_workspace_root(entries)
+    }
+
+    /// The manifest and the anchor tree of a commit, or of a workspace tree.
+    /// `None` if there is no anchor tree: `version` is a bare manifest blob, or
+    /// anchors nothing. Neither is read, so a damaged one is not noticed here.
+    pub fn version_anchors(
+        &self,
+        version: &Hash,
+    ) -> Result<Option<(Hash, AnchorTree)>, StoreError> {
+        const WHAT: &str = "anchor tree";
+        let header = self
+            .find_header(version)?
+            .ok_or_else(|| StoreError::corrupt(WHAT, "the version is not in the store"))?;
+        let root = if header.kind() == gix::object::Kind::Commit {
+            let data = self.read_object_checked(version, &header, header.kind(), WHAT)?;
+            let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
+                .map_err(|e| StoreError::corrupt(WHAT, e.to_string()))?;
+            Hash::from_oid(commit.tree())
+        } else {
+            *version
+        };
+        let Some(entries) = self.workspace_entries(&root)? else {
+            return Ok(None);
+        };
+        let find = |name: &str| entries.iter().find(|entry| entry.filename == name);
+        Ok(match (find(MANIFEST_ENTRY), find(ANCHORS_ENTRY)) {
+            (Some(manifest), Some(anchors)) if anchors.mode.is_tree() => {
+                Some((Hash::from_oid(manifest.oid), AnchorTree(anchors.oid)))
+            }
+            _ => None,
+        })
+    }
+
+    /// `tree` without the chunks in `removed` and with those in `added`,
+    /// writing only the shards that change. `None` if `tree` does not hold all
+    /// of `removed`, or is not laid out as an anchor tree: it does not anchor
+    /// what the caller thinks, and must be built afresh.
+    ///
+    /// The result is the same tree that building it from the whole list gives.
+    /// Each chunk in `added` must be in the store; the others are not looked
+    /// at.
+    pub fn change_anchor_tree(
+        &self,
+        tree: AnchorTree,
+        removed: &[Hash],
+        added: &[Hash],
+    ) -> Result<Option<AnchorTree>, StoreError> {
+        use gix::objs::tree::{Entry, EntryKind};
+
+        const WHAT: &str = "anchor tree";
+        let read = |oid: gix::ObjectId| -> Result<Vec<Entry>, StoreError> {
+            let hash = Hash::from_oid(oid);
+            let header = self
+                .find_header(&hash)?
+                .ok_or_else(|| StoreError::corrupt(WHAT, "tree object is missing"))?;
+            let data = self.read_object_checked(&hash, &header, gix::object::Kind::Tree, WHAT)?;
+            let tree = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
+                .map_err(|e| StoreError::corrupt(WHAT, e.to_string()))?;
+            Ok(tree.entries.iter().map(|e| (*e).into()).collect())
+        };
+        // Every name in a well laid out tree is lower-case hexadecimal of one
+        // length, so git's order is the order of the names.
+        let mut shards: BTreeMap<Vec<u8>, gix::ObjectId> = BTreeMap::new();
+        for entry in read(tree.0)? {
+            if !entry.mode.is_tree() || entry.filename.len() != 2 {
+                return Ok(None);
+            }
+            shards.insert(entry.filename.into(), entry.oid);
+        }
+
+        let mut changes: BTreeMap<String, Vec<(Hash, bool)>> = BTreeMap::new();
+        for (hashes, wanted) in [(removed, false), (added, true)] {
+            for hash in hashes {
+                if wanted {
+                    self.check_anchor(hash)?;
+                }
+                let shard = hash.to_hex()[..2].to_owned();
+                changes.entry(shard).or_default().push((*hash, wanted));
+            }
+        }
+        for (shard, changes) in changes {
+            let mut entries: BTreeMap<Vec<u8>, gix::ObjectId> = BTreeMap::new();
+            if let Some(oid) = shards.get(shard.as_bytes()) {
+                for entry in read(*oid)? {
+                    if !entry.mode.is_blob() {
+                        return Ok(None);
+                    }
+                    entries.insert(entry.filename.into(), entry.oid);
+                }
+            }
+            for (hash, wanted) in changes {
+                let name = hash.to_hex().as_bytes()[2..].to_vec();
+                if wanted {
+                    entries.insert(name, hash.oid());
+                } else if entries.remove(&name).is_none() {
+                    return Ok(None);
+                }
+            }
+            if entries.is_empty() {
+                shards.remove(shard.as_bytes());
+                continue;
+            }
+            let entries = entries.into_iter().map(|(name, oid)| Entry {
+                mode: EntryKind::Blob.into(),
+                filename: name.into(),
+                oid,
+            });
+            let shard_id = self.write_anchor_shard(entries.collect())?;
+            shards.insert(shard.into_bytes(), shard_id);
+        }
+        if shards.is_empty() {
+            return Ok(None);
+        }
+        let top = shards.into_iter().map(|(name, oid)| Entry {
+            mode: EntryKind::Tree.into(),
+            filename: name.into(),
+            oid,
+        });
+        self.write_anchor_top(top.collect()).map(Some)
     }
 
     /// The commit the workspace at `ref_value` started from: `None` when the
@@ -1382,27 +1518,18 @@ impl GitStore {
     /// the existing blobs, so this costs no chunk storage, and sharding by
     /// the first hex byte lets successive versions share unchanged shard
     /// trees. Every anchor is verified to exist as a blob so the resulting
-    /// commit is guaranteed connected under `git fsck`.
-    fn write_anchor_tree(&self, anchors: &[Hash]) -> Result<gix::ObjectId, StoreError> {
+    /// commit is guaranteed connected under `git fsck`. `None` when there is
+    /// nothing to anchor.
+    pub fn write_anchor_tree(&self, anchors: &[Hash]) -> Result<Option<AnchorTree>, StoreError> {
         use gix::objs::tree::{Entry, EntryKind};
 
+        if anchors.is_empty() {
+            return Ok(None);
+        }
         let mut oids: Vec<gix::ObjectId> = Vec::with_capacity(anchors.len());
         for hash in anchors {
-            match self.find_header(hash)? {
-                None => {
-                    return Err(StoreError::InvalidAnchor {
-                        hash: *hash,
-                        reason: "object is not in the store",
-                    });
-                }
-                Some(header) if header.kind() != gix::object::Kind::Blob => {
-                    return Err(StoreError::InvalidAnchor {
-                        hash: *hash,
-                        reason: "only blobs (chunks) can be anchored",
-                    });
-                }
-                Some(_) => oids.push(hash.oid()),
-            }
+            self.check_anchor(hash)?;
+            oids.push(hash.oid());
         }
         oids.sort_unstable();
         oids.dedup();
@@ -1426,24 +1553,52 @@ impl GitStore {
 
         let mut top_entries = Vec::with_capacity(shards.len());
         for (prefix, entries) in shards {
-            let shard_id = self
-                .repo
-                .write_object(&gix::objs::Tree { entries })
-                .map_err(|e| StoreError::backend("writing anchor shard tree", e))?
-                .detach();
+            let shard_id = self.write_anchor_shard(entries)?;
             top_entries.push(Entry {
                 mode: EntryKind::Tree.into(),
                 filename: prefix.into(),
                 oid: shard_id,
             });
         }
+        self.write_anchor_top(top_entries).map(Some)
+    }
+
+    /// Refuse to anchor what is not a chunk in the store.
+    fn check_anchor(&self, hash: &Hash) -> Result<(), StoreError> {
+        let reason = match self.find_header(hash)? {
+            None => "object is not in the store",
+            Some(header) if header.kind() != gix::object::Kind::Blob => {
+                "only blobs (chunks) can be anchored"
+            }
+            Some(_) => return Ok(()),
+        };
+        Err(StoreError::InvalidAnchor {
+            hash: *hash,
+            reason,
+        })
+    }
+
+    fn write_anchor_shard(
+        &self,
+        entries: Vec<gix::objs::tree::Entry>,
+    ) -> Result<gix::ObjectId, StoreError> {
         Ok(self
             .repo
-            .write_object(&gix::objs::Tree {
-                entries: top_entries,
-            })
-            .map_err(|e| StoreError::backend("writing anchor tree", e))?
+            .write_object(&gix::objs::Tree { entries })
+            .map_err(|e| StoreError::backend("writing anchor shard tree", e))?
             .detach())
+    }
+
+    fn write_anchor_top(
+        &self,
+        entries: Vec<gix::objs::tree::Entry>,
+    ) -> Result<AnchorTree, StoreError> {
+        Ok(AnchorTree(
+            self.repo
+                .write_object(&gix::objs::Tree { entries })
+                .map_err(|e| StoreError::backend("writing anchor tree", e))?
+                .detach(),
+        ))
     }
 
     /// Build the `.acetone/` subtree that holds acetone's machine-readable
@@ -1452,39 +1607,14 @@ impl GitStore {
     fn write_acetone_subtree(
         &self,
         manifest_oid: gix::ObjectId,
-        anchors: &[Hash],
+        anchors: Option<AnchorTree>,
     ) -> Result<gix::ObjectId, StoreError> {
-        let entries = self.acetone_entries(manifest_oid, anchors)?;
+        let entries = acetone_entries(manifest_oid, anchors);
         Ok(self
             .repo
             .write_object(&gix::objs::Tree { entries })
             .map_err(|e| StoreError::backend("writing .acetone subtree", e))?
             .detach())
-    }
-
-    /// The entries of an `.acetone/` directory, in git tree order.
-    fn acetone_entries(
-        &self,
-        manifest_oid: gix::ObjectId,
-        anchors: &[Hash],
-    ) -> Result<Vec<gix::objs::tree::Entry>, StoreError> {
-        use gix::objs::tree::{Entry, EntryKind};
-
-        // Git tree order: "chunks" < "manifest" byte-wise.
-        let mut entries = Vec::new();
-        if !anchors.is_empty() {
-            entries.push(Entry {
-                mode: EntryKind::Tree.into(),
-                filename: ANCHORS_ENTRY.into(),
-                oid: self.write_anchor_tree(anchors)?,
-            });
-        }
-        entries.push(Entry {
-            mode: EntryKind::Blob.into(),
-            filename: MANIFEST_ENTRY.into(),
-            oid: manifest_oid,
-        });
-        Ok(entries)
     }
 
     /// Write the commit tree `{.acetone/: {chunks/?, manifest}, README.md}`
@@ -1494,7 +1624,7 @@ impl GitStore {
         &self,
         manifest: &[u8],
         summary: &str,
-        anchors: &[Hash],
+        anchors: Option<AnchorTree>,
     ) -> Result<gix::ObjectId, StoreError> {
         use gix::objs::tree::{Entry, EntryKind};
 
@@ -1549,7 +1679,11 @@ impl GitStore {
             });
         }
         let message = format!("{body}\n");
-        let tree_id = self.write_commit_tree_oid(spec.manifest, spec.summary, spec.anchors)?;
+        let tree_id = self.write_commit_tree_oid(
+            spec.manifest,
+            spec.summary,
+            self.write_anchor_tree(spec.anchors)?,
+        )?;
         let commit_object = gix::objs::Commit {
             tree: tree_id,
             parents: spec.parents.iter().map(Hash::oid).collect(),
@@ -1975,6 +2109,37 @@ const LOOKUP_ATTEMPTS: usize = 3;
 /// the error paths that miss genuinely.
 const LOOKUP_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
+/// An anchor tree in the store: the `chunks/` entry that keeps every chunk of
+/// a version reachable for git. The same set of chunks always gives the same
+/// tree. From [`GitStore::version_anchors`], [`GitStore::change_anchor_tree`] or
+/// [`GitStore::write_anchor_tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorTree(gix::ObjectId);
+
+/// The entries of an `.acetone/` directory, in git tree order.
+fn acetone_entries(
+    manifest_oid: gix::ObjectId,
+    anchors: Option<AnchorTree>,
+) -> Vec<gix::objs::tree::Entry> {
+    use gix::objs::tree::{Entry, EntryKind};
+
+    // Git tree order: "chunks" < "manifest" byte-wise.
+    let mut entries = Vec::new();
+    if let Some(AnchorTree(oid)) = anchors {
+        entries.push(Entry {
+            mode: EntryKind::Tree.into(),
+            filename: ANCHORS_ENTRY.into(),
+            oid,
+        });
+    }
+    entries.push(Entry {
+        mode: EntryKind::Blob.into(),
+        filename: MANIFEST_ENTRY.into(),
+        oid: manifest_oid,
+    });
+    entries
+}
+
 /// What a workspace started from: the state its uncommitted changes are
 /// changes *to*, and so the only branch tip they may be committed on
 /// (ADR-0089).
@@ -2130,8 +2295,11 @@ impl CommitStore for GitStore {
         let now = gix::date::Time::now_utc();
         let author = git_signature_at(&commit.author, now)?;
         let committer = git_signature_at(&commit.committer, now)?;
-        let tree_id =
-            self.write_commit_tree_oid(commit.manifest, commit.summary, commit.anchors)?;
+        let anchors = match commit.anchor_tree {
+            Some(tree) => Some(tree),
+            None => self.write_anchor_tree(commit.anchors)?,
+        };
+        let tree_id = self.write_commit_tree_oid(commit.manifest, commit.summary, anchors)?;
 
         let commit_object = gix::objs::Commit {
             tree: tree_id,

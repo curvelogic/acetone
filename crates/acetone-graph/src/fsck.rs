@@ -1232,7 +1232,8 @@ fn check_anchor_completeness(
         ),
         (AnchorSource::Workspace { .. }, _) => format!(
             "{} of {} reachable chunk(s) are not anchored in the workspace tree's chunks/ \
-             (nor any other worktree's) and would not survive a foreign git gc (e.g. {})",
+             (nor any other worktree's) and would not survive a foreign git gc (e.g. {}) — \
+             `acetone reindex` rebuilds them",
             missing.len(),
             chunks.len(),
             sample.join(", "),

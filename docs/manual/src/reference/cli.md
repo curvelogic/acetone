@@ -338,7 +338,8 @@ NaN-blind. A node whose indexed value no entry can hold (a list nested about
 Rebuild the workspace's derived maps from their sources: every declared index
 from the nodes map, and the reverse edge map from the forward one. A no-op
 when they are already right. Repairs an index or reverse edge map that `fsck`
-reports in the workspace; commit the result. For one in a committed version,
+reports in the workspace; commit the result. It also anchors the workspace's
+chunks afresh, for one that `fsck` reports as not anchored. For one in a committed version,
 run [`acetone migrate`](#acetone-migrate---min-bytes-n---mask-bits-n---max-bytes-n).
 Refused during a merge.
 
