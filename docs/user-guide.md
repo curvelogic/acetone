@@ -123,7 +123,8 @@ re-imports become clean diffs.
 ## Maintain
 
 ```sh
-acetone reindex     # rebuild declared indexes from nodes (a no-op when consistent)
+acetone reindex     # rebuild the indexes and the reverse edge map from the nodes
+                    # and edges (a no-op when consistent)
 acetone fsck        # verify chunk reachability, manifest integrity, edge symmetry,
                     # index consistency and history-independence spot-checks
 acetone gc          # consolidate the object store into a packfile, reclaim space

@@ -51,6 +51,7 @@ use crate::diff::{EdgeChange, GraphDiff, NodeChange};
 use crate::error::GraphError;
 use crate::lock::WriteLock;
 use crate::merge::{ConflictMap, ManifestMerge, MergeOutcome, merge_manifests};
+use crate::names::{check_new_ref_name, is_full_hash, reserved_graph_name};
 use crate::refns::GraphRefNamespace;
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
@@ -247,7 +248,7 @@ impl Repository {
         graph: &str,
         options: InitOptions,
     ) -> Result<Repository, GraphError> {
-        validate_graph_name(graph)?;
+        validate_new_graph_name(graph)?;
         let store = GitStore::open_discovering(path)?;
 
         // Preconditions, checked before ANY write so a rejected init leaves the
@@ -343,7 +344,9 @@ impl Repository {
     /// user has since pointed it — is never reset; the returned
     /// [`AttachOutcome`] reports exactly what was created. With `graph`
     /// omitted, exactly one attachable candidate attaches; several refuse
-    /// with [`GraphError::AmbiguousAttach`] naming them; none — or a named
+    /// with [`GraphError::AmbiguousAttach`] naming them; a sole candidate
+    /// whose name ADR-0085 reserves attaches only when `graph` names it, or
+    /// when it is already attached; none — or a named
     /// graph with no remote-tracking branches — refuses with
     /// [`GraphError::NoAttachableGraph`]. Candidate names are the
     /// union across remotes; the chosen graph's branches come from
@@ -426,7 +429,23 @@ impl Repository {
                                 .to_owned(),
                         });
                     }
-                    [only] => only.clone(),
+                    // A reserved name (ADR-0085) is attached on request,
+                    // never picked up just because a remote offers it.
+                    [only] => match reserved_graph_name(only) {
+                        Some(why)
+                            if store
+                                .read_ref(&format!("{GRAPHS_REF_PREFIX}{only}"))?
+                                .is_none() =>
+                        {
+                            return Err(GraphError::NoAttachableGraph {
+                                reason: format!(
+                                    "the only graph here is called {only:?}, and {why}; \
+                                     to attach it all the same, name it with `--graph=<NAME>`"
+                                ),
+                            });
+                        }
+                        _ => only.clone(),
+                    },
                     several => {
                         return Err(GraphError::AmbiguousAttach {
                             candidates: several.to_vec(),
@@ -821,12 +840,27 @@ impl Repository {
 
     /// Create branch `name` at `refspec` (default: the current head
     /// commit). Does not check the branch out.
+    ///
+    /// Refuses a name a refspec reads as something else — a full commit
+    /// hash, `HEAD`, `@`, anything starting with `-` or `refs/`
+    /// ([`GraphError::ReservedName`], ADR-0085) — and one that is a path
+    /// prefix of an existing branch, or the reverse
+    /// ([`GraphError::NameConflict`]).
     pub fn create_branch(&self, name: &str, refspec: Option<&str>) -> Result<Hash, GraphError> {
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
             None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
         };
         let full = self.namespace.branch_ref(name);
+        // Existence first: a caller may treat "already there" as success,
+        // and the name rules bind only new names.
+        if self.store.read_ref(&full)?.is_some() {
+            return Err(GraphError::BranchExists {
+                name: name.to_owned(),
+            });
+        }
+        let taken = self.branches()?;
+        check_new_ref_name("branch", name, taken.iter().map(|(n, _)| n.as_str()))?;
         match self.store.write_ref(&full, None, &target) {
             Ok(()) => Ok(target),
             Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchExists {
@@ -903,6 +937,7 @@ impl Repository {
     /// identity (environment or git config); the caller supplies it
     /// (acetone-gid). An identity git cannot store faithfully is refused
     /// with [`StoreError::InvalidSignature`] before anything is written.
+    /// Names are restricted as [`Self::create_branch`]'s are.
     pub fn create_tag_with_tagger(
         &self,
         name: &str,
@@ -922,6 +957,8 @@ impl Repository {
                 name: name.to_owned(),
             });
         }
+        let taken = self.tags()?;
+        check_new_ref_name("tag", name, taken.iter().map(|(n, _)| n.as_str()))?;
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
             None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
@@ -1996,27 +2033,28 @@ impl Repository {
     /// Ancestry syntax (acetone-bvq): `~N` walks N first-parent steps
     /// (bare `~` = 1, `~0` = identity); `^N` picks a merge's N-th parent
     /// (bare `^` = 1, `^0` = identity); operators chain left-to-right
-    /// (`main~1^`, `HEAD^^`). `HEAD` names the current head, as a
-    /// fallback only — a real ref of that name wins. A missing ancestor
-    /// or malformed suffix is [`GraphError::UnresolvedRefspec`] naming
-    /// the refspec as written.
+    /// (`main~1^`, `HEAD^^`). A missing ancestor or malformed suffix is
+    /// [`GraphError::UnresolvedRefspec`] naming the refspec as written.
     ///
-    /// Candidates are tried in git's own order (gitrevisions, "first match
-    /// wins"): an exact `refs/…` path first, then the tag expansion
-    /// (`refs/tags/<name>` in this graph's namespace), then the branch
-    /// expansion (`refs/heads/<name>`) — so a short name that is both a tag
-    /// and a branch resolves to the **tag**, exactly as `git rev-parse`
-    /// would — and finally a full-hex commit hash. Whatever a candidate
-    /// names is peeled through any annotated-tag indirection
+    /// What a name means depends on its form first (ADR-0085), so no ref can
+    /// change what these say:
+    ///
+    /// - a full-length hex hash is always that object, never a ref;
+    /// - `HEAD`, or `@` for short, is always the current head;
+    /// - `refs/…` is always that exact ref path.
+    ///
+    /// Anything else is a short name: a tag (`refs/tags/<name>` in this
+    /// graph's namespace) or a branch (`refs/heads/<name>`). A name that is
+    /// both is [`GraphError::AmbiguousRefspec`]. Whatever the refspec names
+    /// is peeled through any annotated-tag indirection
     /// ([`GitStore::peel_tag`]) to the commit underneath, so annotated tags
     /// address their target commit just as lightweight tags do.
     ///
-    /// A refspec that fails one interpretation (not a valid ref name, a
-    /// hex address naming a non-commit object) simply falls through to
-    /// the next and ultimately to [`GraphError::UnresolvedRefspec`];
-    /// genuine store damage — including a corrupt or over-deep annotated-tag
-    /// chain behind a ref that *did* match — still surfaces as its own
-    /// error, never as a fall-through to a lower-precedence candidate.
+    /// A refspec that names nothing (no such ref, not a valid ref name, a
+    /// hash of nothing or of a non-commit object) is
+    /// [`GraphError::UnresolvedRefspec`]; genuine store damage — including a
+    /// corrupt or over-deep annotated-tag chain behind a ref that *did*
+    /// match — still surfaces as its own error.
     pub fn resolve_commit(&self, refspec: &str) -> Result<Hash, GraphError> {
         // Git ancestry syntax (acetone-bvq): the first `~` or `^` splits a
         // base name from an operator suffix. Splitting first shadows no
@@ -2029,14 +2067,6 @@ impl Repository {
         };
         let mut commit = match self.resolve_plain(base) {
             Ok(hash) => hash,
-            // `HEAD` names the current head — but only as a fallback, so a
-            // branch or tag literally named HEAD keeps winning (git
-            // reserves the name; acetone merely follows).
-            Err(GraphError::UnresolvedRefspec { .. }) if base == "HEAD" => self
-                .head_commit()?
-                .ok_or_else(|| GraphError::UnresolvedRefspec {
-                    refspec: refspec.to_owned(),
-                })?,
             Err(e) => {
                 return Err(match e {
                     // The error names the FULL refspec the caller wrote,
@@ -2094,38 +2124,49 @@ impl Repository {
         Ok(commit)
     }
 
-    /// Resolve a plain name — the pre-ancestry resolution order
-    /// (gitrevisions "first match wins"): exact `refs/…` path, tag short
-    /// name, branch short name, commit hash.
+    /// Resolve a refspec with its ancestry suffix removed, by the rules
+    /// [`Self::resolve_commit`] documents.
     fn resolve_plain(&self, refspec: &str) -> Result<Hash, GraphError> {
-        if refspec.starts_with("refs/")
-            && let Some(hash) = read_ref_lenient(&self.store, refspec)?
-        {
-            return Ok(self.store.peel_tag(&hash)?);
-        }
-        let as_tag = self.namespace.tag_ref(refspec);
-        if let Some(hash) = read_ref_lenient(&self.store, &as_tag)? {
-            return Ok(self.store.peel_tag(&hash)?);
-        }
-        let as_branch = self.namespace.branch_ref(refspec);
-        if let Some(hash) = read_ref_lenient(&self.store, &as_branch)? {
-            return Ok(self.store.peel_tag(&hash)?);
-        }
-        if let Ok(hash) = Hash::from_hex(refspec) {
+        let unresolved = || GraphError::UnresolvedRefspec {
+            refspec: refspec.to_owned(),
+        };
+        if is_full_hash(refspec) {
+            let hash = Hash::from_hex(refspec).map_err(|_| unresolved())?;
             // A hex address of an annotated tag object peels to its target
             // commit (git parity); identity for anything else.
             let peeled = self.store.peel_tag(&hash)?;
-            match self.store.read_commit(&peeled) {
-                Ok(Some(_)) => return Ok(peeled),
+            return match self.store.read_commit(&peeled) {
+                Ok(Some(_)) => Ok(peeled),
                 // A hex address naming nothing, or a non-commit object,
                 // is an unresolvable refspec, not a store failure.
-                Ok(None) | Err(StoreError::WrongObjectKind { .. }) => {}
-                Err(e) => return Err(e.into()),
-            }
+                Ok(None) | Err(StoreError::WrongObjectKind { .. }) => Err(unresolved()),
+                Err(e) => Err(e.into()),
+            };
         }
-        Err(GraphError::UnresolvedRefspec {
-            refspec: refspec.to_owned(),
-        })
+        if matches!(refspec, "HEAD" | "@") {
+            return self.head_commit()?.ok_or_else(unresolved);
+        }
+        if refspec.starts_with("refs/") {
+            let hash = read_ref_lenient(&self.store, refspec)?.ok_or_else(unresolved)?;
+            return Ok(self.store.peel_tag(&hash)?);
+        }
+        let as_tag = self.namespace.tag_ref(refspec);
+        let as_branch = self.namespace.branch_ref(refspec);
+        let hash = match (
+            read_ref_lenient(&self.store, &as_tag)?,
+            read_ref_lenient(&self.store, &as_branch)?,
+        ) {
+            (Some(_), Some(_)) => {
+                return Err(GraphError::AmbiguousRefspec {
+                    refspec: refspec.to_owned(),
+                    tag: as_tag,
+                    branch: as_branch,
+                });
+            }
+            (Some(hash), None) | (None, Some(hash)) => hash,
+            (None, None) => return Err(unresolved()),
+        };
+        Ok(self.store.peel_tag(&hash)?)
     }
 
     /// The manifest blob hash inside a commit, read from the commit's tree
@@ -3058,6 +3099,21 @@ pub(crate) fn validate_graph_name(graph: &str) -> Result<(), GraphError> {
         return reject("contains a character git forbids in a ref component");
     }
     Ok(())
+}
+
+/// Validate the name of a graph `init` is about to create: well formed, and
+/// not one ADR-0085 reserves. Opening or attaching a graph that already exists
+/// checks only the form ([`validate_graph_name`]), so one that already has a
+/// reserved name stays usable.
+fn validate_new_graph_name(graph: &str) -> Result<(), GraphError> {
+    validate_graph_name(graph)?;
+    match reserved_graph_name(graph) {
+        Some(reason) => Err(GraphError::InvalidGraphName {
+            name: graph.to_owned(),
+            reason,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The key of a staged batch op (present on both `Put` and `Delete`).
