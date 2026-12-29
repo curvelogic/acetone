@@ -162,6 +162,16 @@ fine.)
 
 ### Fixed
 
+- **`acetone fsck` reports every record that does not decode**
+  (acetone-i0at.2). Garbage in the nodes, schema or conflicts map used to pass
+  as clean. An unreadable entry in any map is now an error naming the map and
+  the entry; after 20 in one map the rest are counted. `fsck` also checks the
+  declared property types of relationships in every version, where it used to
+  skip one in which only the relationships had changed. A repository that used
+  to pass may now fail: see "A record that does not decode" in the manual's
+  recovery chapter. Format impact: none. Library: new
+  `FindingKind::UndecodableRecord`, which an exhaustive `match` must handle.
+
 - **`acetone fsck` and `acetone gc` compare every object with its hash**
   (acetone-i0at.1). An object left well formed but wrong by bit rot or a disk
   fault used to pass `fsck`, and `gc` packed it and deleted the original.

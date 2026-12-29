@@ -20,6 +20,8 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   version;
 - **chunk reachability** — every chunk each prolly tree references is present
   in the object store;
+- **records** — every node, relationship, schema, index and conflict entry
+  decodes;
 - **prolly-tree structure** — trees are well-formed, and a
   history-independence check confirms the node, edge, reverse edge and index
   maps are in canonical form (a non-canonical map is an error: it would break

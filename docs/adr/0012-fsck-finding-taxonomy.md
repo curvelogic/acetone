@@ -160,7 +160,6 @@ gives wrong answers while `fsck` exits zero.
   compares roots. Comparing key sets missed wrong values and non-canonical
   trees. `EdgeAsymmetry` is attributed to `edges_rev`, the derived side,
   whichever direction the difference runs.
-- An edge entry that does not decode is an error under the same kind.
 - `acetone reindex` rebuilds `edges_rev` as well as the indexes. It mends the
   workspace only, so the `Rechunk` history rewrite (ADR-0025) now derives
   both kinds of map from their sources rather than copying them. That gives
@@ -192,3 +191,22 @@ packed it and deleted the original.
 - There is no flag to turn the check off or on. On 200,000 nodes and 200,000
   edges (98 MB loose) `fsck` went from about 2.5 to 3.0 seconds and `gc` from
   1.1 to 1.4.
+
+## Update: every entry is decoded (2026-12-29, acetone-i0at.2)
+
+A sound chunk can hold bytes that are not what its map holds. Each content
+check gave up silently on such an entry, on the belief that another reported
+it, so a `nodes` or `schema` map full of garbage was clean.
+
+- `UndecodableRecord` (error) is a new kind: an entry of any map (`nodes`,
+  `edges_fwd`, `schema`, `edges_rev`, an index, `conflicts`) that does not
+  decode. The first 20 in a map are named and the rest counted. A conflict
+  entry holds the key of the record in conflict, and that must decode too. The
+  entry of a graph violation is a marker whose details nothing reads
+  (ADR-0058), so only its kind is checked.
+- Each map is decoded once per root and the checks share the result. A check
+  that needs a map with a bad entry is skipped: the error is already reported,
+  and comparing part of a map would report faults that are not there.
+- The declared property types of relationships are checked once per schema and
+  `edges_fwd` pair. They were checked once per schema and `nodes` pair, which
+  passed over a version where only the relationships had changed.
