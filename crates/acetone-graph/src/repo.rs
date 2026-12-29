@@ -245,7 +245,7 @@ impl Repository {
     /// single ref-path component, [`GraphError::GraphExists`] if the repository
     /// already hosts a graph of that name,
     /// [`GraphError::GraphBranchesExist`] if it holds branches of one that is
-    /// not attached yet (ADR-0091), and
+    /// not attached yet (ADR-0092), and
     /// [`GraphError::ExistingAcetoneWorkspace`] if it already contains a
     /// standalone acetone workspace.
     pub fn init_co_tenant(
@@ -275,7 +275,7 @@ impl Repository {
         }
         //     Nor may its branches: in a clone they are there without the
         //     marker, and an empty workspace beside them would show the graph
-        //     as empty (ADR-0091).
+        //     as empty (ADR-0092).
         let namespace = GraphRefNamespace::co_tenant(graph);
         let local = store.list_refs(namespace.branch_prefix())?;
         let branch = match local.into_iter().next() {
@@ -375,7 +375,7 @@ impl Repository {
     /// [`GraphError::NoAttachableGraph`]. Candidate names are the
     /// union across remotes, or, when no remote carries a graph, the graphs
     /// with local branches, which is what a bare or mirror clone holds
-    /// (ADR-0091). The chosen graph's branches come from
+    /// (ADR-0092). The chosen graph's branches come from
     /// `origin` where it carries the graph (**origin takes precedence**,
     /// even over a disagreeing second remote — git's own centre of
     /// gravity), else from the sole carrying remote, else from several
@@ -415,7 +415,7 @@ impl Repository {
         // remote configuration (PR #285 review F3b).
         // With no remote view of any graph, the candidates are the graphs with
         // branches here already: a bare or mirror clone copies a graph's
-        // branches as local ones (ADR-0091).
+        // branches as local ones (ADR-0092).
         let mut all_graphs: BTreeSet<String> = by_remote
             .values()
             .flat_map(|graphs| graphs.keys().cloned())
@@ -3308,8 +3308,8 @@ fn split_graph_branch(name: &str) -> Option<(&str, &str)> {
 type GraphBranches = Vec<(String, Hash)>;
 
 /// The co-tenant branches the remote-tracking refs hold: by remote, then by
-/// graph. The remote is the longest configured name that fits the ref, since a
-/// name may contain `/`; for refs no configured remote owns, it is the first
+/// graph. The remote is the longest configured name that leaves a graph's
+/// branch, since a name may contain `/`; for refs no configured remote owns, it is the first
 /// component.
 fn remote_graph_branches(
     store: &GitStore,
@@ -3323,12 +3323,13 @@ fn remote_graph_branches(
         };
         let owned = configured.iter().find_map(|remote| {
             let rest = tracked.strip_prefix(remote.as_str())?.strip_prefix('/')?;
-            Some((remote.as_str(), rest))
+            Some((remote.as_str(), split_graph_branch(rest)?))
         });
-        let Some((remote, rest)) = owned.or_else(|| tracked.split_once('/')) else {
-            continue;
-        };
-        let Some((graph, branch)) = split_graph_branch(rest) else {
+        let split = owned.or_else(|| {
+            let (remote, rest) = tracked.split_once('/')?;
+            Some((remote, split_graph_branch(rest)?))
+        });
+        let Some((remote, (graph, branch))) = split else {
             continue;
         };
         by_remote

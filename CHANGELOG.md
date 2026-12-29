@@ -48,7 +48,7 @@ fine.)
   `--graph`.
 
 - **Breaking: `acetone init --co-tenant` refuses a graph name that already
-  has branches in the repository** (ADR-0091, acetone-dxhx.3), local or
+  has branches in the repository** (ADR-0092, acetone-dxhx.3), local or
   remote-tracking. In a clone it used to put an empty graph over the real
   one. **What to do:** run `acetone attach`, or choose another name; to start
   again under the old name, delete its old branches first. `attach` now works

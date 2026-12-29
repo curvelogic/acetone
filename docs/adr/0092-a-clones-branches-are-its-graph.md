@@ -1,4 +1,4 @@
-# ADR-0091: A clone's branches are its graph
+# ADR-0092: A clone's branches are its graph
 
 *Status: accepted (Phase 14, `acetone-dxhx.3`) · Date: 2026-12-29 · Amends: ADR-0050*
 

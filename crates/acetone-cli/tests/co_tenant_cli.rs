@@ -489,7 +489,7 @@ fn a_graph_with_a_reserved_name_still_opens_and_can_be_renamed() {
     ok(acetone(&repo, &["fsck"]));
 }
 
-/// ADR-0091: in a bare clone, `init` refuses and names `attach`, which then
+/// ADR-0092: in a bare clone, `init` refuses and names `attach`, which then
 /// shows the graph that is there.
 #[test]
 fn a_bare_clone_refuses_init_and_attaches_its_own_branches() {

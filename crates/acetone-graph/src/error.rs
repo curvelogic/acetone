@@ -512,7 +512,7 @@ pub enum GraphError {
     },
     /// A co-tenant `init` named a graph whose branches are already here,
     /// though it is not attached: a clone copies the branches and not the
-    /// marker (ADR-0091).
+    /// marker (ADR-0092).
     #[error(
         "graph {name:?} already has a branch here, {branch:?}; to use that graph, \
          run `acetone --graph={name} attach`; to start a new one, choose another name"

@@ -476,7 +476,7 @@ fn has_node(repo: &Repository, key: i64) -> bool {
     snapshot.get_node(&node(key)).expect("get").is_some()
 }
 
-/// ADR-0091: `init` over a graph whose branches a clone brought would show an
+/// ADR-0092: `init` over a graph whose branches a clone brought would show an
 /// empty graph over the real one. It refuses, names the branch and the
 /// command, and writes nothing — for local and remote-tracking branches alike.
 #[test]
@@ -665,7 +665,14 @@ fn a_remote_with_a_slash_in_its_name_still_carries_its_graph() {
         dir.path(),
         &["clone", "-o", "team/up", "origin", clone.to_str().unwrap()],
     );
-    git(&clone, &["remote", "add", "team", "../origin"]);
+    // Written straight to the configuration: newer versions of git refuse to
+    // add a remote beside one whose name starts with it.
+    git(&clone, &["config", "remote.team.url", "../origin"]);
+    // Longer still, but what it leaves of the ref is not a graph's branch.
+    git(
+        &clone,
+        &["config", "remote.team/up/acetone.url", "../origin"],
+    );
 
     let before = all_refs(&clone);
     match Repository::init_co_tenant(&clone, "g", InitOptions::default()) {
@@ -681,7 +688,7 @@ fn a_remote_with_a_slash_in_its_name_still_carries_its_graph() {
     assert!(has_node(&Repository::open(&clone).expect("open"), 1));
 }
 
-/// ADR-0091: a graph kept only here does not make a plain `attach` ambiguous
+/// ADR-0092: a graph kept only here does not make a plain `attach` ambiguous
 /// while a remote carries another.
 #[test]
 fn a_local_graph_does_not_make_attaching_a_remote_one_ambiguous() {
