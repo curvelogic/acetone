@@ -419,10 +419,10 @@ impl<'a> IndexEntries<'a> {
         }
         let before = base.get_node(key)?;
         for (def, removed, added) in &mut self.indexes {
-            let (old, new) = changed_entries(key, before.as_ref(), after, def, &self.label_keys)?;
+            let change = changed_entries(key, before.as_ref(), after, def, &self.label_keys)?;
             let size = |entry: Option<Vec<u8>>| entry.map_or(0, |entry| key_bytes(&entry));
-            *removed = removed.saturating_add(size(old));
-            *added = added.saturating_add(size(new));
+            *removed = removed.saturating_add(size(change.removed));
+            *added = added.saturating_add(size(change.added));
         }
         Ok(())
     }

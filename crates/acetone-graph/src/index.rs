@@ -116,21 +116,34 @@ pub(crate) fn index_entry_key(
     }
 }
 
-/// The entry a node loses and the one it gains in one index when its record
-/// goes from `before` to `after`: both `None` when its entry stays as it is.
-/// The save writes these, and a query's memory limit counts them (ADR-0087).
+/// What one node's change does to one index: both `None` when its entry stays
+/// as it is.
+#[derive(Debug, Default)]
+pub struct EntryChange {
+    /// The key of the entry it loses.
+    pub removed: Option<Vec<u8>>,
+    /// The key of the entry it gains.
+    pub added: Option<Vec<u8>>,
+}
+
+/// The change to one index when a node's record goes from `before` to `after`.
+/// The save writes it, and a query's memory limit counts it (ADR-0087).
 pub fn changed_entries(
     node_key: &NodeKey,
     before: Option<&NodeRecord>,
     after: Option<&NodeRecord>,
     def: &IndexDef,
     label_keys: &LabelKeys,
-) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), GraphError> {
+) -> Result<EntryChange, GraphError> {
     // A stored value no key can hold has no entry to delete. Failing on it
     // would block the write that corrects it.
-    let old = index_entry_key(node_key, before, def, label_keys).unwrap_or(None);
-    let new = index_entry_key(node_key, after, def, label_keys)?;
-    Ok(if old == new { (None, None) } else { (old, new) })
+    let removed = index_entry_key(node_key, before, def, label_keys).unwrap_or(None);
+    let added = index_entry_key(node_key, after, def, label_keys)?;
+    Ok(if removed == added {
+        EntryChange::default()
+    } else {
+        EntryChange { removed, added }
+    })
 }
 
 /// A node record read from a map root by its encoded key.
@@ -245,10 +258,10 @@ pub(crate) fn maintain<S: ChunkStore>(
                 if !base_indexes.contains_key(name) {
                     continue;
                 }
-                let (removed, added) =
+                let change =
                     changed_entries(&node_key, before.as_ref(), after.as_ref(), def, label_keys)?;
-                ops.extend(removed.map(BatchOp::Delete));
-                ops.extend(added.map(|key| BatchOp::Put(key, Vec::new())));
+                ops.extend(change.removed.map(BatchOp::Delete));
+                ops.extend(change.added.map(|key| BatchOp::Put(key, Vec::new())));
             }
         }
     }
