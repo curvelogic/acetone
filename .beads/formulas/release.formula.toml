@@ -69,8 +69,8 @@ needs = ["prep"]
 description = """
 Pointer: CLAUDE.md branch discipline and review gate.
 
-Open the prep PR, get a fresh-subagent adversarial review, obtain sign-off,
-squash-merge, delete the branch.
+Open the prep PR and get a fresh-subagent adversarial review. The owner merges
+it (REVIEW.md, Sensitive areas).
 
 HARD ORDERING (the 0.3.0 lesson): the Release workflow must NOT be dispatched
 until this PR is on main — the workflow builds whatever main points at, and
