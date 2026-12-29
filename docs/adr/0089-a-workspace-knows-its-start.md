@@ -21,13 +21,14 @@ cannot help at all.
 1. **The workspace records its start.** A workspace tree gains
    `.acetone/base`: the commit its content was taken from, or `unborn`. It is
    in the tree, not a ref of its own, so it changes in the same swing as the
-   content. A workspace equal to the checked-out commit starts from that
+   content. A worktree not written in yet takes both from one read of the tip. A workspace equal to the checked-out commit starts from that
    commit, whatever it recorded.
 2. **`commit` refuses when the branch tip is not that start**
    (`GraphError::BranchMoved`), before applying staged writes. This is the
    guard; the rest makes the error arrive early.
 3. **`checkout` refuses a branch another worktree has checked out**, naming
-   the worktree (`GraphError::BranchHeld`). A bare repository's `HEAD` counts
+   the worktree (`GraphError::BranchHeld`). If another worktree's `HEAD` is
+   damaged, it refuses too and names that worktree, not guessing. A bare repository's `HEAD` counts
    only if acetone has a workspace there. Without that exception, a bare clone
    used as a home for worktrees would hold its default branch for ever.
 4. **`branch -d` refuses the same**, and deletes only the value it read.
@@ -45,6 +46,10 @@ cannot help at all.
   its commit goes ahead as before.
 - Worktrees have separate writer locks, so two checkouts at the same instant
   can both succeed. Decision 2 still catches the second commit.
+- The record names the start commit but does not keep it alive. If the branch
+  was moved back and `git gc` has deleted that commit, decision 5 has no branch
+  to go to; the manual gives the longer way, by export and import. Keeping it
+  alive would take a ref per workspace, for a case git's reflog mostly covers.
 - Rejected: a separate ref for the start, which could disagree with the
   workspace after a crash. Rejected: rebasing the changes onto the new tip
   automatically, which is a merge, and a merge may conflict.

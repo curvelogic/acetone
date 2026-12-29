@@ -670,31 +670,48 @@ impl Repository {
             .write_workspace_tree_from(&manifest.encode(), &anchors, start)?)
     }
 
-    /// What the workspace holding `manifest_hash` started from (ADR-0089), or
-    /// `None` when that is not known.
+    /// The workspace's manifest blob and what it started from (ADR-0089).
     ///
     /// A workspace equal to the checked-out commit holds no changes, so it
     /// starts from that commit whatever it recorded. Any other workspace
-    /// starts from what it recorded; one written before the record existed
-    /// says nothing.
-    fn workspace_start(&self, manifest_hash: &Hash) -> Result<Option<WorkspaceStart>, GraphError> {
-        match self.store.head_commit_id(self.namespace.head_ref())? {
-            Some(tip) if self.commit_manifest_hash(&tip)? == *manifest_hash => {
-                return Ok(Some(WorkspaceStart::Commit(tip)));
+    /// starts from what it recorded. `None`, not known, comes only from a
+    /// stored workspace written before the record existed: `commit` lets that
+    /// one through, so nothing else may produce it.
+    fn workspace_state(&self) -> Result<(Hash, Option<WorkspaceStart>), GraphError> {
+        let Some(target) = self.workspace_ref_target()? else {
+            // Content and start must come from one read of the tip: another
+            // worktree may move it between two.
+            let (commit, manifest_hash) = self.virtual_workspace()?;
+            return Ok((manifest_hash, Some(WorkspaceStart::Commit(commit))));
+        };
+        let manifest_hash = self.store.workspace_manifest_hash(&target)?;
+        let start = match self.store.head_commit_id(self.namespace.head_ref())? {
+            Some(tip) if self.commit_manifest_hash(&tip)? == manifest_hash => {
+                Some(WorkspaceStart::Commit(tip))
             }
             None if is_blank(
                 &self.store,
-                &read_manifest_chunk(&self.store, manifest_hash)?,
+                &read_manifest_chunk(&self.store, &manifest_hash)?,
             )? =>
             {
-                return Ok(Some(WorkspaceStart::Unborn));
+                Some(WorkspaceStart::Unborn)
             }
-            _ => {}
-        }
-        match self.workspace_ref_target()? {
-            Some(target) => Ok(self.store.workspace_start(&target)?),
-            None => Ok(None),
-        }
+            _ => self.store.workspace_start(&target)?,
+        };
+        Ok((manifest_hash, start))
+    }
+
+    /// What a virtual workspace (one with no ref, see
+    /// [`workspace_manifest_hash`](Self::workspace_manifest_hash)) stands for:
+    /// the checked-out commit and its manifest blob.
+    fn virtual_workspace(&self) -> Result<(Hash, Hash), GraphError> {
+        let commit = self
+            .store
+            .head_commit_id(self.namespace.head_ref())?
+            .ok_or_else(|| GraphError::NoWorkspace {
+                name: self.workspace.clone(),
+            })?;
+        Ok((commit, self.commit_manifest_hash(&commit)?))
     }
 
     /// Record that the workspace, whose content is already right, now starts
@@ -825,12 +842,7 @@ impl Repository {
         if let Some(target) = self.workspace_ref_target()? {
             return Ok(self.store.workspace_manifest_hash(&target)?);
         }
-        match self.store.head_commit_id(self.namespace.head_ref())? {
-            Some(commit) => self.commit_manifest_hash(&commit),
-            None => Err(GraphError::NoWorkspace {
-                name: self.workspace.clone(),
-            }),
-        }
+        Ok(self.virtual_workspace()?.1)
     }
 
     /// The current workspace manifest (decoded and validated).
@@ -1185,7 +1197,7 @@ impl Repository {
         if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
             return Ok(false);
         }
-        let start = self.workspace_start(&self.workspace_manifest_hash()?)?;
+        let (_, start) = self.workspace_state()?;
         let tip = self.store.head_commit_id(self.namespace.head_ref())?;
         Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
     }
@@ -1634,7 +1646,7 @@ impl Repository {
     /// without `MERGE_HEAD` (`abort_merge`'s first step). Caller holds the
     /// [`WriteLock`].
     fn mark_workspace_merge_in_progress(&self) -> Result<(), GraphError> {
-        let start = self.workspace_start(&self.workspace_manifest_hash()?)?;
+        let (_, start) = self.workspace_state()?;
         let mut marked = self.workspace_manifest()?;
         let empty = acetone_prolly::empty(&self.store, marked.chunk_params)?;
         marked.conflicts = Some(MapRoot::from_root(&empty));
@@ -2049,8 +2061,7 @@ impl Repository {
         // this. `base_hash` is the effective manifest, legacy fallback and
         // all, so reads see the current workspace.
         let base_ref_value = self.workspace_ref_value()?;
-        let base_hash = self.workspace_manifest_hash()?;
-        let start = self.workspace_start(&base_hash)?;
+        let (base_hash, start) = self.workspace_state()?;
         let manifest = read_manifest_chunk(&self.store, &base_hash)?;
         Ok(Transaction {
             repo: self,
@@ -3921,8 +3932,8 @@ impl<'r> Transaction<'r> {
         // first commit on an unborn branch has no parent to agree with.
         let parent = repo.store.read_ref(&branch)?;
         // The workspace's changes are changes to the commit it started from.
-        // On any other tip the commit would undo whatever came between, so
-        // the branch must still be there (ADR-0089).
+        // On any other tip the commit would undo what others changed, so the
+        // branch must still be there (ADR-0089).
         let tip = parent.map_or(WorkspaceStart::Unborn, WorkspaceStart::Commit);
         if let Some(start) = self.start
             && start != tip
@@ -3939,6 +3950,7 @@ impl<'r> Transaction<'r> {
                     .to_owned(),
                 started_from: commit(start),
                 tip: commit(tip),
+                merging: repo.merge_head()?.is_some() || self.manifest.conflicts.is_some(),
             });
         }
         if let Some(parent) = parent {

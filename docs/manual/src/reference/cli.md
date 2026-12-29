@@ -123,7 +123,7 @@ has no changes since HEAD — including, on a brand-new repository, an empty
 root commit; there is no `--allow-empty` yet. `--trailer` adds a `KEY=VALUE`
 commit trailer and may be repeated. During a merge, `commit` re-validates and
 completes the merge. Refused when the branch has moved off the commit the
-workspace started from, because the commit would undo what came between (see
+workspace started from, because the commit would overwrite what others changed (see
 [Several worktrees](../working/history-branch-merge.md#several-worktrees)).
 
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone

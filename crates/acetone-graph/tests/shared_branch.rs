@@ -103,6 +103,7 @@ fn assert_moved(result: Result<Hash, GraphError>, from: Option<Hash>, to: Option
             name,
             started_from,
             tip,
+            ..
         }) => assert_eq!((name.as_str(), started_from, tip), ("main", from, to)),
         other => panic!("expected BranchMoved, got {other:?}"),
     }
@@ -283,7 +284,104 @@ fn a_merge_in_progress_is_not_carried_and_its_branch_must_stand_still() {
         f.wt.checkout_branch("rescue"),
         Err(GraphError::DirtyWorkspace)
     ));
-    assert_moved(commit(&f.wt, "done"), Some(ours), Some(f.base));
+    let refused = commit(&f.wt, "done");
+    // `discard` and `checkout` refuse during a merge, so neither is advised.
+    let advice = refused.as_ref().expect_err("refused").to_string();
+    assert!(advice.contains("merge --abort"), "{advice}");
+    assert!(!advice.contains("discard"), "{advice}");
+    assert_moved(refused, Some(ours), Some(f.base));
+    f.wt.abort_merge().expect("the advice works");
+    assert!(!f.wt.is_dirty().expect("dirty"));
+}
+
+#[test]
+fn a_first_write_records_its_start_even_while_the_branch_moves() {
+    // A worktree acetone has not written in reads the branch's own commit. The
+    // content and the start must come from one read of it: from two, with a
+    // move in between, the start was lost and `commit` checked nothing.
+    use acetone_store::RefStore;
+    let f = both_on_main();
+    put(&f.main, 2);
+    let two = commit(&f.main, "two").expect("commit");
+    let path = f.wt_path.clone();
+    let writer = std::thread::spawn(move || {
+        let wt = Repository::open(&path).expect("open");
+        let first_write = |_: &u32| {
+            put(&wt, 3);
+            let start = recorded_start(&wt);
+            let ws = wt.namespace().workspace_ref();
+            wt.store().delete_ref(ws).expect("forget the workspace");
+            start.is_none()
+        };
+        (0..300).filter(first_write).count()
+    });
+    // Moved as files, as git does it: through acetone's ref lock, a loop like
+    // this would keep the writer out.
+    let branch = f.main_path.join("refs/heads/main");
+    let next = f.main_path.join("next");
+    for tip in [f.base, two].iter().cycle() {
+        if writer.is_finished() {
+            break;
+        }
+        std::fs::write(&next, format!("{}\n", tip.to_hex())).expect("write");
+        std::fs::rename(&next, &branch).expect("move");
+    }
+    let unknown = writer.join().expect("writer");
+    assert_eq!(unknown, 0, "first writes that recorded no start");
+}
+
+#[test]
+fn a_main_worktree_holds_its_branch_wherever_its_git_directory_is() {
+    // With `--separate-git-dir` nothing in the repository says where the
+    // checkout is, but it is still not a bare one.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let origin = dir.path().join("origin.git");
+    let repo = Repository::init(&origin, InitOptions::default()).expect("init");
+    put(&repo, 1);
+    commit(&repo, "one").expect("commit");
+    for (name, args) in [
+        ("plain", vec![]),
+        ("split", vec!["--separate-git-dir=store"]),
+    ] {
+        let checkout = dir.path().join(name);
+        git(
+            dir.path(),
+            &[&["clone", "-q"], &args[..], &["origin.git", name]].concat(),
+        );
+        let linked = format!("../{name}-linked");
+        git(&checkout, &["worktree", "add", "-q", "--detach", &linked]);
+        let wt = Repository::open(&checkout.join(&linked)).expect("open");
+        for refused in [
+            wt.checkout_branch("main"),
+            wt.delete_branch("main").map(drop),
+        ] {
+            assert!(
+                matches!(refused, Err(GraphError::BranchHeld { .. })),
+                "{name}: {refused:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_damaged_worktree_entry_is_named() {
+    let f = fixture();
+    f.main.create_branch("side", None).expect("branch");
+    let head = f.main_path.join("worktrees/wt/HEAD");
+    for damage in [Some("garbage"), None] {
+        match damage {
+            Some(text) => std::fs::write(&head, text).expect("write"),
+            None => std::fs::remove_file(&head).expect("remove"),
+        }
+        for refused in [
+            f.main.checkout_branch("side"),
+            f.main.delete_branch("side").map(drop),
+        ] {
+            let error = refused.expect_err("cannot tell").to_string();
+            let shown = f.wt_path.to_str().expect("path");
+            assert!(error.contains(shown), "{damage:?}: {error}");
+        }
+    }
 }
 
 #[test]

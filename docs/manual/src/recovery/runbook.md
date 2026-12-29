@@ -484,8 +484,10 @@ workspace: dirty
 nodes: 12, edges: 15, schema entries: 7
 ```
 
-There is no `discard` command, and `checkout` deliberately refuses to throw
-work away:
+`acetone discard` drops the changes for good and leaves the workspace at the
+branch's commit. If that is what you want, stop here. If you might want them
+back, take the longer way below. `checkout` is not a way to drop them: it
+deliberately refuses to throw work away:
 
 ```console
 $ acetone branch parked
@@ -494,7 +496,7 @@ $ acetone checkout parked
 error: checking out branch "parked": workspace has uncommitted changes; commit them first
 ```
 
-So the discard route is: **commit the unwanted state, then wind the branch
+The longer way is: **commit the unwanted state, then wind the branch
 back**. The unwanted work becomes an ordinary (unreferenced) commit — which
 also means the "discard" is itself undoable until it is garbage-collected.
 

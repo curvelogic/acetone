@@ -1010,10 +1010,21 @@ impl GitStore {
         full_name: &str,
         bare_workspace_ref: &str,
     ) -> Result<Vec<PathBuf>, StoreError> {
-        let on_branch = |repo: &gix::Repository| -> Result<bool, StoreError> {
-            let head = repo
-                .head()
-                .map_err(|e| StoreError::backend("reading a worktree's HEAD", e))?;
+        // A guard must not fail open, so a damaged entry is an error. It is
+        // somebody else's, so the error says which and how to be rid of it.
+        let damaged = |shown: &Path, e: &dyn std::fmt::Display| {
+            StoreError::corrupt(
+                "another worktree",
+                format!(
+                    "cannot tell which branch the worktree at {} has checked out: {e} (repair \
+                     its HEAD, or if it is not needed delete its directory and run \
+                     `git worktree prune`)",
+                    shown.display()
+                ),
+            )
+        };
+        let on_branch = |repo: &gix::Repository, shown: &Path| -> Result<bool, StoreError> {
+            let head = repo.head().map_err(|e| damaged(shown, &e))?;
             Ok(head
                 .referent_name()
                 .is_some_and(|name| name.as_bstr() == full_name))
@@ -1024,13 +1035,16 @@ impl GitStore {
         if !same(self.repo.common_dir(), self.repo.git_dir()) {
             let main = gix::open_opts(self.repo.common_dir(), Self::isolated_open_options())
                 .map_err(|e| StoreError::backend("opening main worktree", e))?;
-            let in_use = main.workdir().is_some()
+            // Not `workdir()`: that is `None` too for a checkout whose git
+            // directory is not called `.git` (`--separate-git-dir`).
+            let in_use = !main.is_bare()
                 || main
                     .try_find_reference(bare_workspace_ref)
                     .map_err(|e| StoreError::backend("probing worktree ref", e))?
                     .is_some();
-            if in_use && on_branch(&main)? {
-                found.push(real(main.workdir().unwrap_or(main.git_dir())));
+            let shown = real(main.workdir().unwrap_or(main.git_dir()));
+            if in_use && on_branch(&main, &shown)? {
+                found.push(shown);
             }
         }
         for proxy in self
@@ -1046,8 +1060,8 @@ impl GitStore {
                 .unwrap_or_else(|_| proxy.git_dir().to_path_buf());
             let worktree = proxy
                 .into_repo_with_possibly_inaccessible_worktree()
-                .map_err(|e| StoreError::backend("opening worktree", e))?;
-            if on_branch(&worktree)? {
+                .map_err(|e| damaged(&shown, &e))?;
+            if on_branch(&worktree, &shown)? {
                 found.push(shown);
             }
         }

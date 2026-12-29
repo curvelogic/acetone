@@ -432,7 +432,7 @@ that worktree:
 $ git worktree add --detach ../review
 $ cd ../review
 $ acetone checkout main
-error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — use another branch here, or switch that worktree to one first (if its directory is gone, `git worktree prune` forgets it)
+error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)
 ```
 
 `acetone branch -d` refuses such a branch too, since the other worktree's next
@@ -449,7 +449,7 @@ no longer there:
 
 ```console
 $ acetone commit -m "add db3"
-error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e4d131de35f7e4236896d0ece19a3, but this workspace started from 2c036be29e1303d7513de63996b9fd3327832f92, so the commit would undo what was committed in between; to drop the workspace's changes, run `acetone discard`; to keep its changes, run `acetone branch <new> 2c036be29e1303d7513de63996b9fd3327832f92`, `acetone checkout <new>` and commit there, then merge
+error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e4d131de35f7e4236896d0ece19a3, but this workspace started from 2c036be29e1303d7513de63996b9fd3327832f92, so the commit would overwrite whatever differs between the two; to drop the workspace's changes, run `acetone discard`; to keep its changes, run `acetone branch <new> 2c036be29e1303d7513de63996b9fd3327832f92`, `acetone checkout <new>` and commit there, then merge
 ```
 
 Until then the workspace still shows the graph as it was, so `status` calls it
@@ -476,6 +476,13 @@ merge commit 0309d830ecd12edee6928c6ea96e3d9524fc591f
 
 If a merge was in progress when its branch moved, `acetone merge --abort` and
 merge again.
+
+Do this before a `git gc`. Nothing but your workspace remembers the commit it
+started from, so if the branch was moved *back* and `git gc` has since deleted
+that commit, `acetone branch` cannot resolve it. (Git's reflog normally keeps
+it for some weeks, but a bare repository has none by default.) The workspace
+itself is safe: `acetone export` its tables, `acetone discard`, and `acetone
+import` them. Import adds and updates, so make any deletions again.
 
 ## Time travel
 
