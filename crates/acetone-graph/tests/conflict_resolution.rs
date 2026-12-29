@@ -3,14 +3,17 @@
 //! state; `resolve_all` picks a side; `commit` completes the merge as a
 //! two-parent commit and clears the state.
 
+mod common;
+
+use acetone_graph::GraphError;
 use acetone_graph::conflicts::{NamedProperties, WorkspaceConflict};
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{InitOptions, Repository, ResolveSide};
-use acetone_graph::{GraphError, fsck};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_store::{CommitStore, Hash};
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -129,7 +132,7 @@ fn resolve_all_ours_then_commit_completes_the_merge() {
     assert_eq!(repo.head_commit().expect("head"), Some(merge_commit));
     assert!(repo.merge_head().expect("merge head").is_none());
     assert!(!repo.is_dirty().expect("dirty"));
-    assert!(!fsck(&repo).expect("fsck").has_errors());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -186,7 +189,7 @@ fn resolves_an_edge_cell_conflict_and_keeps_edges_rev_symmetric() {
     let txn = repo.begin_write().expect("begin");
     txn.commit("merge other", &[], None).expect("commit");
     // fsck checks forward/reverse edge-map symmetry.
-    assert!(!fsck(&repo).expect("fsck").has_errors());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -216,6 +219,38 @@ fn resolve_ours_on_a_delete_vs_modify_conflict_deletes_the_node() {
     txn.commit("merge other", &[], None).expect("commit");
     assert_eq!(workspace_v(&repo, 1), None);
     assert!(repo.merge_head().expect("merge head").is_none());
+}
+
+#[test]
+fn taking_the_side_that_deleted_an_edge_leaves_no_reverse_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(1), &record(1)).expect("put");
+    tx.put_node(&node(2), &record(2)).expect("put");
+    tx.put_edge(&edge(1, 2), &edge_record(10)).expect("put");
+    tx.commit("base", &[], None).expect("commit");
+
+    repo.create_branch("other", None).expect("branch");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_edge(&edge(1, 2), &edge_record(11)).expect("put");
+    tx.commit("main changes the edge", &[], None)
+        .expect("commit");
+    repo.checkout_branch("other").expect("checkout");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_edge(&edge(1, 2)).expect("delete");
+    tx.commit("other deletes the edge", &[], None)
+        .expect("commit");
+    repo.checkout_branch("main").expect("checkout");
+
+    match repo.merge("other", "merge other").expect("merge") {
+        MergeOutcome::Conflicts(c) => assert_eq!(c.len(), 1),
+        other => panic!("expected Conflicts, got {other:?}"),
+    }
+    repo.resolve_all(ResolveSide::Theirs).expect("resolve");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    assert!(snapshot.edges().expect("edges").is_empty());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -294,7 +329,7 @@ fn an_edge_conflict_resolves_by_writing_the_edge() {
         Some(&Value::Int(9))
     );
     // Reverse map stayed symmetric.
-    assert!(!fsck(&repo).expect("fsck").has_errors());
+    assert_sound(&repo);
 }
 
 #[test]
