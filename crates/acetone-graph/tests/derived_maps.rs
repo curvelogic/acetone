@@ -277,6 +277,32 @@ fn fsck_writes_nothing_to_the_repository() {
     let before = files(dir.path());
     only_finding(&repo);
     assert!(files(dir.path()) == before, "fsck of a damaged graph wrote");
+
+    // Nor has it ever held the canonical tree of these nodes: one is gone,
+    // and the rest are chunked under other parameters.
+    let root = manifest.nodes.to_root(params).expect("root");
+    let rest: Vec<(Vec<u8>, Vec<u8>)> = scan(repo.store(), &root, ..)
+        .expect("scan")
+        .skip(1)
+        .map(|item| item.map(|(k, v)| (k.to_vec(), v.to_vec())))
+        .collect::<Result<_, _>>()
+        .expect("entries");
+    let other = ChunkParams::new(64, 6, 512).expect("params");
+    let tree = bulk_load(repo.store(), other, rest).expect("other tree");
+    manifest.nodes = MapRoot::from_root(&tree);
+    set_workspace(&repo, &manifest);
+    let before = files(dir.path());
+    let findings = fsck::check(&repo).expect("fsck").findings;
+    assert!(
+        findings
+            .iter()
+            .any(|f| { f.kind == FindingKind::HistoryIndependence && f.map == Some(MapId::Nodes) }),
+        "{findings:?}"
+    );
+    assert!(
+        files(dir.path()) == before,
+        "the canonical-form check wrote"
+    );
 }
 
 /// The same pair of edge maps is right under one version's chunk parameters
