@@ -420,6 +420,63 @@ $ git log --oneline --graph --all
 * 4e04e05 asset registry: initial inventory
 ```
 
+## Several worktrees
+
+`git worktree add` gives a repository a second working copy, with its own
+checked-out branch and its own workspace. Two of them must not work on the same
+branch: each would commit a graph that lacks the other's changes. So acetone,
+like git, refuses to check out a branch that another worktree has, and names
+that worktree:
+
+```console
+$ git worktree add --detach ../review
+$ cd ../review
+$ acetone checkout main
+error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — use another branch here, or switch that worktree to one first (if its directory is gone, `git worktree prune` forgets it)
+```
+
+`acetone branch -d` refuses such a branch too, since the other worktree's next
+commit would have no parent.
+
+(A co-tenant graph has one checked-out branch for the whole repository, so
+there every worktree is always on the same one. The next check is what protects
+it.)
+
+A branch can still move under a workspace: a forced `git worktree add`, a
+`git fetch` or `git push` into the branch, or a `git reset`. The workspace
+remembers the commit it started from, and `commit` refuses when the branch is
+no longer there:
+
+```console
+$ acetone commit -m "add db3"
+error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e4d131de35f7e4236896d0ece19a3, but this workspace started from 2c036be29e1303d7513de63996b9fd3327832f92, so the commit would undo what was committed in between; to drop the workspace's changes, run `acetone discard`; to keep its changes, run `acetone branch <new> 2c036be29e1303d7513de63996b9fd3327832f92`, `acetone checkout <new>` and commit there, then merge
+```
+
+Until then the workspace still shows the graph as it was, so `status` calls it
+dirty even if you changed nothing. If you have nothing to keep, `acetone
+discard` brings it up to the branch's current commit. To keep your changes, put
+them on a branch at the commit they started from and merge that. This is the
+one case where `checkout` takes uncommitted changes with it:
+
+```console
+$ acetone branch rescue 2c036be29e1303d7513de63996b9fd3327832f92
+created branch "rescue" at 2c036be29e1303d7513de63996b9fd3327832f92
+$ acetone checkout rescue
+switched to branch "rescue"
+$ acetone commit -m "add db3"
+committed 2694e132d29b58f6301802546510832a8e4e8d1f
+```
+
+Then, in the worktree that has `main`:
+
+```console
+$ acetone merge rescue -m "merge rescue"
+merge commit 0309d830ecd12edee6928c6ea96e3d9524fc591f
+```
+
+If a merge was in progress when its branch moved, `acetone merge --abort` and
+merge again.
+
 ## Time travel
 
 Any query can run against any version, without touching the workspace or the

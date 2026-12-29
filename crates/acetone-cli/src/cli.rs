@@ -185,7 +185,8 @@ pub enum Command {
         refspec: Option<String>,
         /// Delete branch NAME instead. Ref removal only — no commit or
         /// graph data is deleted, so the branch's commits stay reachable by
-        /// hash. Refuses to delete the checked-out branch.
+        /// hash. Refuses a branch that this or another worktree has checked
+        /// out.
         #[arg(
             short = 'd',
             long = "delete",
@@ -236,6 +237,9 @@ pub enum Command {
         json: bool,
     },
     /// Switch the checked-out branch.
+    ///
+    /// Refused while the workspace has uncommitted changes, and for a branch
+    /// another worktree has checked out.
     Checkout {
         /// Branch to switch to.
         branch: String,
@@ -284,9 +288,10 @@ pub enum Command {
     /// three-way merge writes a two-parent merge commit. Conflicts — cell-level
     /// (a key edited incompatibly) or graph-level (a dangling edge or broken
     /// schema constraint) — enter a merge-in-progress state: resolve cell
-    /// conflicts with `acetone resolve --all-ours|--all-theirs` or by writing
-    /// the entities, repair graph violations by editing the graph, then
-    /// `acetone commit` to complete (it re-validates first). `merge --abort`
+    /// conflicts with `acetone resolve --all-ours|--all-theirs` or by a `SET`
+    /// or `REMOVE` of each conflicted property, repair graph violations by
+    /// editing the graph, then `acetone commit` to complete (it re-validates
+    /// first). `merge --abort`
     /// discards the merge and restores the pre-merge branch tip.
     Merge {
         /// The version to merge in (a branch or tag short name, full ref

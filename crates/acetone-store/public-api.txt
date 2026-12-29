@@ -150,6 +150,53 @@ impl<T> core::convert::From<T> for acetone_store::WorkspaceAnchors
 pub fn acetone_store::WorkspaceAnchors::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_store::WorkspaceAnchors
 pub type acetone_store::WorkspaceAnchors::Output = T
+pub enum acetone_store::WorkspaceStart
+pub acetone_store::WorkspaceStart::Commit(acetone_store::Hash)
+pub acetone_store::WorkspaceStart::Unborn
+impl core::clone::Clone for acetone_store::WorkspaceStart
+pub fn acetone_store::WorkspaceStart::clone(&self) -> acetone_store::WorkspaceStart
+impl core::cmp::Eq for acetone_store::WorkspaceStart
+impl core::cmp::PartialEq for acetone_store::WorkspaceStart
+pub fn acetone_store::WorkspaceStart::eq(&self, &acetone_store::WorkspaceStart) -> bool
+impl core::fmt::Debug for acetone_store::WorkspaceStart
+pub fn acetone_store::WorkspaceStart::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for acetone_store::WorkspaceStart
+impl core::marker::StructuralPartialEq for acetone_store::WorkspaceStart
+impl core::marker::Freeze for acetone_store::WorkspaceStart
+impl core::marker::Send for acetone_store::WorkspaceStart
+impl core::marker::Sync for acetone_store::WorkspaceStart
+impl core::marker::Unpin for acetone_store::WorkspaceStart
+impl core::marker::UnsafeUnpin for acetone_store::WorkspaceStart
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_store::WorkspaceStart
+impl core::panic::unwind_safe::UnwindSafe for acetone_store::WorkspaceStart
+impl<Q, K> equivalent::Equivalent<K> for acetone_store::WorkspaceStart where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_store::WorkspaceStart::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_store::WorkspaceStart where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_store::WorkspaceStart::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_store::WorkspaceStart where U: core::convert::From<T>
+pub fn acetone_store::WorkspaceStart::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_store::WorkspaceStart where U: core::convert::Into<T>
+pub type acetone_store::WorkspaceStart::Error = core::convert::Infallible
+pub fn acetone_store::WorkspaceStart::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_store::WorkspaceStart where U: core::convert::TryFrom<T>
+pub type acetone_store::WorkspaceStart::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_store::WorkspaceStart::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_store::WorkspaceStart where T: core::clone::Clone
+pub type acetone_store::WorkspaceStart::Owned = T
+pub fn acetone_store::WorkspaceStart::clone_into(&self, &mut T)
+pub fn acetone_store::WorkspaceStart::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_store::WorkspaceStart where T: 'static + ?core::marker::Sized
+pub fn acetone_store::WorkspaceStart::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_store::WorkspaceStart where T: ?core::marker::Sized
+pub fn acetone_store::WorkspaceStart::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_store::WorkspaceStart where T: ?core::marker::Sized
+pub fn acetone_store::WorkspaceStart::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_store::WorkspaceStart where T: core::clone::Clone
+pub unsafe fn acetone_store::WorkspaceStart::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_store::WorkspaceStart
+pub fn acetone_store::WorkspaceStart::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_store::WorkspaceStart
+pub type acetone_store::WorkspaceStart::Output = T
 pub struct acetone_store::ChunkHasher
 impl acetone_store::ChunkStore for acetone_store::ChunkHasher
 pub fn acetone_store::ChunkHasher::get(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<bytes::bytes::Bytes>, acetone_store::StoreError>
@@ -335,6 +382,7 @@ pub fn acetone_store::GitStore::contains_object(&self, &acetone_store::Hash) -> 
 pub fn acetone_store::GitStore::create(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::create_tag(&self, &str, &acetone_store::Hash, &str, &acetone_store::Signature) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::create_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
+pub fn acetone_store::GitStore::delete_ref_at(&self, &str, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::git_dir(&self) -> &std::path::Path
 pub fn acetone_store::GitStore::head_commit_id(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::list_symbolic_refs(&self, &str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, acetone_store::StoreError>
@@ -342,16 +390,20 @@ pub fn acetone_store::GitStore::open(&std::path::Path) -> core::result::Result<S
 pub fn acetone_store::GitStore::open_discovering(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_discovering_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
+pub fn acetone_store::GitStore::other_worktrees_on(&self, &str, &str) -> core::result::Result<alloc::vec::Vec<std::path::PathBuf>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::overwrite_ref(&self, &str, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::peel_tag(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::read_tag(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<acetone_store::TagObject>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::resolve_symref(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::restart_workspace_tree(&self, &acetone_store::Hash, &acetone_store::WorkspaceStart) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::rewrite_commit(&self, &acetone_store::RewriteCommit<'_>) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::rewrite_tag(&self, &acetone_store::TagObject, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::workspace_anchors(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::WorkspaceAnchors, acetone_store::StoreError>
 pub fn acetone_store::GitStore::workspace_manifest_hash(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
+pub fn acetone_store::GitStore::workspace_start(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<acetone_store::WorkspaceStart>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::write_refs_atomic(&self, &[acetone_store::RefSwing]) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::write_workspace_tree(&self, &[u8], &[acetone_store::Hash]) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
+pub fn acetone_store::GitStore::write_workspace_tree_from(&self, &[u8], &[acetone_store::Hash], core::option::Option<&acetone_store::WorkspaceStart>) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 impl acetone_store::GitStore
 pub fn acetone_store::GitStore::chunk_hasher(&self) -> acetone_store::ChunkHasher
 impl acetone_store::GitStore

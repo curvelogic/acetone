@@ -515,7 +515,8 @@ pub fn rewrite_history(
             GraphError::Migrate(format!("head commit {old_head} was not rewritten"))
         })?;
         let manifest_hash = repo.commit_manifest_hash(&new_head)?;
-        let tree = repo.workspace_tree_for(&manifest_hash)?;
+        let start = acetone_store::WorkspaceStart::Commit(new_head);
+        let tree = repo.workspace_tree_for(&manifest_hash, Some(&start))?;
         let current = store.read_ref(WORKTREE_WORKSPACE_REF)?;
         if current != Some(tree) {
             swings.push(RefSwing {

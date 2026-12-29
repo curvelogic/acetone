@@ -440,10 +440,117 @@ impl GitStore {
         manifest: &[u8],
         anchors: &[Hash],
     ) -> Result<Hash, StoreError> {
+        self.write_workspace_tree_from(manifest, anchors, None)
+    }
+
+    /// [`write_workspace_tree`](Self::write_workspace_tree), also recording
+    /// the commit the workspace started from as `.acetone/base` (ADR-0089).
+    /// `None` records nothing, which reads back as "not known".
+    pub fn write_workspace_tree_from(
+        &self,
+        manifest: &[u8],
+        anchors: &[Hash],
+        start: Option<&WorkspaceStart>,
+    ) -> Result<Hash, StoreError> {
+        let manifest_id = self.write_blob_capped(manifest, "writing workspace manifest")?;
+        let mut entries = self.acetone_entries(manifest_id.oid(), anchors)?;
+        if let Some(start) = start {
+            entries.insert(0, self.write_start_entry(start)?);
+        }
+        self.write_workspace_root(entries)
+    }
+
+    /// The commit the workspace at `ref_value` started from: `None` when the
+    /// workspace does not say, as one written before ADR-0089 does not.
+    pub fn workspace_start(&self, ref_value: &Hash) -> Result<Option<WorkspaceStart>, StoreError> {
+        let Some(entries) = self.workspace_entries(ref_value)? else {
+            return Ok(None);
+        };
+        let Some(entry) = entries.iter().find(|entry| entry.filename == START_ENTRY) else {
+            return Ok(None);
+        };
+        let hash = Hash::from_oid(entry.oid);
+        let bytes = self
+            .get(&hash)?
+            .ok_or_else(|| StoreError::corrupt("workspace base", "the blob is missing"))?;
+        WorkspaceStart::parse(&bytes)
+            .map(Some)
+            .ok_or_else(|| StoreError::corrupt("workspace base", "not a commit hash"))
+    }
+
+    /// The workspace tree at `ref_value` with its recorded start replaced and
+    /// everything else, the anchors included, reused as it is. `None` when
+    /// `ref_value` is a bare manifest blob, which has nowhere to record one.
+    pub fn restart_workspace_tree(
+        &self,
+        ref_value: &Hash,
+        start: &WorkspaceStart,
+    ) -> Result<Option<Hash>, StoreError> {
+        let Some(mut entries) = self.workspace_entries(ref_value)? else {
+            return Ok(None);
+        };
+        entries.retain(|entry| entry.filename != START_ENTRY);
+        entries.insert(0, self.write_start_entry(start)?);
+        self.write_workspace_root(entries).map(Some)
+    }
+
+    fn write_start_entry(
+        &self,
+        start: &WorkspaceStart,
+    ) -> Result<gix::objs::tree::Entry, StoreError> {
+        let blob = self.write_blob_capped(start.render().as_bytes(), "writing workspace base")?;
+        Ok(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Blob.into(),
+            filename: START_ENTRY.into(),
+            oid: blob.oid(),
+        })
+    }
+
+    /// The entries of a workspace tree's `.acetone/` directory, or `None` when
+    /// `ref_value` is a bare manifest blob (a pre-ADR-0023 workspace).
+    fn workspace_entries(
+        &self,
+        ref_value: &Hash,
+    ) -> Result<Option<Vec<gix::objs::tree::Entry>>, StoreError> {
+        const WHAT: &str = "workspace tree";
+        let read = |hash: &Hash| -> Result<Option<Vec<gix::objs::tree::Entry>>, StoreError> {
+            let header = self
+                .find_header(hash)?
+                .ok_or_else(|| StoreError::corrupt(WHAT, "tree object is missing"))?;
+            if header.kind() == gix::object::Kind::Blob {
+                return Ok(None);
+            }
+            let data = self.read_object_checked(hash, &header, gix::object::Kind::Tree, WHAT)?;
+            let tree = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
+                .map_err(|e| StoreError::corrupt(WHAT, e.to_string()))?;
+            Ok(Some(tree.entries.iter().map(|e| (*e).into()).collect()))
+        };
+        let Some(root) = read(ref_value)? else {
+            return Ok(None);
+        };
+        let acetone = root
+            .iter()
+            .find(|entry| entry.filename == ACETONE_DIR)
+            .ok_or_else(|| StoreError::corrupt(WHAT, "no `.acetone` directory in tree"))?;
+        read(&Hash::from_oid(acetone.oid))?
+            .map(Some)
+            .ok_or_else(|| StoreError::corrupt(WHAT, "`.acetone` entry is not a directory"))
+    }
+
+    /// Write the root of a workspace tree over its `.acetone/` entries.
+    fn write_workspace_root(
+        &self,
+        acetone_entries: Vec<gix::objs::tree::Entry>,
+    ) -> Result<Hash, StoreError> {
         use gix::objs::tree::{Entry, EntryKind};
 
-        let manifest_id = self.write_blob_capped(manifest, "writing workspace manifest")?;
-        let acetone_oid = self.write_acetone_subtree(manifest_id.oid(), anchors)?;
+        let acetone_oid = self
+            .repo
+            .write_object(&gix::objs::Tree {
+                entries: acetone_entries,
+            })
+            .map_err(|e| StoreError::backend("writing .acetone subtree", e))?
+            .detach();
         let entries = vec![Entry {
             mode: EntryKind::Tree.into(),
             filename: ACETONE_DIR.into(),
@@ -890,6 +997,96 @@ impl GitStore {
         Ok(false)
     }
 
+    /// The other worktrees of this repository whose `HEAD` names the branch
+    /// `full_name`, as paths to show a user. A linked worktree counts whether
+    /// or not its directory still exists, as it does for git, until
+    /// `git worktree prune` forgets it.
+    ///
+    /// A bare repository's `HEAD` always names some branch, so it counts only
+    /// if `bare_workspace_ref` exists there: acetone has then written a
+    /// workspace in it, and it is a working copy like any other.
+    pub fn other_worktrees_on(
+        &self,
+        full_name: &str,
+        bare_workspace_ref: &str,
+    ) -> Result<Vec<PathBuf>, StoreError> {
+        let on_branch = |repo: &gix::Repository| -> Result<bool, StoreError> {
+            let head = repo
+                .head()
+                .map_err(|e| StoreError::backend("reading a worktree's HEAD", e))?;
+            Ok(head
+                .referent_name()
+                .is_some_and(|name| name.as_bstr() == full_name))
+        };
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let same = |a: &Path, b: &Path| real(a) == real(b);
+        let mut found = Vec::new();
+        if !same(self.repo.common_dir(), self.repo.git_dir()) {
+            let main = gix::open_opts(self.repo.common_dir(), Self::isolated_open_options())
+                .map_err(|e| StoreError::backend("opening main worktree", e))?;
+            let in_use = main.workdir().is_some()
+                || main
+                    .try_find_reference(bare_workspace_ref)
+                    .map_err(|e| StoreError::backend("probing worktree ref", e))?
+                    .is_some();
+            if in_use && on_branch(&main)? {
+                found.push(real(main.workdir().unwrap_or(main.git_dir())));
+            }
+        }
+        for proxy in self
+            .repo
+            .worktrees()
+            .map_err(|e| StoreError::backend("listing worktrees", e))?
+        {
+            if same(proxy.git_dir(), self.repo.git_dir()) {
+                continue;
+            }
+            let shown = proxy
+                .base()
+                .unwrap_or_else(|_| proxy.git_dir().to_path_buf());
+            let worktree = proxy
+                .into_repo_with_possibly_inaccessible_worktree()
+                .map_err(|e| StoreError::backend("opening worktree", e))?;
+            if on_branch(&worktree)? {
+                found.push(shown);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Delete `name` only while it still holds `expected`; otherwise fail with
+    /// [`StoreError::CasFailed`]. An absent ref also fails.
+    pub fn delete_ref_at(&self, name: &str, expected: &Hash) -> Result<(), StoreError> {
+        use gix::refs::Target;
+        use gix::refs::transaction::{Change, PreviousValue, RefEdit, RefLog};
+
+        let full_name = validated_ref_name(name)?;
+        // Serialise with other ref writers (see `write_ref` for why).
+        let _writer_guard = gix::lock::Marker::acquire_to_hold_resource(
+            self.repo.common_dir().join("acetone-refs"),
+            gix::lock::acquire::Fail::AfterDurationWithBackoff(std::time::Duration::from_secs(5)),
+            None,
+        )
+        .map_err(|e| StoreError::backend("locking refs for delete", e))?;
+        if self.read_ref(name)?.as_ref() != Some(expected) {
+            return Err(StoreError::CasFailed {
+                name: name.to_string(),
+            });
+        }
+        let edit = RefEdit {
+            change: Change::Delete {
+                expected: PreviousValue::MustExistAndMatch(Target::Object(expected.oid())),
+                log: RefLog::AndReference,
+            },
+            name: full_name,
+            deref: false,
+        };
+        self.repo
+            .edit_reference(edit)
+            .map_err(|e| map_ref_edit_error(name, e))?;
+        Ok(())
+    }
+
     /// The underlying repository — crate-internal, for the consolidation
     /// module (ADR-0011), which walks objects and installs packs directly.
     pub(crate) fn repo(&self) -> &gix::Repository {
@@ -1188,13 +1385,26 @@ impl GitStore {
 
     /// Build the `.acetone/` subtree that holds acetone's machine-readable
     /// state — `{chunks/: <anchor tree> (iff anchors), manifest: <blob>}`
-    /// (ADR-0023) — and return its object id. Shared verbatim by commit and
-    /// workspace trees, so identical contents dedupe to one tree object.
+    /// (ADR-0023) — and return its object id.
     fn write_acetone_subtree(
         &self,
         manifest_oid: gix::ObjectId,
         anchors: &[Hash],
     ) -> Result<gix::ObjectId, StoreError> {
+        let entries = self.acetone_entries(manifest_oid, anchors)?;
+        Ok(self
+            .repo
+            .write_object(&gix::objs::Tree { entries })
+            .map_err(|e| StoreError::backend("writing .acetone subtree", e))?
+            .detach())
+    }
+
+    /// The entries of an `.acetone/` directory, in git tree order.
+    fn acetone_entries(
+        &self,
+        manifest_oid: gix::ObjectId,
+        anchors: &[Hash],
+    ) -> Result<Vec<gix::objs::tree::Entry>, StoreError> {
         use gix::objs::tree::{Entry, EntryKind};
 
         // Git tree order: "chunks" < "manifest" byte-wise.
@@ -1211,11 +1421,7 @@ impl GitStore {
             filename: MANIFEST_ENTRY.into(),
             oid: manifest_oid,
         });
-        Ok(self
-            .repo
-            .write_object(&gix::objs::Tree { entries })
-            .map_err(|e| StoreError::backend("writing .acetone subtree", e))?
-            .detach())
+        Ok(entries)
     }
 
     /// Write the commit tree `{.acetone/: {chunks/?, manifest}, README.md}`
@@ -1563,35 +1769,13 @@ impl RefStore for GitStore {
     }
 
     fn delete_ref(&self, name: &str) -> Result<(), StoreError> {
-        use gix::refs::Target;
-        use gix::refs::transaction::{Change, PreviousValue, RefEdit, RefLog};
-
-        let full_name = validated_ref_name(name)?;
         // Nothing to delete: an absent ref is a no-op success (idempotent).
         let Some(current) = self.read_ref(name)? else {
             return Ok(());
         };
-        // Serialise with other ref writers (see `write_ref` for why).
-        let _writer_guard = gix::lock::Marker::acquire_to_hold_resource(
-            self.repo.common_dir().join("acetone-refs"),
-            gix::lock::acquire::Fail::AfterDurationWithBackoff(std::time::Duration::from_secs(5)),
-            None,
-        )
-        .map_err(|e| StoreError::backend("locking refs for delete", e))?;
-        let edit = RefEdit {
-            change: Change::Delete {
-                // Delete only if it still holds the value we just read, so a
-                // concurrent update is not silently discarded.
-                expected: PreviousValue::MustExistAndMatch(Target::Object(current.oid())),
-                log: RefLog::AndReference,
-            },
-            name: full_name,
-            deref: false,
-        };
-        self.repo
-            .edit_reference(edit)
-            .map_err(|e| map_ref_edit_error(name, e))?;
-        Ok(())
+        // Only if it still holds the value just read, so a concurrent update
+        // is not silently discarded.
+        self.delete_ref_at(name, &current)
     }
 
     fn read_head(&self, pointer: &str) -> Result<Option<String>, StoreError> {
@@ -1728,6 +1912,33 @@ const LOOKUP_ATTEMPTS: usize = 3;
 /// the error paths that miss genuinely.
 const LOOKUP_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
+/// What a workspace started from: the state its uncommitted changes are
+/// changes *to*, and so the only branch tip they may be committed on
+/// (ADR-0089).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceStart {
+    /// This commit.
+    Commit(Hash),
+    /// The empty graph of a branch with no commits yet.
+    Unborn,
+}
+
+impl WorkspaceStart {
+    fn render(&self) -> String {
+        match self {
+            WorkspaceStart::Commit(hash) => hash.to_hex(),
+            WorkspaceStart::Unborn => "unborn".to_owned(),
+        }
+    }
+
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        match std::str::from_utf8(bytes).ok()? {
+            "unborn" => Some(WorkspaceStart::Unborn),
+            hex => Hash::from_hex(hex).ok().map(WorkspaceStart::Commit),
+        }
+    }
+}
+
 /// Reserved directory holding acetone's machine-readable commit- and
 /// workspace-tree entries (`manifest`, `chunks/`), keeping the tree root free
 /// for co-tenant files such as a user's own `README.md` (ADR-0023). Chosen so
@@ -1735,6 +1946,10 @@ const LOOKUP_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis
 const ACETONE_DIR: &str = ".acetone";
 /// Name of the manifest blob within the `.acetone/` directory (spec §3.5).
 const MANIFEST_ENTRY: &str = "manifest";
+/// Name of the blob within a **workspace** tree's `.acetone/` that records the
+/// commit the workspace started from (ADR-0089). Sorts before `chunks` and
+/// `manifest`. Commit trees never have it; readers that predate it ignore it.
+const START_ENTRY: &str = "base";
 /// Name of the human-readable summary blob at the commit-tree **root**;
 /// `README.md` so hosting UIs render it (kept at the root deliberately —
 /// ADR-0023).

@@ -96,6 +96,20 @@ fine.)
   if a merge commit settled a conflict by hand, check the other properties
   that merge listed for the same node.
 
+- **Breaking: two worktrees can no longer undo each other's commits**
+  (ADR-0089). `checkout` refuses a branch another worktree has checked out,
+  and so does `branch -d`. `commit` refuses when the branch has moved off the
+  commit the workspace started from, whatever moved it; it used to write the
+  old graph over the new commits. **What to do** when `commit` refuses:
+  `acetone discard` if there is nothing to keep, otherwise commit the changes
+  on a branch at the commit the message names, and merge it. The manual's
+  *Several worktrees* has the steps. Library: new `GraphError::BranchHeld` and
+  `BranchMoved` (daemon kinds `branch-held` and `branch-moved`), and in
+  `acetone_store`, `WorkspaceStart` and the `GitStore` methods that read and
+  write it, `other_worktrees_on` and `delete_ref_at`. A workspace now records
+  its starting commit; older versions ignore the record, and a workspace they
+  wrote commits as before. Format impact: none.
+
 - **Breaking (library behaviour): a caller-supplied author no longer
   also becomes the committer.** `Transaction::commit(.., Some(author))`,
   `commit_allow_empty` and `ImportOptions::author` used to stamp that

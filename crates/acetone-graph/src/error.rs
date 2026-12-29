@@ -6,7 +6,7 @@ use acetone_model::records::{RecordDecodeError, RecordEncodeError};
 use acetone_model::schema::SchemaError;
 use acetone_model::values::ValueEncodeError;
 use acetone_prolly::ProllyError;
-use acetone_store::StoreError;
+use acetone_store::{Hash, StoreError};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -234,6 +234,32 @@ pub enum GraphError {
     BranchCheckedOut {
         /// Branch name.
         name: String,
+    },
+    /// Another worktree has the branch checked out, so this one may neither
+    /// check it out nor delete it (ADR-0089).
+    #[error(
+        "branch {name:?} is checked out in the worktree at {worktree} — use another branch \
+         here, or switch that worktree to one first (if its directory is gone, \
+         `git worktree prune` forgets it)",
+        worktree = worktree.display()
+    )]
+    BranchHeld {
+        /// Branch name.
+        name: String,
+        /// The other worktree.
+        worktree: std::path::PathBuf,
+    },
+    /// The branch no longer points at the commit the workspace started from,
+    /// so committing would undo the commits in between (ADR-0089).
+    #[error("{}", branch_moved_message(name, started_from.as_ref(), tip.as_ref()))]
+    BranchMoved {
+        /// Branch name.
+        name: String,
+        /// The commit the workspace started from; `None` for a branch that
+        /// had no commits.
+        started_from: Option<Hash>,
+        /// Where the branch is now; `None` if it no longer exists.
+        tip: Option<Hash>,
     },
     /// A node lookup supplied the wrong number of key values for the label's
     /// declared key tuple (e.g. `CALL acetone.blame` on a composite-key label
@@ -539,6 +565,36 @@ fn render_merge_violations(violations: &[crate::merge::GraphViolation]) -> Strin
         violations.len(),
         named.join("; "),
     )
+}
+
+fn branch_moved_message(name: &str, started_from: Option<&Hash>, tip: Option<&Hash>) -> String {
+    let start = match started_from {
+        Some(start) => format!("started from {start}"),
+        None => "started before the branch had any commits".to_owned(),
+    };
+    // `discard` is no way out of a missing branch: it would leave the empty
+    // graph.
+    let (now, drop) = match tip {
+        Some(tip) => (
+            format!(
+                "is now at {tip}, but this workspace {start}, so the commit would undo what was \
+                 committed in between"
+            ),
+            "; to drop the workspace's changes, run `acetone discard`",
+        ),
+        None => (
+            format!("does not exist, but this workspace {start}"),
+            "; if HEAD names the wrong branch, check out the right one",
+        ),
+    };
+    let keep = match started_from {
+        Some(start) => format!(
+            "run `acetone branch <new> {start}`, `acetone checkout <new>` and commit there, \
+             then merge"
+        ),
+        None => "export them first".to_owned(),
+    };
+    format!("cannot commit: branch {name:?} {now}{drop}; to keep its changes, {keep}")
 }
 
 #[cfg(test)]
