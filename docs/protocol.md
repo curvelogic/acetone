@@ -73,10 +73,10 @@ client must tolerate an id-less error as its first frame.
 On the socket transport a peer must keep up. While the daemon waits for
 one message, it waits at most 30 seconds in all
 (`ACETONE_SERVE_IO_TIMEOUT_SECS`), and a second more for each 64 KiB that
-has arrived or been taken; past that, or after 30 seconds in which nothing
-moves, it closes the connection. A message is
-one frame, one whole chunk stream, or one whole reply. The time the daemon
-spends working does not count.
+has arrived or been taken; past that, or after about 30 seconds in which
+nothing moves, it closes the connection. A message is one frame, one whole
+chunk stream, or one whole reply. A reply is held to this inside a large
+frame too. The time the daemon spends working does not count.
 
 What connections share is bounded, each thing apart from the others
 (ADR-0090):
@@ -310,8 +310,9 @@ guide covers the feature end to end.
 `exec`, `persist`, `graph`, `locked` (the single-writer conflict —
 retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 `schema-apply`, `import`, `export`, `report`, `busy` (a bound under
-["Keeping up"](#keeping-up) is reached; retry on a new connection), `internal`, and the ref-verb refusals mapped from typed graph
-errors: `dirty-workspace`, `no-such-branch`, `branch-exists`,
+["Keeping up"](#keeping-up) is reached; retry on a new connection),
+`internal`, and the ref-verb refusals mapped from typed graph errors:
+`dirty-workspace`, `no-such-branch`, `branch-exists`,
 `no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
 branch; send the full ref path), `branch-held` (another worktree has it
 checked out), `branch-moved` (the workspace started from an older commit of

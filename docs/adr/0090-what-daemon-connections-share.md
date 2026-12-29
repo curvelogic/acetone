@@ -17,16 +17,22 @@ The memory that frames need was not bounded over all connections.
   receives its chunks first. Payloads have their own bound, eight, and so
   have `status` and `schema`, four.
 - **A peer must keep up over a whole message**: 30 seconds of waiting, and a
-  second more for each 64 KiB moved. No single wait is over 30 seconds. This is what limits how long a reply
-  can hold its permit. The reply keeps the permit because the result is in
-  memory until it has been sent.
+  second more for each 64 KiB moved. No single wait is over about 30 seconds.
+  This is what limits how long a reply can hold its permit. The reply keeps
+  the permit because the result is in memory until it has been sent. Replies
+  are written 16 KiB at a time, because the system's own timeout starts again
+  whenever a reader takes part of a write.
 - **Large frames share 64 MiB as text and 256 MiB as parsed values.** A frame
   over 128 KiB takes its size before its body is read. One that needs over
-  1 MiB once parsed then takes that from the second budget, estimated from its text, because JSON made of tiny objects grows
-  about a hundred times. Shares go back when the request has been served. A
-  frame that would need more than the second budget gets all of it, alone.
-  The two are apart so that frames cannot wait for each other.
-  Other frames never wait.
+  1 MiB once parsed then takes that from the second budget, estimated from
+  its text, because JSON made of tiny objects grows about a hundred times.
+  Shares go back when the request has been served. A frame that would need
+  more than the second budget gets all of it, alone. The two are apart so
+  that two large requests cannot each hold what the other waits for. The
+  request that opens a payload keeps its share while its chunks arrive, so
+  one large enough to take most of a budget can leave no room for large
+  chunks of its own; it is then answered `busy`. Such requests are small in
+  practice. Other frames never wait.
 - **Waiting is bounded.** A payload or large frame with no place within the
   timeout is answered `busy`, and the connection closes, because what
   follows on it is not a request.

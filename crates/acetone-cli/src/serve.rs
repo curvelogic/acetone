@@ -114,9 +114,9 @@ trait Transport: Read + Write {
     fn start_message(&mut self) {}
 }
 
-/// A unix socket whose peer must keep up (ADR-0090). No wait is
-/// longer than [`io_timeout`], and nor is all the waiting for the peer over one
-/// message, but for a second more for each [`SLOWEST_PEER`] bytes moved.
+/// A unix socket whose peer must keep up (ADR-0090). No wait is longer than
+/// [`io_timeout`], and nor is all the waiting for the peer over one message,
+/// but for a second more for each [`SLOWEST_PEER`] bytes moved.
 struct PacedSocket {
     socket: UnixStream,
     grace: std::time::Duration,
@@ -126,6 +126,11 @@ struct PacedSocket {
 
 /// Bytes a second below which a peer is too slow, once its grace is spent.
 const SLOWEST_PEER: u64 = 64 * 1024;
+
+/// The most that one write hands to the socket. The system starts its timeout
+/// again whenever a peer takes part of a write, so the pace holds only between
+/// writes. Linux takes this much in one piece, so there a write has one wait.
+const WRITE_STEP: usize = 16 * 1024;
 
 impl PacedSocket {
     fn new(socket: UnixStream, grace: std::time::Duration) -> Self {
@@ -183,7 +188,8 @@ impl Read for PacedSocket {
 
 impl Write for PacedSocket {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.paced(UnixStream::set_write_timeout, |socket| socket.write(buf))
+        let step = &buf[..buf.len().min(WRITE_STEP)];
+        self.paced(UnixStream::set_write_timeout, |socket| socket.write(step))
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.socket.flush()
@@ -1444,9 +1450,10 @@ fn read_payload(
 /// path ever crosses the wire) — writing each chunk to `sink` as it arrives,
 /// so a large import stays O(1) in daemon memory. The cumulative size is
 /// capped at `cap`, and the frames that carry it at sixteen times that and
-/// 1 MiB. On a protocol violation (over the cap, a frame that is neither `chunk` nor `chunk_end`, or EOF before `chunk_end`) it sends a
-/// typed error frame and returns `Err`, which closes the connection: the
-/// chunk stream is then desynced and must not be read as the next request.
+/// 1 MiB. On a protocol violation (over the cap, a frame that is neither
+/// `chunk` nor `chunk_end`, or EOF before `chunk_end`) it sends a typed error
+/// frame and returns `Err`, which closes the connection: the chunk stream is
+/// then desynced and must not be read as the next request.
 fn read_payload_to_writer(
     stream: &mut dyn Transport,
     id: &Json,
@@ -2162,8 +2169,8 @@ fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Opti
     }))
 }
 
-/// A share of one of the frame budgets. If there is none in time the client is told,
-/// and the error closes the connection.
+/// A share of one of the frame budgets. If there is none in time the client is
+/// told, and the error closes the connection.
 fn frame_share<'b>(
     stream: &mut dyn Transport,
     budget: &'b Semaphore,
@@ -2451,6 +2458,93 @@ mod tests {
         ours.read_exact(&mut vec![0; bytes]).expect("all of it");
         assert!(start.elapsed() > ours.grace * 2);
         sender.join().expect("sender");
+    }
+
+    /// Fill the socket's buffer, so that what is written next has to wait for
+    /// the peer, and start a new message.
+    fn fill(ours: &mut PacedSocket) -> usize {
+        ours.socket.set_nonblocking(true).expect("nonblocking");
+        let mut filled = 0;
+        while let Ok(n) = ours.socket.write(&[0; 4096]) {
+            filled += n;
+        }
+        ours.socket.set_nonblocking(false).expect("blocking");
+        ours.start_message();
+        filled
+    }
+
+    /// The pace holds inside one large frame, not only between frames.
+    #[test]
+    fn a_slow_reader_of_one_large_frame_is_cut() {
+        let (mut ours, mut theirs) = pair();
+        ours.grace = Duration::from_secs(2);
+        fill(&mut ours);
+        // Room for the frame to start at once: its length alone, waiting for
+        // room, would use up the grace.
+        theirs.read_exact(&mut [0; 32 * 1024]).expect("room");
+        // About 24 KiB a second, and never still for as long as the grace. It
+        // gives up in the end, so that broken code fails and does not hang.
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (sent, took) = std::thread::scope(|scope| {
+            let done = &done;
+            scope.spawn(move || {
+                let start = Instant::now();
+                while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(12) {
+                    theirs.read_exact(&mut [0; 1200]).expect("some of it");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                drop(theirs);
+            });
+            let start = Instant::now();
+            let sent = write_frame(&mut ours, &json!("x".repeat(4 * 1024 * 1024)));
+            let took = start.elapsed();
+            done.store(true, Ordering::Relaxed);
+            (sent, took)
+        });
+        assert!(sent.is_err());
+        assert!(took < Duration::from_secs(8), "took {took:?}");
+    }
+
+    /// A reader that keeps up gets all of a large frame, however long it takes.
+    #[test]
+    fn a_steady_reader_of_one_large_frame_is_not_cut() {
+        let (mut ours, mut theirs) = pair();
+        let filled = fill(&mut ours);
+        let text = "x".repeat(512 * 1024);
+        // About 320 KiB a second.
+        let reader = std::thread::spawn(move || {
+            let mut got = vec![0; filled + 4 + 512 * 1024 + 2];
+            for part in got.chunks_mut(16 * 1024) {
+                theirs.read_exact(part).expect("all of it");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            got.split_off(filled + 4)
+        });
+        let start = Instant::now();
+        write_frame(&mut ours, &json!(text)).expect("sent");
+        assert!(start.elapsed() > ours.grace * 2);
+        let got = reader.join().expect("reader");
+        assert_eq!(got, json!(text).to_string().into_bytes());
+    }
+
+    /// The system starts its timeout again when a peer takes part of a write.
+    /// A reader that stops inside a frame still has the grace only once.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_reader_that_stops_inside_a_frame_has_only_the_grace() {
+        let (mut ours, mut theirs) = pair();
+        ours.grace = Duration::from_secs(1);
+        fill(&mut ours);
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            theirs.read_exact(&mut [0; 64 * 1024]).expect("part of it");
+            (Instant::now(), theirs)
+        });
+        assert!(write_frame(&mut ours, &json!("x".repeat(4 * 1024 * 1024))).is_err());
+        let ended = Instant::now();
+        let (stopped, _theirs) = reader.join().expect("reader");
+        let held = ended.duration_since(stopped);
+        assert!(held < ours.grace * 3 / 2, "held for {held:?}");
     }
 
     /// The last wait is cut to the time that is left.

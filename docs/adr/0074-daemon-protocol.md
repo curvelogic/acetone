@@ -60,8 +60,8 @@ already have as a process, and removes the temptation to add any.*
    behaviours (advisories, typed errors, exit-status semantics) map
    1:1; nothing exists over the wire that the CLI cannot do.
 6. **Concurrency and budgets.** *(Amended by ADR-0090, which adds bounds on
-   payloads, large frames and slow peers.)* Each request runs under the per-query
-   budgets the CLI applies (deterministic caps + wall-clock; daemon
+   payloads, large frames and slow peers.)* Each request runs under the
+   per-query budgets the CLI applies (deterministic caps + wall-clock; daemon
    wall-clock default matches the CLI's 60 s). **Two independent
    bounds**: `--max-concurrent` (default **4**) bounds simultaneous
    query *execution*, and a fixed connection cap (256) bounds *open
@@ -92,8 +92,8 @@ already have as a process, and removes the temptation to add any.*
    is a refinement for a later unit, not relied on for correctness. The
    host owns the socket path; a file there that is not a socket is
    refused and kept (ADR-0090), and reclaim only unlinks an endpoint no
-   live process is serving. Both read and write on a connection carry the same idle
-   timeout (default 30 s, overridable by `ACETONE_SERVE_IO_TIMEOUT_SECS`)
+   live process is serving. Both read and write on a connection carry the
+   same idle timeout (default 30 s, overridable by `ACETONE_SERVE_IO_TIMEOUT_SECS`)
    — the write half is what stops a slow *reader* from starving a query
    permit while its result streams out.
 8. **Stale writer-lock recovery — deliberate, narrow (future unit).**
