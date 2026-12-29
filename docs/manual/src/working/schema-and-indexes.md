@@ -331,7 +331,8 @@ $ acetone put-node Host db1 --prop os=linux
 Otherwise delete the node in a query, then create it and its relationships
 again. A query sees what the node holds, not its key: here `h.name` is `db01`.
 A key with fewer values than the label's reads as null for the ones it lacks,
-and one with more reads as if it stopped at the label's last. Another node may
+unless the node holds that property beside its key, so list by a value the key
+does have. One with more reads as if it stopped at the label's last. Another node may
 really have the key this one seems to have, so list first, with the condition
 after a `WITH`:
 
