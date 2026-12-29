@@ -184,14 +184,15 @@ pub struct LogEntry {
 pub struct AttachOutcome {
     /// The graph that was attached.
     pub graph: String,
-    /// The remote whose view was attached (`None` on an already-attached
-    /// no-op where no remote carries the graph any more).
+    /// The remote whose view was attached (`None` where no remote carries the
+    /// graph: its branches were already here).
     pub remote: Option<String>,
     /// Local branch short names created from remote-tracking refs.
     pub branches_created: Vec<String>,
     /// Whether the graph marker was written (false: already present).
     pub marker_written: bool,
-    /// Whether the graph `HEAD` was created (false: already present).
+    /// Whether the graph `HEAD` was put on a branch: created, or moved off the
+    /// commit it held (false: already on one).
     pub head_set: bool,
 }
 
@@ -242,7 +243,9 @@ impl Repository {
     ///
     /// Errors with [`GraphError::InvalidGraphName`] if `graph` is not a valid
     /// single ref-path component, [`GraphError::GraphExists`] if the repository
-    /// already hosts a graph (0.3 is single-graph), and
+    /// already hosts a graph of that name,
+    /// [`GraphError::GraphBranchesExist`] if it holds branches of one that is
+    /// not attached yet (ADR-0092), and
     /// [`GraphError::ExistingAcetoneWorkspace`] if it already contains a
     /// standalone acetone workspace.
     pub fn init_co_tenant(
@@ -268,6 +271,26 @@ impl Repository {
         {
             return Err(GraphError::GraphExists {
                 name: graph.to_owned(),
+            });
+        }
+        //     Nor may its branches: in a clone they are there without the
+        //     marker, and an empty workspace beside them would show the graph
+        //     as empty (ADR-0092).
+        let namespace = GraphRefNamespace::co_tenant(graph);
+        let local = store.list_refs(namespace.branch_prefix())?;
+        let branch = match local.into_iter().next() {
+            Some((name, _)) => Some(name),
+            None => remote_graph_branches(&store)?
+                .iter()
+                .find_map(|(remote, graphs)| {
+                    let (branch, _) = graphs.get(graph)?.first()?;
+                    Some(format!("refs/remotes/{remote}/acetone/{graph}/{branch}"))
+                }),
+        };
+        if let Some(branch) = branch {
+            return Err(GraphError::GraphBranchesExist {
+                name: graph.to_owned(),
+                branch,
             });
         }
         // (2) A co-tenant graph must not be layered onto a *standalone*
@@ -318,7 +341,6 @@ impl Repository {
         let marker = format!("{GRAPHS_REF_PREFIX}{graph}");
         store.write_ref(&marker, None, &filler)?;
 
-        let namespace = GraphRefNamespace::co_tenant(graph);
         // Seed this graph's OWN per-worktree workspace ref (acetone-j6ui),
         // not the shared global one — so a second co-tenant graph does not
         // find an existing workspace on the global ref and refuse.
@@ -349,15 +371,21 @@ impl Repository {
     /// with [`GraphError::AmbiguousAttach`] naming them; a sole candidate
     /// whose name ADR-0085 reserves attaches only when `graph` names it, or
     /// when it is already attached; none — or a named
-    /// graph with no remote-tracking branches — refuses with
+    /// graph with no branches — refuses with
     /// [`GraphError::NoAttachableGraph`]. Candidate names are the
-    /// union across remotes; the chosen graph's branches come from
+    /// union across remotes, or, when no remote carries a graph, the graphs
+    /// with local branches, which is what a bare or mirror clone holds
+    /// (ADR-0092). The chosen graph's branches come from
     /// `origin` where it carries the graph (**origin takes precedence**,
     /// even over a disagreeing second remote — git's own centre of
     /// gravity), else from the sole carrying remote, else from several
     /// remotes only when they agree byte-for-byte — disagreement without
     /// an origin refuses ([`GraphError::DisagreeingRemotes`]) rather than
     /// guessing.
+    ///
+    /// A `HEAD` that holds a commit instead of a branch, as a mirror clone
+    /// copies it, moves to a branch at that commit; with no such branch, or
+    /// several and none the default, attach refuses.
     ///
     /// Deliberately does NOT provision a workspace ref: the graph's
     /// committed state reads through the virtual-workspace fallback, and
@@ -366,33 +394,7 @@ impl Repository {
     /// history.
     pub fn attach_co_tenant(path: &Path, graph: Option<&str>) -> Result<AttachOutcome, GraphError> {
         let store = GitStore::open_discovering(path)?;
-        // Candidate branches by (remote, graph, branch short name).
-        let remote_refs = store.list_refs("refs/remotes/")?;
-        let mut by_remote: BTreeMap<String, BTreeMap<String, Vec<(String, Hash)>>> =
-            BTreeMap::new();
-        for (name, hash) in &remote_refs {
-            let Some(rest) = name.strip_prefix("refs/remotes/") else {
-                continue;
-            };
-            let Some((remote, rest)) = rest.split_once('/') else {
-                continue;
-            };
-            let Some(rest) = rest.strip_prefix("acetone/") else {
-                continue;
-            };
-            let Some((g, branch)) = rest.split_once('/') else {
-                continue;
-            };
-            if validate_graph_name(g).is_err() || branch.is_empty() {
-                continue;
-            }
-            by_remote
-                .entry(remote.to_owned())
-                .or_default()
-                .entry(g.to_owned())
-                .or_default()
-                .push((branch.to_owned(), *hash));
-        }
+        let by_remote = remote_graph_branches(&store)?;
         // Attach must not layer a graph onto a STANDALONE acetone
         // repository — init's ExistingAcetoneWorkspace guard, mirrored
         // (PR #285 review F1): the co-tenant legacy fallback would read the
@@ -411,10 +413,21 @@ impl Repository {
         // Choose the graph NAME first — the union of names across remotes —
         // then the remote view of that graph, so `--graph` works in every
         // remote configuration (PR #285 review F3b).
-        let all_graphs: std::collections::BTreeSet<String> = by_remote
+        // With no remote view of any graph, the candidates are the graphs with
+        // branches here already: a bare or mirror clone copies a graph's
+        // branches as local ones (ADR-0092).
+        let mut all_graphs: BTreeSet<String> = by_remote
             .values()
             .flat_map(|graphs| graphs.keys().cloned())
             .collect();
+        if all_graphs.is_empty() {
+            all_graphs = store
+                .list_refs("refs/heads/acetone/")?
+                .iter()
+                .filter_map(|(name, _)| split_graph_branch(name.strip_prefix("refs/heads/")?))
+                .map(|(graph, _)| graph.to_owned())
+                .collect();
+        }
         let graph = match graph {
             Some(name) => {
                 validate_graph_name(name)?;
@@ -425,7 +438,7 @@ impl Repository {
                 match names.as_slice() {
                     [] => {
                         return Err(GraphError::NoAttachableGraph {
-                            reason: "no remote-tracking acetone branches were found \
+                            reason: "no acetone graph branches were found \
                                      (clone a repository that carries a co-tenant \
                                      graph, or fetch one first)"
                                 .to_owned(),
@@ -458,6 +471,13 @@ impl Repository {
         };
         let namespace = GraphRefNamespace::co_tenant(&graph);
         let marker = format!("{GRAPHS_REF_PREFIX}{graph}");
+        let marker_missing = store.read_ref(&marker)?.is_none();
+        let head = store.read_head(namespace.head_ref())?;
+        let local: GraphBranches = store
+            .list_refs(namespace.branch_prefix())?
+            .into_iter()
+            .filter_map(|(name, tip)| Some((namespace.branch_name(&name)?.to_owned(), tip)))
+            .collect();
 
         // The remote view of the chosen graph: `origin` wins where it
         // carries the graph (documented precedence — git's own centre of
@@ -475,33 +495,26 @@ impl Repository {
             })
             .collect();
         let (remote_used, branches) = if views.is_empty() {
-            // Fully attached locally already? Then the remote no longer
-            // carrying the graph is not an error — narrate the no-op.
-            let locally_complete = store.read_ref(&marker)?.is_some()
-                && store.read_head(namespace.head_ref())?.is_some()
-                && store
-                    .read_ref(&namespace.branch_ref(DEFAULT_BRANCH))?
-                    .is_some();
-            if locally_complete {
-                return Ok(AttachOutcome {
-                    graph,
-                    remote: None,
-                    branches_created: Vec::new(),
-                    marker_written: false,
-                    head_set: false,
+            // No remote carries the graph: attach the branches already here.
+            if local.is_empty() {
+                return Err(GraphError::NoAttachableGraph {
+                    reason: format!(
+                        "graph {graph:?} has no branches here, neither local nor remote-tracking"
+                    ),
                 });
             }
-            return Err(GraphError::NoAttachableGraph {
-                reason: format!("graph {graph:?} has no remote-tracking branches"),
-            });
+            (None, Vec::new())
         } else if let Some(pos) = views.iter().position(|(r, _)| r == "origin") {
-            views.swap_remove(pos)
+            let (remote, branches) = views.swap_remove(pos);
+            (Some(remote), branches)
         } else if views.len() == 1 {
-            views.pop().expect("len 1")
+            let (remote, branches) = views.pop().expect("len 1");
+            (Some(remote), branches)
         } else if views.windows(2).all(|w| w[0].1 == w[1].1) {
             // Several non-origin remotes in byte-for-byte agreement: any
             // view will do; name the first for the record.
-            views.swap_remove(0)
+            let (remote, branches) = views.swap_remove(0);
+            (Some(remote), branches)
         } else {
             return Err(GraphError::DisagreeingRemotes {
                 graph,
@@ -511,14 +524,32 @@ impl Repository {
 
         // The default branch must exist on the chosen remote — it is what
         // the graph HEAD will point at.
-        if !branches.iter().any(|(b, _)| b == DEFAULT_BRANCH) {
+        if let Some(remote) = &remote_used
+            && !branches.iter().any(|(b, _)| b == DEFAULT_BRANCH)
+        {
             return Err(GraphError::NoAttachableGraph {
                 reason: format!(
                     "graph {graph:?} lacks the default branch \
-                     {DEFAULT_BRANCH:?} on remote {remote_used:?}"
+                     {DEFAULT_BRANCH:?} on remote {remote:?}"
                 ),
             });
         }
+
+        // Where the graph HEAD is to point, if it is not on a branch already;
+        // settled before any write.
+        let head_branch = match head {
+            Some(_) => None,
+            None => {
+                let mut tips = local.clone();
+                for (branch, tip) in &branches {
+                    if !local.iter().any(|(b, _)| b == branch) {
+                        tips.push((branch.clone(), *tip));
+                    }
+                }
+                let at = store.head_commit_id(namespace.head_ref())?;
+                Some(choose_head_branch(&graph, &tips, at)?)
+            }
+        };
 
         // Before this attach makes the repository multi-graph, migrate a
         // sole existing graph's workspace off the pre-split shared ref —
@@ -537,13 +568,10 @@ impl Repository {
         // marker's existence onward the repository opens co-tenant and every
         // later step touches only the graph's own namespace. A crash after
         // the marker leaves a partial state a re-run heals (tested).
-        let marker_written = if store.read_ref(&marker)?.is_none() {
+        if marker_missing {
             let filler = store.put(b"")?;
             store.write_ref(&marker, None, &filler)?;
-            true
-        } else {
-            false
-        };
+        }
 
         // Local branches from their remote-tracking values — never moving
         // one that already exists (idempotence; the user's local state
@@ -560,20 +588,18 @@ impl Repository {
         }
         branches_created.sort();
 
-        // The graph HEAD, iff none exists — a re-attach never resets a
-        // pointer the user has since moved.
-        let head_set = if store.read_head(namespace.head_ref())?.is_none() {
-            store.set_head(namespace.head_ref(), &namespace.branch_ref(DEFAULT_BRANCH))?;
-            true
-        } else {
-            false
-        };
+        // The graph HEAD, unless it is on a branch — a re-attach never resets
+        // a pointer the user has since moved.
+        let head_set = head_branch.is_some();
+        if let Some(branch) = head_branch {
+            store.set_head(namespace.head_ref(), &namespace.branch_ref(&branch))?;
+        }
 
         Ok(AttachOutcome {
             graph,
-            remote: Some(remote_used),
+            remote: remote_used,
             branches_created,
-            marker_written,
+            marker_written: marker_missing,
             head_set,
         })
     }
@@ -3349,6 +3375,90 @@ fn batch_op_key(op: &BatchOp) -> &[u8] {
     match op {
         BatchOp::Put(key, _) => key,
         BatchOp::Delete(key) => key,
+    }
+}
+
+/// The graph and branch short name in `acetone/<graph>/<branch>`, or `None`
+/// if `name` has another shape or the graph name is not a valid one.
+fn split_graph_branch(name: &str) -> Option<(&str, &str)> {
+    let (graph, branch) = name.strip_prefix("acetone/")?.split_once('/')?;
+    (validate_graph_name(graph).is_ok() && !branch.is_empty()).then_some((graph, branch))
+}
+
+/// A graph's branches, as short names and tips.
+type GraphBranches = Vec<(String, Hash)>;
+
+/// The co-tenant branches the remote-tracking refs hold: by remote, then by
+/// graph. The remote is the longest configured name that leaves a graph's
+/// branch, since a name may contain `/`; for refs no configured remote owns, it is the first
+/// component.
+fn remote_graph_branches(
+    store: &GitStore,
+) -> Result<BTreeMap<String, BTreeMap<String, GraphBranches>>, GraphError> {
+    let mut configured = store.remote_names();
+    configured.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut by_remote: BTreeMap<String, BTreeMap<String, GraphBranches>> = BTreeMap::new();
+    for (name, hash) in store.list_refs("refs/remotes/")? {
+        let Some(tracked) = name.strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        let owned = configured.iter().find_map(|remote| {
+            let rest = tracked.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+            Some((remote.as_str(), split_graph_branch(rest)?))
+        });
+        let split = owned.or_else(|| {
+            let (remote, rest) = tracked.split_once('/')?;
+            Some((remote, split_graph_branch(rest)?))
+        });
+        let Some((remote, (graph, branch))) = split else {
+            continue;
+        };
+        by_remote
+            .entry(remote.to_owned())
+            .or_default()
+            .entry(graph.to_owned())
+            .or_default()
+            .push((branch.to_owned(), hash));
+    }
+    Ok(by_remote)
+}
+
+/// The branch `attach` points a graph's `HEAD` at when it is on none.
+///
+/// `at` is the commit a detached `HEAD` holds: a mirror clone copies the
+/// pointer as the commit it stood for, not as a branch. The branch is then one
+/// whose tip is that commit, so that nothing the graph shows changes.
+fn choose_head_branch(
+    graph: &str,
+    tips: &[(String, Hash)],
+    at: Option<Hash>,
+) -> Result<String, GraphError> {
+    let default_tip = tips.iter().find(|(b, _)| b == DEFAULT_BRANCH);
+    let Some(at) = at else {
+        return match default_tip {
+            Some(_) => Ok(DEFAULT_BRANCH.to_owned()),
+            None => Err(GraphError::NoAttachableGraph {
+                reason: format!("graph {graph:?} lacks the default branch {DEFAULT_BRANCH:?}"),
+            }),
+        };
+    };
+    if default_tip.is_some_and(|(_, tip)| *tip == at) {
+        return Ok(DEFAULT_BRANCH.to_owned());
+    }
+    let mut here = tips.iter().filter(|(_, tip)| *tip == at);
+    match (here.next(), here.next()) {
+        (Some((branch, _)), None) => Ok(branch.clone()),
+        (first, _) => Err(GraphError::NoAttachableGraph {
+            reason: format!(
+                "graph {graph:?} has commit {at} checked out, and {} at it; \
+                 choose a branch with `acetone --graph=<NAME> checkout <branch>`",
+                if first.is_some() {
+                    "several branches are"
+                } else {
+                    "no branch is"
+                }
+            ),
+        }),
     }
 }
 
