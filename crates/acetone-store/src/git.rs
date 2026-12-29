@@ -143,6 +143,9 @@ impl Default for GitStoreOptions {
 pub struct GitStore {
     repo: gix::Repository,
     max_chunk_size: u64,
+    /// Whether every object body read is hashed and compared with its
+    /// address; see [`GitStore::verifying_reads`].
+    verify_reads: bool,
 }
 
 impl std::fmt::Debug for GitStore {
@@ -220,7 +223,25 @@ impl GitStore {
         Ok(GitStore {
             repo,
             max_chunk_size: options.max_chunk_size,
+            verify_reads: false,
         })
+    }
+
+    /// Another handle on this repository that hashes every object body it
+    /// reads and fails with [`StoreError::HashMismatch`] when the result is
+    /// not the address asked for.
+    ///
+    /// Git's own checks on read cover decompression and the object header,
+    /// not the address, so an ordinary handle returns whatever well-formed
+    /// object is stored under the name. `fsck` reads through this one.
+    /// Ordinary handles do not verify, because of the cost of hashing on
+    /// every read.
+    pub fn verifying_reads(&self) -> Self {
+        GitStore {
+            repo: self.repo.clone(),
+            max_chunk_size: self.max_chunk_size,
+            verify_reads: true,
+        }
     }
 
     /// Open the git repository that **encloses** `path`, discovering it by
@@ -903,7 +924,9 @@ impl GitStore {
 
     /// Read any object (of any git kind) after checking its announced size
     /// against the cap — the consolidation read path, which handles commits,
-    /// trees, tags and blobs uniformly. `Ok(None)` if absent.
+    /// trees, tags and blobs uniformly. `Ok(None)` if absent. Always checks
+    /// the bytes against the address, whatever kind of handle this is:
+    /// consolidation deletes the copy it read from.
     pub(crate) fn read_any_capped(
         &self,
         hash: &Hash,
@@ -917,7 +940,7 @@ impl GitStore {
                 limit: self.max_chunk_size,
             });
         }
-        let object = self.find_object_settled(hash, "reading object for consolidation")?;
+        let object = self.find_object_settled(hash, "reading object for consolidation", true)?;
         let object = object.detach();
         Ok(Some((object.kind, object.data)))
     }
@@ -962,24 +985,44 @@ impl GitStore {
     /// retrying a miss as [`find_header`](Self::find_header) does: between
     /// the header probe and this read, a concurrent `gc` may prune the
     /// loose copy into its freshly installed pack (acetone-d5is.2).
+    ///
+    /// Every object body this store returns comes through here, so `verify`
+    /// (compare the bytes with the address) covers all of them.
     fn find_object_settled(
         &self,
         hash: &Hash,
         context: &'static str,
+        verify: bool,
     ) -> Result<gix::Object<'_>, StoreError> {
+        let mut found = None;
         for _ in 1..LOOKUP_ATTEMPTS {
-            if let Some(object) = self
+            found = self
                 .repo
                 .try_find_object(hash.oid())
-                .map_err(|e| StoreError::backend(context, e))?
-            {
-                return Ok(object);
+                .map_err(|e| StoreError::backend(context, e))?;
+            if found.is_some() {
+                break;
             }
             std::thread::sleep(LOOKUP_RETRY_PAUSE);
         }
-        self.repo
-            .find_object(hash.oid())
-            .map_err(|e| StoreError::backend(context, e))
+        let object = match found {
+            Some(object) => object,
+            None => self
+                .repo
+                .find_object(hash.oid())
+                .map_err(|e| StoreError::backend(context, e))?,
+        };
+        if verify {
+            let actual = gix::objs::compute_hash(hash.oid().kind(), object.kind, &object.data)
+                .map_err(|e| StoreError::backend("hashing object", e))?;
+            if actual != hash.oid() {
+                return Err(StoreError::HashMismatch {
+                    expected: *hash,
+                    actual: Hash::from_oid(actual),
+                });
+            }
+        }
+        Ok(object)
     }
 
     /// Check an object header against the size cap and expected kind, then
@@ -1005,7 +1048,7 @@ impl GitStore {
                 limit: self.max_chunk_size,
             });
         }
-        let object = self.find_object_settled(hash, "reading object")?;
+        let object = self.find_object_settled(hash, "reading object", self.verify_reads)?;
         Ok(object.detach().data)
     }
 
