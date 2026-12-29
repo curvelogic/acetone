@@ -499,7 +499,8 @@ acetone branch better-name refs/heads/HEAD
 acetone branch --delete=HEAD
 ```
 
-`acetone tag` works the same way, from `refs/tags/<name>`. If the old branch
+In a co-tenant graph the full names are `refs/heads/acetone/<graph>/HEAD` and
+the like. `acetone tag` works the same way, from `refs/tags/<name>`. If the old branch
 is checked out, check out the new one before deleting it.
 
 Git ancestry suffixes apply on top of any of those: `main~2` is two

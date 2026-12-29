@@ -31,7 +31,8 @@ fine.)
   hash, or start with `-` or `refs/`; a graph also may not take a word
   acetone uses for its own refs, such as `graphs` or `workspace`. Refs and
   graphs that already have such names keep working, and the manual shows how
-  to rename them.
+  to rename them. To attach such a graph in a fresh clone, name it with
+  `--graph`.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`

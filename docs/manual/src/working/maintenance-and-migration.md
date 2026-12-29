@@ -132,7 +132,8 @@ git fetch --no-tags . 'refs/tags/acetone/old/*:refs/tags/acetone/new/*'
 acetone --graph new attach
 ```
 
-Check the copy with `acetone --graph new log`, then remove the old name:
+The copy has `main` checked out, whichever branch was before. Check it with
+`acetone --graph new log`, then remove the old name:
 
 ```sh
 git symbolic-ref --delete refs/acetone/old/HEAD

@@ -1187,10 +1187,16 @@ fn run_report(
                 }}),
             )
         }
-        Err(e) => write_frame(
-            stream,
-            &json!({"id": id, "error": {"kind": "report", "message": format!("{e:#}")}}),
-        ),
+        Err(e) => {
+            let kind = match e.downcast_ref::<GraphError>() {
+                Some(GraphError::AmbiguousRefspec { .. }) => "ambiguous-ref",
+                _ => "report",
+            };
+            write_frame(
+                stream,
+                &json!({"id": id, "error": {"kind": kind, "message": format!("{e:#}")}}),
+            )
+        }
     }
 }
 

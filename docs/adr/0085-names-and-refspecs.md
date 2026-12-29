@@ -43,7 +43,9 @@ since some file systems ignore it.
 
 **The rules bind creation, not use.** Existing refs and graphs with such
 names still list, open, check out and delete, and the manual gives the steps
-to rename them. `attach` keeps every branch a remote carries, whatever it is
+to rename them. A clone can still attach such a graph, but only by naming it:
+with no `--graph`, `attach` says what it found rather than take a reserved
+name because a remote offers it. `attach` keeps every branch a remote carries, whatever it is
 called, because rules 1 to 3 already settle what a refspec means.
 
 ## Consequences

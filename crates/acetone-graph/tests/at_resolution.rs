@@ -112,10 +112,9 @@ fn a_nested_annotated_tag_chain_peels_all_the_way_down() {
 }
 
 #[test]
-fn a_name_that_is_both_tag_and_branch_resolves_to_the_tag() {
-    // Git parity (gitrevisions): refs/tags/<name> is tried before
-    // refs/heads/<name>, so the tag wins. This test pins the documented
-    // precedence; the full ref paths keep both reachable unambiguously.
+fn a_name_that_is_both_tag_and_branch_is_refused() {
+    // Git warns and takes the tag; acetone refuses (ADR-0085). The full ref
+    // paths keep both reachable.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init_repo(dir.path());
     let first = commit_one(&repo, "a");

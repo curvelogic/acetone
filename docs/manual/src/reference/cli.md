@@ -46,7 +46,8 @@ name or commit hash, optionally with git ancestry suffixes (`main~1`,
 whole-query time travel. A full commit hash, `HEAD` (or `@`) and a `refs/…`
 path each always mean what they say. Anything else is a tag or branch short
 name, and one that is both is refused, naming the two full paths. Annotated
-tags are peeled to their target commit. With no `--at`, the current workspace state is used.
+tags are peeled to their target commit. With no `--at`, the current workspace
+state is used.
 
 ### `--format`
 

@@ -2079,11 +2079,12 @@ fn the_query_verb_accepts_params_at() {
     for verb in ["branch", "tag"] {
         assert!(acetone(&repo, &[verb, "both"]).status.success());
     }
-    for (id, verb) in [(6, "query"), (7, "schema")] {
+    for (id, verb) in [(6, "query"), (7, "schema"), (8, "report")] {
         write_frame(
             &mut s,
             &serde_json::json!({"id": id, "verb": verb, "params": {
                 "cypher": "MATCH (d:Doc) RETURN count(d)", "at": "both",
+                "from": "both", "to": "HEAD",
             }}),
         );
         let e = read_frame(&mut s);

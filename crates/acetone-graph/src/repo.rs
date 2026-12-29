@@ -344,7 +344,9 @@ impl Repository {
     /// user has since pointed it — is never reset; the returned
     /// [`AttachOutcome`] reports exactly what was created. With `graph`
     /// omitted, exactly one attachable candidate attaches; several refuse
-    /// with [`GraphError::AmbiguousAttach`] naming them; none — or a named
+    /// with [`GraphError::AmbiguousAttach`] naming them; a sole candidate
+    /// whose name ADR-0085 reserves attaches only when `graph` names it, or
+    /// when it is already attached; none — or a named
     /// graph with no remote-tracking branches — refuses with
     /// [`GraphError::NoAttachableGraph`]. Candidate names are the
     /// union across remotes; the chosen graph's branches come from
@@ -379,7 +381,7 @@ impl Repository {
             let Some((g, branch)) = rest.split_once('/') else {
                 continue;
             };
-            if validate_new_graph_name(g).is_err() || branch.is_empty() {
+            if validate_graph_name(g).is_err() || branch.is_empty() {
                 continue;
             }
             by_remote
@@ -413,7 +415,7 @@ impl Repository {
             .collect();
         let graph = match graph {
             Some(name) => {
-                validate_new_graph_name(name)?;
+                validate_graph_name(name)?;
                 name.to_owned()
             }
             None => {
@@ -427,7 +429,23 @@ impl Repository {
                                 .to_owned(),
                         });
                     }
-                    [only] => only.clone(),
+                    // A reserved name (ADR-0085) is attached on request,
+                    // never picked up just because a remote offers it.
+                    [only] => match reserved_graph_name(only) {
+                        Some(why)
+                            if store
+                                .read_ref(&format!("{GRAPHS_REF_PREFIX}{only}"))?
+                                .is_none() =>
+                        {
+                            return Err(GraphError::NoAttachableGraph {
+                                reason: format!(
+                                    "the only graph here is called {only:?}, and {why}; \
+                                     to attach it all the same, name it with `--graph=<NAME>`"
+                                ),
+                            });
+                        }
+                        _ => only.clone(),
+                    },
                     several => {
                         return Err(GraphError::AmbiguousAttach {
                             candidates: several.to_vec(),
@@ -2014,8 +2032,8 @@ impl Repository {
     /// Ancestry syntax (acetone-bvq): `~N` walks N first-parent steps
     /// (bare `~` = 1, `~0` = identity); `^N` picks a merge's N-th parent
     /// (bare `^` = 1, `^0` = identity); operators chain left-to-right
-    /// (`main~1^`, `HEAD^^`). A missing ancestor or malformed suffix is [`GraphError::UnresolvedRefspec`] naming
-    /// the refspec as written.
+    /// (`main~1^`, `HEAD^^`). A missing ancestor or malformed suffix is
+    /// [`GraphError::UnresolvedRefspec`] naming the refspec as written.
     ///
     /// What a name means depends on its form first (ADR-0085), so no ref can
     /// change what these say:
@@ -3082,10 +3100,10 @@ pub(crate) fn validate_graph_name(graph: &str) -> Result<(), GraphError> {
     Ok(())
 }
 
-/// Validate the name of a graph being *added* to a repository, by `init` or
-/// `attach`: well formed, and not one ADR-0085 reserves. Opening a graph that
-/// already exists checks only the form ([`validate_graph_name`]), so one that
-/// already has a reserved name stays usable.
+/// Validate the name of a graph `init` is about to create: well formed, and
+/// not one ADR-0085 reserves. Opening or attaching a graph that already exists
+/// checks only the form ([`validate_graph_name`]), so one that already has a
+/// reserved name stays usable.
 fn validate_new_graph_name(graph: &str) -> Result<(), GraphError> {
     validate_graph_name(graph)?;
     match reserved_graph_name(graph) {
