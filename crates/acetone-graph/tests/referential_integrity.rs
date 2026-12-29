@@ -107,6 +107,37 @@ fn deleting_a_node_and_its_incident_edge_together_succeeds() {
     assert!(snap.get_node(&node(2)).expect("get").is_none());
 }
 
+/// The check is on what the transaction leaves, whatever it did on the way
+/// (acetone-dxhx.14).
+#[test]
+fn only_the_last_write_of_an_edge_counts() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init(dir.path());
+    commit_two_nodes_and_edge(&repo);
+
+    // Added and deleted: neither the edge nor its end is in the result.
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(3), &record(3)).expect("put 3");
+    tx.put_edge(&edge(1, 3), &EdgeRecord::default())
+        .expect("put edge");
+    tx.delete_edge(&edge(1, 3)).expect("delete edge");
+    tx.delete_node(&node(3)).expect("delete 3");
+    tx.save().expect("nothing is left dangling");
+    let snap = repo.workspace_snapshot().expect("snap");
+    assert!(snap.get_node(&node(3)).expect("get").is_none());
+    assert_eq!(snap.edges().expect("edges").len(), 1);
+
+    // Deleted and added again: the edge is there, and its end is not.
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_edge(&edge(1, 3)).expect("delete edge");
+    tx.put_edge(&edge(1, 3), &EdgeRecord::default())
+        .expect("put edge");
+    match tx.save() {
+        Err(GraphError::DanglingEdge { role, .. }) => assert_eq!(role, "target"),
+        other => panic!("expected DanglingEdge (target), got {other:?}"),
+    }
+}
+
 #[test]
 fn completing_a_merge_whose_resolution_dangles_an_edge_is_rejected() {
     // U5 (pre-0.1 review): the transaction boundary already forbids deleting a

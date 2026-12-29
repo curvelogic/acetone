@@ -46,7 +46,9 @@ governing ADR must not reserve a taken name.)
    cross-label rekeys today and `identify` is inherently cross-label
    (surrogate `Mention` → named `Person`), so the same-label guard
    proposed under acetone-qdp must carry an exemption or `identify`
-   cannot reuse it.
+   cannot reuse it. *(Amended 2026-12-29, `acetone-dxhx.6`: `rekey` now
+   refuses another label. The move itself is a separate step, `move_node`,
+   which `identify` can use without that rule.)*
 3. **Merge behaviour: partly ordinary, one shape needs design.**
    Equivalence edges asserted on divergent branches merge like any edges,
    and a concurrent edit of an identified (deleted) surrogate surfaces as

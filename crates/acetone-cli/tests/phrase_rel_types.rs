@@ -148,6 +148,7 @@ fn rename_rel_type_heals_a_phrase_predicate_through_the_cli() {
             "CREATE (:Entity {id:'x'})-[:`was influenced by`]->(:Entity {id:'y'})",
         ],
     ));
+    ok(&acetone(&repo, &["commit", "-m", "edge"]));
     // Rename it to the canonical form.
     let out = ok(&acetone(
         &repo,
@@ -186,6 +187,7 @@ fn rename_rel_type_heals_a_phrase_predicate_through_the_cli() {
             "MATCH (a:Entity {id:'x'}),(b:Entity {id:'y'}) CREATE (a)-[:shaped {w: 1}]->(b)",
         ],
     ));
+    ok(&acetone(&repo, &["commit", "-m", "second edge"]));
     let refused = acetone(&repo, &["rename-rel-type", "shaped", "influenced by"]);
     assert!(!refused.status.success());
     assert!(

@@ -1,6 +1,6 @@
 # ADR-0093: `gc` retires its earlier packs, and writes out what nothing reaches
 
-*Status: accepted (Phase 14, `acetone-i0at.5`) · Date: 2026-12-29 · Amends ADR-0011 (decision 4) and ADR-0053*
+*Status: accepted (Phase 14, `acetone-i0at.5`); what `gc` does with unreachable objects is amended by ADR-0095 · Date: 2026-12-29 · Amends ADR-0011 (decision 4) and ADR-0053*
 
 ## Context
 

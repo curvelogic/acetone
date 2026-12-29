@@ -65,7 +65,7 @@ use acetone_store::{
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::ops::Bound;
 use std::path::Path;
 
@@ -832,7 +832,7 @@ impl Repository {
     /// condition under which a pre-split shared worktree ref is
     /// unambiguously this graph's (acetone-j6ui). Standalone repositories
     /// have no markers and never take the shared-global fallback anyway.
-    fn is_sole_graph(&self) -> Result<bool, GraphError> {
+    pub(crate) fn is_sole_graph(&self) -> Result<bool, GraphError> {
         Ok(self.store.list_refs(GRAPHS_REF_PREFIX)?.len() <= 1)
     }
 
@@ -992,10 +992,10 @@ impl Repository {
     /// the commit it returns: a branch that moves meanwhile is left alone
     /// ([`GraphError::BranchConflict`]).
     ///
-    /// Deletion is ref plumbing only: no object is removed, so the deleted
-    /// branch's commits remain reachable by hash (and recoverable by
-    /// re-creating a branch there) until an aggressive **git** gc expires
-    /// them — `acetone gc` is representation-only and never deletes.
+    /// Only the ref goes at once. The deleted branch's commits can still be
+    /// read by hash, and recovered by re-creating a branch there, until a `gc`
+    /// deletes them: acetone's does once its grace period (14 days by default)
+    /// has passed since a run first found them unreachable (ADR-0095).
     pub fn delete_branch(&self, name: &str) -> Result<Hash, GraphError> {
         let full = self.namespace.branch_ref(name);
         if self.current_branch()?.as_deref() == Some(full.as_str()) {
@@ -1103,8 +1103,8 @@ impl Repository {
 
     /// Delete tag `name`, returning the ref's former target (for an
     /// annotated tag, the tag object — exactly what `git tag -d` reports).
-    /// Ref plumbing only, like [`Self::delete_branch`]: no object is
-    /// removed, so the tagged commit stays reachable by hash. There is no
+    /// Only the ref goes at once, as with [`Self::delete_branch`]: the tagged
+    /// commit can still be read by hash until a `gc` deletes it. There is no
     /// checked-out guard — tags are never checked out.
     pub fn delete_tag(&self, name: &str) -> Result<Hash, GraphError> {
         let full = self.namespace.tag_ref(name);
@@ -1228,67 +1228,74 @@ impl Repository {
         Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
     }
 
+    /// Refuse an operation that rewrites the graph and commits, unless a commit
+    /// would hold that rewrite alone: on a branch, with no merge in progress
+    /// and no uncommitted changes. Call it under the write lock, before staging
+    /// anything.
+    fn check_ready_to_rewrite(&self) -> Result<(), GraphError> {
+        if self.current_branch()?.is_none() {
+            return Err(GraphError::NoCurrentBranch);
+        }
+        if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
+            return Err(GraphError::MergeInProgress);
+        }
+        if self.is_dirty()? {
+            return Err(GraphError::DirtyWorkspace);
+        }
+        Ok(())
+    }
+
     /// Rekey a node: change its identity from `old` to `new`. A key change
     /// is modelled as delete-plus-create (Invariant #3, spec §5.9): in one
     /// transaction the old node and its incident edges are removed and
     /// recreated under the new key with the same records, less any key
     /// property the node's record repeats (ADR-0094), then committed — a
-    /// single commit whose diff shows the transition. Errors if `old` is
-    /// absent, if `new` already exists, or if `old == new`.
+    /// single commit whose diff shows the transition.
+    ///
+    /// Refuses, before writing anything: the same key
+    /// ([`GraphError::RekeySameKey`]); another label
+    /// ([`GraphError::RekeyAcrossLabels`]), since that changes what the node
+    /// is, not only its name; a merge in progress or uncommitted changes, which
+    /// the commit would take in; a key of another length than the label's
+    /// ([`GraphError::KeyLengthMismatch`]); an absent `old`; and a taken `new`.
     pub fn rekey(&self, old: &NodeKey, new: &NodeKey, message: &str) -> Result<Hash, GraphError> {
         if old == new {
-            return Err(GraphError::RekeyConflict {
+            return Err(GraphError::RekeySameKey {
                 label: new.label().to_string(),
                 key: render_node_key(new),
+            });
+        }
+        // Collapsing one entity into another across labels is `identify`
+        // (ADR-0071), which can share `move_node` but not this rule.
+        if old.label() != new.label() {
+            return Err(GraphError::RekeyAcrossLabels {
+                old: old.label().to_string(),
+                new: new.label().to_string(),
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         // Read the workspace this transaction locked.
         let snapshot = self.workspace_snapshot()?;
-        let mut record = snapshot
-            .get_node(old)?
-            .ok_or_else(|| GraphError::NoSuchNode {
-                label: old.label().to_string(),
-                key: render_node_key(old),
-            })?;
-        // A record may repeat a key property (ADR-0094). The repeat goes with
-        // the old key; any other value there is left for the save to refuse.
-        let keys = crate::index::schema_index_info(&snapshot.schema_entries()?).1;
-        if let Some(names) = keys.get(old.label()) {
-            let mut properties = record.properties().clone();
-            for (name, value) in names.iter().zip(old.key()) {
-                if properties.get(name) == Some(value) {
-                    properties.remove(name);
+        let declared = snapshot
+            .schema_entries()?
+            .into_iter()
+            .find_map(|entry| match entry {
+                SchemaEntry::Label { name, def } if name == old.label() => Some(def.key().to_vec()),
+                _ => None,
+            });
+        if let Some(names) = &declared {
+            for key in [old, new] {
+                if key.key().len() != names.len() {
+                    return Err(GraphError::KeyLengthMismatch {
+                        label: old.label().to_string(),
+                        key: names.clone(),
+                        got: key.key().len(),
+                    });
                 }
             }
-            record = NodeRecord::new(record.secondary_labels().iter().cloned(), properties);
         }
-        if snapshot.get_node(new)?.is_some() {
-            return Err(GraphError::RekeyConflict {
-                label: new.label().to_string(),
-                key: render_node_key(new),
-            });
-        }
-        // Rewrite every incident edge onto the new endpoint (delete old,
-        // put new) so no edge is left dangling.
-        for (edge, edge_record) in snapshot.edges()? {
-            let touches_src = edge.src() == old;
-            let touches_dst = edge.dst() == old;
-            if !touches_src && !touches_dst {
-                continue;
-            }
-            let src = if touches_src { new } else { edge.src() };
-            let dst = if touches_dst { new } else { edge.dst() };
-            let rekeyed =
-                EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
-            txn.delete_edge(&edge)?;
-            txn.put_edge(&rekeyed, &edge_record)?;
-        }
-        // Delete the old node before creating the new one (ordering per
-        // map): a same-label rekey shares neither key, so this is a plain
-        // move, but the delete-before-put discipline keeps it robust.
-        txn.delete_node(old)?;
-        txn.put_node(new, &record)?;
+        move_node(&mut txn, &snapshot, &declared.unwrap_or_default(), old, new)?;
         txn.commit(message, &[], None)
     }
 
@@ -1313,6 +1320,9 @@ impl Repository {
     ///   discriminator properties (the discriminator is part of the key, so
     ///   two regimes cannot be reconciled) or conflicting property types.
     ///
+    /// Refuses a merge in progress or uncommitted changes, before writing
+    /// anything: the commit would take them in.
+    ///
     /// Workspace-level: it rewrites the current workspace and commits, so
     /// queries at *past* versions still see `old`. A history-rewriting
     /// variant (a `FormatTransform`) is future work.
@@ -1329,6 +1339,7 @@ impl Repository {
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         let snapshot = self.workspace_snapshot()?;
 
         // Partition edges: those to rename (type == old), and the encoded
@@ -2127,13 +2138,19 @@ impl Repository {
 
     /// Consolidate the object store into a self-contained packfile, deltaing
     /// rewritten chunks against the predecessors chosen at write time (ADR-0011,
-    /// spec §3.1) and pruning the superseded loose objects and packs. An object
-    /// in a superseded pack that nothing reaches is kept, loose (ADR-0093).
-    /// This is acetone's own periodic maintenance — representation-only,
-    /// preserving every object's bytes and address exactly. Takes the single-writer lock
-    /// so a concurrent write's fresh loose object cannot be pruned mid-run.
+    /// spec §3.1) and pruning the superseded loose objects and packs. This is
+    /// acetone's own periodic maintenance: it preserves the bytes and address of
+    /// every object it packs. acetone's unreachable objects are deleted once
+    /// their grace period is over (ADR-0095). Takes the single-writer lock so a
+    /// concurrent write's fresh loose object cannot be pruned mid-run.
     pub fn gc(&self) -> Result<ConsolidateStats, GraphError> {
-        self.gc_with_hooks(|| {}, || {})
+        self.gc_with(ConsolidateOptions::default())
+    }
+
+    /// [`gc`](Self::gc) with other options, such as another grace period for
+    /// unreachable objects. `whole_repository` is set from the graph's layout.
+    pub fn gc_with(&self, options: ConsolidateOptions) -> Result<ConsolidateStats, GraphError> {
+        self.gc_with_hooks(options, || {}, || {})
     }
 
     /// [`gc`](Self::gc)'s body, with two test seams (acetone-dfh):
@@ -2145,6 +2162,7 @@ impl Repository {
     #[doc(hidden)]
     pub fn gc_with_hooks(
         &self,
+        mut options: ConsolidateOptions,
         after_lock: impl FnOnce(),
         after_recheck: impl FnOnce(),
     ) -> Result<ConsolidateStats, GraphError> {
@@ -2155,13 +2173,14 @@ impl Repository {
         // them by ownership — the graph's own become pack roots, foreign
         // ones join ADR-0051's prune guard — so the old blanket refusal
         // (GcWithLinkedWorktrees) is gone. The enumeration is a
-        // completeness improvement, not the safety floor: the floor is
-        // that pruning only ever removes loose copies of objects in the
+        // completeness improvement, not the safety floor. For pruning the
+        // floor is that it only ever removes loose copies of objects in the
         // freshly installed pack, and an earlier pack only once what else
-        // it held is loose (ADR-0093), so any root it misses (`refs/bisect/*`,
-        // a worktree added mid-gc, chunks a late save writes) keeps its
-        // objects loose and untouched — acetone-dfh's residual analysis,
-        // pinned by the gc tripwire test.
+        // it held is loose (ADR-0093), so any root it misses (a worktree
+        // added mid-gc, chunks a late save writes) keeps its objects —
+        // acetone-dfh's residual analysis, pinned by the gc tripwire test.
+        // Deleting unreachable objects looks further for names than this,
+        // and waits out the grace period (ADR-0095).
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         after_lock();
         after_recheck();
@@ -2198,16 +2217,14 @@ impl Repository {
         // A worktree appearing during consolidation itself loses nothing:
         // pruning only ever removes a loose copy of an object already in the
         // durably installed pack, and a prior pack only once every object it
-        // indexes is in the new pack or written out loose (ADR-0093) — so no
-        // step here deletes the last copy of anything a late worktree
-        // references. Chunks it writes are new
-        // loose objects outside the packed set, untouched by pruning.
+        // indexes is in the new pack or written out loose (ADR-0093). What it
+        // writes or finds stored has a fresh modification time, so expiry
+        // leaves that alone too (ADR-0095).
         let namespace = &self.namespace;
+        options.whole_repository = namespace.owns_whole_repo();
         Ok(self
             .store
-            .consolidate_scoped(ConsolidateOptions::default(), &|name| {
-                namespace.owns_ref(name)
-            })?)
+            .consolidate_scoped(options, &|name| namespace.owns_ref(name))?)
     }
 
     /// Resolve a refspec — full ref name, tag or branch short name, hex
@@ -2582,7 +2599,7 @@ impl Repository {
     /// worktree's foreign-gc durability. (The narrower "id is not valid UTF-8"
     /// case is caught here; a UTF-8 id that still fails git's ref-name rules is
     /// caught downstream by `overwrite_ref`'s `validated_ref_name`.)
-    fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
+    pub(crate) fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
         let git_dir = self.store.git_dir();
         if git_dir == self.store.common_dir() {
             return Ok(None); // main worktree — no anchor needed
@@ -2598,6 +2615,61 @@ impl Repository {
             }),
         }
     }
+}
+
+/// Stage moving the node at `old`, with its record and every incident edge, to
+/// `new`. `names` are the key properties `old`'s label declares. A record may
+/// repeat one of them (ADR-0094): the repeat goes with the old key, and any
+/// other value there is left for the save to refuse. Errors if `old` is absent
+/// or `new` is taken.
+fn move_node(
+    txn: &mut Transaction<'_>,
+    snapshot: &Snapshot<'_>,
+    names: &[String],
+    old: &NodeKey,
+    new: &NodeKey,
+) -> Result<(), GraphError> {
+    let record = snapshot
+        .get_node(old)?
+        .ok_or_else(|| GraphError::NoSuchNode {
+            label: old.label().to_string(),
+            key: render_node_key(old),
+        })?;
+    if snapshot.get_node(new)?.is_some() {
+        return Err(GraphError::RekeyConflict {
+            label: new.label().to_string(),
+            key: render_node_key(new),
+        });
+    }
+    let mut properties = record.properties().clone();
+    for (name, value) in names.iter().zip(old.key()) {
+        if properties.get(name) == Some(value) {
+            properties.remove(name);
+        }
+    }
+    let record = NodeRecord::new(record.secondary_labels().iter().cloned(), properties);
+    // Rewrite every incident edge onto the new endpoint (delete old, put new)
+    // so no edge is left dangling. An edge from the node to itself leads both
+    // ways: it is taken once, among those leading out.
+    let mut incident = snapshot.out_edges(old)?;
+    incident.extend(
+        snapshot
+            .in_edges(old)?
+            .into_iter()
+            .filter(|(edge, _)| edge.src() != old),
+    );
+    for (edge, record) in incident {
+        let src = if edge.src() == old { new } else { edge.src() };
+        let dst = if edge.dst() == old { new } else { edge.dst() };
+        let moved = EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
+        txn.delete_edge(&edge)?;
+        txn.put_edge(&moved, &record)?;
+    }
+    // Delete the old node before creating the new one (ordering per map): a
+    // same-label move shares neither key, so this is a plain move, but the
+    // delete-before-put discipline keeps it robust.
+    txn.delete_node(old)?;
+    txn.put_node(new, &record)
 }
 
 /// Render a node key's values for an error message (`[a, 1]`-style),
@@ -3828,13 +3900,22 @@ impl<'r> Transaction<'r> {
         };
         // For the referential-integrity check (ADR-0028), captured before the
         // staged ops are consumed below: forward-edge keys added, and node keys
-        // deleted, this transaction.
+        // deleted, this transaction. An edge deleted again after it was added
+        // is not in the result, so only a key whose last op is a put counts.
+        let last_op: HashMap<&[u8], bool> = self
+            .edges_fwd
+            .iter()
+            .map(|op| match op {
+                BatchOp::Put(k, _) => (k.as_slice(), true),
+                BatchOp::Delete(k) => (k.as_slice(), false),
+            })
+            .collect();
         let put_edge_keys: Vec<Vec<u8>> = self
             .edges_fwd
             .iter()
             .filter_map(|op| match op {
-                BatchOp::Put(k, _) => Some(k.clone()),
-                BatchOp::Delete(_) => None,
+                BatchOp::Put(k, _) if last_op[k.as_slice()] => Some(k.clone()),
+                _ => None,
             })
             .collect();
         let deleted_node_keys: Vec<Vec<u8>> = self
