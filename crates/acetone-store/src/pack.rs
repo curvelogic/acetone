@@ -471,7 +471,7 @@ impl PackWriter {
         }
         let trailer = hasher
             .try_finalize()
-            .map_err(|e| io::Error::other(e.to_string()))?;
+            .map_err(|e| io::Error::other(crate::error::reason(&e)))?;
         file.write_all(trailer.as_slice())?;
         file.sync_all()?;
         Ok(PackFile {
