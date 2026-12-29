@@ -3,14 +3,17 @@
 //! state; `resolve_all` picks a side; `commit` completes the merge as a
 //! two-parent commit and clears the state.
 
+mod common;
+
+use acetone_graph::GraphError;
 use acetone_graph::conflicts::{NamedProperties, WorkspaceConflict};
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{InitOptions, Repository, ResolveSide};
-use acetone_graph::{GraphError, fsck};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_store::{CommitStore, Hash};
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -129,7 +132,7 @@ fn resolve_all_ours_then_commit_completes_the_merge() {
     assert_eq!(repo.head_commit().expect("head"), Some(merge_commit));
     assert!(repo.merge_head().expect("merge head").is_none());
     assert!(!repo.is_dirty().expect("dirty"));
-    assert!(!fsck(&repo).expect("fsck").has_errors());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -186,7 +189,7 @@ fn resolves_an_edge_cell_conflict_and_keeps_edges_rev_symmetric() {
     let txn = repo.begin_write().expect("begin");
     txn.commit("merge other", &[], None).expect("commit");
     // fsck checks forward/reverse edge-map symmetry.
-    assert!(!fsck(&repo).expect("fsck").has_errors());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -294,7 +297,7 @@ fn an_edge_conflict_resolves_by_writing_the_edge() {
         Some(&Value::Int(9))
     );
     // Reverse map stayed symmetric.
-    assert!(!fsck(&repo).expect("fsck").has_errors());
+    assert_sound(&repo);
 }
 
 #[test]
