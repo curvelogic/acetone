@@ -288,7 +288,9 @@ record cannot be rebuilt, and a version without it is the way back. `fsck`
 reports a map once, for the first version it finds holding it, and checks the
 workspace first, so an error that names the workspace may be in commits too.
 If you can do without the uncommitted changes, run `acetone discard` and then
-`fsck` again: if it is clean, only the workspace was damaged. If not, branch
+`fsck` again: if it is clean, only the workspace was damaged. During a merge,
+which is when there are conflict entries, use `acetone merge --abort` instead:
+`discard` refuses. If `fsck` still reports the error, branch
 from the last commit whose data `acetone query --at <commit>` can still read,
 or restore from a [backup](#backup-and-restore).
 

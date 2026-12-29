@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use acetone_graph::GraphError;
+use acetone_graph::conflicts::build_conflicts_map;
 use acetone_graph::fsck::{self, Finding, FindingKind, MapId};
+use acetone_graph::merge::{CellConflict, ConflictMap, MergeConflict};
 use acetone_graph::repo::{InitOptions, Repository, WORKTREE_WORKSPACE_REF};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::keys::encode_key;
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
@@ -159,7 +162,11 @@ fn an_undecodable_entry_in_any_map_is_one_error_naming_the_map() {
         (MapId::EdgesFwd, false, "relationship key 0xff206e6f74"),
         (MapId::EdgesFwd, true, "the record of relationship "),
         (MapId::Schema, false, "schema entry 0xff206e6f74"),
-        (MapId::Schema, true, "schema entry 0x"),
+        (
+            MapId::Schema,
+            true,
+            "the schema entry of relationship type \"LINK\" does not decode",
+        ),
         (MapId::EdgesRev, false, "reverse edge entry 0xff206e6f74"),
         (
             MapId::Index(INDEX.into()),
@@ -182,11 +189,68 @@ fn an_undecodable_entry_in_any_map_is_one_error_naming_the_map() {
         assert!(error.detail.starts_with(detail), "{error}");
         assert!(error.detail.contains("does not decode"), "{error}");
 
-        // Only the workspace is damaged, so discarding it is the way back.
-        if id != MapId::Conflicts {
+        // Only the workspace is damaged, so dropping it is the way back.
+        if id == MapId::Conflicts {
+            repo.abort_merge().expect("abort");
+        } else {
             repo.discard_workspace().expect("discard");
-            assert!(fsck::check(&repo).expect("fsck").is_clean(), "{id}");
         }
+        assert!(fsck::check(&repo).expect("fsck").is_clean(), "{id}");
+    }
+}
+
+/// A conflict entry holds the key of the record in conflict. One that does not
+/// decode is an error even when the entry around it is well formed.
+#[test]
+fn a_conflict_entry_holding_an_undecodable_key_is_an_error() {
+    let label = SchemaEntry::Label {
+        name: "Host".into(),
+        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), vec![], vec![]).expect("label"),
+    };
+    let unknown_kind = [Value::String("view".into()), Value::String("v".into())];
+    let node = host(1).encode().expect("key");
+    let edge = link(0, 1).encode_fwd().expect("key");
+    let cases: [(ConflictMap, Vec<u8>, bool); 9] = [
+        (ConflictMap::Schema, label.map_key(), true),
+        (ConflictMap::Nodes, node.clone(), true),
+        (ConflictMap::Edges, edge, true),
+        (ConflictMap::Schema, GARBAGE.to_vec(), false),
+        (ConflictMap::Nodes, GARBAGE.to_vec(), false),
+        (ConflictMap::Edges, GARBAGE.to_vec(), false),
+        // Good keys, but not of what the entry says it holds.
+        (ConflictMap::Edges, node.clone(), false),
+        (ConflictMap::Schema, node, false),
+        (
+            ConflictMap::Schema,
+            encode_key(&unknown_kind).expect("key"),
+            false,
+        ),
+    ];
+    for (map, key, decodes) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = seeded(dir.path());
+        let mut manifest = repo.workspace_manifest().expect("manifest");
+        let conflict = MergeConflict::Cell(CellConflict {
+            map,
+            key: key.clone(),
+            property: None,
+            base: None,
+            ours: None,
+            theirs: None,
+        });
+        let root = build_conflicts_map(repo.store(), manifest.chunk_params, &[conflict]);
+        manifest.conflicts = Some(MapRoot::from_root(&root.expect("conflicts map")));
+        save(&repo, &manifest);
+
+        let errors = errors(&repo);
+        if decodes {
+            assert!(errors.is_empty(), "{map:?} {key:x?}: {errors:?}");
+            continue;
+        }
+        assert_eq!(errors.len(), 1, "{map:?} {key:x?}: {errors:?}");
+        assert_eq!(errors[0].kind, FindingKind::UndecodableRecord);
+        assert_eq!(errors[0].map, Some(MapId::Conflicts));
+        assert!(errors[0].detail.starts_with("conflict entry 0x"));
     }
 }
 

@@ -55,15 +55,19 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
 
+use acetone_model::Value;
 use acetone_model::display;
 use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey};
+use acetone_model::keys::decode_key;
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::SchemaEntry;
+use acetone_model::schema::{KIND_INDEX, KIND_LABEL, KIND_RTYPE, SchemaEntry};
 use acetone_prolly::{ChunkFaultKind, ChunkParams, build_sorted, scan, verify_reachable};
 use acetone_store::{ChunkStore, CommitStore, GitStore, Hash, RefStore, StoreError};
 
+use crate::conflicts::WorkspaceConflict;
 use crate::error::GraphError;
+use crate::merge::ConflictMap;
 use crate::repo::{
     Repository, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX, WORKTREE_GRAPH_ANCHOR_PREFIX,
 };
@@ -442,27 +446,29 @@ struct MapAt<'a> {
     params: ChunkParams,
 }
 
-/// Decode every entry of a structurally sound map, and report those that fail
-/// if `report_faults`. The first [`crate::constraints::REPORT_LIMIT`] are named
-/// and the rest counted. Returns the entries that decode, and whether that is
-/// the whole map.
+impl MapAt<'_> {
+    fn undecodable(&self, detail: String, report: &mut FsckReport) {
+        report.push(
+            FindingKind::UndecodableRecord,
+            self.origin,
+            Some(self.id.clone()),
+            detail,
+        );
+    }
+}
+
+/// Decode every entry of a structurally sound map. Unless this is a repeat of
+/// an earlier decode (`first_visit` false), report those that fail: the first
+/// [`crate::constraints::REPORT_LIMIT`] are named and the rest counted. A map
+/// that cannot be read is reported either way, since the earlier decode did
+/// read it. Returns the entries that decode, and whether that is the whole map.
 fn decode_entries<T>(
     map: &MapAt<'_>,
     decode: impl Fn(&[u8], &[u8]) -> Result<T, String>,
-    report_faults: bool,
+    first_visit: bool,
     report: &mut FsckReport,
 ) -> (Vec<T>, bool) {
     let mut entries = Vec::new();
-    let mut push = |detail: String| {
-        if report_faults {
-            report.push(
-                FindingKind::UndecodableRecord,
-                map.origin,
-                Some(map.id.clone()),
-                detail,
-            );
-        }
-    };
     let items = map
         .root
         .to_root(map.params)
@@ -470,7 +476,7 @@ fn decode_entries<T>(
     let items = match items {
         Ok(items) => items,
         Err(err) => {
-            push(format!("the map could not be read: {err}"));
+            map.undecodable(format!("the map could not be read: {err}"), report);
             return (entries, false);
         }
     };
@@ -479,7 +485,8 @@ fn decode_entries<T>(
         let (key, value) = match item {
             Ok(item) => item,
             Err(err) => {
-                push(format!("the map could not be read to its end: {err}"));
+                let detail = format!("the map could not be read to its end: {err}");
+                map.undecodable(detail, report);
                 return (entries, false);
             }
         };
@@ -487,17 +494,18 @@ fn decode_entries<T>(
             Ok(entry) => entries.push(entry),
             Err(reason) => {
                 faults += 1;
-                if faults <= crate::constraints::REPORT_LIMIT {
-                    push(reason);
+                if first_visit && faults <= crate::constraints::REPORT_LIMIT {
+                    map.undecodable(reason, report);
                 }
             }
         }
     }
-    if faults > crate::constraints::REPORT_LIMIT {
-        push(format!(
-            "… and {} more entries that do not decode",
-            faults - crate::constraints::REPORT_LIMIT
-        ));
+    if first_visit && faults > crate::constraints::REPORT_LIMIT {
+        let more = faults - crate::constraints::REPORT_LIMIT;
+        map.undecodable(
+            format!("… and {more} more entries that do not decode"),
+            report,
+        );
     }
     (entries, faults == 0)
 }
@@ -511,8 +519,31 @@ fn raw_key(key: &[u8]) -> String {
 }
 
 fn decode_schema(key: &[u8], value: &[u8]) -> Result<SchemaEntry, String> {
-    SchemaEntry::decode(key, value)
-        .map_err(|err| format!("schema entry {} does not decode: {err}", raw_key(key)))
+    let entry = schema_entry_name(key)?;
+    SchemaEntry::decode(key, value).map_err(|err| format!("{entry} does not decode: {err}"))
+}
+
+/// What the schema entry at `key` declares, for a message, or why the key does
+/// not decode.
+fn schema_entry_name(key: &[u8]) -> Result<String, String> {
+    let fault = |err: &dyn fmt::Display| {
+        let key = raw_key(key);
+        format!("schema entry {key} does not decode: {err}")
+    };
+    let tuple = decode_key(key).map_err(|err| fault(&err))?;
+    let [Value::String(kind), Value::String(name)] = tuple.as_slice() else {
+        return Err(fault(&"its key is not a kind and a name"));
+    };
+    let kind = match kind.as_str() {
+        KIND_LABEL => "label",
+        KIND_RTYPE => "relationship type",
+        KIND_INDEX => "index",
+        _ => return Err(fault(&"its key names an unknown kind")),
+    };
+    Ok(format!(
+        "the schema entry of {kind} {}",
+        display::format_label(name)
+    ))
 }
 
 fn decode_node(key: &[u8], value: &[u8]) -> Result<(NodeKey, NodeRecord), String> {
@@ -554,9 +585,27 @@ fn decode_index(key: &[u8], _: &[u8]) -> Result<(), String> {
 }
 
 fn decode_conflict(key: &[u8], _: &[u8]) -> Result<(), String> {
-    crate::conflicts::decode_entry(key)
-        .map(drop)
-        .map_err(|err| format!("conflict entry {} does not decode: {err}", raw_key(key)))
+    let fault = |err: &dyn fmt::Display| {
+        let key = raw_key(key);
+        format!("conflict entry {key} does not decode: {err}")
+    };
+    let (map, cell_key) = match crate::conflicts::decode_entry(key).map_err(|err| fault(&err))? {
+        Some(WorkspaceConflict::Cell { map, key, .. }) => (map, key),
+        // A graph violation's entry is a marker: nothing reads its details.
+        _ => return Ok(()),
+    };
+    // The entry holds the key of the record in conflict, which whatever lists
+    // or resolves the conflict decodes.
+    match map {
+        ConflictMap::Schema => schema_entry_name(&cell_key).map(drop),
+        ConflictMap::Nodes => NodeKey::decode(&cell_key)
+            .map(drop)
+            .map_err(|err| err.to_string()),
+        ConflictMap::Edges => EdgeKey::decode_fwd(&cell_key)
+            .map(drop)
+            .map_err(|err| err.to_string()),
+    }
+    .map_err(|err| fault(&err))
 }
 
 /// Verify a repository's chunk reachability and manifest integrity.
@@ -1580,14 +1629,8 @@ fn check_constraint_violations(
     node_list: &[(NodeKey, NodeRecord)],
     report: &mut FsckReport,
 ) {
-    let labels: std::collections::BTreeMap<_, _> = schema
-        .iter()
-        .filter_map(|entry| match entry {
-            SchemaEntry::Label { name, def } => Some((name.clone(), def.clone())),
-            _ => None,
-        })
-        .collect();
-    // Fast path: no declared constraints, nothing to materialise.
+    // Only labels that declare a constraint, and below only their nodes: the
+    // checker needs a copy of each node it looks at.
     //
     // `types` counts as a constraint here (ADR-0066). Without that term a
     // repository declaring ONLY types — exactly what `declare-label --type`
@@ -1597,14 +1640,27 @@ fn check_constraint_violations(
     // merge's responsibility rule deliberately leaves an untouched
     // pre-existing breach alone. Reporting "clean" over an index that
     // under-selects is the worst answer available here.
-    if labels
-        .values()
-        .all(|def| def.exists().is_empty() && def.unique().is_empty() && def.types().is_empty())
-    {
+    let labels: std::collections::BTreeMap<_, _> = schema
+        .iter()
+        .filter_map(|entry| match entry {
+            SchemaEntry::Label { name, def }
+                if !(def.exists().is_empty()
+                    && def.unique().is_empty()
+                    && def.types().is_empty()) =>
+            {
+                Some((name.clone(), def.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    if labels.is_empty() {
         return;
     }
     let mut nodes = crate::constraints::NodeSet::new();
     for (key, record) in node_list {
+        if !labels.contains_key(key.label()) {
+            continue;
+        }
         let Ok(encoded) = key.encode() else {
             continue;
         };
