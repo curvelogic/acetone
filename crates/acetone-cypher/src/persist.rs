@@ -87,7 +87,7 @@ pub enum PersistError {
     )]
     KeyImmutable { label: String },
     #[error(
-        "this statement would leave a {label:?} node without its key property {property:?}, which must stay as it is (node identity is immutable). `SET n = {{…}}` replaces every property, so its map must repeat the key"
+        "this statement would leave a {label:?} node without its key property {property:?}, which must stay as it is (node identity is immutable). If it uses `SET n = {{…}}`, which replaces every property, the map must repeat the key"
     )]
     KeyDropped { label: String, property: String },
     #[error("node {label:?} {key} is missing required property {property:?}")]
@@ -1504,6 +1504,7 @@ mod held_bytes_tests {
             deleted_rels: Vec::new(),
             named_node_properties: HashMap::new(),
             named_rel_properties: HashMap::new(),
+            created_as: HashMap::new(),
         };
         change(&mut changes);
         let catalogue = catalogue_from_schema(schema);
