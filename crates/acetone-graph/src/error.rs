@@ -90,8 +90,10 @@ pub enum GraphError {
         path: PathBuf,
     },
     /// `attach` found no attachable co-tenant graph (acetone-gufe); the
-    /// reason says which precondition failed (nothing on any remote, the
-    /// named graph absent, or its default branch missing).
+    /// reason says which precondition failed: no graph has branches here,
+    /// local or remote-tracking; the named graph has none; its default branch
+    /// is missing; the only graph's name is reserved; or its `HEAD` holds a
+    /// commit that does not settle which branch to be on.
     #[error("no attachable co-tenant graph: {reason}")]
     NoAttachableGraph {
         /// Which precondition failed, in user terms.
@@ -343,6 +345,26 @@ pub enum GraphError {
         /// The label whose key tuple the change would alter.
         label: String,
     },
+    /// A label's first key declaration disagrees with nodes already stored
+    /// under the label (ADR-0094): a record holds another value for a property
+    /// the key now holds, or a key has another number of values.
+    #[error("{}", key_declaration_message(.label, .nodes, *.total))]
+    KeyDeclarationContradicted {
+        /// The label being declared.
+        label: String,
+        /// The first few such nodes, each rendered with what is wrong.
+        nodes: Vec<String>,
+        /// How many there are in all.
+        total: usize,
+    },
+    /// A node was written whose record holds another value for a property its
+    /// label's key holds, or whose key has another number of values than the
+    /// label declares (ADR-0094).
+    #[error("cannot write a node that contradicts its label's key: {0}")]
+    NodeContradictsKey(
+        /// The node, rendered with what is wrong.
+        String,
+    ),
     /// A schema change would alter a relationship type's discriminator
     /// while relationships of that type exist (acetone-7qw.12) — the edge
     /// counterpart of [`GraphError::LabelKeyChanged`].
@@ -523,6 +545,19 @@ pub enum GraphError {
         /// The graph name.
         name: String,
     },
+    /// A co-tenant `init` named a graph whose branches are already here,
+    /// though it is not attached: a clone copies the branches and not the
+    /// marker (ADR-0092).
+    #[error(
+        "graph {name:?} already has a branch here, {branch:?}; to use that graph, \
+         run `acetone --graph={name} attach`; to start a new one, choose another name"
+    )]
+    GraphBranchesExist {
+        /// The graph name.
+        name: String,
+        /// One of its branches, as a full ref name.
+        branch: String,
+    },
     /// A co-tenant `init` targeted a repository that already contains a
     /// standalone acetone workspace of its own. Co-tenant init starts a fresh
     /// graph and shares the per-worktree workspace ref, so it cannot be layered
@@ -581,6 +616,24 @@ fn render_merge_violations(violations: &[crate::merge::GraphViolation]) -> Strin
          breach), then commit: {}{suffix}",
         violations.len(),
         named.join("; "),
+    )
+}
+
+fn key_declaration_message(label: &str, nodes: &[String], total: usize) -> String {
+    let more = match total.saturating_sub(nodes.len()) {
+        0 => String::new(),
+        more => format!("\n  … and {more} more"),
+    };
+    format!(
+        "cannot declare this key for label {label:?}: {total} existing node{} it; declare \
+         one name for each key value these nodes have, using names their records do not \
+         hold:\n  {}{more}",
+        if total == 1 {
+            " contradicts"
+        } else {
+            "s contradict"
+        },
+        nodes.join("\n  "),
     )
 }
 

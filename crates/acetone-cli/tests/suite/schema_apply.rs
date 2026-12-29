@@ -4,34 +4,8 @@
 //! the interchange format.
 
 use std::path::Path;
-use std::process::{Command, Output};
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("utf8")
-}
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
-}
-
-fn ok(o: &Output) -> String {
-    assert!(o.status.success(), "{}{}", stdout(o), stderr(o));
-    stdout(o)
-}
+use crate::common::{acetone, acetone_with_stdin, init, ok, stderr, stdout};
 
 /// Build a schema with every feature the document carries. The surrogate
 /// label goes in via `apply` itself — the CLI has no imperative surrogate
@@ -89,8 +63,8 @@ fn export_apply_export_round_trips_identically() {
     let dir = tempfile::tempdir().expect("tempdir");
     let source = dir.path().join("source");
     let target = dir.path().join("target");
-    assert!(init(&source).status.success());
-    assert!(init(&target).status.success());
+    init(&source);
+    init(&target);
     build_rich_schema(dir.path(), &source);
 
     let doc = ok(&acetone(&source, &["schema", "--json"]));
@@ -111,7 +85,7 @@ fn export_apply_export_round_trips_identically() {
 fn re_apply_is_idempotent_and_leaves_the_workspace_clean() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     build_rich_schema(dir.path(), &repo);
     ok(&acetone(&repo, &["commit", "-m", "schema"]));
 
@@ -135,7 +109,7 @@ fn re_apply_is_idempotent_and_leaves_the_workspace_clean() {
 fn additions_and_changes_are_reported_and_absences_left_alone() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     ok(&acetone(
         &repo,
         &["declare-label", "Host", "--key", "hostname"],
@@ -172,7 +146,7 @@ fn additions_and_changes_are_reported_and_absences_left_alone() {
 fn a_refused_change_rejects_the_whole_document() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     ok(&acetone(
         &repo,
         &["declare-label", "Host", "--key", "hostname"],
@@ -210,7 +184,7 @@ fn a_refused_change_rejects_the_whole_document() {
 fn dry_run_prints_the_plan_and_changes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let doc = r#"{"labels": [{"name": "Host", "key": ["hostname"]}]}"#;
     let doc_path = dir.path().join("schema.json");
     std::fs::write(&doc_path, doc).expect("write doc");
@@ -228,7 +202,7 @@ fn dry_run_prints_the_plan_and_changes_nothing() {
 fn unknown_fields_and_types_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let doc_path = dir.path().join("schema.json");
 
     std::fs::write(
@@ -253,23 +227,12 @@ fn unknown_fields_and_types_are_refused() {
 fn stdin_apply_works() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "schema", "apply", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn");
-    use std::io::Write;
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(br#"{"labels": [{"name": "Doc", "key": ["id"]}]}"#)
-        .expect("write");
-    let out = child.wait_with_output().expect("run");
+    init(&repo);
+    let out = acetone_with_stdin(
+        &repo,
+        &["schema", "apply", "-"],
+        r#"{"labels": [{"name": "Doc", "key": ["id"]}]}"#,
+    );
     assert!(
         out.status.success(),
         "{}",
@@ -286,7 +249,7 @@ fn stdin_apply_works() {
 fn apply_refuses_what_declare_label_refuses() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     ok(&acetone(
         &repo,
         &["declare-label", "Host", "--key", "hostname"],
@@ -341,7 +304,7 @@ fn apply_refuses_what_declare_label_refuses() {
 fn omitting_a_facet_drops_it_and_the_plan_names_the_drop() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     ok(&acetone(
         &repo,
         &[
@@ -393,7 +356,7 @@ fn omitting_a_facet_drops_it_and_the_plan_names_the_drop() {
 fn export_flags_are_refused_with_apply() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let doc_path = dir.path().join("schema.json");
     std::fs::write(&doc_path, r#"{"labels": []}"#).expect("write doc");
     for flags in [vec!["--json"], vec!["--at", "HEAD"]] {
@@ -411,7 +374,7 @@ fn export_flags_are_refused_with_apply() {
 fn duplicate_json_keys_within_an_entry_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let doc_path = dir.path().join("schema.json");
     std::fs::write(
         &doc_path,
@@ -432,7 +395,7 @@ fn duplicate_json_keys_within_an_entry_are_refused() {
 fn apply_refuses_while_a_merge_is_unresolved() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
     ok(&acetone(&repo, &["commit", "-m", "base"]));
     ok(&acetone(&repo, &["branch", "side"]));

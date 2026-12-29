@@ -483,6 +483,9 @@ pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::edge: alloc::st
 pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::error::GraphError::EmptyTagMessage
 pub acetone_graph::error::GraphError::ExistingAcetoneWorkspace
+pub acetone_graph::error::GraphError::GraphBranchesExist
+pub acetone_graph::error::GraphError::GraphBranchesExist::branch: alloc::string::String
+pub acetone_graph::error::GraphError::GraphBranchesExist::name: alloc::string::String
 pub acetone_graph::error::GraphError::GraphExists
 pub acetone_graph::error::GraphError::GraphExists::name: alloc::string::String
 pub acetone_graph::error::GraphError::GraphKey(acetone_model::graph_keys::GraphKeyError)
@@ -497,6 +500,10 @@ pub acetone_graph::error::GraphError::KeyArityMismatch::columns: alloc::string::
 pub acetone_graph::error::GraphError::KeyArityMismatch::expected: usize
 pub acetone_graph::error::GraphError::KeyArityMismatch::got: usize
 pub acetone_graph::error::GraphError::KeyArityMismatch::label: alloc::string::String
+pub acetone_graph::error::GraphError::KeyDeclarationContradicted
+pub acetone_graph::error::GraphError::KeyDeclarationContradicted::label: alloc::string::String
+pub acetone_graph::error::GraphError::KeyDeclarationContradicted::nodes: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::KeyDeclarationContradicted::total: usize
 pub acetone_graph::error::GraphError::LabelKeyChanged
 pub acetone_graph::error::GraphError::LabelKeyChanged::label: alloc::string::String
 pub acetone_graph::error::GraphError::LockIo
@@ -536,6 +543,7 @@ pub acetone_graph::error::GraphError::NoSuchTag
 pub acetone_graph::error::GraphError::NoSuchTag::name: alloc::string::String
 pub acetone_graph::error::GraphError::NoWorkspace
 pub acetone_graph::error::GraphError::NoWorkspace::name: alloc::string::String
+pub acetone_graph::error::GraphError::NodeContradictsKey(alloc::string::String)
 pub acetone_graph::error::GraphError::NotACommit
 pub acetone_graph::error::GraphError::NotACommit::name: alloc::string::String
 pub acetone_graph::error::GraphError::NothingToCommit
@@ -2417,6 +2425,9 @@ pub acetone_graph::GraphError::EdgePropertyTypeViolation::edge: alloc::string::S
 pub acetone_graph::GraphError::EdgePropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::GraphError::EmptyTagMessage
 pub acetone_graph::GraphError::ExistingAcetoneWorkspace
+pub acetone_graph::GraphError::GraphBranchesExist
+pub acetone_graph::GraphError::GraphBranchesExist::branch: alloc::string::String
+pub acetone_graph::GraphError::GraphBranchesExist::name: alloc::string::String
 pub acetone_graph::GraphError::GraphExists
 pub acetone_graph::GraphError::GraphExists::name: alloc::string::String
 pub acetone_graph::GraphError::GraphKey(acetone_model::graph_keys::GraphKeyError)
@@ -2431,6 +2442,10 @@ pub acetone_graph::GraphError::KeyArityMismatch::columns: alloc::string::String
 pub acetone_graph::GraphError::KeyArityMismatch::expected: usize
 pub acetone_graph::GraphError::KeyArityMismatch::got: usize
 pub acetone_graph::GraphError::KeyArityMismatch::label: alloc::string::String
+pub acetone_graph::GraphError::KeyDeclarationContradicted
+pub acetone_graph::GraphError::KeyDeclarationContradicted::label: alloc::string::String
+pub acetone_graph::GraphError::KeyDeclarationContradicted::nodes: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::KeyDeclarationContradicted::total: usize
 pub acetone_graph::GraphError::LabelKeyChanged
 pub acetone_graph::GraphError::LabelKeyChanged::label: alloc::string::String
 pub acetone_graph::GraphError::LockIo
@@ -2470,6 +2485,7 @@ pub acetone_graph::GraphError::NoSuchTag
 pub acetone_graph::GraphError::NoSuchTag::name: alloc::string::String
 pub acetone_graph::GraphError::NoWorkspace
 pub acetone_graph::GraphError::NoWorkspace::name: alloc::string::String
+pub acetone_graph::GraphError::NodeContradictsKey(alloc::string::String)
 pub acetone_graph::GraphError::NotACommit
 pub acetone_graph::GraphError::NotACommit::name: alloc::string::String
 pub acetone_graph::GraphError::NothingToCommit

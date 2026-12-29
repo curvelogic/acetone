@@ -9,15 +9,15 @@ from a run of the whole corpus, and CI fails when they are out of date.
 
 <!-- generated:figure -->
 
-**2,350 of 3,897 scenarios pass (60.30%), 223 fail and 1,324 are unsupported.**
+**2,354 of 3,897 scenarios pass (60.41%), 219 fail and 1,324 are unsupported.**
 
 TCK commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`.
 
 | Outcome | Scenarios | Share | Meaning |
 |---|---|---|---|
 | passed, by running the query | 2,043 | 52.42% | the rows, the side effects and any control query matched, or acetone gave the class of error the TCK demands |
-| passed, by refusing the query | 307 | 7.88% | the TCK demands a compile-time error, and acetone gave it |
-| **failed**, accepted | 209 | 5.36% | the TCK demands a compile-time error, and acetone accepted the query |
+| passed, by refusing the query | 311 | 7.98% | the TCK demands a compile-time error, and acetone gave it |
+| **failed**, accepted | 205 | 5.26% | the TCK demands a compile-time error, and acetone accepted the query |
 | **failed**, refused | 7 | 0.18% | the query is valid, and acetone refused it |
 | **failed**, wrong result | 7 | 0.18% | wrong rows, wrong side effects, an error when run, or no error where the TCK demands one |
 | unsupported, deferred syntax | 1,169 | 30.00% | acetone refused syntax or a function it does not claim to support |
@@ -34,7 +34,7 @@ By area of the corpus:
 
 | Area | Scenarios | Passed | Failed | Unsupported | Pass rate |
 |---|---|---|---|---|---|
-| clauses | 1,251 | 989 | 54 | 208 | 79.06% |
+| clauses | 1,251 | 993 | 50 | 208 | 79.38% |
 | expressions | 2,616 | 1,350 | 169 | 1,097 | 51.61% |
 | useCases | 30 | 11 | 0 | 19 | 36.67% |
 
@@ -93,11 +93,9 @@ result on others.
 | `SyntaxError: UnexpectedSyntax` | 11 |
 | `SyntaxError: InvalidParameterUse` | 4 |
 | `SyntaxError: NegativeIntegerArgument` | 4 |
-| `SyntaxError: NonConstantExpression` | 3 |
 | `SyntaxError: InvalidDelete` | 2 |
 | `SyntaxError: UndefinedVariable` | 2 |
 | `SyntaxError: VariableAlreadyBound` | 2 |
-| `SyntaxError: AmbiguousAggregationExpression` | 1 |
 | `SyntaxError: FloatingPointOverflow` | 1 |
 | `SyntaxError: RelationshipUniquenessViolation` | 1 |
 
