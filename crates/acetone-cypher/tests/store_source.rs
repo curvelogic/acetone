@@ -1385,7 +1385,7 @@ fn candidate_budget_tracks_estimated_scan_cost() {
 /// equality did not, so the hint had no values to seek with.
 #[test]
 fn where_equality_uses_the_index() {
-    use acetone_cypher::bind::bound::IndexHint;
+    use acetone_cypher::bind::bound::{IndexHint, Pin, PinPlace};
     use acetone_cypher::{bind, parse};
 
     let catalogue = {
@@ -1412,11 +1412,11 @@ fn where_equality_uses_the_index() {
         None
     };
 
-    // The WHERE form now attaches an IndexSeek carrying its own value.
+    let from_where = |pins: &[Vec<Pin>]| matches!(pins[0][0].place, PinPlace::Where { .. });
     match hint_for("MATCH (n:H) WHERE n.b = 3 RETURN n") {
-        Some(IndexHint::IndexSeek { name, values, .. }) => {
+        Some(IndexHint::IndexSeek { name, pins, .. }) => {
             assert_eq!(name, "h_b");
-            assert!(values.is_some(), "the hint must carry the WHERE's value");
+            assert!(from_where(&pins), "the pin must name the WHERE's value");
         }
         other => panic!("expected an IndexSeek from WHERE, got {other:?}"),
     }
@@ -1427,20 +1427,19 @@ fn where_equality_uses_the_index() {
     ));
     // A key pin in WHERE becomes a KeySeek, as it does inline.
     match hint_for("MATCH (n:H) WHERE n.id = 7 RETURN n") {
-        Some(IndexHint::KeySeek { key, values, .. }) => {
+        Some(IndexHint::KeySeek { key, pins, .. }) => {
             assert_eq!(key, vec!["id".to_string()]);
-            assert!(values.is_some());
+            assert!(from_where(&pins));
         }
         other => panic!("expected a KeySeek from WHERE, got {other:?}"),
     }
-    // The inline form is unchanged and still reads from the pattern map.
     match hint_for("MATCH (n:H {b: 3}) RETURN n") {
-        Some(IndexHint::IndexSeek { values, .. }) => {
-            assert!(values.is_none(), "inline pins still read the pattern map")
+        Some(IndexHint::IndexSeek { pins, .. }) => {
+            assert_eq!(pins[0][0].place, PinPlace::Inline(0));
         }
         other => panic!("expected an inline IndexSeek, got {other:?}"),
     }
-    // A non-constant comparison pins nothing.
+    // The node's own property pins nothing.
     assert!(hint_for("MATCH (n:H) WHERE n.b = n.id RETURN n").is_none());
     // OR is not a pin.
     assert!(hint_for("MATCH (n:H) WHERE n.b = 3 OR n.b = 4 RETURN n").is_none());

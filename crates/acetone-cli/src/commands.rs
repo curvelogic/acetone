@@ -765,8 +765,8 @@ fn branch(
     let repo = open(repo_path, graph)?;
     if let Some(name) = delete {
         // Ref removal only: the commits stay in the store, reachable by
-        // hash, until a git-level gc expires them (acetone gc never
-        // deletes). The library refuses to delete the checked-out branch.
+        // hash, until `gc`'s grace period is over. The library refuses to
+        // delete the checked-out branch.
         let was = repo
             .delete_branch(name)
             .with_context(|| format!("deleting branch {name:?}"))?;
@@ -1926,12 +1926,34 @@ fn migrate(
     let transform = Rechunk::from_raw(min_bytes, mask_bits, max_bytes)
         .context("invalid target chunk parameters")?;
     let report = rewrite_history(&repo, &transform).context("rewriting history")?;
+    if let Some(journal) = &report.recovered {
+        outln!(
+            "migrate: finished an interrupted migration ({})",
+            journal
+                .transform
+                .as_deref()
+                .map_or("which one is not recorded".into(), sanitise_line)
+        );
+        if let Some(backup) = journal.backup_prefix(repo.namespace()) {
+            outln!("the history before it is kept under {backup}");
+        }
+    }
+    let Some(backup) = &report.backup_prefix else {
+        let more = if report.recovered.is_some() {
+            "more "
+        } else {
+            ""
+        };
+        outln!("migrate: nothing {more}to change");
+        return Ok(());
+    };
     outln!(
         "migrate: rewrote {} commit(s), updated {} ref(s), rewrote {} annotated tag(s)",
         report.commits_rewritten,
         report.refs_updated,
         report.tags_rewritten
     );
+    outln!("the old history is kept under {backup}");
     Ok(())
 }
 
@@ -1962,7 +1984,7 @@ fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<
     );
     if stats.expired > 0 || stats.unexpired > 0 {
         outln!(
-            "deleted {} unreachable object(s); {} still in the grace period",
+            "deleted {} unreachable object(s); {} kept for now",
             stats.expired,
             stats.unexpired
         );

@@ -61,7 +61,8 @@ const MIN_TEMP_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) struct Expired {
     /// Objects deleted.
     pub(crate) deleted: usize,
-    /// acetone's unreachable objects still inside the grace period.
+    /// acetone's unreachable objects kept, whether for the grace period or for
+    /// what may need them.
     pub(crate) waiting: usize,
     /// Why nothing was deleted although some objects were due, if so.
     pub(crate) skipped: Option<&'static str>,

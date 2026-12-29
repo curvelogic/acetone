@@ -1692,19 +1692,19 @@ pub type acetone_cypher::bind::bound::EntityKind::Output = T
 pub enum acetone_cypher::bind::bound::IndexHint
 pub acetone_cypher::bind::bound::IndexHint::IndexRange
 pub acetone_cypher::bind::bound::IndexHint::IndexRange::label: alloc::string::String
-pub acetone_cypher::bind::bound::IndexHint::IndexRange::lower: core::option::Option<(acetone_cypher::bind::bound::RangeBound, bool)>
+pub acetone_cypher::bind::bound::IndexHint::IndexRange::lower: alloc::vec::Vec<(acetone_cypher::bind::bound::Pin, bool)>
 pub acetone_cypher::bind::bound::IndexHint::IndexRange::name: alloc::string::String
 pub acetone_cypher::bind::bound::IndexHint::IndexRange::property: alloc::string::String
-pub acetone_cypher::bind::bound::IndexHint::IndexRange::upper: core::option::Option<(acetone_cypher::bind::bound::RangeBound, bool)>
+pub acetone_cypher::bind::bound::IndexHint::IndexRange::upper: alloc::vec::Vec<(acetone_cypher::bind::bound::Pin, bool)>
 pub acetone_cypher::bind::bound::IndexHint::IndexSeek
 pub acetone_cypher::bind::bound::IndexHint::IndexSeek::label: alloc::string::String
 pub acetone_cypher::bind::bound::IndexHint::IndexSeek::name: alloc::string::String
+pub acetone_cypher::bind::bound::IndexHint::IndexSeek::pins: alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::bind::bound::Pin>>
 pub acetone_cypher::bind::bound::IndexHint::IndexSeek::properties: alloc::vec::Vec<alloc::string::String>
-pub acetone_cypher::bind::bound::IndexHint::IndexSeek::values: core::option::Option<alloc::vec::Vec<acetone_cypher::bind::bound::RangeBound>>
 pub acetone_cypher::bind::bound::IndexHint::KeySeek
 pub acetone_cypher::bind::bound::IndexHint::KeySeek::key: alloc::vec::Vec<alloc::string::String>
 pub acetone_cypher::bind::bound::IndexHint::KeySeek::label: alloc::string::String
-pub acetone_cypher::bind::bound::IndexHint::KeySeek::values: core::option::Option<alloc::vec::Vec<acetone_cypher::bind::bound::RangeBound>>
+pub acetone_cypher::bind::bound::IndexHint::KeySeek::pins: alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::bind::bound::Pin>>
 impl core::clone::Clone for acetone_cypher::bind::bound::IndexHint
 pub fn acetone_cypher::bind::bound::IndexHint::clone(&self) -> acetone_cypher::bind::bound::IndexHint
 impl core::cmp::PartialEq for acetone_cypher::bind::bound::IndexHint
@@ -1743,47 +1743,50 @@ impl<T> core::convert::From<T> for acetone_cypher::bind::bound::IndexHint
 pub fn acetone_cypher::bind::bound::IndexHint::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_cypher::bind::bound::IndexHint
 pub type acetone_cypher::bind::bound::IndexHint::Output = T
-pub enum acetone_cypher::bind::bound::RangeBound
-pub acetone_cypher::bind::bound::RangeBound::Literal(acetone_cypher::ast::Literal)
-pub acetone_cypher::bind::bound::RangeBound::Parameter(alloc::string::String)
-impl core::clone::Clone for acetone_cypher::bind::bound::RangeBound
-pub fn acetone_cypher::bind::bound::RangeBound::clone(&self) -> acetone_cypher::bind::bound::RangeBound
-impl core::cmp::PartialEq for acetone_cypher::bind::bound::RangeBound
-pub fn acetone_cypher::bind::bound::RangeBound::eq(&self, &acetone_cypher::bind::bound::RangeBound) -> bool
-impl core::fmt::Debug for acetone_cypher::bind::bound::RangeBound
-pub fn acetone_cypher::bind::bound::RangeBound::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for acetone_cypher::bind::bound::RangeBound
-impl core::marker::Freeze for acetone_cypher::bind::bound::RangeBound
-impl core::marker::Send for acetone_cypher::bind::bound::RangeBound
-impl core::marker::Sync for acetone_cypher::bind::bound::RangeBound
-impl core::marker::Unpin for acetone_cypher::bind::bound::RangeBound
-impl core::marker::UnsafeUnpin for acetone_cypher::bind::bound::RangeBound
-impl core::panic::unwind_safe::RefUnwindSafe for acetone_cypher::bind::bound::RangeBound
-impl core::panic::unwind_safe::UnwindSafe for acetone_cypher::bind::bound::RangeBound
-impl<T, U> core::convert::Into<U> for acetone_cypher::bind::bound::RangeBound where U: core::convert::From<T>
-pub fn acetone_cypher::bind::bound::RangeBound::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for acetone_cypher::bind::bound::RangeBound where U: core::convert::Into<T>
-pub type acetone_cypher::bind::bound::RangeBound::Error = core::convert::Infallible
-pub fn acetone_cypher::bind::bound::RangeBound::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for acetone_cypher::bind::bound::RangeBound where U: core::convert::TryFrom<T>
-pub type acetone_cypher::bind::bound::RangeBound::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn acetone_cypher::bind::bound::RangeBound::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for acetone_cypher::bind::bound::RangeBound where T: core::clone::Clone
-pub type acetone_cypher::bind::bound::RangeBound::Owned = T
-pub fn acetone_cypher::bind::bound::RangeBound::clone_into(&self, &mut T)
-pub fn acetone_cypher::bind::bound::RangeBound::to_owned(&self) -> T
-impl<T> core::any::Any for acetone_cypher::bind::bound::RangeBound where T: 'static + ?core::marker::Sized
-pub fn acetone_cypher::bind::bound::RangeBound::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for acetone_cypher::bind::bound::RangeBound where T: ?core::marker::Sized
-pub fn acetone_cypher::bind::bound::RangeBound::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for acetone_cypher::bind::bound::RangeBound where T: ?core::marker::Sized
-pub fn acetone_cypher::bind::bound::RangeBound::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for acetone_cypher::bind::bound::RangeBound where T: core::clone::Clone
-pub unsafe fn acetone_cypher::bind::bound::RangeBound::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for acetone_cypher::bind::bound::RangeBound
-pub fn acetone_cypher::bind::bound::RangeBound::from(T) -> T
-impl<T> typenum::type_operators::Same for acetone_cypher::bind::bound::RangeBound
-pub type acetone_cypher::bind::bound::RangeBound::Output = T
+pub enum acetone_cypher::bind::bound::PinPlace
+pub acetone_cypher::bind::bound::PinPlace::Inline(usize)
+pub acetone_cypher::bind::bound::PinPlace::Where
+pub acetone_cypher::bind::bound::PinPlace::Where::conjunct: usize
+pub acetone_cypher::bind::bound::PinPlace::Where::on_left: bool
+impl core::clone::Clone for acetone_cypher::bind::bound::PinPlace
+pub fn acetone_cypher::bind::bound::PinPlace::clone(&self) -> acetone_cypher::bind::bound::PinPlace
+impl core::cmp::PartialEq for acetone_cypher::bind::bound::PinPlace
+pub fn acetone_cypher::bind::bound::PinPlace::eq(&self, &acetone_cypher::bind::bound::PinPlace) -> bool
+impl core::fmt::Debug for acetone_cypher::bind::bound::PinPlace
+pub fn acetone_cypher::bind::bound::PinPlace::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for acetone_cypher::bind::bound::PinPlace
+impl core::marker::StructuralPartialEq for acetone_cypher::bind::bound::PinPlace
+impl core::marker::Freeze for acetone_cypher::bind::bound::PinPlace
+impl core::marker::Send for acetone_cypher::bind::bound::PinPlace
+impl core::marker::Sync for acetone_cypher::bind::bound::PinPlace
+impl core::marker::Unpin for acetone_cypher::bind::bound::PinPlace
+impl core::marker::UnsafeUnpin for acetone_cypher::bind::bound::PinPlace
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_cypher::bind::bound::PinPlace
+impl core::panic::unwind_safe::UnwindSafe for acetone_cypher::bind::bound::PinPlace
+impl<T, U> core::convert::Into<U> for acetone_cypher::bind::bound::PinPlace where U: core::convert::From<T>
+pub fn acetone_cypher::bind::bound::PinPlace::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_cypher::bind::bound::PinPlace where U: core::convert::Into<T>
+pub type acetone_cypher::bind::bound::PinPlace::Error = core::convert::Infallible
+pub fn acetone_cypher::bind::bound::PinPlace::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_cypher::bind::bound::PinPlace where U: core::convert::TryFrom<T>
+pub type acetone_cypher::bind::bound::PinPlace::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_cypher::bind::bound::PinPlace::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_cypher::bind::bound::PinPlace where T: core::clone::Clone
+pub type acetone_cypher::bind::bound::PinPlace::Owned = T
+pub fn acetone_cypher::bind::bound::PinPlace::clone_into(&self, &mut T)
+pub fn acetone_cypher::bind::bound::PinPlace::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_cypher::bind::bound::PinPlace where T: 'static + ?core::marker::Sized
+pub fn acetone_cypher::bind::bound::PinPlace::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_cypher::bind::bound::PinPlace where T: ?core::marker::Sized
+pub fn acetone_cypher::bind::bound::PinPlace::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_cypher::bind::bound::PinPlace where T: ?core::marker::Sized
+pub fn acetone_cypher::bind::bound::PinPlace::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_cypher::bind::bound::PinPlace where T: core::clone::Clone
+pub unsafe fn acetone_cypher::bind::bound::PinPlace::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_cypher::bind::bound::PinPlace
+pub fn acetone_cypher::bind::bound::PinPlace::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_cypher::bind::bound::PinPlace
+pub type acetone_cypher::bind::bound::PinPlace::Output = T
 pub struct acetone_cypher::bind::bound::AggregateDef
 pub acetone_cypher::bind::bound::AggregateDef::name: &'static str
 impl core::cmp::Eq for acetone_cypher::bind::bound::AggregateDef
@@ -1856,6 +1859,7 @@ pub fn acetone_cypher::bind::bound::BoundNodePattern::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_cypher::bind::bound::BoundNodePattern
 pub type acetone_cypher::bind::bound::BoundNodePattern::Output = T
 pub struct acetone_cypher::bind::bound::BoundPathPattern
+pub acetone_cypher::bind::bound::BoundPathPattern::own_reads: core::option::Option<alloc::vec::Vec<acetone_cypher::bind::bound::VarId>>
 pub acetone_cypher::bind::bound::BoundPathPattern::path_var: core::option::Option<acetone_cypher::bind::bound::VarId>
 pub acetone_cypher::bind::bound::BoundPathPattern::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::bound::BoundPathPattern::start: acetone_cypher::bind::bound::BoundNodePattern
@@ -2093,6 +2097,48 @@ impl<T> core::convert::From<T> for acetone_cypher::bind::bound::FunctionDef
 pub fn acetone_cypher::bind::bound::FunctionDef::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_cypher::bind::bound::FunctionDef
 pub type acetone_cypher::bind::bound::FunctionDef::Output = T
+pub struct acetone_cypher::bind::bound::Pin
+pub acetone_cypher::bind::bound::Pin::list: bool
+pub acetone_cypher::bind::bound::Pin::place: acetone_cypher::bind::bound::PinPlace
+pub acetone_cypher::bind::bound::Pin::reads: alloc::vec::Vec<acetone_cypher::bind::bound::VarId>
+impl core::clone::Clone for acetone_cypher::bind::bound::Pin
+pub fn acetone_cypher::bind::bound::Pin::clone(&self) -> acetone_cypher::bind::bound::Pin
+impl core::cmp::PartialEq for acetone_cypher::bind::bound::Pin
+pub fn acetone_cypher::bind::bound::Pin::eq(&self, &acetone_cypher::bind::bound::Pin) -> bool
+impl core::fmt::Debug for acetone_cypher::bind::bound::Pin
+pub fn acetone_cypher::bind::bound::Pin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_cypher::bind::bound::Pin
+impl core::marker::Freeze for acetone_cypher::bind::bound::Pin
+impl core::marker::Send for acetone_cypher::bind::bound::Pin
+impl core::marker::Sync for acetone_cypher::bind::bound::Pin
+impl core::marker::Unpin for acetone_cypher::bind::bound::Pin
+impl core::marker::UnsafeUnpin for acetone_cypher::bind::bound::Pin
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_cypher::bind::bound::Pin
+impl core::panic::unwind_safe::UnwindSafe for acetone_cypher::bind::bound::Pin
+impl<T, U> core::convert::Into<U> for acetone_cypher::bind::bound::Pin where U: core::convert::From<T>
+pub fn acetone_cypher::bind::bound::Pin::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_cypher::bind::bound::Pin where U: core::convert::Into<T>
+pub type acetone_cypher::bind::bound::Pin::Error = core::convert::Infallible
+pub fn acetone_cypher::bind::bound::Pin::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_cypher::bind::bound::Pin where U: core::convert::TryFrom<T>
+pub type acetone_cypher::bind::bound::Pin::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_cypher::bind::bound::Pin::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_cypher::bind::bound::Pin where T: core::clone::Clone
+pub type acetone_cypher::bind::bound::Pin::Owned = T
+pub fn acetone_cypher::bind::bound::Pin::clone_into(&self, &mut T)
+pub fn acetone_cypher::bind::bound::Pin::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_cypher::bind::bound::Pin where T: 'static + ?core::marker::Sized
+pub fn acetone_cypher::bind::bound::Pin::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_cypher::bind::bound::Pin where T: ?core::marker::Sized
+pub fn acetone_cypher::bind::bound::Pin::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_cypher::bind::bound::Pin where T: ?core::marker::Sized
+pub fn acetone_cypher::bind::bound::Pin::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_cypher::bind::bound::Pin where T: core::clone::Clone
+pub unsafe fn acetone_cypher::bind::bound::Pin::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_cypher::bind::bound::Pin
+pub fn acetone_cypher::bind::bound::Pin::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_cypher::bind::bound::Pin
+pub type acetone_cypher::bind::bound::Pin::Output = T
 pub struct acetone_cypher::bind::bound::ProcedureDef
 pub acetone_cypher::bind::bound::ProcedureDef::identifier_yields: &'static [&'static str]
 pub acetone_cypher::bind::bound::ProcedureDef::max_args: usize
@@ -2888,19 +2934,19 @@ pub type acetone_cypher::bind::bound::EntityKind::Output = T
 pub enum acetone_cypher::bind::IndexHint
 pub acetone_cypher::bind::IndexHint::IndexRange
 pub acetone_cypher::bind::IndexHint::IndexRange::label: alloc::string::String
-pub acetone_cypher::bind::IndexHint::IndexRange::lower: core::option::Option<(acetone_cypher::bind::bound::RangeBound, bool)>
+pub acetone_cypher::bind::IndexHint::IndexRange::lower: alloc::vec::Vec<(acetone_cypher::bind::bound::Pin, bool)>
 pub acetone_cypher::bind::IndexHint::IndexRange::name: alloc::string::String
 pub acetone_cypher::bind::IndexHint::IndexRange::property: alloc::string::String
-pub acetone_cypher::bind::IndexHint::IndexRange::upper: core::option::Option<(acetone_cypher::bind::bound::RangeBound, bool)>
+pub acetone_cypher::bind::IndexHint::IndexRange::upper: alloc::vec::Vec<(acetone_cypher::bind::bound::Pin, bool)>
 pub acetone_cypher::bind::IndexHint::IndexSeek
 pub acetone_cypher::bind::IndexHint::IndexSeek::label: alloc::string::String
 pub acetone_cypher::bind::IndexHint::IndexSeek::name: alloc::string::String
+pub acetone_cypher::bind::IndexHint::IndexSeek::pins: alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::bind::bound::Pin>>
 pub acetone_cypher::bind::IndexHint::IndexSeek::properties: alloc::vec::Vec<alloc::string::String>
-pub acetone_cypher::bind::IndexHint::IndexSeek::values: core::option::Option<alloc::vec::Vec<acetone_cypher::bind::bound::RangeBound>>
 pub acetone_cypher::bind::IndexHint::KeySeek
 pub acetone_cypher::bind::IndexHint::KeySeek::key: alloc::vec::Vec<alloc::string::String>
 pub acetone_cypher::bind::IndexHint::KeySeek::label: alloc::string::String
-pub acetone_cypher::bind::IndexHint::KeySeek::values: core::option::Option<alloc::vec::Vec<acetone_cypher::bind::bound::RangeBound>>
+pub acetone_cypher::bind::IndexHint::KeySeek::pins: alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::bind::bound::Pin>>
 impl core::clone::Clone for acetone_cypher::bind::bound::IndexHint
 pub fn acetone_cypher::bind::bound::IndexHint::clone(&self) -> acetone_cypher::bind::bound::IndexHint
 impl core::cmp::PartialEq for acetone_cypher::bind::bound::IndexHint
@@ -3168,6 +3214,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index(&self, &str,
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl core::default::Default for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::default() -> acetone_cypher::exec::adapter::GraphSnapshot
@@ -3621,6 +3668,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index(&self, &str, &[a
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl core::marker::Freeze for acetone_cypher::exec::source::EmptyGraph
 impl core::marker::Send for acetone_cypher::exec::source::EmptyGraph
@@ -3663,6 +3711,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index(&self, &str, &[
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl core::default::Default for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::default() -> acetone_cypher::exec::source::MemoryGraph
@@ -3752,6 +3801,7 @@ impl<T> core::convert::From<T> for acetone_cypher::exec::source::SingleVersion<'
 pub fn acetone_cypher::exec::source::SingleVersion<'a>::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_cypher::exec::source::SingleVersion<'a>
 pub type acetone_cypher::exec::source::SingleVersion<'a>::Output = T
+pub const acetone_cypher::exec::source::CANDIDATE_FLOOR: usize
 pub trait acetone_cypher::exec::source::GraphSource
 pub fn acetone_cypher::exec::source::GraphSource::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::GraphSource::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -3760,6 +3810,7 @@ pub fn acetone_cypher::exec::source::GraphSource::nodes_by_index(&self, &str, &[
 pub fn acetone_cypher::exec::source::GraphSource::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::GraphSource::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::GraphSource::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::GraphSource::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::GraphSource::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -3769,6 +3820,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index(&self, &str,
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::EmptyGraph
 pub fn acetone_cypher::exec::source::EmptyGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -3778,6 +3830,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index(&self, &str, &[a
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -3787,6 +3840,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index(&self, &str, &[
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::store_source::StoreBackedSource<'_>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -3796,6 +3850,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::write::MutableGraph<'_>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -3805,6 +3860,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index(&self, &str
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 pub trait acetone_cypher::exec::source::ProcedureProvider
 pub fn acetone_cypher::exec::source::ProcedureProvider::call(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::result::Result<alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::exec::value::Value>>, alloc::string::String>
@@ -3829,6 +3885,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl<'s> !core::marker::Freeze for acetone_cypher::exec::store_source::StoreBackedSource<'s>
 impl<'s> !core::marker::Send for acetone_cypher::exec::store_source::StoreBackedSource<'s>
@@ -4118,6 +4175,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index(&self, &str
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl<'a> core::marker::Freeze for acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> !core::marker::Send for acetone_cypher::exec::write::MutableGraph<'a>
@@ -4522,6 +4580,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index(&self, &str, &[a
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl core::marker::Freeze for acetone_cypher::exec::source::EmptyGraph
 impl core::marker::Send for acetone_cypher::exec::source::EmptyGraph
@@ -4596,6 +4655,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index(&self, &str,
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl core::default::Default for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::default() -> acetone_cypher::exec::adapter::GraphSnapshot
@@ -4642,6 +4702,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index(&self, &str, &[
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl core::default::Default for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::default() -> acetone_cypher::exec::source::MemoryGraph
@@ -4701,6 +4762,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index(&self, &str
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl<'a> core::marker::Freeze for acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> !core::marker::Send for acetone_cypher::exec::write::MutableGraph<'a>
@@ -4945,6 +5007,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl<'s> !core::marker::Freeze for acetone_cypher::exec::store_source::StoreBackedSource<'s>
 impl<'s> !core::marker::Send for acetone_cypher::exec::store_source::StoreBackedSource<'s>
@@ -5071,6 +5134,7 @@ pub fn acetone_cypher::exec::GraphSource::nodes_by_index(&self, &str, &[alloc::s
 pub fn acetone_cypher::exec::GraphSource::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::GraphSource::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::GraphSource::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::GraphSource::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::GraphSource::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -5080,6 +5144,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index(&self, &str,
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::EmptyGraph
 pub fn acetone_cypher::exec::source::EmptyGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -5089,6 +5154,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index(&self, &str, &[a
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -5098,6 +5164,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index(&self, &str, &[
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::store_source::StoreBackedSource<'_>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -5107,6 +5174,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::write::MutableGraph<'_>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
@@ -5116,6 +5184,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index(&self, &str
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_index_range(&self, &str, &str, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>, core::option::Option<(&acetone_cypher::exec::value::Value, bool)>) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::option::Option<alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
 pub trait acetone_cypher::exec::ProcedureProvider
 pub fn acetone_cypher::exec::ProcedureProvider::call(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::result::Result<alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::exec::value::Value>>, alloc::string::String>

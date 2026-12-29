@@ -66,6 +66,9 @@ the `.acetone/` tree from the transformed manifest but writes explicit
 author/committer identities, timestamps and a verbatim message. This is the
 minimal fidelity a credible history rewrite needs and is independently useful.
 
+*Amended by ADR-0097: `migrate` also refuses while another worktree has a
+workspace, and keeps the old branches and tags under backup refs.*
+
 ## Consequences
 
 - `acetone-store`: `Commit` gains `author`/`committer: Identity`; new

@@ -1174,6 +1174,70 @@ impl GitStore {
         Ok(found)
     }
 
+    /// The other worktrees of this repository that hold any ref in `names`, as
+    /// paths to show a user, each with the names it holds, the main one first.
+    /// A linked worktree counts whether or not its directory still exists,
+    /// until `git worktree prune` forgets it. One that cannot be read is an
+    /// error, so that a guard built on this does not fail open.
+    pub fn other_worktrees_with_ref(
+        &self,
+        names: &[&str],
+    ) -> Result<Vec<(PathBuf, Vec<String>)>, StoreError> {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let same = |a: &Path, b: &Path| real(a) == real(b);
+        let unreadable = |shown: &Path, e: &dyn std::fmt::Display| {
+            StoreError::corrupt(
+                "another worktree",
+                format!(
+                    "cannot read the worktree at {}: {}",
+                    shown.display(),
+                    reason(&e)
+                ),
+            )
+        };
+        let mut found = Vec::new();
+        let mut check = |repo: &gix::Repository, shown: PathBuf| -> Result<(), StoreError> {
+            let mut held = Vec::new();
+            for name in names {
+                if repo
+                    .try_find_reference(*name)
+                    .map_err(|e| unreadable(&shown, &e))?
+                    .is_some()
+                {
+                    held.push((*name).to_owned());
+                }
+            }
+            if !held.is_empty() {
+                found.push((shown, held));
+            }
+            Ok(())
+        };
+        if !same(self.repo.common_dir(), self.repo.git_dir()) {
+            let common = self.repo.common_dir();
+            let main = gix::open_opts(common, Self::isolated_open_options())
+                .map_err(|e| unreadable(common, &e))?;
+            let shown = real(main.workdir().unwrap_or(main.git_dir()));
+            check(&main, shown)?;
+        }
+        for proxy in self
+            .repo
+            .worktrees()
+            .map_err(|e| StoreError::backend("listing worktrees", e))?
+        {
+            if same(proxy.git_dir(), self.repo.git_dir()) {
+                continue;
+            }
+            let shown = proxy
+                .base()
+                .unwrap_or_else(|_| proxy.git_dir().to_path_buf());
+            let worktree = proxy
+                .into_repo_with_possibly_inaccessible_worktree()
+                .map_err(|e| unreadable(&shown, &e))?;
+            check(&worktree, shown)?;
+        }
+        Ok(found)
+    }
+
     /// Delete `name` only while it still holds `expected`; otherwise fail with
     /// [`StoreError::CasFailed`]. An absent ref also fails.
     pub fn delete_ref_at(&self, name: &str, expected: &Hash) -> Result<(), StoreError> {

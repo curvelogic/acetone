@@ -439,6 +439,9 @@ impl<T> typenum::type_operators::Same for acetone_graph::diff::NodeChange
 pub type acetone_graph::diff::NodeChange::Output = T
 pub mod acetone_graph::error
 #[non_exhaustive] pub enum acetone_graph::error::GraphError
+pub acetone_graph::error::GraphError::AfterRecovery
+pub acetone_graph::error::GraphError::AfterRecovery::backups: core::option::Option<alloc::string::String>
+pub acetone_graph::error::GraphError::AfterRecovery::source: alloc::boxed::Box<acetone_graph::error::GraphError>
 pub acetone_graph::error::GraphError::AmbiguousAttach
 pub acetone_graph::error::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::error::GraphError::AmbiguousRefspec
@@ -551,6 +554,9 @@ pub acetone_graph::error::GraphError::NodeContradictsKey(alloc::string::String)
 pub acetone_graph::error::GraphError::NotACommit
 pub acetone_graph::error::GraphError::NotACommit::name: alloc::string::String
 pub acetone_graph::error::GraphError::NothingToCommit
+pub acetone_graph::error::GraphError::OtherWorkspaces
+pub acetone_graph::error::GraphError::OtherWorkspaces::interrupted: bool
+pub acetone_graph::error::GraphError::OtherWorkspaces::worktrees: alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>
 pub acetone_graph::error::GraphError::Prolly(acetone_prolly::error::ProllyError)
 pub acetone_graph::error::GraphError::PropertyTypeViolation
 pub acetone_graph::error::GraphError::PropertyTypeViolation::actual: &'static str
@@ -1748,7 +1754,9 @@ pub fn acetone_graph::merge::merge_manifests<S: acetone_store::store::ChunkStore
 pub mod acetone_graph::migrate
 pub struct acetone_graph::migrate::MigrateJournal
 pub acetone_graph::migrate::MigrateJournal::swings: alloc::vec::Vec<acetone_store::store::RefSwing>
+pub acetone_graph::migrate::MigrateJournal::transform: core::option::Option<alloc::string::String>
 impl acetone_graph::migrate::MigrateJournal
+pub fn acetone_graph::migrate::MigrateJournal::backup_prefix(&self, &acetone_graph::refns::GraphRefNamespace) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::migrate::MigrateJournal::decode(&[u8]) -> core::result::Result<Self, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::MigrateJournal::encode(&self) -> alloc::vec::Vec<u8>
 impl core::clone::Clone for acetone_graph::migrate::MigrateJournal
@@ -1795,7 +1803,9 @@ pub fn acetone_graph::migrate::MigrateJournal::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::migrate::MigrateJournal
 pub type acetone_graph::migrate::MigrateJournal::Output = T
 pub struct acetone_graph::migrate::MigrateReport
+pub acetone_graph::migrate::MigrateReport::backup_prefix: core::option::Option<alloc::string::String>
 pub acetone_graph::migrate::MigrateReport::commits_rewritten: usize
+pub acetone_graph::migrate::MigrateReport::recovered: core::option::Option<acetone_graph::migrate::MigrateJournal>
 pub acetone_graph::migrate::MigrateReport::refs_updated: usize
 pub acetone_graph::migrate::MigrateReport::tags_rewritten: usize
 impl core::clone::Clone for acetone_graph::migrate::MigrateReport
@@ -1846,6 +1856,7 @@ impl acetone_graph::migrate::Rechunk
 pub fn acetone_graph::migrate::Rechunk::from_raw(u32, u32, u32) -> core::result::Result<Self, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::Rechunk::new(acetone_prolly::chunker::ChunkParams) -> Self
 impl acetone_graph::migrate::FormatTransform for acetone_graph::migrate::Rechunk
+pub fn acetone_graph::migrate::Rechunk::describe(&self) -> alloc::string::String
 pub fn acetone_graph::migrate::Rechunk::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 impl core::marker::Freeze for acetone_graph::migrate::Rechunk
 impl core::marker::Send for acetone_graph::migrate::Rechunk
@@ -1873,8 +1884,10 @@ pub fn acetone_graph::migrate::Rechunk::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::migrate::Rechunk
 pub type acetone_graph::migrate::Rechunk::Output = T
 pub trait acetone_graph::migrate::FormatTransform
+pub fn acetone_graph::migrate::FormatTransform::describe(&self) -> alloc::string::String
 pub fn acetone_graph::migrate::FormatTransform::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 impl acetone_graph::migrate::FormatTransform for acetone_graph::migrate::Rechunk
+pub fn acetone_graph::migrate::Rechunk::describe(&self) -> alloc::string::String
 pub fn acetone_graph::migrate::Rechunk::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::pending_migration(&acetone_graph::repo::Repository) -> core::result::Result<core::option::Option<acetone_graph::migrate::MigrateJournal>, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::rewrite_history(&acetone_graph::repo::Repository, &dyn acetone_graph::migrate::FormatTransform) -> core::result::Result<acetone_graph::migrate::MigrateReport, acetone_graph::error::GraphError>
@@ -1889,6 +1902,7 @@ pub fn acetone_graph::refns::GraphRefNamespace::head_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::legacy_merge_head_ref(&self) -> core::option::Option<&str>
 pub fn acetone_graph::refns::GraphRefNamespace::legacy_workspace_ref(&self) -> core::option::Option<&str>
 pub fn acetone_graph::refns::GraphRefNamespace::merge_head_ref(&self) -> &str
+pub fn acetone_graph::refns::GraphRefNamespace::migrate_backup_prefix(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::migrate_journal_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::owns_ref(&self, &str) -> bool
 pub fn acetone_graph::refns::GraphRefNamespace::owns_whole_repo(&self) -> bool
@@ -2393,6 +2407,9 @@ pub fn acetone_graph::fsck::FindingKind::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::fsck::FindingKind
 pub type acetone_graph::fsck::FindingKind::Output = T
 #[non_exhaustive] pub enum acetone_graph::GraphError
+pub acetone_graph::GraphError::AfterRecovery
+pub acetone_graph::GraphError::AfterRecovery::backups: core::option::Option<alloc::string::String>
+pub acetone_graph::GraphError::AfterRecovery::source: alloc::boxed::Box<acetone_graph::error::GraphError>
 pub acetone_graph::GraphError::AmbiguousAttach
 pub acetone_graph::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::GraphError::AmbiguousRefspec
@@ -2505,6 +2522,9 @@ pub acetone_graph::GraphError::NodeContradictsKey(alloc::string::String)
 pub acetone_graph::GraphError::NotACommit
 pub acetone_graph::GraphError::NotACommit::name: alloc::string::String
 pub acetone_graph::GraphError::NothingToCommit
+pub acetone_graph::GraphError::OtherWorkspaces
+pub acetone_graph::GraphError::OtherWorkspaces::interrupted: bool
+pub acetone_graph::GraphError::OtherWorkspaces::worktrees: alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>
 pub acetone_graph::GraphError::Prolly(acetone_prolly::error::ProllyError)
 pub acetone_graph::GraphError::PropertyTypeViolation
 pub acetone_graph::GraphError::PropertyTypeViolation::actual: &'static str
@@ -3039,6 +3059,7 @@ pub fn acetone_graph::refns::GraphRefNamespace::head_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::legacy_merge_head_ref(&self) -> core::option::Option<&str>
 pub fn acetone_graph::refns::GraphRefNamespace::legacy_workspace_ref(&self) -> core::option::Option<&str>
 pub fn acetone_graph::refns::GraphRefNamespace::merge_head_ref(&self) -> &str
+pub fn acetone_graph::refns::GraphRefNamespace::migrate_backup_prefix(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::migrate_journal_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::owns_ref(&self, &str) -> bool
 pub fn acetone_graph::refns::GraphRefNamespace::owns_whole_repo(&self) -> bool
@@ -3214,7 +3235,9 @@ impl<T> typenum::type_operators::Same for acetone_graph::repo::LogEntry
 pub type acetone_graph::repo::LogEntry::Output = T
 pub struct acetone_graph::MigrateJournal
 pub acetone_graph::MigrateJournal::swings: alloc::vec::Vec<acetone_store::store::RefSwing>
+pub acetone_graph::MigrateJournal::transform: core::option::Option<alloc::string::String>
 impl acetone_graph::migrate::MigrateJournal
+pub fn acetone_graph::migrate::MigrateJournal::backup_prefix(&self, &acetone_graph::refns::GraphRefNamespace) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::migrate::MigrateJournal::decode(&[u8]) -> core::result::Result<Self, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::MigrateJournal::encode(&self) -> alloc::vec::Vec<u8>
 impl core::clone::Clone for acetone_graph::migrate::MigrateJournal
@@ -3261,7 +3284,9 @@ pub fn acetone_graph::migrate::MigrateJournal::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::migrate::MigrateJournal
 pub type acetone_graph::migrate::MigrateJournal::Output = T
 pub struct acetone_graph::MigrateReport
+pub acetone_graph::MigrateReport::backup_prefix: core::option::Option<alloc::string::String>
 pub acetone_graph::MigrateReport::commits_rewritten: usize
+pub acetone_graph::MigrateReport::recovered: core::option::Option<acetone_graph::migrate::MigrateJournal>
 pub acetone_graph::MigrateReport::refs_updated: usize
 pub acetone_graph::MigrateReport::tags_rewritten: usize
 impl core::clone::Clone for acetone_graph::migrate::MigrateReport
@@ -3351,6 +3376,7 @@ impl acetone_graph::migrate::Rechunk
 pub fn acetone_graph::migrate::Rechunk::from_raw(u32, u32, u32) -> core::result::Result<Self, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::Rechunk::new(acetone_prolly::chunker::ChunkParams) -> Self
 impl acetone_graph::migrate::FormatTransform for acetone_graph::migrate::Rechunk
+pub fn acetone_graph::migrate::Rechunk::describe(&self) -> alloc::string::String
 pub fn acetone_graph::migrate::Rechunk::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 impl core::marker::Freeze for acetone_graph::migrate::Rechunk
 impl core::marker::Send for acetone_graph::migrate::Rechunk
@@ -3572,8 +3598,10 @@ pub type acetone_graph::lock::WriteLock::Output = T
 pub const acetone_graph::DEFAULT_BRANCH: &str
 pub const acetone_graph::DEFAULT_WORKSPACE: &str
 pub trait acetone_graph::FormatTransform
+pub fn acetone_graph::FormatTransform::describe(&self) -> alloc::string::String
 pub fn acetone_graph::FormatTransform::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 impl acetone_graph::migrate::FormatTransform for acetone_graph::migrate::Rechunk
+pub fn acetone_graph::migrate::Rechunk::describe(&self) -> alloc::string::String
 pub fn acetone_graph::migrate::Rechunk::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub trait acetone_graph::SourceExtractor
 pub fn acetone_graph::SourceExtractor::name(&self) -> &str
