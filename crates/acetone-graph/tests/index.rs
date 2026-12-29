@@ -407,16 +407,7 @@ fn composite_index_maintains_a_value_tuple_and_is_null_blind() {
     );
     assert!(root_before.is_some());
 
-    // fsck (which shares index_entry_key) verifies the composite index clean.
-    let report = fsck::check(&repo).expect("fsck");
-    assert!(
-        !report
-            .findings
-            .iter()
-            .any(|f| matches!(f.kind, FindingKind::IndexInconsistency)),
-        "composite index must be fsck-consistent: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]

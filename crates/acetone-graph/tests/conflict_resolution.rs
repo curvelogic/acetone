@@ -222,6 +222,38 @@ fn resolve_ours_on_a_delete_vs_modify_conflict_deletes_the_node() {
 }
 
 #[test]
+fn taking_the_side_that_deleted_an_edge_leaves_no_reverse_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(1), &record(1)).expect("put");
+    tx.put_node(&node(2), &record(2)).expect("put");
+    tx.put_edge(&edge(1, 2), &edge_record(10)).expect("put");
+    tx.commit("base", &[], None).expect("commit");
+
+    repo.create_branch("other", None).expect("branch");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_edge(&edge(1, 2), &edge_record(11)).expect("put");
+    tx.commit("main changes the edge", &[], None)
+        .expect("commit");
+    repo.checkout_branch("other").expect("checkout");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_edge(&edge(1, 2)).expect("delete");
+    tx.commit("other deletes the edge", &[], None)
+        .expect("commit");
+    repo.checkout_branch("main").expect("checkout");
+
+    match repo.merge("other", "merge other").expect("merge") {
+        MergeOutcome::Conflicts(c) => assert_eq!(c.len(), 1),
+        other => panic!("expected Conflicts, got {other:?}"),
+    }
+    repo.resolve_all(ResolveSide::Theirs).expect("resolve");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    assert!(snapshot.edges().expect("edges").is_empty());
+    assert_sound(&repo);
+}
+
+#[test]
 fn an_ordinary_write_to_a_conflicted_key_resolves_it() {
     // Spec §6: conflicts resolve by ordinary writes too. Writing a custom
     // merged value for the conflicted node clears its conflict, letting the

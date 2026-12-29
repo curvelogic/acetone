@@ -166,6 +166,7 @@ fn run(repo: &Repository, model: &mut Model, ops: &[Op]) {
             // also added and deleted (acetone-dxhx.14), so end it first.
             Op::DeleteNode(_) => {
                 tx.save().expect("save");
+                assert_sound(repo);
                 tx = repo.begin_write().expect("begin");
                 stage(&mut tx, model, op);
                 continue;
