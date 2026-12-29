@@ -5,11 +5,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use acetone_graph::GraphError;
 use acetone_graph::fsck::{self, FindingKind};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
-use acetone_model::manifest::MapRoot;
+use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
 use acetone_store::{ChunkStore, RefStore};
@@ -938,4 +939,111 @@ fn src_of(key: &acetone_model::graph_keys::EdgeKey) -> String {
         Value::String(s) => s.clone(),
         other => format!("{other:?}"),
     }
+}
+
+/// A record holds a list nested this deep. An index entry nests the value one
+/// level further, which is one too many.
+fn deep() -> Value {
+    (0..acetone_model::keys::MAX_DEPTH).fold(Value::List(Vec::new()), |v, _| Value::List(vec![v]))
+}
+
+fn assert_unindexable(result: Result<impl std::fmt::Debug, GraphError>) {
+    let err = result.expect_err("must be refused");
+    assert!(matches!(err, GraphError::Unindexable { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(text.contains("web1") && text.contains("region"), "{text}");
+}
+
+#[test]
+fn a_value_no_index_entry_can_hold_is_refused() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    declare_host_label(&repo);
+    declare_region_index(&repo);
+    let before = repo.workspace_manifest().expect("manifest");
+
+    let put = |property: &str| {
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(&node("Host", "web1"), &record(&[(property, deep())]))
+            .expect("put");
+        tx.commit("deep", &[], None)
+    };
+    assert_unindexable(put("region"));
+    assert_eq!(repo.workspace_manifest().expect("manifest"), before);
+
+    // The same value where nothing indexes it is fine, until something does.
+    put("other").expect("not indexed");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_schema(&SchemaEntry::Index {
+        name: "host_other".into(),
+        def: IndexDef::new("Host", vec!["other".into()]).expect("index"),
+    })
+    .expect("schema");
+    let err = tx.commit("index it", &[], None).expect_err("refused");
+    assert!(matches!(err, GraphError::Unindexable { .. }), "{err:?}");
+}
+
+/// Earlier versions left such a node out of its index and said nothing. `fsck`
+/// must say so, and the write that corrects the value must go through.
+#[test]
+fn a_node_an_earlier_version_left_out_is_reported_and_can_be_corrected() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    declare_host_label(&repo);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node("Host", "web1"), &record(&[("region", deep())]))
+        .expect("put");
+    tx.commit("deep", &[], None).expect("commit");
+    let nodes = repo.workspace_manifest().expect("manifest").nodes;
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_node(&node("Host", "web1")).expect("delete");
+    tx.commit("delete", &[], None).expect("commit");
+    declare_region_index(&repo);
+
+    // The declared index, empty, beside the nodes map that holds the value.
+    let store = repo.store();
+    let manifest = Manifest {
+        nodes,
+        ..repo.workspace_manifest().expect("manifest")
+    };
+    let mut anchors = Vec::new();
+    for map in [
+        &manifest.schema,
+        &manifest.nodes,
+        &manifest.edges_fwd,
+        &manifest.edges_rev,
+    ]
+    .into_iter()
+    .chain(manifest.indexes.values())
+    {
+        let root = map.to_root(manifest.chunk_params).expect("root");
+        anchors.extend(acetone_prolly::reachable_chunks(store, &root).expect("chunks"));
+    }
+    let tree = store
+        .write_workspace_tree(&manifest.encode(), &anchors)
+        .expect("tree");
+    let name = "refs/worktree/acetone/workspace";
+    let current = store.read_ref(name).expect("read");
+    store
+        .write_ref(name, current.as_ref(), &tree)
+        .expect("write");
+
+    let report = fsck::check(&repo).expect("fsck");
+    let found: Vec<_> = report
+        .errors()
+        .filter(|e| e.kind == FindingKind::IndexInconsistency)
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", report.findings);
+    assert!(found[0].to_string().contains("web1"), "{}", found[0]);
+    assert_unindexable(repo.begin_write().expect("begin").reindex());
+
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(
+        &node("Host", "web1"),
+        &record(&[("region", Value::String("eu".into()))]),
+    )
+    .expect("put");
+    tx.commit("correct it", &[], None).expect("commit");
+    assert!(fsck::check(&repo).expect("fsck").is_clean());
+    assert_eq!(index_contents(&repo, "host_region").len(), 1);
 }

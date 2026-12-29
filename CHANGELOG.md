@@ -162,6 +162,16 @@ fine.)
 
 ### Fixed
 
+- **Three integrity checks run in every build, not only in debug builds**
+  (acetone-i0at.8). A write that gives an indexed property a value no index can
+  hold (a list nested about 128 deep) is refused; the node used to be left out
+  of the index without a word, so a query could miss it. `fsck` reports a node
+  left out that way, and storing a shallower value mends the index. Merging
+  versions with different chunk parameters is an error. Reads, scans, diffs
+  and `fsck` now share one check that a chunk lies where the tree says, so a
+  scan or diff refuses some damaged trees it used to read. Format impact:
+  none. Library: new `GraphError::Unindexable`.
+
 - **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
   ADR-0093). An earlier pack used to stay whenever it held one unreachable
   object, and it nearly always did, so every run added a pack. Now `gc` writes

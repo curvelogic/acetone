@@ -29,9 +29,7 @@ use acetone_store::{Bytes, ChunkStore, Hash};
 
 use crate::chunker::{ChunkParams, Chunker};
 use crate::error::ProllyError;
-use crate::node::{
-    NODE_HEADER_LEN, Node, NodeRef, encode_inner_entry, encode_leaf_entry, read_node,
-};
+use crate::node::{Located, NODE_HEADER_LEN, Node, NodeRef, encode_inner_entry, encode_leaf_entry};
 use crate::{BatchOp, MAX_HEIGHT, Root};
 
 /// An entry in some level's serialised stream, in memory.
@@ -50,6 +48,23 @@ impl Entry {
     }
 }
 
+/// An old node carried into a rebuild without being read: what a parent
+/// records about it, and its place in the old tree for when it is read.
+#[derive(Debug, Clone)]
+struct Untouched {
+    node: NodeRef,
+    at: Located,
+}
+
+impl Untouched {
+    fn child(parent: &Located, refs: &[NodeRef], index: usize) -> Self {
+        Untouched {
+            node: refs[index].clone(),
+            at: parent.child(refs, index),
+        }
+    }
+}
+
 /// One item of a level's input stream during a (re)build, in key order.
 #[derive(Debug)]
 enum Item {
@@ -57,15 +72,10 @@ enum Item {
     /// without being read — when the builder sits at a chunk boundary and
     /// the node's own trailing cut is reproducible; otherwise read and
     /// re-chunked.
-    Old { node: NodeRef, is_final: bool },
-    /// An untouched old subtree rooted at `level` (strictly above the
-    /// current one). Passes through unopened unless a shifted boundary
+    Old { node: Untouched, is_final: bool },
+    /// An untouched old subtree rooted strictly above the current level. Passes through unopened unless a shifted boundary
     /// cascades into it, in which case it is expanded one level at a time.
-    Subtree {
-        node: NodeRef,
-        level: u8,
-        is_final: bool,
-    },
+    Subtree { node: Untouched, is_final: bool },
     /// Fresh entries to chunk. `base`, when set, is the old chunk these
     /// entries were derived from (a rewritten leaf, or a re-chunked node):
     /// the predecessor that the pack-on-write consolidator should delta the
@@ -85,18 +95,14 @@ enum OutItem {
     /// verbatim.
     Chunk(NodeRef),
     /// An untouched subtree passed through towards its own level.
-    Subtree {
-        node: NodeRef,
-        level: u8,
-        is_final: bool,
-    },
+    Subtree { node: Untouched, is_final: bool },
 }
 
 /// An internal node read (opened) during descent, recorded so the rebuild
 /// can re-attach it verbatim if its children all survive unchanged.
 #[derive(Debug)]
 struct OpenedInner {
-    node: NodeRef,
+    node: Untouched,
     is_final: bool,
     children: Vec<Hash>,
 }
@@ -235,56 +241,45 @@ fn chunk_level<S: ChunkStore>(
             }
             Item::Old { node, is_final } => {
                 if b.at_boundary() && (!is_final || is_last) {
-                    b.out.push(OutItem::Chunk(node));
+                    b.out.push(OutItem::Chunk(node.node));
                 } else {
                     // Re-chunking an old node: the new chunks it produces are
                     // near-copies of it, so it is their own predecessor.
-                    let n = read_node(store, &node.hash, level, Some(&node.last_key), None)?;
-                    b.current_base = Some(node.hash);
+                    let n = node.at.read(store)?;
+                    b.current_base = Some(node.at.hash);
                     for e in node_entries(n) {
                         b.push(store, &e)?;
                     }
                 }
             }
-            Item::Subtree {
-                node,
-                level: sub_level,
-                is_final,
-            } => {
-                debug_assert!(sub_level > level, "subtree at or below current level");
+            Item::Subtree { node, is_final } => {
+                debug_assert!(node.at.level > level, "subtree at or below current level");
                 if b.at_boundary() && (!is_final || is_last) {
-                    b.out.push(OutItem::Subtree {
-                        node,
-                        level: sub_level,
-                        is_final,
-                    });
+                    b.out.push(OutItem::Subtree { node, is_final });
                 } else {
                     // Cascade: a shifted boundary ran into this untouched
                     // subtree. Open exactly one node and re-queue its
                     // children; re-chunking resynchronises at the first
                     // reproduced boundary and the remaining children pass
                     // back into the fast path above.
-                    let n = read_node(store, &node.hash, sub_level, Some(&node.last_key), None)?;
-                    let Node::Inner(refs) = n else {
-                        unreachable!("level > 0 checked by read_node")
+                    let Node::Inner(refs) = node.at.read(store)? else {
+                        unreachable!("level > 0 checked by the read")
                     };
                     let last_idx = refs.len() - 1;
-                    for (j, r) in refs.into_iter().enumerate().rev() {
-                        let child_final = is_final && j == last_idx;
-                        let child_level = sub_level - 1;
-                        let it = if child_level == level {
+                    for j in (0..refs.len()).rev() {
+                        let child = Untouched::child(&node.at, &refs, j);
+                        let is_final = is_final && j == last_idx;
+                        queue.push_front(if child.at.level == level {
                             Item::Old {
-                                node: r,
-                                is_final: child_final,
+                                node: child,
+                                is_final,
                             }
                         } else {
                             Item::Subtree {
-                                node: r,
-                                level: child_level,
-                                is_final: child_final,
+                                node: child,
+                                is_final,
                             }
-                        };
-                        queue.push_front(it);
+                        });
                     }
                 }
             }
@@ -328,13 +323,9 @@ fn promote(outputs: Vec<OutItem>, opened: &[OpenedInner], next_level: u8) -> Vec
     let mut i = 0usize;
     while i < outputs.len() {
         match &outputs[i] {
-            OutItem::Subtree {
-                node,
-                level,
-                is_final,
-            } => {
+            OutItem::Subtree { node, is_final } => {
                 flush(&mut fresh, &mut items);
-                if *level == next_level {
+                if node.at.level == next_level {
                     items.push(Item::Old {
                         node: node.clone(),
                         is_final: *is_final,
@@ -342,7 +333,6 @@ fn promote(outputs: Vec<OutItem>, opened: &[OpenedInner], next_level: u8) -> Vec
                 } else {
                     items.push(Item::Subtree {
                         node: node.clone(),
-                        level: *level,
                         is_final: *is_final,
                     });
                 }
@@ -369,7 +359,7 @@ fn promote(outputs: Vec<OutItem>, opened: &[OpenedInner], next_level: u8) -> Vec
                     // The candidate's span ends at or before this chunk's
                     // last key, so it can never match a later output run;
                     // otherwise it may still match ahead — stop here.
-                    if cand.node.last_key <= r.last_key {
+                    if cand.node.node.last_key <= r.last_key {
                         p += 1;
                         continue;
                     }
@@ -412,27 +402,21 @@ fn promote(outputs: Vec<OutItem>, opened: &[OpenedInner], next_level: u8) -> Vec
 /// level below, so it has at least two children.
 fn collapse_root<S: ChunkStore>(
     store: &S,
-    node: NodeRef,
-    level: u8,
+    mut node: Located,
     params: ChunkParams,
 ) -> Result<Root, ProllyError> {
-    let mut node = node;
-    let mut level = level;
-    while level > 0 {
-        let Node::Inner(mut refs) =
-            read_node(store, &node.hash, level, Some(&node.last_key), None)?
-        else {
-            unreachable!("level > 0 checked by read_node")
+    while node.level > 0 {
+        let Node::Inner(refs) = node.read(store)? else {
+            unreachable!("level > 0 checked by the read")
         };
         if refs.len() > 1 {
             break;
         }
-        node = refs.pop().expect("decode rejects empty inner nodes");
-        level -= 1;
+        node = node.child(&refs, 0);
     }
     Ok(Root {
         hash: node.hash,
-        height: u32::from(level) + 1,
+        height: u32::from(node.level) + 1,
         params,
     })
 }
@@ -455,11 +439,7 @@ fn build_levels<S: ChunkStore>(
                     height: u32::from(level) + 1,
                     params,
                 },
-                OutItem::Subtree {
-                    node,
-                    level: sub_level,
-                    ..
-                } => collapse_root(store, node, sub_level, params)?,
+                OutItem::Subtree { node, .. } => collapse_root(store, node.at, params)?,
             });
         }
         if u32::from(level) + 1 >= MAX_HEIGHT {
@@ -650,81 +630,69 @@ struct Descent<'s, S> {
 }
 
 impl<S: ChunkStore> Descent<'_, S> {
-    /// Visit the node at `hash`, emitting merged fresh entries where ops
+    /// Visit the node `at`, emitting merged fresh entries where ops
     /// landed and untouched leaves / whole untouched subtrees elsewhere.
     fn descend(
         &mut self,
-        hash: &Hash,
-        level: u8,
-        expect_last_key: Option<&[u8]>,
-        min_key_exclusive: Option<&[u8]>,
+        at: &Located,
         is_final: bool,
         ops: &[BatchOp],
     ) -> Result<(), ProllyError> {
-        let node = read_node(self.store, hash, level, expect_last_key, min_key_exclusive)?;
-        match node {
+        match at.read(self.store)? {
             Node::Leaf(entries) => {
                 // The rewritten leaf is the predecessor of whatever new leaf
                 // chunks these merged entries produce (ADR-0011).
                 self.items.push(Item::Fresh {
                     entries: merge_ops(entries, ops),
-                    base: Some(*hash),
+                    base: Some(at.hash),
                 });
                 Ok(())
             }
             Node::Inner(refs) => {
-                self.opened[usize::from(level)].push(OpenedInner {
-                    node: NodeRef {
-                        last_key: refs
-                            .last()
-                            .expect("decode rejects empty inner nodes")
-                            .last_key
-                            .clone(),
-                        hash: *hash,
+                self.opened[usize::from(at.level)].push(OpenedInner {
+                    node: Untouched {
+                        node: NodeRef {
+                            last_key: refs
+                                .last()
+                                .expect("decode rejects empty inner nodes")
+                                .last_key
+                                .clone(),
+                            hash: at.hash,
+                        },
+                        at: at.clone(),
                     },
                     is_final,
                     children: refs.iter().map(|r| r.hash).collect(),
                 });
                 let last_idx = refs.len() - 1;
                 let mut op_idx = 0usize;
-                let mut prev_last_key: Option<Bytes> = None;
-                for (i, child) in refs.into_iter().enumerate() {
+                for i in 0..refs.len() {
+                    let child = Untouched::child(at, &refs, i);
                     let is_last = i == last_idx;
                     let child_final = is_final && is_last;
-                    let child_level = level - 1;
                     let start = op_idx;
                     while op_idx < ops.len()
-                        && (is_last || ops[op_idx].key() <= child.last_key.as_ref())
+                        && (is_last || ops[op_idx].key() <= child.node.last_key.as_ref())
                     {
                         op_idx += 1;
                     }
-                    let lower = prev_last_key.as_deref().or(min_key_exclusive);
                     if start == op_idx {
                         // Untouched: carry the reference, do not read it.
-                        let item = if child_level == 0 {
+                        let item = if child.at.level == 0 {
                             Item::Old {
-                                node: child.clone(),
+                                node: child,
                                 is_final: child_final,
                             }
                         } else {
                             Item::Subtree {
-                                node: child.clone(),
-                                level: child_level,
+                                node: child,
                                 is_final: child_final,
                             }
                         };
                         self.items.push(item);
                     } else {
-                        self.descend(
-                            &child.hash,
-                            child_level,
-                            Some(&child.last_key),
-                            lower,
-                            child_final,
-                            &ops[start..op_idx],
-                        )?;
+                        self.descend(&child.at, child_final, &ops[start..op_idx])?;
                     }
-                    prev_last_key = Some(child.last_key);
                 }
                 Ok(())
             }
@@ -836,7 +804,7 @@ fn apply_batch_inner<S: ChunkStore>(
         items: Vec::new(),
         opened: (0..root.height).map(|_| Vec::new()).collect(),
     };
-    descent.descend(&root.hash, root.top_level(), None, None, true, &ops)?;
+    descent.descend(&Located::root(root), true, &ops)?;
     build_levels(store, root.params, descent.items, &descent.opened, recorder)
 }
 
@@ -846,30 +814,15 @@ pub fn get<S: ChunkStore>(
     root: &Root,
     key: &[u8],
 ) -> Result<Option<Bytes>, ProllyError> {
-    let mut hash = root.hash;
-    let mut level = root.top_level();
-    let mut expect_last_key: Option<Bytes> = None;
-    let mut min_key_exclusive: Option<Bytes> = None;
+    let mut at = Located::root(root);
     loop {
-        let node = read_node(
-            store,
-            &hash,
-            level,
-            expect_last_key.as_deref(),
-            min_key_exclusive.as_deref(),
-        )?;
-        match node {
+        match at.read(store)? {
             Node::Inner(refs) => {
                 let idx = refs.partition_point(|r| r.last_key.as_ref() < key);
                 if idx == refs.len() {
                     return Ok(None);
                 }
-                if idx > 0 {
-                    min_key_exclusive = Some(refs[idx - 1].last_key.clone());
-                }
-                hash = refs[idx].hash;
-                expect_last_key = Some(refs[idx].last_key.clone());
-                level -= 1;
+                at = at.child(&refs, idx);
             }
             Node::Leaf(entries) => {
                 return Ok(entries

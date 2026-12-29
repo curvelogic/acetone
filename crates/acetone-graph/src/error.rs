@@ -35,6 +35,21 @@ pub enum GraphError {
     /// A graph key failed to encode or decode.
     #[error(transparent)]
     GraphKey(#[from] GraphKeyError),
+    /// A node holds a value of an indexed property that no index entry can
+    /// hold, such as a list nested too deep. Leaving the node out would make
+    /// the index answer wrongly, so the write (or the index) is refused.
+    #[error(
+        "node {node} cannot be indexed on ({}): {source}",
+        properties.join(", ")
+    )]
+    Unindexable {
+        /// The node, as the CLI displays it.
+        node: String,
+        /// The index's properties, in declaration order.
+        properties: Vec<String>,
+        /// Why the entry has no encoding.
+        source: GraphKeyError,
+    },
     /// A record failed to encode.
     #[error(transparent)]
     RecordEncode(#[from] RecordEncodeError),
