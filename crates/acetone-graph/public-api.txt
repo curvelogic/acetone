@@ -1839,6 +1839,7 @@ pub fn acetone_graph::refns::GraphRefNamespace::legacy_workspace_ref(&self) -> c
 pub fn acetone_graph::refns::GraphRefNamespace::merge_head_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::migrate_journal_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::owns_ref(&self, &str) -> bool
+pub fn acetone_graph::refns::GraphRefNamespace::owns_whole_repo(&self) -> bool
 pub fn acetone_graph::refns::GraphRefNamespace::standalone() -> Self
 pub fn acetone_graph::refns::GraphRefNamespace::tag_name<'r>(&self, &'r str) -> core::option::Option<&'r str>
 pub fn acetone_graph::refns::GraphRefNamespace::tag_prefix(&self) -> &str
@@ -2130,6 +2131,7 @@ pub fn acetone_graph::repo::Repository::delete_tag(&self, &str) -> core::result:
 pub fn acetone_graph::repo::Repository::diff(&self, &str, &str) -> core::result::Result<acetone_graph::diff::GraphDiff, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::discard_workspace(&self) -> core::result::Result<bool, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::gc(&self) -> core::result::Result<acetone_store::consolidate::ConsolidateStats, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::gc_with(&self, acetone_store::consolidate::ConsolidateOptions) -> core::result::Result<acetone_store::consolidate::ConsolidateStats, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::head_commit(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::init(&std::path::Path, acetone_graph::repo::InitOptions) -> core::result::Result<acetone_graph::repo::Repository, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::init_co_tenant(&std::path::Path, &str, acetone_graph::repo::InitOptions) -> core::result::Result<acetone_graph::repo::Repository, acetone_graph::error::GraphError>
@@ -2969,6 +2971,7 @@ pub fn acetone_graph::refns::GraphRefNamespace::legacy_workspace_ref(&self) -> c
 pub fn acetone_graph::refns::GraphRefNamespace::merge_head_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::migrate_journal_ref(&self) -> &str
 pub fn acetone_graph::refns::GraphRefNamespace::owns_ref(&self, &str) -> bool
+pub fn acetone_graph::refns::GraphRefNamespace::owns_whole_repo(&self) -> bool
 pub fn acetone_graph::refns::GraphRefNamespace::standalone() -> Self
 pub fn acetone_graph::refns::GraphRefNamespace::tag_name<'r>(&self, &'r str) -> core::option::Option<&'r str>
 pub fn acetone_graph::refns::GraphRefNamespace::tag_prefix(&self) -> &str
@@ -3322,6 +3325,7 @@ pub fn acetone_graph::repo::Repository::delete_tag(&self, &str) -> core::result:
 pub fn acetone_graph::repo::Repository::diff(&self, &str, &str) -> core::result::Result<acetone_graph::diff::GraphDiff, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::discard_workspace(&self) -> core::result::Result<bool, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::gc(&self) -> core::result::Result<acetone_store::consolidate::ConsolidateStats, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::gc_with(&self, acetone_store::consolidate::ConsolidateOptions) -> core::result::Result<acetone_store::consolidate::ConsolidateStats, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::head_commit(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::init(&std::path::Path, acetone_graph::repo::InitOptions) -> core::result::Result<acetone_graph::repo::Repository, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::init_co_tenant(&std::path::Path, &str, acetone_graph::repo::InitOptions) -> core::result::Result<acetone_graph::repo::Repository, acetone_graph::error::GraphError>

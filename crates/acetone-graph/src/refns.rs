@@ -276,6 +276,12 @@ impl GraphRefNamespace {
         self.legacy_worktree_refs.as_ref().map(|(_, m)| m.as_str())
     }
 
+    /// Whether every object in the repository is this graph's: true for the
+    /// standalone layout. `gc` may then delete any unreachable one (ADR-0095).
+    pub fn owns_whole_repo(&self) -> bool {
+        self.owns_whole_repo
+    }
+
     /// Whether the ref `full` (a full name, e.g. `refs/heads/main`) belongs to
     /// this graph — the ownership test `gc` uses to decide what it may repack
     /// (ADR-0051 reading B). A ref under `refs/heads/` or `refs/tags/` is the

@@ -9,7 +9,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{LabelDef, SchemaEntry};
-use acetone_store::{CommitStore, RefStore};
+use acetone_store::{CommitStore, ConsolidateOptions, RefStore};
 use std::collections::BTreeMap;
 
 fn init_repo(dir: &Path) -> Repository {
@@ -418,6 +418,7 @@ fn gc_keeps_a_worktree_that_appears_in_the_residual_window() {
     let wt = dir.path().join("wt-late");
     let stats = repo
         .gc_with_hooks(
+            ConsolidateOptions::default(),
             || {},
             // The residual window: a real worktree add plus an acetone save
             // (which writes the worktree's durability anchor), after the

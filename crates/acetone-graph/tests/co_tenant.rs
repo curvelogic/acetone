@@ -14,7 +14,7 @@ use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{LabelDef, SchemaEntry};
 use acetone_prolly::ChunkParams;
-use acetone_store::{ChunkStore, Hash, RefStore, RefSwing};
+use acetone_store::{ChunkStore, ConsolidateOptions, Hash, RefStore, RefSwing};
 
 /// Run `git -C <dir> <args>`, asserting success, returning trimmed stdout.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -273,6 +273,40 @@ fn gc_scopes_to_the_graph_and_leaves_code_storage_untouched() {
     assert_eq!(
         git(&project, &["rev-parse", "refs/heads/main"]),
         code_commit
+    );
+}
+
+/// ADR-0095: with no grace period, `gc` deletes the graph's old workspaces and
+/// leaves the user's own unreachable objects.
+#[test]
+fn gc_deletes_the_graphs_garbage_and_not_the_users() {
+    let (project, _dir, _, _) = code_repo();
+    let graph =
+        Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init_co_tenant");
+    seed_graph(&graph, 50);
+    std::fs::write(project.join("draft"), "never committed\n").expect("write");
+    let draft = git(&project, &["hash-object", "-w", "draft"]);
+    for round in 0..5i64 {
+        let mut tx = graph.begin_write().expect("begin");
+        let v = BTreeMap::from([("v".to_owned(), Value::Int(round))]);
+        tx.put_node(&node(round), &NodeRecord::new([], v))
+            .expect("node");
+        tx.save().expect("save");
+    }
+    let mut options = ConsolidateOptions::default();
+    options.expire_unreachable = Some(std::time::Duration::ZERO);
+    let stats = graph.gc_with(options).expect("gc");
+    assert!(stats.expired > 0, "{stats:?}");
+    assert!(loose_object_exists(&project, &draft));
+    git(&project, &["fsck", "--strict"]);
+    assert!(!acetone_graph::fsck(&graph).expect("fsck").has_errors());
+    assert_eq!(
+        graph
+            .workspace_snapshot()
+            .and_then(|s| s.nodes())
+            .expect("nodes")
+            .len(),
+        50
     );
 }
 

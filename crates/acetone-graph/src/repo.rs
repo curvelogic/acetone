@@ -2088,13 +2088,19 @@ impl Repository {
 
     /// Consolidate the object store into a self-contained packfile, deltaing
     /// rewritten chunks against the predecessors chosen at write time (ADR-0011,
-    /// spec §3.1) and pruning the superseded loose objects and packs. An object
-    /// in a superseded pack that nothing reaches is kept, loose (ADR-0093).
-    /// This is acetone's own periodic maintenance — representation-only,
-    /// preserving every object's bytes and address exactly. Takes the single-writer lock
-    /// so a concurrent write's fresh loose object cannot be pruned mid-run.
+    /// spec §3.1) and pruning the superseded loose objects and packs. This is
+    /// acetone's own periodic maintenance: it preserves the bytes and address of
+    /// every object it packs. acetone's unreachable objects are deleted once
+    /// their grace period is over (ADR-0095). Takes the single-writer lock so a
+    /// concurrent write's fresh loose object cannot be pruned mid-run.
     pub fn gc(&self) -> Result<ConsolidateStats, GraphError> {
-        self.gc_with_hooks(|| {}, || {})
+        self.gc_with(ConsolidateOptions::default())
+    }
+
+    /// [`gc`](Self::gc) with other options, such as another grace period for
+    /// unreachable objects. `whole_repository` is set from the graph's layout.
+    pub fn gc_with(&self, options: ConsolidateOptions) -> Result<ConsolidateStats, GraphError> {
+        self.gc_with_hooks(options, || {}, || {})
     }
 
     /// [`gc`](Self::gc)'s body, with two test seams (acetone-dfh):
@@ -2106,6 +2112,7 @@ impl Repository {
     #[doc(hidden)]
     pub fn gc_with_hooks(
         &self,
+        mut options: ConsolidateOptions,
         after_lock: impl FnOnce(),
         after_recheck: impl FnOnce(),
     ) -> Result<ConsolidateStats, GraphError> {
@@ -2116,13 +2123,14 @@ impl Repository {
         // them by ownership — the graph's own become pack roots, foreign
         // ones join ADR-0051's prune guard — so the old blanket refusal
         // (GcWithLinkedWorktrees) is gone. The enumeration is a
-        // completeness improvement, not the safety floor: the floor is
-        // that pruning only ever removes loose copies of objects in the
+        // completeness improvement, not the safety floor. For pruning the
+        // floor is that it only ever removes loose copies of objects in the
         // freshly installed pack, and an earlier pack only once what else
-        // it held is loose (ADR-0093), so any root it misses (`refs/bisect/*`,
-        // a worktree added mid-gc, chunks a late save writes) keeps its
-        // objects loose and untouched — acetone-dfh's residual analysis,
-        // pinned by the gc tripwire test.
+        // it held is loose (ADR-0093), so any root it misses (a worktree
+        // added mid-gc, chunks a late save writes) keeps its objects —
+        // acetone-dfh's residual analysis, pinned by the gc tripwire test.
+        // Deleting unreachable objects looks further for names than this,
+        // and waits out the grace period (ADR-0095).
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         after_lock();
         after_recheck();
@@ -2159,16 +2167,14 @@ impl Repository {
         // A worktree appearing during consolidation itself loses nothing:
         // pruning only ever removes a loose copy of an object already in the
         // durably installed pack, and a prior pack only once every object it
-        // indexes is in the new pack or written out loose (ADR-0093) — so no
-        // step here deletes the last copy of anything a late worktree
-        // references. Chunks it writes are new
-        // loose objects outside the packed set, untouched by pruning.
+        // indexes is in the new pack or written out loose (ADR-0093). What it
+        // writes or finds stored has a fresh modification time, so expiry
+        // leaves that alone too (ADR-0095).
         let namespace = &self.namespace;
+        options.whole_repository = namespace.owns_whole_repo();
         Ok(self
             .store
-            .consolidate_scoped(ConsolidateOptions::default(), &|name| {
-                namespace.owns_ref(name)
-            })?)
+            .consolidate_scoped(options, &|name| namespace.owns_ref(name))?)
     }
 
     /// Resolve a refspec — full ref name, tag or branch short name, hex

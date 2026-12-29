@@ -588,10 +588,21 @@ pub enum Command {
     ///
     /// Packs the object store into a self-contained packfile (spec §3.1,
     /// ADR-0011): delta rewritten chunks against their predecessors and prune
-    /// the loose copies and earlier packs it replaces. Representation-only —
-    /// preserves every object exactly: one that nothing reaches is left as a
-    /// loose object. Run periodically after churn to reclaim space.
-    Gc,
+    /// the loose copies and earlier packs it replaces. Every object still in
+    /// use is preserved exactly. An object of acetone's that nothing reaches is
+    /// deleted once a run has seen it unreachable and the grace period has
+    /// passed. Run periodically after churn to reclaim space.
+    Gc {
+        /// Days to keep an unreachable object after a run first sees it.
+        ///
+        /// 0 deletes unreachable objects at once: use it only while nothing
+        /// else reads or writes the repository.
+        #[arg(long, value_name = "DAYS", default_value_t = 14)]
+        grace_days: u32,
+        /// Delete no unreachable objects.
+        #[arg(long, conflicts_with = "grace_days")]
+        keep_unreachable: bool,
+    },
     /// Rewrite all history under new chunk parameters.
     ///
     /// Produces new hashes (ADR-0025). A version-preserving re-chunk —

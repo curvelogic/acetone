@@ -9,7 +9,7 @@ use acetone_core::graph::{InitOptions, Repository};
 use acetone_core::model::Value;
 use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
 use acetone_core::model::records::{EdgeRecord, NodeRecord};
-use acetone_core::store::ObjectFormat;
+use acetone_core::store::{ConsolidateOptions, ObjectFormat};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::Command;
@@ -212,7 +212,10 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
         },
         Command::Shell { timeout } => crate::query::shell(repo_path, graph, timeout),
         Command::Fsck => fsck(repo_path, graph),
-        Command::Gc => gc(repo_path, graph),
+        Command::Gc {
+            grace_days,
+            keep_unreachable,
+        } => gc(repo_path, graph, (!keep_unreachable).then_some(grace_days)),
         Command::Import {
             format,
             source,
@@ -1932,9 +1935,14 @@ fn migrate(
     Ok(())
 }
 
-fn gc(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let stats = repo.gc().context("consolidating the object store")?;
+    let mut options = ConsolidateOptions::default();
+    options.expire_unreachable =
+        grace_days.map(|days| std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60));
+    let stats = repo
+        .gc_with(options)
+        .context("consolidating the object store")?;
     let mut notes = String::new();
     if stats.unpacked > 0 {
         notes += &format!("; unpacked {} unreachable object(s)", stats.unpacked);
@@ -1952,6 +1960,19 @@ fn gc(repo_path: &Path, graph: Option<&str>) -> Result<()> {
         stats.pruned_loose,
         stats.pruned_packs,
     );
+    if stats.expired > 0 || stats.unexpired > 0 {
+        outln!(
+            "deleted {} unreachable object(s); {} still in the grace period",
+            stats.expired,
+            stats.unexpired
+        );
+    }
+    if stats.expiry_skipped {
+        outln!(
+            "deleted no unreachable objects: an object that a ref needs is missing, \
+             so acetone cannot tell what else is in use (run `acetone fsck`)"
+        );
+    }
     Ok(())
 }
 

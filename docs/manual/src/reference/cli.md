@@ -502,12 +502,15 @@ stored in canonical form. All of those are errors. Declared-constraint
 breaches are advisories. Exits non-zero when any error-severity finding
 exists. See the [recovery runbook](../recovery/runbook.md).
 
-### `acetone gc`
+### `acetone gc [--grace-days DAYS] [--keep-unreachable]`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
 chunks against their predecessors and prune the loose copies and earlier packs
-it replaces. Representation-only — preserves every object exactly: one that
-nothing reaches is left as a loose object. Each object is compared with its
+it replaces. Every object still in use is preserved exactly. An object of
+acetone's that nothing reaches is deleted once `DAYS` (14 by default) have
+passed since a run first saw it unreachable and since it was last written;
+`--keep-unreachable` deletes none. `--grace-days 0` deletes at once, and is only
+safe while nothing else uses the repository. Each object is compared with its
 hash first: if a reachable one is damaged, gc names it and stops, with no pack
 written and no object deleted. Run periodically after churn to
 reclaim space.
