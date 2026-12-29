@@ -397,12 +397,29 @@ fn run_once(
 fn error_class(error: &ExecError) -> Option<&'static str> {
     match error {
         ExecError::Type { .. } => Some("TypeError"),
-        ExecError::Overflow { .. }
-        | ExecError::DivisionByZero { .. }
-        | ExecError::InvalidArgument { .. } => Some("ArgumentError"),
+        ExecError::Overflow { .. } | ExecError::DivisionByZero { .. } => Some("ArithmeticError"),
+        ExecError::InvalidArgument { .. } => Some("ArgumentError"),
         ExecError::MissingParameter { .. } => Some("ParameterMissing"),
         ExecError::Unsupported { .. } | ExecError::ResourceExceeded { .. } => None,
     }
+}
+
+/// The verdict on an error given when a query ran, where the TCK demands one.
+fn verify_error(error_type: &str, error: &ExecError) -> Verdict {
+    if error_class(error) == Some(error_type) {
+        Verdict::Passed
+    } else {
+        Verdict::Unsupported(UnsupportedReason::DifferentError)
+    }
+}
+
+/// The verdict on a query that ran to the end where the TCK demands an error.
+fn no_error(error_type: &str, detail: &str, result: &exec::QueryResult) -> Verdict {
+    wrong_result(format!(
+        "TCK requires {error_type} ({detail}) when the query runs, \
+         acetone gave no error and {} rows",
+        result.rows.len()
+    ))
 }
 
 /// A set-up or control query that acetone did not run says nothing about the
@@ -448,15 +465,11 @@ fn run_scenario(plan: &ScenarioPlan, query: &str) -> Verdict {
     } = &plan.expectation
     {
         return match outcome {
-            Err(RunError::Exec(e)) if error_class(&e) == Some(error_type.as_str()) => {
-                Verdict::Passed
+            Err(RunError::Exec(e)) => verify_error(error_type, &e),
+            Err(RunError::Refused { .. }) => {
+                Verdict::Unsupported(UnsupportedReason::DifferentError)
             }
-            Err(_) => Verdict::Unsupported(UnsupportedReason::DifferentError),
-            Ok((result, _)) => wrong_result(format!(
-                "TCK requires {error_type} ({detail}) when the query runs, \
-                 acetone gave no error and {} rows",
-                result.rows.len()
-            )),
+            Ok((result, _)) => no_error(error_type, detail, &result),
         };
     }
     let (result, changes) = match outcome {
@@ -489,11 +502,21 @@ fn run_scenario(plan: &ScenarioPlan, query: &str) -> Verdict {
             Err(e @ (RunError::Refused { .. } | RunError::Exec(ExecError::Unsupported { .. }))) => {
                 return fixture_refused(&e);
             }
-            Err(RunError::Exec(e)) => {
-                return wrong_result(format!("control query failed to execute: {e}"));
-            }
+            Err(RunError::Exec(e)) => match &check.expectation {
+                Expectation::Error { error_type, .. } => match verify_error(error_type, &e) {
+                    Verdict::Passed => continue,
+                    other => return other,
+                },
+                _ => return wrong_result(format!("control query failed to execute: {e}")),
+            },
         };
-        match verify_rows(&check.expectation, &control_result) {
+        let verdict = match &check.expectation {
+            Expectation::Error {
+                error_type, detail, ..
+            } => no_error(error_type, detail, &control_result),
+            expectation => verify_rows(expectation, &control_result),
+        };
+        match verdict {
             Verdict::Passed => {}
             Verdict::Failed { reason, .. } => {
                 return wrong_result(format!("control query: {reason}"));
@@ -1064,6 +1087,11 @@ mod tests {
             runtime_error("ArgumentError"),
         ));
         assert_eq!(verdict, Verdict::Passed);
+        // Arithmetic errors have a class of their own.
+        for query in ["RETURN 1 / 0", "RETURN 9223372036854775807 + 1"] {
+            let verdict = classify(&plan(query, runtime_error("ArithmeticError")));
+            assert_eq!(verdict, Verdict::Passed, "{query}");
+        }
         // No error at all is a failure.
         let verdict = classify(&plan("RETURN 1 AS x", runtime_error("TypeError")));
         assert_eq!(failed_as(&verdict), Some(FailureKind::WrongResult));
@@ -1071,6 +1099,26 @@ mod tests {
         let mut p = plan("MATCH (n) RETURN {a: 1}[n.i]", runtime_error("TypeError"));
         p.setup_queries = vec!["CREATE ({i: 1})".into()];
         assert_eq!(classify(&p), Verdict::Passed);
+    }
+
+    #[test]
+    fn a_control_query_that_must_fail_is_judged_like_the_main_one() {
+        let verdict = |query: &str, error_type: &str| {
+            let mut p = plan("RETURN 1 AS x", rows(&["x"], &[&["1"]], false));
+            p.controls.push(crate::scenario::ControlCheck {
+                query: query.into(),
+                expectation: runtime_error(error_type),
+            });
+            classify(&p)
+        };
+        let failing = "WITH 1 AS x RETURN {a: 1}[x]";
+        assert_eq!(verdict(failing, "TypeError"), Verdict::Passed);
+        assert_eq!(
+            verdict(failing, "ArgumentError"),
+            Verdict::Unsupported(UnsupportedReason::DifferentError)
+        );
+        let no_error = verdict("RETURN 1 AS x", "TypeError");
+        assert_eq!(failed_as(&no_error), Some(FailureKind::WrongResult));
     }
 
     #[test]
