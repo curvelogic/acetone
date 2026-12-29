@@ -67,6 +67,7 @@
 
 mod consolidate;
 mod error;
+mod expire;
 mod git;
 mod hash;
 mod pack;
@@ -74,7 +75,7 @@ mod store;
 
 pub use bytes::Bytes;
 
-pub use consolidate::{ConsolidateOptions, ConsolidateStats};
+pub use consolidate::{ConsolidateOptions, ConsolidateStats, DEFAULT_EXPIRY};
 pub use error::StoreError;
 pub use git::{
     AnchorTree, ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore, GitStoreOptions, MAX_SYMREF_DEPTH,

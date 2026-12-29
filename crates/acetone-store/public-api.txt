@@ -331,8 +331,10 @@ pub fn acetone_store::Commit::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_store::Commit
 pub type acetone_store::Commit::Output = T
 #[non_exhaustive] pub struct acetone_store::ConsolidateOptions
+pub acetone_store::ConsolidateOptions::expire_unreachable: core::option::Option<core::time::Duration>
 pub acetone_store::ConsolidateOptions::prune_loose: bool
 pub acetone_store::ConsolidateOptions::prune_superseded_packs: bool
+pub acetone_store::ConsolidateOptions::whole_repository: bool
 impl core::clone::Clone for acetone_store::ConsolidateOptions
 pub fn acetone_store::ConsolidateOptions::clone(&self) -> acetone_store::ConsolidateOptions
 impl core::default::Default for acetone_store::ConsolidateOptions
@@ -372,11 +374,14 @@ impl<T> typenum::type_operators::Same for acetone_store::ConsolidateOptions
 pub type acetone_store::ConsolidateOptions::Output = T
 #[non_exhaustive] pub struct acetone_store::ConsolidateStats
 pub acetone_store::ConsolidateStats::deltas: usize
+pub acetone_store::ConsolidateStats::expired: usize
+pub acetone_store::ConsolidateStats::expiry_skipped: core::option::Option<&'static str>
 pub acetone_store::ConsolidateStats::kept_packs: usize
 pub acetone_store::ConsolidateStats::objects: usize
 pub acetone_store::ConsolidateStats::pack_bytes: u64
 pub acetone_store::ConsolidateStats::pruned_loose: usize
 pub acetone_store::ConsolidateStats::pruned_packs: usize
+pub acetone_store::ConsolidateStats::unexpired: usize
 pub acetone_store::ConsolidateStats::unpacked: usize
 pub acetone_store::ConsolidateStats::whole: usize
 impl core::clone::Clone for acetone_store::ConsolidateStats
@@ -442,9 +447,11 @@ pub fn acetone_store::GitStore::open_discovering(&std::path::Path) -> core::resu
 pub fn acetone_store::GitStore::open_discovering_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::other_worktrees_on(&self, &str, &str) -> core::result::Result<alloc::vec::Vec<std::path::PathBuf>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::other_worktrees_with_ref(&self, &[&str]) -> core::result::Result<alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::overwrite_ref(&self, &str, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::peel_tag(&self, &acetone_store::Hash) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
 pub fn acetone_store::GitStore::read_tag(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<acetone_store::TagObject>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::remote_names(&self) -> alloc::vec::Vec<alloc::string::String>
 pub fn acetone_store::GitStore::resolve_symref(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::restart_workspace_tree(&self, &acetone_store::Hash, &acetone_store::WorkspaceStart) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::rewrite_commit(&self, &acetone_store::RewriteCommit<'_>) -> core::result::Result<acetone_store::Hash, acetone_store::StoreError>
@@ -896,6 +903,7 @@ impl<T> core::convert::From<T> for acetone_store::TagObject
 pub fn acetone_store::TagObject::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_store::TagObject
 pub type acetone_store::TagObject::Output = T
+pub const acetone_store::DEFAULT_EXPIRY: core::time::Duration
 pub const acetone_store::DEFAULT_MAX_CHUNK_SIZE: u64
 pub const acetone_store::MAX_SYMREF_DEPTH: usize
 pub const acetone_store::MAX_TAG_PEEL_DEPTH: usize

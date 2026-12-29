@@ -13,7 +13,7 @@ Arguments:
 Options:
       --object-format <OBJECT_FORMAT>  Object format (hash function) for the new repository [default: sha1] [possible values: sha1, sha256]
       --repo <REPO>                    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
-      --co-tenant <GRAPH>              Create the graph as a **co-tenant** of an existing git repository, on its own ref namespace (`refs/heads/acetone/<GRAPH>/*`) alongside the code, instead of a standalone repository. GRAPH names the graph
+      --co-tenant <GRAPH>              Create the graph as a **co-tenant** of an existing git repository, on its own ref namespace (`refs/heads/acetone/<GRAPH>/*`) alongside the code, instead of a standalone repository. GRAPH names the graph. Refused where that graph's branches are here already, as in a clone: use `attach`
       --graph <GRAPH>                  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
   -h, --help                           Print help
 
@@ -97,7 +97,7 @@ Arguments:
   [REFSPEC]  Where the new branch starts: a branch or tag short name, full ref name or commit hash, optionally with git ancestry suffixes (`main~1`, `HEAD^`) (default: the current head commit). The new branch is not checked out
 
 Options:
-  -d, --delete <NAME>  Delete branch NAME instead. Ref removal only — no commit or graph data is deleted, so the branch's commits stay reachable by hash. Refuses a branch that this or another worktree has checked out
+  -d, --delete <NAME>  Delete branch NAME instead. Only the ref goes at once: commits that nothing else reaches can still be read by hash until `acetone gc` deletes them, 14 days or more after a gc first finds them unreachable. Refuses a branch that this or another worktree has checked out
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
       --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
@@ -133,7 +133,7 @@ Options:
           Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -d, --delete <NAME>
-          Delete tag NAME instead. Ref removal only — no commit or graph data is deleted, so the tagged commit stays reachable by hash
+          Delete tag NAME instead. Only the ref goes at once: a tagged commit that nothing else reaches can still be read by hash until `acetone gc` deletes it, 14 days or more after a gc first finds it unreachable
 
       --json
           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
@@ -389,7 +389,7 @@ Options:
 ========== acetone rekey --help ==========
 Change a node's key (single-column keys).
 
-A key change is modelled as delete-plus-create in one commit (Invariant #3); incident edges are rewritten onto the new key. `SET` cannot change a key.
+A key change is modelled as delete-plus-create in one commit (Invariant #3); incident edges are rewritten onto the new key. `SET` cannot change a key. Refused while the workspace has uncommitted changes or a merge is in progress.
 
 Usage: acetone rekey [OPTIONS] --message <MESSAGE> <LABEL> <OLD_KEY> <NEW_KEY>
 
@@ -556,11 +556,18 @@ Options:
 ========== acetone gc --help ==========
 Consolidate the object store into a packfile.
 
-Packs the object store into a self-contained packfile (spec §3.1, ADR-0011): delta rewritten chunks against their predecessors and prune the loose copies and earlier packs it replaces. Representation-only — preserves every object exactly: one that nothing reaches is left as a loose object. Run periodically after churn to reclaim space.
+Packs the object store into a self-contained packfile (spec §3.1, ADR-0011): delta rewritten chunks against their predecessors and prune the loose copies and earlier packs it replaces. Every object still in use is preserved exactly. An object of acetone's that nothing reaches is deleted once a run has seen it unreachable and the grace period has passed. Run periodically after churn to reclaim space.
 
 Usage: acetone gc [OPTIONS]
 
 Options:
+      --grace-days <DAYS>
+          Days to keep an unreachable object after a run first sees it.
+          
+          0 deletes unreachable objects at once: use it only while nothing else reads or writes the repository.
+          
+          [default: 14]
+
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
           
@@ -569,13 +576,16 @@ Options:
       --graph <GRAPH>
           Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
+      --keep-unreachable
+          Delete no unreachable objects
+
   -h, --help
           Print help (see a summary with '-h')
 
 ========== acetone migrate --help ==========
 Rewrite all history under new chunk parameters.
 
-Produces new hashes (ADR-0025). A version-preserving re-chunk — `format_version` is unchanged (chunk parameters are manifest data) — that re-encodes every version and rebuilds the commit graph, preserving each commit's message, author and committer (identity and timestamp). This is the generic history-rewrite engine; a future `format_version` bump plugs into the same command. Requires a clean, non-merging workspace, which it resets to the rewritten head. Each chunk-parameter flag defaults to the repo's current value, so a no-flag `migrate` re-chunks under the same parameters (a repair: hashes come out unchanged by history-independence, except where a map was not stored in canonical form, or an index or reverse edge map was wrong); override a subset to re-chunk.
+Produces new hashes (ADR-0025). A version-preserving re-chunk — `format_version` is unchanged (chunk parameters are manifest data) — that re-encodes every version and rebuilds the commit graph, preserving each commit's message, author and committer (identity and timestamp). This is the generic history-rewrite engine; a future `format_version` bump plugs into the same command. Requires a clean, non-merging workspace, which it resets to the rewritten head, and no other worktree with a workspace. The branches and tags it moves are kept under `refs/acetone/migrate-backups/`. Each chunk-parameter flag defaults to the repo's current value, so a no-flag `migrate` re-chunks under the same parameters (a repair: hashes come out unchanged by history-independence, except where a map was not stored in canonical form, or an index or reverse edge map was wrong); override a subset to re-chunk.
 
 Usage: acetone migrate [OPTIONS]
 
