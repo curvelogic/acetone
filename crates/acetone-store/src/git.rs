@@ -2280,6 +2280,40 @@ pub fn validate_trailer(token: &str, value: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Whether acetone keeps this trailer token for the provenance it records
+/// itself (`Acetone-Source` and its companions). Git compares tokens without
+/// regard to case.
+fn is_reserved_trailer(token: &str) -> bool {
+    const PREFIX: &[u8] = b"acetone-";
+    let token = token.as_bytes();
+    token.len() >= PREFIX.len() && token[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
+}
+
+/// The trailers a stored commit message carries, as every reader sees them.
+fn message_trailers(message: &[u8]) -> Vec<(String, String)> {
+    gix::objs::commit::MessageRef::from_bytes(message)
+        .body()
+        .map(|body| {
+            body.trailers()
+                .map(|trailer| {
+                    (
+                        String::from_utf8_lossy(trailer.token).into_owned(),
+                        String::from_utf8_lossy(&trailer.value).into_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Check a commit's message and trailers as
+/// [`create_commit`](crate::CommitStore::create_commit) will. For callers
+/// that change a ref before they write the commit: check first, so that a
+/// refused message leaves nothing changed.
+pub fn validate_message(message: &str, trailers: &[(String, String)]) -> Result<(), StoreError> {
+    assemble_message(message, trailers).map(|_| ())
+}
+
 /// Assemble the stored commit message: the message proper plus, if any, a
 /// final paragraph of trailers in git trailer format.
 fn assemble_message(message: &str, trailers: &[(String, String)]) -> Result<String, StoreError> {
@@ -2294,7 +2328,23 @@ fn assemble_message(message: &str, trailers: &[(String, String)]) -> Result<Stri
         });
     }
     if trailers.is_empty() {
-        return Ok(format!("{body}\n"));
+        let out = format!("{body}\n");
+        // The message's own last paragraph is read as trailers when it looks
+        // like them. `Signed-off-by:` and the like are welcome there; the
+        // ones acetone records provenance with are not.
+        if let Some((token, _)) = message_trailers(out.as_bytes())
+            .into_iter()
+            .find(|(token, _)| is_reserved_trailer(token))
+        {
+            return Err(StoreError::InvalidTrailer {
+                token,
+                reason: "acetone records provenance under this name, so the text of a \
+                         message may not set it; reword the message's last paragraph \
+                         (`acetone commit` can set the trailer, with `--trailer`)"
+                    .to_owned(),
+            });
+        }
+        return Ok(out);
     }
     let mut out = String::with_capacity(body.len() + 64 * trailers.len());
     out.push_str(body);
@@ -2386,20 +2436,7 @@ impl CommitStore for GitStore {
             "commit committer",
         )?;
         let message = String::from_utf8_lossy(commit.message).into_owned();
-        let trailers: Vec<(String, String)> = commit
-            .message()
-            .body()
-            .map(|body| {
-                body.trailers()
-                    .map(|trailer| {
-                        (
-                            String::from_utf8_lossy(trailer.token).into_owned(),
-                            String::from_utf8_lossy(&trailer.value).into_owned(),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let trailers = message_trailers(commit.message);
 
         let tree_hash = Hash::from_oid(commit.tree());
         let tree_header = self
@@ -2506,6 +2543,33 @@ mod tests {
             message,
             "subject\n\nbody paragraph.\n\nAcetone-Source: s3://x\nAcetone-Extractor: t 1.0\n"
         );
+    }
+
+    #[test]
+    fn message_text_may_not_set_a_reserved_trailer() {
+        // The text of a message may carry trailers of its own, but not the
+        // ones acetone records provenance with.
+        assert!(assemble_message("s\n\nSigned-off-by: A <a@b.c>", &[]).is_ok());
+        for forged in [
+            "s\n\nAcetone-Source: x",
+            "s\n\nacetone-extractor: x\n\n",
+            "s\n\nbody\n\nSigned-off-by: A\nAcetone-Source-Hash: 0",
+            "s\r\n\r\nAcetone-Source: x",
+        ] {
+            assert!(
+                matches!(
+                    assemble_message(forged, &[]),
+                    Err(crate::StoreError::InvalidTrailer { .. })
+                ),
+                "{forged:?}"
+            );
+        }
+        // Elsewhere in the message the words are only words, and trailers
+        // given beside the message are the only ones read.
+        assert!(assemble_message("s\n\nAcetone-Source: x\n\nend", &[]).is_ok());
+        let given = pairs(&[("Reviewed-by", "B")]);
+        let message = assemble_message("s\n\nAcetone-Source: x", &given).unwrap();
+        assert_eq!(super::message_trailers(message.as_bytes()), given);
     }
 
     #[test]

@@ -82,7 +82,7 @@ pub use error::StoreError;
 pub use git::{
     AnchorCache, AnchorSet, ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore, GitStoreOptions,
     MAX_SYMREF_DEPTH, MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors, WorkspaceStart,
-    validate_trailer,
+    validate_message, validate_trailer,
 };
 pub use hash::Hash;
 pub use pack_check::{PackFault, PackFaultKind};

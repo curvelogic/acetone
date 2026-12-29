@@ -1690,3 +1690,147 @@ fn a_root_one_level_too_tall_is_reported_and_repaired() {
     let report = fsck::check(&repo).expect("fsck");
     assert!(!report.has_errors(), "{:?}", report.findings);
 }
+
+/// Put `nodes` in the workspace's nodes map without the checks of a save, as a
+/// version before ADR-0094 could.
+fn save_unchecked(repo: &Repository, nodes: &[(NodeKey, NodeRecord)]) {
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    let params = manifest.chunk_params;
+    let root = manifest.nodes.to_root(params).expect("root");
+    let ops: Vec<BatchOp> = nodes
+        .iter()
+        .map(|(key, record)| {
+            BatchOp::Put(key.encode().expect("key"), record.encode().expect("record"))
+        })
+        .collect();
+    let root = apply_batch(repo.store(), &root, ops).expect("apply");
+    manifest.nodes = MapRoot::from_root(&root);
+    write_anchored_workspace(repo, &manifest, WORKTREE_WORKSPACE_REF_NAME);
+}
+
+fn record(props: &[(&str, Value)]) -> NodeRecord {
+    NodeRecord::new(
+        [],
+        props
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect(),
+    )
+}
+
+fn declare(repo: &Repository, name: &str, key: &[&str]) {
+    use acetone_model::schema::{LabelDef, SchemaEntry};
+    let mut tx = repo.begin_write().expect("begin");
+    let key = key.iter().map(|name| (*name).to_owned()).collect();
+    tx.put_schema(&SchemaEntry::Label {
+        name: name.into(),
+        def: LabelDef::new(key, Default::default(), [], []).expect("label"),
+    })
+    .expect("schema");
+    tx.save().expect("save");
+}
+
+fn key_findings(repo: &Repository) -> Vec<fsck::Finding> {
+    let report = fsck::check(repo).expect("fsck");
+    assert!(!report.has_errors(), "{:?}", report.findings);
+    for finding in &report.findings {
+        assert_eq!(finding.kind, FindingKind::ConstraintViolation);
+        assert_eq!(finding.severity, Severity::Advisory);
+        assert_eq!(finding.map, Some(MapId::Nodes));
+    }
+    report.findings
+}
+
+/// A node an earlier version let contradict its label's key is named, with what
+/// is wrong and what to do (ADR-0094, acetone-dxhx.13).
+#[test]
+fn a_node_that_contradicts_its_labels_key_is_a_named_advisory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    declare(&repo, "Host", &["name"]);
+    save_unchecked(
+        &repo,
+        &[
+            // Sound: nothing repeated, the same value repeated, no declaration.
+            (node("Host", "plain"), record(&[("os", Value::Int(1))])),
+            (
+                node("Host", "same"),
+                record(&[("name", Value::String("same".into()))]),
+            ),
+            (node("Loose", "x"), record(&[("name", Value::Null)])),
+            // Not: another value, a null, a key of another length.
+            (
+                node("Host", "other"),
+                record(&[("name", Value::String("else".into()))]),
+            ),
+            (node("Host", "hidden"), record(&[("name", Value::Null)])),
+            (
+                NodeKey::new("Host", vec![Value::Int(1), Value::Int(2)]).expect("key"),
+                record(&[]),
+            ),
+        ],
+    );
+
+    let findings = key_findings(&repo);
+    let details: Vec<&str> = findings.iter().map(|f| f.detail.as_str()).collect();
+    assert_eq!(details.len(), 3, "{details:?}");
+    for (node, wrong) in [
+        ("[\"other\"]", "holds \"name\" = \"else\""),
+        ("[\"hidden\"]", "holds \"name\" = null"),
+        ("[1, 2]", "has 2 key values, but the key is (\"name\")"),
+    ] {
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains(node) && d.contains(wrong) && d.ends_with("replace the node")),
+            "{node}: {details:?}"
+        );
+    }
+
+    // The advice works, and leaves the commit that holds them reported.
+    let tx = repo.begin_write().expect("begin");
+    tx.commit("as an earlier version left it", &[], None)
+        .expect("commit");
+    let mut tx = repo.begin_write().expect("begin");
+    for key in [node("Host", "other"), node("Host", "hidden")] {
+        tx.delete_node(&key).expect("delete");
+        tx.put_node(&key, &record(&[])).expect("put");
+    }
+    tx.delete_node(&NodeKey::new("Host", vec![Value::Int(1), Value::Int(2)]).expect("key"))
+        .expect("delete");
+    tx.save().expect("the repair is accepted");
+    let findings = key_findings(&repo);
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    for finding in &findings {
+        assert!(matches!(finding.origin, fsck::Origin::Commit { .. }));
+        assert!(
+            finding.detail.ends_with("only a later one"),
+            "{}",
+            finding.detail
+        );
+    }
+}
+
+/// The report names 20 and counts the rest.
+#[test]
+fn many_nodes_that_contradict_a_key_are_counted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    declare(&repo, "Host", &["name"]);
+    let nodes = |n: usize| -> Vec<_> {
+        (0..n)
+            .map(|i| {
+                (
+                    node("Host", &format!("h{i:02}")),
+                    record(&[("name", Value::Null)]),
+                )
+            })
+            .collect()
+    };
+    save_unchecked(&repo, &nodes(20));
+    assert_eq!(key_findings(&repo).len(), 20);
+    save_unchecked(&repo, &nodes(23));
+    let findings = key_findings(&repo);
+    assert_eq!(findings.len(), 21);
+    assert!(findings[20].detail.starts_with("… and 3 more of this kind"));
+}

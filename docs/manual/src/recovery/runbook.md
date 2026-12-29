@@ -55,7 +55,8 @@ severities:
 - **`[error]`** — the version is damaged: some data cannot be read back
   faithfully. `fsck` exits non-zero.
 - **`[advisory]`** — a consistency property is violated but the data is
-  structurally intact (for example, a node breaching a declared constraint,
+  structurally intact (for example, a node breaching a declared constraint
+  or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
   or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
 A check that needs a damaged map does not run, and an advisory names it. Once
@@ -78,7 +79,8 @@ canonical tree for its contents
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
-The advisory kinds are constraint breaches and "nothing to verify" refs.
+The advisory kinds are constraint breaches, nodes that contradict their label's
+key, and "nothing to verify" refs.
 
 ## A stale writer lock
 
@@ -162,9 +164,9 @@ depends on it:
 ```console
 $ acetone fsck
 [error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
-[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints, canonical form of nodes
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 [error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
-[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints, canonical form of nodes
+[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
@@ -252,9 +254,9 @@ rather than unreadable — `fsck` distinguishes the two:
 ```console
 $ acetone fsck
 [error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
-[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints, canonical form of nodes
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 [error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
-[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints, canonical form of nodes
+[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```

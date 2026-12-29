@@ -862,6 +862,39 @@ impl ProcedureProvider for RepoProcedures<'_> {
                                         edge_entity(&edge_key),
                                     ]);
                                 }
+                                GraphViolation::StaleKey {
+                                    node,
+                                    declared,
+                                    minted,
+                                } => {
+                                    // The node counterpart (ADR-0096). A key
+                                    // may have several properties, so
+                                    // `property` is null and `base`/`ours`
+                                    // hold lists of names: declared, and
+                                    // written under. Null for no declaration.
+                                    let node_key =
+                                        NodeKey::decode(&node).map_err(|e| e.to_string())?;
+                                    let node_col = workspace_node(&node_key)?;
+                                    let names = |key: Option<Vec<String>>| match key {
+                                        Some(names) => Value::List(
+                                            names.into_iter().map(Value::String).collect(),
+                                        ),
+                                        None => Value::Null,
+                                    };
+                                    rows.push(vec![
+                                        Value::String("stale-key".into()),
+                                        Value::String(node_key.label().to_string()),
+                                        Value::String(acetone_model::display::format_node_key(
+                                            &node_key,
+                                        )),
+                                        Value::Null,
+                                        names(declared),
+                                        names(minted),
+                                        Value::Null,
+                                        node_col,
+                                        node_entity(&node_key),
+                                    ]);
+                                }
                                 GraphViolation::UniqueViolation {
                                     label,
                                     property,

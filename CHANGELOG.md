@@ -27,6 +27,28 @@ fine.)
 
 ### Changed
 
+- **The markdown change report puts everything from the graph in code
+  spans** (ADR-0091): names, keys, values and commit subjects, with
+  invisible characters in names escaped. **What to do:** a script that
+  reads the markdown should read `report --json` instead, which has not
+  changed.
+
+- **CSV for a spreadsheet marks formulas as text.** `query --format csv` gives
+  text that starts with `=`, `+`, `-` or `@` a leading apostrophe, unless it
+  is a number. `export --format csv` still writes the exact text; its new
+  `--spreadsheet` option does the same as `query`. Open either with the comma
+  as the only separator. JSON exports write
+  direction-changing characters as `\uXXXX`, which reads back the same.
+
+- **The text of a commit message may not set an `Acetone-…` trailer.** Those
+  record where imported data came from; give one with `commit --trailer`.
+  Other trailers, such as `Signed-off-by:`, work as before. `commit`, `merge`,
+  `import`, `rekey` and `rename-rel-type` now check the message before they
+  change anything, so a refused one, an empty one included, leaves the
+  workspace as it was.
+
+- **`schema apply` reads at most 16 MiB**, as the daemon already did.
+
 - **`CALL` works in a query that writes** (acetone-i8z), as in
   `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
   fail with a message about a provider. A procedure reads what is saved, not
@@ -60,6 +82,21 @@ fine.)
   `GitStore::commit_anchors` takes an `AnchorCache` and returns an `AnchorSet`.
   New: `FsckReport::error_count` and `advisory_count`, `GitStore::check_packs`
   and `remembering_reads`, and `acetone_prolly::ChunkWalker`.
+
+- **The daemon serves others while a client is still sending a payload**
+  (ADR-0090). Payloads arrive before `schema-apply` and `import` take a
+  place among the running requests, and `status` and `schema` answer while
+  queries run. A client that reads its reply slowly still holds its place
+  until it is done. Large frames share a fixed amount of memory. A client that
+  stays below 64 KiB a second, after 30 seconds, is disconnected, and
+  `busy` can now answer a request too. **What to do:** collect a slow
+  source before importing it over the socket, and retry on `busy`.
+
+- **`serve --socket` refuses a path that holds anything but a socket**, and
+  leaves it as it is.
+
+- **A streamed import waits in the repository's git directory**, not in the
+  temporary directory.
 
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
   full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
@@ -232,6 +269,18 @@ fine.)
   Library: `GraphViolation` gains a `StaleDiscriminator` variant, which
   breaks an exhaustive match.
 
+- **Breaking: a merge no longer joins nodes to a key they were not written
+  under** (ADR-0096, acetone-dxhx.7). One branch could change the key of a
+  label it had no nodes of while another added nodes under the old key. The
+  merge was clean, and each node's key was then read as a different property.
+  Each such node is now a conflict: a new `stale-key` kind in `CALL
+  acetone.conflicts()` (the declared key in `base`, the one the node was
+  written under in `ours`), the report and the daemon's `merge` reply. **What
+  to do:** note the node's old key values from the `key` column there, as a
+  query already reads them under the new key; delete the node, commit the
+  merge, then create it again under the new key. Format impact: none. Library: `GraphViolation` gains a `StaleKey`
+  variant, which breaks an exhaustive match.
+
 - **Breaking: a write during a merge resolves only the properties it
   names** (ADR-0088). When a merge conflicted on two properties of one node or
   relationship, fixing one with `SET` cleared the conflict on the other as
@@ -292,6 +341,13 @@ fine.)
   counts as signed. A search for the repository that starts inside a
   symlinked directory climbs from the directory the link points to, as git
   does.
+
+- **The conformance figure counts more disagreements as failures**
+  (ADR-0098). A query that the openCypher TCK refuses at compile time and
+  acetone accepts is now a failure, as is a valid write that acetone refuses;
+  both were reported as unsupported. The engine has not changed. The figure
+  goes from no failures to more than 200, and `docs/conformance.md` breaks
+  them down. The manual now shows that page instead of an older one of its own.
 
 ### Added
 
@@ -354,6 +410,12 @@ fine.)
   whatever its `id`, and the properties of its relationships were ignored too.
   Such a pattern now also takes each relationship only once, as `MATCH` does.
   A query with one may return fewer rows than before.
+
+- **`fsck` names a node that contradicts its label's key** (ADR-0094,
+  acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
+  property a second time with another value, or have a key of another length
+  than its label declares, and `fsck` said clean. The manual says how to repair
+  one. Format impact: none.
 
 - **A relationship added and deleted in one transaction no longer needs its
   ends** (acetone-dxhx.14). Such a transaction, which only the library can
