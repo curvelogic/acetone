@@ -100,7 +100,21 @@ pub trait GraphSource {
     fn seek_count(&self, _probe: &SeekProbe) -> Option<usize> {
         None
     }
+
+    /// The most candidates that several seeks together may read before one
+    /// scan is likely to be cheaper (ADR-0065): `n.k IN list` is a seek for
+    /// each item. Only asked past [`CANDIDATE_FLOOR`], as it may cost reads.
+    fn seek_budget(&self) -> usize {
+        CANDIDATE_FLOOR
+    }
 }
+
+/// Candidates a seek may always materialise, whatever the graph's size.
+///
+/// A result this small beats a scan on any graph large enough for the
+/// question to matter, so it is served without sampling the nodes map at
+/// all — which is also what keeps the estimator off the point-lookup path.
+pub const CANDIDATE_FLOOR: usize = 32;
 
 /// A fully-resolved seek a planner hint would perform — the shape shared
 /// by sizing ([`GraphSource::seek_count`]) and materialisation, so a
@@ -168,7 +182,7 @@ pub struct NoProcedures;
 impl ProcedureProvider for NoProcedures {
     fn call(&self, name: &str, _args: &[Value]) -> Result<Vec<Vec<Value>>, String> {
         Err(format!(
-            "procedure {name} needs a repository-backed provider; this query has none"
+            "procedure {name} reads a repository, and this query runs without one"
         ))
     }
 }

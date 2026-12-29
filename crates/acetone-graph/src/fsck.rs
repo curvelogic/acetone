@@ -130,7 +130,8 @@ pub enum FindingKind {
     /// than skipped.
     Unverified,
     /// Advisory: a node breaches a declared schema constraint (existence,
-    /// declared property type, or UNIQUE, spec §2). The write and import paths
+    /// declared property type, or UNIQUE, spec §2), or contradicts the key its
+    /// label declares (ADR-0094). The write and import paths
     /// now enforce these (acetone-9gw, ADR-0066), but a repository written
     /// before enforcement — or by a foreign tool — may carry breaches; fsck
     /// names them without failing, because the data is structurally intact.
@@ -1480,6 +1481,7 @@ fn check_manifest(
         && let Some(schema) = verified.schema.entries(&schema_map, decode_schema, report)
         && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
     {
+        check_declared_keys(origin, &schema, &nodes, report);
         check_constraint_violations(origin, &schema, &nodes, report);
     }
     // The same for the declared property types of relationships.
@@ -1642,6 +1644,49 @@ fn check_index_consistency(
         Some(map.id.clone()),
         fault,
     );
+}
+
+/// Advisory check that every node agrees with the key its label declares
+/// (ADR-0094), using the check a save does. A save has refused such a node only
+/// since then, so an older repository may hold one, and its reads and matches
+/// disagree about the property. Bounded as the constraint check below is.
+fn check_declared_keys(
+    origin: &Origin,
+    schema: &[SchemaEntry],
+    node_list: &[(NodeKey, NodeRecord)],
+    report: &mut FsckReport,
+) {
+    let labels: std::collections::BTreeMap<_, _> = schema
+        .iter()
+        .filter_map(|entry| match entry {
+            SchemaEntry::Label { name, def } => Some((name.as_str(), def)),
+            _ => None,
+        })
+        .collect();
+    let mut found = node_list.iter().filter_map(|(key, record)| {
+        crate::constraints::key_contradiction(key, record, labels.get(key.label())?)
+    });
+    let remedy = match origin {
+        Origin::Commit { .. } => "a commit cannot be corrected, only a later one",
+        _ => "replace the node",
+    };
+    for why in found.by_ref().take(crate::constraints::REPORT_LIMIT) {
+        report.push(
+            FindingKind::ConstraintViolation,
+            origin,
+            Some(MapId::Nodes),
+            format!("node contradicts its label's key: {why}; {remedy}"),
+        );
+    }
+    let more = found.count();
+    if more > 0 {
+        report.push(
+            FindingKind::ConstraintViolation,
+            origin,
+            Some(MapId::Nodes),
+            format!("… and {more} more node(s) that contradict their label's key"),
+        );
+    }
 }
 
 /// Advisory check that every node satisfies its label's declared existence

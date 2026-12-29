@@ -94,7 +94,9 @@ Create a new acetone repository in `PATH` (default: `--repo`, or `.`).
 - `--co-tenant <GRAPH>` — create the graph as a **co-tenant** of an existing
   git repository, on its own ref namespace
   (`refs/heads/acetone/<GRAPH>/*`) alongside the code, instead of a
-  standalone repository. `GRAPH` names the graph.
+  standalone repository. `GRAPH` names the graph. Refused where the
+  repository already has branches of that graph, local or remote-tracking,
+  as a clone does: use `acetone attach`.
 
 ### `acetone attach`
 
@@ -103,12 +105,16 @@ graph's branches (as remote-tracking refs) but not its local-only state
 — the graph marker, the graph's `HEAD` pointer, local branches.
 `attach` recreates exactly those from `refs/remotes/…/acetone/…`,
 idempotently: an existing local branch is never moved, and a graph
-`HEAD` you have since pointed elsewhere is never reset, so re-running
-it is always safe. With several attachable graphs, pick one with the
-global `--graph` flag; with none, it refuses cleanly. `clone` +
-`attach` is the whole dance — and the blessed alternative to running
-`init` in a clone. No workspace is provisioned: the graph's committed
-state reads immediately, and the first write materialises the
+`HEAD` you have since pointed at another branch is never reset, so
+re-running it is always safe. Where no remote-tracking ref carries a
+graph, it attaches the local branches instead: that is what a `git clone
+--bare` holds. A `git clone --mirror` copies the graph's `HEAD` as a
+commit rather than a branch, and `attach` puts it back on a branch at
+that commit, `main` if it is there. With several attachable graphs, pick
+one with the global `--graph` flag; with none, it refuses cleanly.
+`clone` + `attach` is the whole dance — and the blessed alternative to
+running `init` in a clone. No workspace is provisioned: the graph's
+committed state reads immediately, and the first write materialises the
 workspace.
 
 ### `acetone status`
@@ -125,6 +131,11 @@ commit trailer and may be repeated. During a merge, `commit` re-validates and
 completes the merge. Refused when the branch has moved off the commit the
 workspace started from, because the commit would overwrite what others changed (see
 [Several worktrees](../working/history-branch-merge.md#several-worktrees)).
+
+A message must not be empty, and its text may not set an `Acetone-…` trailer:
+acetone records where imported data came from under those names. Use
+`--trailer` to set one. The rule holds for every command that takes `-m` for
+a commit, and a refused message changes nothing.
 
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone
 uses `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` when both are set (one alone is
@@ -156,9 +167,9 @@ takes `--oneline` too.
 With no argument, list branches. With `NAME`, create that branch — at the
 current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
-`--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
-commit or graph data is deleted, so the branch's commits stay reachable by
-hash. A branch that this or another worktree has checked out is refused.
+`--delete NAME` (`-d`) deletes a branch instead. Only the ref goes at once:
+commits that nothing else reaches can still be read by hash until `acetone gc`
+deletes them, 14 days or more after a gc first finds them unreachable. A branch that this or another worktree has checked out is refused.
 Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
@@ -174,7 +185,8 @@ any ancestry suffix) — with
 `-m` for a message (default: the tag name) and `--author` for the tagger
 (the same rule as `commit`'s: the fallback is `GIT_AUTHOR_NAME`/
 `GIT_AUTHOR_EMAIL`, not git's `GIT_COMMITTER_*`). `--delete NAME` (`-d`) deletes
-a tag instead: ref removal only, the tagged commit stays reachable by hash.
+a tag instead. Only the ref goes at once; a tagged commit that nothing else
+reaches lasts as long as a deleted branch's.
 Takes `--json`.
 
 Tags are written to the graph's own namespace, so their short names resolve
@@ -381,13 +393,19 @@ atomically, with the violations listed.
 - `--author 'Name <email>'` authors the import commit (the same rule as
   `commit`'s).
 
-### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>]`
+### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>] [--spreadsheet]`
 
 Export node tables per label and edge tables per type — the inverse of
 `import`: exporting then importing into a fresh repository with the same
 schema reproduces identical map roots. With `--label` or `--edge`, export a
 single table (to stdout, or to `-o <file>`); with neither, `-o` names the
 directory to write one table per label and type into.
+
+CSV cells hold the exact text by default. `--spreadsheet` makes a CSV for a
+spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or
+`@`) gets a leading apostrophe, so such a file does not import back exactly.
+Open it with the comma as the only separator: a spreadsheet that splits at
+another, such as `;`, can still make a formula out of part of a text.
 
 ### `acetone query <CYPHER> [--at <REF>] [-f table|json|csv] [--param KEY=VALUE]... [--timeout <SECONDS>] [--autodeclare]`
 
@@ -451,8 +469,8 @@ simultaneously executing queries — each already carries the CLI's
 per-query budgets; this bounds their sum. **One daemon per worktree**,
 enforced by a kernel lock released on process death (ADR-0077): a
 second `serve` on the same worktree is refused at startup, naming the
-running holder. A socket daemon refuses a socket path that already
-exists (no silent takeover), prints one readiness line to stdout,
+running holder. A socket daemon replaces a dead daemon's leftover socket
+and refuses a path that holds anything else, prints one readiness line to stdout,
 unlinks its socket on clean exit, and drains gracefully on SIGTERM
 (stop accepting, finish in-flight requests, exit 0; a second SIGTERM
 forces an immediate exit). A stdio daemon's shutdown is the parent
@@ -499,15 +517,18 @@ version reachable from workspaces, branches and tags; that every record
 decodes; that the reverse edge map and every index are exactly what the edges
 and nodes imply; and that the node, edge, reverse edge and index maps are
 stored in canonical form. All of those are errors. Declared-constraint
-breaches are advisories. Exits non-zero when any error-severity finding
+breaches, and nodes that contradict their label's key, are advisories. Exits non-zero when any error-severity finding
 exists. See the [recovery runbook](../recovery/runbook.md).
 
-### `acetone gc`
+### `acetone gc [--grace-days DAYS] [--keep-unreachable]`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
 chunks against their predecessors and prune the loose copies and earlier packs
-it replaces. Representation-only — preserves every object exactly: one that
-nothing reaches is left as a loose object. Each object is compared with its
+it replaces. Every object still in use is preserved exactly. An object of
+acetone's that nothing reaches is deleted once `DAYS` (14 by default) have
+passed since a run first saw it unreachable and since it was last written;
+`--keep-unreachable` deletes none. `--grace-days 0` deletes at once, and is only
+safe while nothing else uses the repository. Each object is compared with its
 hash first: if a reachable one is damaged, gc names it and stops, with no pack
 written and no object deleted. Run periodically after churn to
 reclaim space.
@@ -525,7 +546,10 @@ except where a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
 or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
 Requires a clean, non-merging workspace, which it resets to the rewritten
-head. If an object it reads does not match its hash, it names the object and
+head, and refuses while another worktree has a workspace. It keeps each branch
+and tag it moves under `refs/acetone/migrate-backups/<n>/`
+([going back](../working/maintenance-and-migration.md#going-back-and-letting-go)),
+and reports only what changed. If an object it reads does not match its hash, it names the object and
 stops, and no branch or tag moves. (If an earlier `migrate` was interrupted, it
 finishes moving that run's branches and tags first.)
 
@@ -540,8 +564,10 @@ else as a string.
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 
 Insert or replace a node. `--prop` sets a non-key property and may be
-repeated. Declared constraints (`--require`, `--unique`) are enforced as on
-the Cypher write path; a write to an undeclared label stays raw.
+repeated. The label must be declared, as in Cypher, with a key of one
+property; `--prop` cannot give that property a second value. Declared
+constraints (`--require`, `--unique`) are enforced as on the Cypher write
+path.
 
 ### `acetone get-node <LABEL> <KEY>`
 
@@ -561,4 +587,5 @@ List nodes in key order, optionally restricted to one primary label. Takes
 
 Change a node's key. A key change is modelled as delete-plus-create in one
 commit (Invariant #3: `SET` can never change a key); incident edges are
-rewritten onto the new key.
+rewritten onto the new key. The commit holds the rekey alone, so it is refused
+while the workspace has uncommitted changes or a merge is in progress.

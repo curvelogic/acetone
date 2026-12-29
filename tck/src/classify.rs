@@ -1,16 +1,22 @@
-//! Scenario classification against the current acetone surface.
+//! Scenario classification: what one TCK scenario says about acetone.
 //!
-//! Until the executor (yzc.5) and binder (yzc.4) exist, classification is
-//! parse-only, and its honesty rules are:
+//! Each query is parsed and bound, then run against a graph in memory where
+//! the scenario can be. The graph has no schema and labels bind leniently,
+//! as the TCK's graphs are schema-free. The rules:
 //!
-//! - We only claim **Passed** for what the parser alone can prove: the
-//!   scenario expects `SyntaxError` at compile time and acetone's parser
-//!   rejects the query.
-//! - We only claim **Failed** for what the parser alone can disprove: a
-//!   query the TCK requires to be compile-valid that our parser rejects —
-//!   unless the query uses deferred syntax (spec §5.1 deferrals, Phase 3
-//!   write clauses), which is Unsupported instead.
-//! - Everything else is **Unsupported**, split by the missing capability.
+//! - **Passed**: the rows, side effects and control queries matched, or the
+//!   TCK demanded a compile-time error and acetone gave it. A binder error is
+//!   checked against the error the TCK names. A parse error is not, because
+//!   the parser has no such name to give.
+//! - **Failed**: acetone disagrees with the TCK. It accepted a query the TCK
+//!   refuses at compile time, refused a query the TCK accepts, or gave a
+//!   wrong result ([`FailureKind`]).
+//! - **Unsupported**: acetone declined a construct it does not claim to
+//!   support, refused an invalid query with a different error, or the harness
+//!   cannot run the scenario ([`UnsupportedReason`]).
+//!
+//! A refusal counts as a decline only where it names a deferred function or
+//! the query uses deferred syntax. Being a write is not a reason.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -19,6 +25,7 @@ use acetone_cypher::exec::value::{EntityId, Value};
 use acetone_cypher::exec::{
     self, EmptyGraph, ExecError, GraphSource, MemoryGraph, SingleVersion, execute_write,
 };
+use acetone_cypher::lex::{TokenKind, lex};
 
 use crate::expected;
 use crate::scenario::{Expectation, ScenarioPlan};
@@ -26,58 +33,123 @@ use crate::vocabulary::ErrorPhase;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
-    /// Verified: currently always a compile-time rejection the TCK demanded.
+    /// The outcome the TCK demands was observed.
     Passed,
     /// Acetone demonstrably disagrees with the TCK.
     Failed {
+        kind: FailureKind,
         reason: String,
     },
     Unsupported(UnsupportedReason),
 }
 
+/// A [`Verdict`] without its details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Passed,
+    Failed,
+    Unsupported,
+}
+
+impl Verdict {
+    pub fn outcome(&self) -> Outcome {
+        match self {
+            Verdict::Passed => Outcome::Passed,
+            Verdict::Failed { .. } => Outcome::Failed,
+            Verdict::Unsupported(_) => Outcome::Unsupported,
+        }
+    }
+}
+
+/// How acetone disagrees with the TCK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// Compiled a query the TCK requires to be refused at compile time.
+    AcceptedInvalid,
+    /// Refused to compile a query the TCK requires to compile.
+    RefusedValid,
+    /// Ran a valid query and got the wrong rows, side effects or an error.
+    WrongResult,
+}
+
+fn refused_valid(reason: String) -> Verdict {
+    Verdict::Failed {
+        kind: FailureKind::RefusedValid,
+        reason,
+    }
+}
+
+fn wrong_result(reason: String) -> Verdict {
+    Verdict::Failed {
+        kind: FailureKind::WrongResult,
+        reason,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedReason {
-    /// Needs the executor (yzc.5) — the common case.
+    /// The harness cannot run or check the scenario, or the executor
+    /// declined it as unsupported.
     Executor,
-    /// The front end rejects at compile time, but the TCK's expected
-    /// error class/detail could not be verified against the rejection.
+    /// Acetone refuses the query at compile time, as the TCK demands, but
+    /// with a different error from the one the TCK names.
     CompileClassification,
-    /// Uses syntax acetone defers: spec §5.1 deferrals, or write syntax
-    /// beyond the v0.1 Level W subset (the supported write clauses now
-    /// route to write-verify instead — acetone-1h7).
+    /// Acetone refuses syntax or a function it does not claim to support.
     DeferredSyntax,
 }
 
-/// Keyword heuristic for deferred syntax. Token-based (not substring), so
-/// property names like `offset` do not trip `SET`; string literals can
-/// still fool it, which is acceptable for a reporting bucket. Applied
-/// symmetrically: a deferred-syntax parse rejection is never Failed AND
-/// never Passed — the parser rejecting a construct wholesale proves
-/// nothing about the specific flaw a scenario tests.
+/// Whether the query uses syntax outside the v0.1 subset: `FOREACH` and the
+/// shortest-path functions, which spec §5.1 defers, and `UNION` and `EXISTS`,
+/// which it does not list. Asked only about a query acetone refused: such a
+/// refusal is neither Failed nor Passed, because declining a construct
+/// wholesale proves nothing about the flaw the scenario tests.
+///
+/// It reads tokens, with what follows them, so a string or a property that
+/// merely shares the name does not count. A query that does not lex uses no
+/// deferred syntax: its refusal is about the text itself.
+///
+/// The other §5.1 deferrals (`CALL {}` subqueries, map projections) have no
+/// keyword to find, so refusing one counts as Failed, against acetone.
 fn uses_deferred_syntax(query: &str) -> bool {
-    const DEFERRED: &[&str] = &[
-        // The Level W write clauses (CREATE/MERGE/SET/REMOVE/DELETE/DETACH)
-        // now parse, bind, execute and verify (acetone-1h7), so they are no
-        // longer deferred — write scenarios route to the write-verify path.
-        // spec §5.1 explicit deferrals that are keyword-detectable
-        // (FOREACH; shortest-path functions). CALL {} subqueries, map
-        // projections and temporal arithmetic are also deferred by §5.1
-        // but not detectable by token — their parse failures count as
-        // Failed, which errs against acetone.
-        "FOREACH",
-        "SHORTESTPATH",
-        "ALLSHORTESTPATHS",
-        // Outside the §5.1 v0.1 target subset (not named in the Level R
-        // list): UNION, and EXISTS in both its function and subquery
-        // forms (the token check cannot tell them apart, which only
-        // matters on parse failure). Recorded on bead acetone-yzc.3 and
-        // flagged for the Phase 2 report.
-        "UNION",
-        "EXISTS",
-    ];
-    query
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|token| DEFERRED.iter().any(|kw| token.eq_ignore_ascii_case(kw)))
+    let Ok(tokens) = lex(query) else {
+        return false;
+    };
+    let word = |kind: &TokenKind| match kind {
+        TokenKind::Ident {
+            name,
+            backquoted: false,
+        } => Some(name.to_ascii_uppercase()),
+        _ => None,
+    };
+    (0..tokens.len().saturating_sub(1)).any(|i| {
+        let Some(name) = word(&tokens[i].kind) else {
+            return false;
+        };
+        // `n.union` is a property, and `AS union` names a variable.
+        if i > 0 {
+            let before = &tokens[i - 1].kind;
+            if *before == TokenKind::Dot || word(before).as_deref() == Some("AS") {
+                return false;
+            }
+        }
+        let next = &tokens[i + 1].kind;
+        match name.as_str() {
+            "FOREACH" | "SHORTESTPATH" | "ALLSHORTESTPATHS" => matches!(next, TokenKind::LParen),
+            // The function form and the subquery form.
+            "EXISTS" => matches!(next, TokenKind::LParen | TokenKind::LBrace),
+            // Followed by `ALL` or the next query's first clause.
+            "UNION" => word(next).is_some_and(|next| {
+                [
+                    "ALL", "MATCH", "OPTIONAL", "UNWIND", "WITH", "RETURN", "CALL", "CREATE",
+                    "MERGE",
+                ]
+                .contains(&next.as_str())
+            }),
+            _ => false,
+        }
+    })
 }
 
 /// Functions outside the v0.1 subset whose absence is deliberate:
@@ -118,12 +190,11 @@ fn is_deferred_bind_error(error: &BindError) -> bool {
 
 pub fn classify(plan: &ScenarioPlan) -> Verdict {
     let Some(query) = &plan.query else {
-        // No `When executing query:` step the harness models — nothing to
-        // judge without an executor.
+        // No `When executing query:` step, so nothing to judge.
         return Verdict::Unsupported(UnsupportedReason::Executor);
     };
-    // The front end available today: parse, then bind leniently against
-    // an empty catalogue (TCK graphs are schema-free).
+    // Parse, then bind leniently against an empty catalogue: TCK graphs are
+    // schema-free.
     let front_end = match acetone_cypher::parse(query) {
         Err(e) => FrontEnd::ParseRejected(e),
         Ok(parsed) => match bind(query, &parsed, &Catalogue::empty(), BindMode::Lenient) {
@@ -134,7 +205,9 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
                 return Verdict::Unsupported(UnsupportedReason::Executor);
             }
             Err(e) => FrontEnd::BindRejected(e),
-            Ok(_) => FrontEnd::Accepted,
+            Ok(_) => FrontEnd::Accepted {
+                writes: parsed.clauses.iter().any(|clause| clause.is_write()),
+            },
         },
     };
 
@@ -177,10 +250,14 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
                     _ => Verdict::Unsupported(UnsupportedReason::CompileClassification),
                 }
             }
-            // Accepted cleanly; the compile-time error the TCK expects is
-            // beyond the current front end (type checks, semantics the
-            // binder does not model).
-            FrontEnd::Accepted => Verdict::Unsupported(UnsupportedReason::CompileClassification),
+            // An error when the query runs would not count either: whether
+            // one comes depends on the data, and the TCK demands it before.
+            FrontEnd::Accepted { .. } => Verdict::Failed {
+                kind: FailureKind::AcceptedInvalid,
+                reason: format!(
+                    "TCK requires {error_type} ({detail}) at compile time, acetone accepted the query"
+                ),
+            },
         },
         Expectation::Error {
             phase: ErrorPhase::Runtime,
@@ -189,20 +266,20 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
             // Runtime-error scenarios are compile-valid by definition: a
             // front-end rejection is a defect unless the syntax is
             // deferred.
-            FrontEnd::ParseRejected(e) if !uses_deferred_syntax(query) => Verdict::Failed {
-                reason: format!("TCK requires this query to compile, parser rejected it: {e}"),
-            },
+            FrontEnd::ParseRejected(e) if !uses_deferred_syntax(query) => refused_valid(format!(
+                "TCK requires this query to compile, parser rejected it: {e}"
+            )),
             FrontEnd::BindRejected(e)
                 if !uses_deferred_syntax(query) && !is_deferred_bind_error(e) =>
             {
-                Verdict::Failed {
-                    reason: format!("TCK requires this query to compile, binder rejected it: {e}"),
-                }
+                refused_valid(format!(
+                    "TCK requires this query to compile, binder rejected it: {e}"
+                ))
             }
             FrontEnd::ParseRejected(_) | FrontEnd::BindRejected(_) => {
                 Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
             }
-            FrontEnd::Accepted => Verdict::Unsupported(UnsupportedReason::Executor),
+            FrontEnd::Accepted { .. } => Verdict::Unsupported(UnsupportedReason::Executor),
         },
         Expectation::Error {
             phase: ErrorPhase::AnyTime,
@@ -213,47 +290,30 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
             FrontEnd::ParseRejected(_) | FrontEnd::BindRejected(_) => {
                 Verdict::Unsupported(UnsupportedReason::CompileClassification)
             }
-            FrontEnd::Accepted => Verdict::Unsupported(UnsupportedReason::Executor),
+            FrontEnd::Accepted { .. } => Verdict::Unsupported(UnsupportedReason::Executor),
         },
         expectation @ (Expectation::Rows { .. } | Expectation::EmptyResult | Expectation::None) => {
             match &front_end {
-                // A write query the front end rejects uses write syntax
-                // beyond the v0.1 Level W subset (undirected MERGE, `SET
-                // (n).p`, `WITH *` after a write, …) — deferred, like a read
-                // deferral, not a defect.
-                FrontEnd::ParseRejected(e)
-                    if !uses_deferred_syntax(query) && !is_write_query(query) =>
-                {
-                    Verdict::Failed {
-                        reason: format!(
-                            "TCK requires this query to be valid, parser rejected it: {e}"
-                        ),
-                    }
-                }
+                FrontEnd::ParseRejected(e) if !uses_deferred_syntax(query) => refused_valid(
+                    format!("TCK requires this query to be valid, parser rejected it: {e}"),
+                ),
                 FrontEnd::BindRejected(e)
-                    if !uses_deferred_syntax(query)
-                        && !is_write_query(query)
-                        && !is_deferred_bind_error(e) =>
+                    if !uses_deferred_syntax(query) && !is_deferred_bind_error(e) =>
                 {
-                    Verdict::Failed {
-                        reason: format!(
-                            "TCK requires this query to be valid, binder rejected it: {e}"
-                        ),
-                    }
+                    refused_valid(format!(
+                        "TCK requires this query to be valid, binder rejected it: {e}"
+                    ))
                 }
                 FrontEnd::ParseRejected(_) | FrontEnd::BindRejected(_) => {
-                    Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
-                }
-                FrontEnd::Accepted if uses_deferred_syntax(query) => {
                     Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
                 }
                 // Write scenarios (acetone-1h7) run their setup graph and
                 // the query under test in memory, then verify both the
                 // returned rows and the openCypher side effects.
-                FrontEnd::Accepted if is_write_query(query) => {
-                    fixture_verify(plan, query, expectation)
+                FrontEnd::Accepted { writes: true } => fixture_verify(plan, query, expectation),
+                FrontEnd::Accepted { writes: false } => {
+                    execute_and_verify(plan, query, expectation)
                 }
-                FrontEnd::Accepted => execute_and_verify(plan, query, expectation),
             }
         }
     }
@@ -283,22 +343,13 @@ fn execute_and_verify(plan: &ScenarioPlan, query: &str, expectation: &Expectatio
             return Verdict::Unsupported(UnsupportedReason::Executor);
         }
         Err(e) => {
-            return Verdict::Failed {
-                reason: format!("TCK requires this query to succeed, execution failed: {e}"),
-            };
+            return wrong_result(format!(
+                "TCK requires this query to succeed, execution failed: {e}"
+            ));
         }
         Ok(result) => result,
     };
     verify_rows(expectation, &result)
-}
-
-/// Token heuristic: does the query contain a write clause? (`DETACH` only
-/// ever accompanies `DELETE`, so `DELETE` covers it.)
-fn is_write_query(query: &str) -> bool {
-    const WRITE: &[&str] = &["CREATE", "MERGE", "SET", "REMOVE", "DELETE"];
-    query
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|token| WRITE.iter().any(|kw| token.eq_ignore_ascii_case(kw)))
 }
 
 /// A write query's execution failure, distinguishing a front-end rejection
@@ -356,9 +407,9 @@ fn fixture_verify(plan: &ScenarioPlan, query: &str, expectation: &Expectation) -
             return Verdict::Unsupported(UnsupportedReason::Executor);
         }
         Err(WriteRunError::Exec(e)) => {
-            return Verdict::Failed {
-                reason: format!("TCK requires this write to succeed, execution failed: {e}"),
-            };
+            return wrong_result(format!(
+                "TCK requires this write to succeed, execution failed: {e}"
+            ));
         }
     };
     // A write scenario asserts its side effects even when it returns no
@@ -367,7 +418,7 @@ fn fixture_verify(plan: &ScenarioPlan, query: &str, expectation: &Expectation) -
     if let Some(expected) = &plan.side_effects {
         let actual = GraphMetrics::of(&graph).delta_from(&before);
         if let Some(reason) = compare_side_effects(expected, &actual) {
-            return Verdict::Failed { reason };
+            return wrong_result(reason);
         }
     }
     let main = verify_rows(expectation, &result);
@@ -390,17 +441,13 @@ fn fixture_verify(plan: &ScenarioPlan, query: &str, expectation: &Expectation) -
                 return Verdict::Unsupported(UnsupportedReason::Executor);
             }
             Err(WriteRunError::Exec(e)) => {
-                return Verdict::Failed {
-                    reason: format!("control query failed to execute: {e}"),
-                };
+                return wrong_result(format!("control query failed to execute: {e}"));
             }
         };
         match verify_rows(&check.expectation, &control_result) {
             Verdict::Passed => {}
-            Verdict::Failed { reason } => {
-                return Verdict::Failed {
-                    reason: format!("control query: {reason}"),
-                };
+            Verdict::Failed { reason, .. } => {
+                return wrong_result(format!("control query: {reason}"));
             }
             unsupported => return unsupported,
         }
@@ -535,9 +582,10 @@ fn verify_rows(expectation: &Expectation, result: &exec::QueryResult) -> Verdict
             if result.rows.is_empty() {
                 Verdict::Passed
             } else {
-                Verdict::Failed {
-                    reason: format!("expected an empty result, got {} rows", result.rows.len()),
-                }
+                wrong_result(format!(
+                    "expected an empty result, got {} rows",
+                    result.rows.len()
+                ))
             }
         }
         Expectation::Rows {
@@ -554,14 +602,12 @@ fn verify_rows(expectation: &Expectation, result: &exec::QueryResult) -> Verdict
                 Err(expected::ExpectedError::UnsupportedNotation(_)) => {
                     Verdict::Unsupported(UnsupportedReason::Executor)
                 }
-                Err(expected::ExpectedError::Malformed(cell)) => Verdict::Failed {
-                    reason: format!("harness cannot parse expected cell {cell:?}"),
-                },
+                Err(expected::ExpectedError::Malformed(cell)) => {
+                    wrong_result(format!("harness cannot parse expected cell {cell:?}"))
+                }
                 Ok(table) => match expected::compare(&table, result) {
                     None => Verdict::Passed,
-                    Some(mismatch) => Verdict::Failed {
-                        reason: format!("result mismatch: {mismatch}"),
-                    },
+                    Some(mismatch) => wrong_result(format!("result mismatch: {mismatch}")),
                 },
             }
         }
@@ -575,22 +621,23 @@ fn verify_rows(expectation: &Expectation, result: &exec::QueryResult) -> Verdict
 enum FrontEnd {
     ParseRejected(acetone_cypher::ParseError),
     BindRejected(BindError),
-    Accepted,
+    Accepted {
+        /// The query has a clause that writes to the graph.
+        writes: bool,
+    },
 }
 
-/// Parse statistics over the corpus's queries-under-test, independent of
-/// scenario verdicts: how much of the TCK's query surface the parser
-/// accepts today. Setup queries are excluded (they are Level W by
-/// construction).
+/// Parse statistics over the corpus's queries-under-test: how much of the
+/// TCK's query surface the parser accepts today. Setup queries are excluded
+/// (they are Level W by construction).
 #[derive(Debug, Default, serde::Serialize)]
 pub struct ParseStats {
     pub queries: usize,
     pub parse_ok: usize,
     pub parse_err_deferred: usize,
     pub parse_err_other: usize,
-    /// Every residual rejection, named. The Phase 9 exit criterion
-    /// requires each one to be individually listed and justified in the
-    /// conformance statement, which a bare count cannot support.
+    /// Every rejection, named, so that the conformance statement can list
+    /// and justify each one.
     pub rejections: Vec<ParseRejection>,
 }
 
@@ -605,12 +652,15 @@ pub struct ParseRejection {
     /// `uses_deferred_syntax` covers (e.g. `UNION`, `EXISTS { … }`).
     /// False marks a rejection needing its own reason.
     pub deferred_syntax: bool,
+    /// The verdict on the scenario this rejection belongs to.
+    pub outcome: Outcome,
     pub error: String,
 }
 
-pub fn parse_stats(plans: &[ScenarioPlan]) -> ParseStats {
+/// `verdicts` are those of `plans`, in the same order.
+pub fn parse_stats(plans: &[ScenarioPlan], verdicts: &[Verdict]) -> ParseStats {
     let mut stats = ParseStats::default();
-    for plan in plans {
+    for (plan, verdict) in plans.iter().zip(verdicts) {
         let Some(query) = &plan.query else { continue };
         stats.queries += 1;
         match acetone_cypher::parse(query) {
@@ -626,6 +676,7 @@ pub fn parse_stats(plans: &[ScenarioPlan]) -> ParseStats {
                     feature_path: plan.feature_path.clone(),
                     scenario_name: plan.scenario_name.clone(),
                     deferred_syntax,
+                    outcome: verdict.outcome(),
                     error: err.to_string(),
                 });
             }
@@ -775,8 +826,35 @@ mod tests {
         assert_eq!(verdict, Verdict::Passed);
     }
 
+    fn failed_as(verdict: &Verdict) -> Option<FailureKind> {
+        match verdict {
+            Verdict::Failed { kind, .. } => Some(*kind),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn clean_parse_of_expected_compile_error_is_binder_work() {
+    fn accepting_a_query_the_tck_refuses_is_a_failure() {
+        // openCypher types `size` over a path as a compile-time error.
+        let verdict = classify(&plan(
+            "MATCH p = (a)-[*]->(b) RETURN size(p)",
+            compile_error("SyntaxError"),
+        ));
+        assert_eq!(failed_as(&verdict), Some(FailureKind::AcceptedInvalid));
+        let Verdict::Failed { reason, .. } = verdict else {
+            unreachable!()
+        };
+        assert!(reason.contains("SyntaxError (whatever)"), "{reason}");
+        // A name shared with a deferred keyword does not excuse it.
+        let verdict = classify(&plan(
+            "MATCH p = (a)-[*]->(b) WHERE a.exists = 'UNION' RETURN size(p)",
+            compile_error("SyntaxError"),
+        ));
+        assert_eq!(failed_as(&verdict), Some(FailureKind::AcceptedInvalid));
+    }
+
+    #[test]
+    fn refusing_with_another_error_is_unsupported() {
         let verdict = classify(&plan("MATCH (n) RETURN m", compile_error("SyntaxError")));
         assert_eq!(
             verdict,
@@ -819,17 +897,16 @@ mod tests {
             verdict,
             Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
         );
-        // A write query whose syntax is beyond the v0.1 subset (a CALL
-        // subquery) is Unsupported, not Failed.
+        // A deferred function in a write is deferred too.
         let verdict = classify(&plan(
-            "MATCH (a) CALL { CREATE (b:B) RETURN b } RETURN b",
-            rows(&["b"], &[], false),
+            "CREATE ({created: date('2026-01-01')})",
+            Expectation::EmptyResult,
         ));
         assert_eq!(
             verdict,
             Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
         );
-        // But a write clause we support is verified, not bucketed
+        // A write clause we support is verified, not bucketed
         // (acetone-1h7).
         let verdict = classify(&write_plan(
             &[],
@@ -856,14 +933,69 @@ mod tests {
     }
 
     #[test]
-    fn deferred_keyword_detection_is_token_based() {
-        assert!(!uses_deferred_syntax(
-            "MATCH (n) RETURN n.offset, n.created"
+    fn refusing_a_valid_write_is_a_failure() {
+        // The binder's refusal, then the parser's.
+        for query in [
+            "CREATE () WITH * CREATE ()",
+            "MATCH (n) SET n.p = 1 RETURN n AS",
+        ] {
+            let verdict = classify(&plan(query, rows(&["r"], &[], false)));
+            assert_eq!(
+                failed_as(&verdict),
+                Some(FailureKind::RefusedValid),
+                "{query}"
+            );
+        }
+    }
+
+    /// A refused read is a failure even when a string in it reads like a
+    /// write or a deferred construct.
+    #[test]
+    fn a_string_does_not_excuse_a_refusal() {
+        for text in ["SET", "FOREACH (", "exists(", "UNION ALL"] {
+            let query = format!("MATCH (n) WHERE n.p = '{text}' RETURN n AS");
+            let verdict = classify(&plan(&query, rows(&["n"], &[], false)));
+            assert_eq!(
+                failed_as(&verdict),
+                Some(FailureKind::RefusedValid),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_query_acetone_accepts_is_run_whatever_its_names() {
+        let verdict = classify(&plan(
+            "RETURN {exists: 1}.exists AS x, 'CREATE' AS y",
+            rows(&["x", "y"], &[&["1", "'CREATE'"]], false),
         ));
-        // A still-deferred construct is detected by token.
-        assert!(uses_deferred_syntax("FOREACH (x IN [1] | SET n.p = x)"));
-        // The now-supported write clauses are no longer deferred (they route
-        // to write-verify instead).
-        assert!(!uses_deferred_syntax("MATCH (n) SET n.p = 1"));
+        assert_eq!(verdict, Verdict::Passed);
+    }
+
+    #[test]
+    fn deferred_syntax_is_found_by_its_shape() {
+        for deferred in [
+            "FOREACH (x IN [1] | SET n.p = x)",
+            "RETURN 1 AS x UNION RETURN 2 AS x",
+            "RETURN 1 AS x union all RETURN 2 AS x",
+            "MATCH (n) WHERE exists { (n)-->() } RETURN n",
+            "MATCH (n) WHERE exists((n)-->()) RETURN n",
+            "MATCH p = shortestPath((a)-[*]->(b)) RETURN p",
+        ] {
+            assert!(uses_deferred_syntax(deferred), "{deferred}");
+        }
+        for ordinary in [
+            "MATCH (n) RETURN n.offset, n.exists",
+            "MATCH (n) SET n.p = 1",
+            "RETURN {exists: 1, union: 2}",
+            "RETURN n.union AS u, n AS",
+            "MATCH (n) WITH n.union RETURN 1",
+            "WITH 1 AS union UNWIND [union] AS x RETURN x AS",
+            "RETURN 1 AS union ORDER BY union DESC",
+            "RETURN 'x UNION y', `foreach`",
+            "RETURN 'unterminated UNION ALL",
+        ] {
+            assert!(!uses_deferred_syntax(ordinary), "{ordinary}");
+        }
     }
 }

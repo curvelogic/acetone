@@ -59,6 +59,19 @@ pub enum BindError {
     #[error("undefined variable '{name}'")]
     UndefinedVariable { name: String, span: Span },
 
+    /// A CREATE or MERGE pattern's property map reads a variable the same
+    /// pattern has yet to create (`CREATE (a {x: a.y})`).
+    #[error(
+        "variable '{name}' cannot be read here: the pattern has not created it yet at this point"
+    )]
+    VariableNotYetCreated { name: String, span: Span },
+
+    #[error(
+        "SKIP and LIMIT cannot use the variable '{name}': each takes one value for the whole \
+         result, not one for each row"
+    )]
+    RowVariableInSkipOrLimit { name: String, span: Span },
+
     #[error("variable '{name}' is already bound")]
     VariableAlreadyBound { name: String, span: Span },
 
@@ -150,6 +163,16 @@ pub enum BindError {
     #[error("unknown procedure '{name}'")]
     ProcedureNotFound { name: String, span: Span },
 
+    #[error(
+        "a CALL beside other clauses must name the columns it gives: write `CALL {procedure}(…) \
+         YIELD {columns}`, or those you need"
+    )]
+    CallNeedsYield {
+        procedure: &'static str,
+        columns: String,
+        span: Span,
+    },
+
     #[error("procedure '{procedure}' does not yield '{column}'")]
     UnknownYieldColumn {
         procedure: String,
@@ -191,6 +214,8 @@ impl BindError {
     pub fn span(&self) -> Span {
         match self {
             BindError::UndefinedVariable { span, .. }
+            | BindError::VariableNotYetCreated { span, .. }
+            | BindError::RowVariableInSkipOrLimit { span, .. }
             | BindError::VariableAlreadyBound { span, .. }
             | BindError::VariableTypeConflict { span, .. }
             | BindError::UnknownFunction { span, .. }
@@ -205,6 +230,7 @@ impl BindError {
             | BindError::UnknownLabel { span, .. }
             | BindError::UnknownRelType { span, .. }
             | BindError::ProcedureNotFound { span, .. }
+            | BindError::CallNeedsYield { span, .. }
             | BindError::UnknownYieldColumn { span, .. }
             | BindError::NewVariableInPatternPredicate { span, .. }
             | BindError::CreateRequiresDirectedRelationship { span }
@@ -223,7 +249,9 @@ impl BindError {
     pub fn tck_detail(&self) -> Option<&'static str> {
         match self {
             BindError::UndefinedVariable { .. }
+            | BindError::VariableNotYetCreated { .. }
             | BindError::NewVariableInPatternPredicate { .. } => Some("UndefinedVariable"),
+            BindError::RowVariableInSkipOrLimit { .. } => Some("NonConstantExpression"),
             BindError::VariableAlreadyBound { .. } => Some("VariableAlreadyBound"),
             BindError::VariableTypeConflict { .. } => Some("VariableTypeConflict"),
             BindError::UnknownFunction { .. } | BindError::UnsupportedFunction { .. } => {
@@ -251,6 +279,7 @@ impl BindError {
             BindError::SetKeyProperty { .. } => None,
             BindError::UnknownLabel { .. }
             | BindError::UnknownRelType { .. }
+            | BindError::CallNeedsYield { .. }
             | BindError::UnknownYieldColumn { .. } => None,
         }
     }

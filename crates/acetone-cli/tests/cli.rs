@@ -2,6 +2,7 @@
 //! process through the full Phase 1 surface (bead acetone-63m.6), the
 //! same way a user or the sprint-demo script would.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -21,6 +22,12 @@ fn init(repo: &Path) -> Output {
         .args(["init", repo.to_str().unwrap()])
         .output()
         .expect("init")
+}
+
+/// Declare `label` with key `id`: `put-node` refuses an undeclared label.
+fn declare(repo: &Path, label: &str) {
+    let out = acetone(repo, &["declare-label", label, "--key", "id"]);
+    assert!(out.status.success(), "declare-label: {}", stderr(&out));
 }
 
 fn stdout(output: &Output) -> String {
@@ -57,6 +64,7 @@ fn scripted_session_exercises_every_command() {
     assert!(stderr(&out).contains("nothing to commit"));
 
     // put-node x2.
+    declare(&repo, "Person");
     let out = acetone(
         &repo,
         &[
@@ -84,7 +92,7 @@ fn scripted_session_exercises_every_command() {
     let out = acetone(&repo, &["status"]);
     let text = stdout(&out);
     assert!(text.contains("workspace: dirty"));
-    assert!(text.contains("nodes: 2, edges: 1, schema entries: 0"));
+    assert!(text.contains("nodes: 2, edges: 1, schema entries: 1"));
 
     // checkout while dirty is refused, not silently discarded.
     let out = acetone(&repo, &["checkout", "main"]);
@@ -174,6 +182,7 @@ fn scripted_session_exercises_every_command() {
     assert!(text.contains("\"Person\" [1]"));
     assert!(text.contains("\"Person\" [2]"));
 
+    declare(&repo, "Place");
     let out = acetone(&repo, &["put-node", "Place", "1", "--prop", "name=Paris"]);
     assert!(out.status.success());
     let out = acetone(&repo, &["list-nodes", "--label", "Person"]);
@@ -219,6 +228,7 @@ fn control_characters_in_labels_are_escaped_not_raw() {
     // A label containing an ANSI escape and a bell must never reach the
     // terminal unescaped (repo data is attacker-writable).
     let evil_label = "Evil\u{1b}[31mRed\u{7}Bell";
+    declare(&repo, evil_label);
     let out = acetone(&repo, &["put-node", evil_label, "1"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
@@ -241,6 +251,7 @@ fn fsck_reports_clean_and_detects_damage() {
     assert!(out.status.success(), "init failed: {}", stderr(&out));
 
     // Healthy repo, with some committed content: clean, exit 0.
+    declare(&repo, "Host");
     let out = acetone(&repo, &["put-node", "Host", "web1", "--prop", "os=linux"]);
     assert!(out.status.success());
     let out = acetone(&repo, &["commit", "-m", "seed"]);
@@ -322,6 +333,7 @@ fn log_sanitises_hostile_commit_messages() {
     let repo = dir.path().join("repo");
     let out = init(&repo);
     assert!(out.status.success(), "init failed: {}", stderr(&out));
+    declare(&repo, "Host");
     let out = acetone(&repo, &["put-node", "Host", "web1"]);
     assert!(out.status.success());
     let out = acetone(&repo, &["commit", "-m", "seed"]);
@@ -441,6 +453,7 @@ fn closed_stdout_pipe_is_a_clean_exit_not_a_panic() {
     assert!(out.status.success(), "{}", stderr(&out));
 
     // A commit so `log` has something to print.
+    declare(&repo, "Host");
     let out = acetone(&repo, &["put-node", "Host", "web1", "--prop", "os=debian"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(&repo, &["commit", "-m", "seed commit for pipe test"]);
@@ -597,6 +610,7 @@ fn undeclared_label_match_in_a_schema_free_repo_advises_on_stderr() {
 
     // A real, populated label whose WHERE filters the result to empty must NOT
     // advise: the label exists, so "check for a typo" would be misleading.
+    declare(&repo, "Person");
     let seed = acetone(&repo, &["put-node", "Person", "1", "--prop", "name=Alice"]);
     assert!(seed.status.success(), "{}", stderr(&seed));
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
@@ -621,6 +635,10 @@ fn query_command_runs_cypher_over_the_graph() {
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
 
+    declare(&repo, "Host");
+    declare(&repo, "Software");
+    let out = acetone(&repo, &["declare-rel-type", "RUNS"]);
+    assert!(out.status.success(), "{}", stderr(&out));
     for (label, key, prop) in [
         ("Host", "web-01", "os=debian"),
         ("Host", "web-02", "os=ubuntu"),
@@ -681,6 +699,7 @@ fn query_at_ref_is_whole_query_time_travel() {
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
 
+    declare(&repo, "Host");
     assert!(
         acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
             .status
@@ -760,6 +779,7 @@ fn query_output_sanitises_hostile_strings() {
     assert!(init(&repo).status.success());
 
     let evil_label = "Host\u{1b}[31mHACK";
+    declare(&repo, evil_label);
     let out = acetone(
         &repo,
         &[
@@ -832,6 +852,7 @@ fn shell_log_sanitises_hostile_commit_subjects() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
+    declare(&repo, "Host");
     assert!(
         acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
             .status
@@ -876,6 +897,7 @@ fn shell_runs_queries_and_meta_commands() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
+    declare(&repo, "Host");
     assert!(
         acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
             .status
@@ -924,6 +946,7 @@ fn query_clause_group_at_reads_a_past_version() {
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
 
+    declare(&repo, "Host");
     assert!(
         acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
             .status
@@ -997,6 +1020,7 @@ fn query_at_resolves_short_tag_names_and_peels_annotated_tags() {
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
 
+    declare(&repo, "Host");
     assert!(
         acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
             .status
@@ -2486,6 +2510,7 @@ fn migrate_with_no_flags_preserves_history() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path();
     assert!(init(repo).status.success(), "init");
+    declare(repo, "Host");
     assert!(
         acetone(repo, &["put-node", "Host", "web-01", "--prop", "os=linux"])
             .status
@@ -2501,6 +2526,7 @@ fn migrate_with_no_flags_preserves_history() {
 
     let migrated = acetone(repo, &["migrate"]);
     assert!(migrated.status.success(), "no-flag migrate should succeed");
+    assert_eq!(stdout(&migrated), "migrate: nothing to change\n");
 
     let log_after = stdout(&acetone(repo, &["log"]));
     assert_eq!(
@@ -2512,6 +2538,149 @@ fn migrate_with_no_flags_preserves_history() {
         acetone(repo, &["fsck"]).status.success(),
         "fsck after no-flag migrate"
     );
+}
+
+/// acetone-dxhx.4 (ADR-0097): `migrate` names the worktree in its way, says
+/// where it kept the old history, and the commands the manual gives read it,
+/// go back to it and delete it.
+#[test]
+fn migrate_keeps_the_old_history_until_told_otherwise() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |at: &Path, args: &[&str]| {
+        let out = acetone(at, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let shell = |command: &str| {
+        let out = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(&repo)
+            .output()
+            .expect("sh");
+        assert!(out.status.success(), "{command}: {}", stderr(&out));
+    };
+    ok(&repo, &["declare-label", "Host", "--key", "name"]);
+    ok(&repo, &["put-node", "Host", "web-01"]);
+    ok(&repo, &["commit", "-m", "seed"]);
+    ok(&repo, &["tag", "v1", "-m", "first"]);
+    ok(&repo, &["branch", "side"]);
+    let old = ok(&repo, &["log"]);
+
+    let other = dir.path().join("other");
+    shell(&format!("git worktree add -q '{}' side", other.display()));
+    ok(&other, &["put-node", "Host", "web-02"]);
+    let refused = acetone(&repo, &["migrate", "--mask-bits", "13"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains(other.to_str().expect("utf-8")),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(ok(&repo, &["log"]), old, "nothing moved");
+    // What the manual says to do.
+    ok(&other, &["discard"]);
+    shell(&format!(
+        "cd '{}' && git update-ref -d refs/worktree/acetone/workspace",
+        other.display()
+    ));
+
+    assert_eq!(
+        ok(&repo, &["migrate", "--mask-bits", "13"]),
+        "migrate: rewrote 1 commit(s), updated 3 ref(s), rewrote 1 annotated tag(s)\n\
+         the old history is kept under refs/acetone/migrate-backups/1/\n"
+    );
+    let new = ok(&repo, &["log"]);
+    assert_ne!(new, old);
+    let backup = "refs/acetone/migrate-backups/1/heads/main";
+    let count = "MATCH (h:Host) RETURN count(h)";
+    let kept = ok(&repo, &["query", "--format", "csv", "--at", backup, count]);
+    assert_eq!(kept.lines().nth(1), Some("1"), "{kept}");
+
+    let restore = "git for-each-ref \
+                   --format='update refs/%(refname:lstrip=4) %(objectname)' \
+                   refs/acetone/migrate-backups/1 | git update-ref --stdin";
+    shell(restore);
+    ok(&repo, &["discard"]);
+    assert_eq!(ok(&repo, &["log"]), old);
+    ok(&repo, &["put-node", "Host", "web-03"]);
+    ok(&repo, &["commit", "-m", "on the old history again"]);
+    ok(&repo, &["fsck"]);
+
+    shell(
+        "git for-each-ref --format='delete %(refname)' \
+         refs/acetone/migrate-backups/1 | git update-ref --stdin",
+    );
+    let gone = acetone(&repo, &["query", "--at", backup, count]);
+    assert!(!gone.status.success(), "{}", stdout(&gone));
+}
+
+/// A `migrate` that finishes an interrupted one says where that one kept the old
+/// history (ADR-0097).
+#[test]
+fn migrate_says_what_it_finished() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let refs = || -> BTreeMap<String, String> {
+        git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+            .lines()
+            .map(|line| line.split_once(' ').expect("two fields"))
+            .map(|(name, hash)| (name.to_owned(), hash.to_owned()))
+            .collect()
+    };
+    ok(&["declare-label", "Host", "--key", "name"]);
+    ok(&["commit", "-m", "seed"]);
+    let before = refs();
+    ok(&["migrate", "--mask-bits", "13"]);
+    let after = refs();
+
+    // Put everything back, and leave the journal a crash would have left.
+    let what = "rechunk mask-bits=13";
+    let mut journal = format!("acetone-migrate-journal v2\ntransform {what}\n");
+    for (name, new) in &after {
+        match before.get(name) {
+            Some(old) if old == new => {}
+            Some(old) => {
+                journal += &format!("{old} {new} {name}\n");
+                git(&["update-ref", name, old]);
+            }
+            None => {
+                journal += &format!("- {new} {name}\n");
+                git(&["update-ref", "-d", name]);
+            }
+        }
+    }
+    let file = dir.path().join("journal");
+    std::fs::write(&file, journal).expect("write");
+    let blob = git(&["hash-object", "-w", file.to_str().expect("utf-8")]);
+    git(&["update-ref", "refs/acetone/migrate-journal", blob.trim()]);
+
+    assert_eq!(
+        ok(&["migrate", "--mask-bits", "13"]),
+        format!(
+            "migrate: finished an interrupted migration ({what})\n\
+             the history before it is kept under refs/acetone/migrate-backups/1/\n\
+             migrate: nothing more to change\n"
+        )
+    );
+    assert_eq!(refs(), after);
 }
 
 /// `acetone schema` dumps the declared schema grouped into labels,
@@ -2798,6 +2967,7 @@ fn list_nodes_json_is_an_array_of_node_objects() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     seed_json_repo(&repo);
+    declare(&repo, "Place");
     assert!(
         acetone(
             &repo,
@@ -2888,6 +3058,7 @@ fn json_output_escapes_hostile_property_values() {
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
     // ESC (C0), DEL (0x7f) and a C1 control (0x9b) in a property value.
+    declare(&repo, "Host");
     assert!(
         acetone(
             &repo,
@@ -4092,11 +4263,13 @@ fn report_conflict_items_carry_typed_keys_matching_the_change_list() {
     assert!(out.status.success(), "{}", stderr(&out));
     let md = stdout(&out);
     assert!(
-        md.contains("- cell `Person` [\"acme\",7]: `team` base \"core\""),
+        md.contains("- cell `Person` `[\"acme\",7]`: `team` base `\"core\"`"),
         "{md}"
     );
     assert!(
-        md.contains("- cell `Person` [\"acme\",7] KNOWS \u{2192} `Person` [\"acme\",8]: `since`"),
+        md.contains(
+            "- cell `Person` `[\"acme\",7]` `KNOWS` \u{2192} `Person` `[\"acme\",8]`: `since`"
+        ),
         "{md}"
     );
     assert!(!md.contains("\\\""), "no escaped quotes: {md}");
@@ -4373,4 +4546,169 @@ fn two_worktrees_cannot_undo_each_others_commits() {
         rows.split_whitespace().collect::<Vec<_>>(),
         ["h.n", "1", "2", "3"]
     );
+}
+
+/// `gc` keeps what a save left behind for the grace period, and says so.
+#[test]
+fn gc_deletes_unreachable_objects_when_told_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("graph");
+    let run = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let bin = env!("CARGO_BIN_EXE_acetone");
+    let init = Command::new(bin).arg("init").arg(&repo).output();
+    assert!(init.expect("init").status.success());
+    run(&["declare-label", "Host", "--key", "name"]);
+    run(&["query", "CREATE (:Host {name: 'a'})"]);
+
+    assert!(!run(&["gc", "--keep-unreachable"]).contains("unreachable"));
+    let kept = run(&["gc"]);
+    assert!(kept.contains("deleted 0 unreachable object(s); "), "{kept}");
+    assert!(kept.contains(" kept for now"), "{kept}");
+    let gone = run(&["gc", "--grace-days", "0"]);
+    assert!(gone.contains("; 0 kept for now"), "{gone}");
+    assert!(!gone.contains("deleted 0 "), "{gone}");
+    assert!(run(&["fsck"]).contains("clean"));
+    assert!(run(&["query", "MATCH (h:Host) RETURN h.name"]).contains('a'));
+
+    let both = acetone(&repo, &["gc", "--grace-days", "3", "--keep-unreachable"]);
+    assert!(!both.status.success());
+}
+
+/// acetone-dxhx.6: both commands commit only their own rewrite, and a rekey
+/// under a key of several properties says that it cannot be done here.
+#[test]
+fn rekey_and_rename_rel_type_refuse_other_work_and_composite_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let refused = |args: &[&str], expected: &str| {
+        let out = acetone(&repo, args);
+        assert!(!out.status.success(), "{args:?} must refuse");
+        assert!(
+            stderr(&out).contains(expected),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    };
+    ok(&["declare-label", "H", "--key", "name"]);
+    ok(&["declare-label", "P", "--key", "x", "--key", "y"]);
+    ok(&["declare-rel-type", "OLD"]);
+    ok(&[
+        "query",
+        "CREATE (:H {name: 'a'})-[:OLD]->(:H {name: 'b'}), (:P {x: 1, y: 2})",
+    ]);
+
+    let rekey = ["rekey", "H", "a", "z", "-m", "r"];
+    let rename = ["rename-rel-type", "OLD", "NEW", "-m", "r"];
+    refused(&rekey, "uncommitted changes");
+    refused(&rename, "uncommitted changes");
+    ok(&["commit", "-m", "seed"]);
+    refused(&["rekey", "H", "a", "a", "-m", "r"], "to the same key");
+    refused(
+        &["rekey", "P", "1", "3", "-m", "r"],
+        "this command takes a key of one property, and the label's key is (\"x\", \"y\")",
+    );
+    ok(&rekey);
+    ok(&rename);
+}
+
+/// ADR-0094: `put-node` takes only declared labels, and every way to declare a
+/// key over nodes that contradict it is refused with the nodes listed.
+#[test]
+fn put_node_and_key_declarations_keep_records_and_keys_in_step() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+
+    let out = acetone(&repo, &["put-node", "L", "1"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("unknown label \"L\" (not declared in the schema)"),
+        "{}",
+        stderr(&out)
+    );
+
+    // Nodes under an undeclared label, as an earlier version could leave.
+    {
+        use acetone_core::graph::repo::Repository;
+        use acetone_core::model::Value;
+        use acetone_core::model::graph_keys::NodeKey;
+        use acetone_core::model::records::NodeRecord;
+        let graph = Repository::open(&repo).expect("open");
+        let mut tx = graph.begin_write().expect("begin");
+        let key = NodeKey::new("L", vec![Value::Int(1)]).expect("key");
+        let props = [("p".to_owned(), Value::Int(5))].into_iter().collect();
+        tx.put_node(&key, &NodeRecord::new([], props)).expect("put");
+        tx.save().expect("save");
+    }
+    let schema = dir.path().join("schema.json");
+    std::fs::write(&schema, r#"{"labels": [{"name": "L", "key": ["p"]}]}"#).expect("write");
+    for args in [
+        &["declare-label", "L", "--key", "p"][..],
+        &["schema", "apply", schema.to_str().unwrap()],
+    ] {
+        let out = acetone(&repo, args);
+        assert!(!out.status.success(), "{args:?} must refuse");
+        assert!(
+            stderr(&out).contains("\"L\" [1] holds \"p\" = 5 beside it"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+
+    // The way on that the message gives, and a write that repeats the fault.
+    let out = acetone(
+        &repo,
+        &["declare-index", "ix", "--label", "L", "--property", "id"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = acetone(&repo, &["declare-label", "L", "--key", "id"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH (n:L) WHERE n.id = 1 RETURN n.p",
+            "--format",
+            "csv",
+        ],
+    );
+    assert_eq!(stdout(&out).trim(), "n.p\n5", "{}", stderr(&out));
+    let out = acetone(&repo, &["fsck"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let out = acetone(&repo, &["put-node", "L", "2", "--prop", "id=3"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("contradicts its label's key"),
+        "{}",
+        stderr(&out)
+    );
+
+    // A record may repeat its key; a rekey must not leave the old value behind.
+    for args in [
+        &["put-node", "L", "2", "--prop", "id=2"][..],
+        &["commit", "-m", "seed"],
+        &["rekey", "L", "2", "3", "-m", "rekey"],
+    ] {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    }
+    let out = acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH (n:L {id: 3}) RETURN n.id",
+            "--format",
+            "csv",
+        ],
+    );
+    assert_eq!(stdout(&out).trim(), "n.id\n3", "{}", stderr(&out));
 }

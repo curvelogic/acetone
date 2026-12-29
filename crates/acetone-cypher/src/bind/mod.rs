@@ -6,6 +6,7 @@ pub mod binder;
 pub mod bound;
 pub mod catalogue;
 pub mod error;
+pub(crate) mod hints;
 
 pub use binder::{BindMode, bind, bind_with};
 pub use bound::{BoundClause, BoundExpr, BoundQuery, EntityKind, IndexHint, VarId};
@@ -182,6 +183,48 @@ mod tests {
         );
     }
 
+    /// As above, for patterns that differ only in which variable they name
+    /// twice, or in where a child stands after them. When these shared a
+    /// digest, every sort key was compared with every projected one.
+    #[test]
+    fn grouping_key_validation_stays_linear_on_patterns() {
+        let chain: String = (0..60).map(|i| format!("--(a{i})")).collect();
+        let list = |tail: &str, alias: bool| {
+            let items: Vec<String> = (0..600)
+                .map(|i| {
+                    let alias = if alias {
+                        format!(" AS k{i}")
+                    } else {
+                        String::new()
+                    };
+                    format!("[(n){chain}{tail}]{alias}")
+                })
+                .collect();
+            items.join(", ")
+        };
+        for (projected, repeated) in [
+            ("--(a0) | 1", "--(a1) | 1"),
+            (" | [1][0..]", " | [1][..0]"),
+            (
+                " | CASE 1 WHEN 2 THEN 3 END",
+                " | CASE WHEN 1 THEN 2 ELSE 3 END",
+            ),
+        ] {
+            let query = format!(
+                "MATCH (n) RETURN DISTINCT n AS z, {} ORDER BY {}",
+                list(projected, true),
+                list(repeated, false)
+            );
+            let started = std::time::Instant::now();
+            bind_lenient(&query).expect("valid");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{repeated}: bind took {:?}",
+                started.elapsed()
+            );
+        }
+    }
+
     #[test]
     fn order_by_and_aggregation_scoping_families() {
         // acetone-1qj: the four TCK-pinned compile-time error families.
@@ -244,9 +287,9 @@ mod tests {
             "MATCH (n)-[:R]->(m) RETURN DISTINCT m.n AS z, \
              [(n)-[:R]->(b {n: m.n}) | 1] AS l \
              ORDER BY [(n)-[:R]->(b {n: m.n}) | 1]",
-            "MATCH (n)-[:R]->(m) RETURN m.n AS z, \
+            "MATCH (n)-[:R]->(m) RETURN n, m.n AS z, \
              size([(n)-[:R]->(b) | m.n]) + count(*) AS c",
-            "MATCH (n)-[:R]->(m) RETURN DISTINCT m.n AS z \
+            "MATCH (n)-[:R]->(m) RETURN DISTINCT n, m.n AS z \
              ORDER BY CASE WHEN (n)-[:R]->({n: m.n}) THEN 1 ELSE 0 END",
             // PR #244 review major 1: bound-tree matching makes
             // parenthesisation, backticks, whitespace and formatting
@@ -274,6 +317,167 @@ mod tests {
              ORDER BY reduce(a = 0, q IN [1,2] | a + n.x)",
             "MATCH (n) RETURN DISTINCT all(q IN [1,2] WHERE q > n.x) AS b \
              ORDER BY all(q IN [1,2] WHERE q > n.x)",
+        ] {
+            assert!(bind_lenient(query).is_ok(), "must stay valid: {query}");
+        }
+    }
+
+    /// acetone-7qw.24: a WHERE after DISTINCT or an aggregation, like ORDER
+    /// BY, reads only what the projection kept.
+    #[test]
+    fn where_after_grouping_reads_only_what_was_projected() {
+        for (query, name) in [
+            ("MATCH (n) WITH count(*) AS c WHERE n.id = 1 RETURN c", "n"),
+            (
+                "MATCH (n) WITH n.x AS x, count(n) AS c WHERE n.y > 0 RETURN x",
+                "n",
+            ),
+            (
+                "MATCH (n) WITH DISTINCT n.x AS x WHERE n.y > 0 RETURN x",
+                "n",
+            ),
+            (
+                "MATCH (n) WITH DISTINCT n.x AS x WHERE n.x > 0 AND n.y > 0 RETURN x",
+                "n",
+            ),
+            // What a pattern names is read too, wherever it stands in it.
+            ("MATCH (n) WITH count(*) AS c WHERE (n)-->() RETURN c", "n"),
+            (
+                "MATCH (n), (m) WITH n, count(*) AS c WHERE (n)-->(m) RETURN c",
+                "m",
+            ),
+            (
+                "MATCH (n)-[r]->() WITH n, count(*) AS c WHERE (n)-[r]->() RETURN c",
+                "r",
+            ),
+            (
+                "MATCH (n) WITH count(*) AS c WHERE size([(n)-->(b) | b]) > 0 RETURN c",
+                "n",
+            ),
+            (
+                "MATCH (n)-->(m) WITH DISTINCT m.x AS x WHERE size([(m)-->(b) | 1]) > 0 RETURN x",
+                "m",
+            ),
+            (
+                "MATCH (n)-->(m) RETURN DISTINCT m.x AS x \
+                 ORDER BY CASE WHEN (n)-->({x: m.x}) THEN 1 ELSE 0 END",
+                "n",
+            ),
+        ] {
+            match bind_lenient(query).unwrap_err() {
+                BindError::UndefinedVariable { name: found, .. } => {
+                    assert_eq!(found, name, "{query}");
+                }
+                other => panic!("{query}: {other:?}"),
+            }
+        }
+        let query = "MATCH (n)-->(m) RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c";
+        assert!(matches!(
+            bind_lenient(query).unwrap_err(),
+            BindError::AmbiguousAggregation { .. }
+        ));
+        for query in [
+            "MATCH (n) WITH n.x AS x, count(*) AS c WHERE n.x > 0 AND c > 1 RETURN x",
+            "MATCH (n) WITH DISTINCT n.x + 1 AS x WHERE n.x + 1 > 2 RETURN x",
+            "MATCH (n) WITH n, count(*) AS c WHERE n.y > 0 AND (n)-->() RETURN c",
+            "MATCH (n) WITH n AS m, count(*) AS c WHERE (n)-->() AND n.x = m.x RETURN c",
+            "MATCH (n) WITH n, count(*) AS c WHERE size([(n)-->(b) WHERE b.x = c | b.x]) > 0 RETURN c",
+            "MATCH (n) WITH collect(n) AS ns WHERE any(q IN ns WHERE (q)-->()) RETURN ns",
+            "MATCH (n) WITH n, count(*) AS c WHERE size([p = (n)-->() | length(p)]) > 0 RETURN c",
+            // Without grouping, WHERE may read what WITH drops.
+            "MATCH (n) WITH n.x AS x WHERE n.y > 0 AND (n)-->() RETURN x",
+        ] {
+            assert!(bind_lenient(query).is_ok(), "must stay valid: {query}");
+        }
+    }
+
+    /// Patterns match a projected key by shape, with the variables they
+    /// introduce matched by position (acetone-7qw.24).
+    #[test]
+    fn a_projected_pattern_may_be_repeated() {
+        let bind = |projected: &str, repeated: &str| {
+            bind_lenient(&format!(
+                "MATCH (n)-[r]->(m) RETURN DISTINCT {projected} AS v ORDER BY {repeated}"
+            ))
+        };
+        let first = "[(n)-[e:A|B*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]";
+        for (projected, repeated) in [
+            (first, first),
+            // The names a comprehension introduces do not matter.
+            (
+                first,
+                "[(n)-[f:A|B*1..2]->(c:L {x: m.x}) WHERE c.y = m.y | c.x + m.y]",
+            ),
+            ("[p = (n)-->() | length(p)]", "[q = (n)-->() | length(q)]"),
+            ("[(a)-->(a) | a.x]", "[(b)-->(b) | b.x]"),
+            ("(n)-->(m)", "(n)-->(m)"),
+            (
+                "[q IN [1, 2] | [(n)-->(b) WHERE b.x = q | b.x]]",
+                "[s IN [1, 2] | [(n)-->(c) WHERE c.x = s | c.x]]",
+            ),
+            (
+                "[q IN collect(n) | 1]",
+                "size([q IN collect(n) | 1]) + count(*)",
+            ),
+        ] {
+            assert!(
+                bind(projected, repeated).is_ok(),
+                "{projected} / {repeated}"
+            );
+        }
+        for repeated in [
+            "[(m)-[e:A|B*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)<-[e:A|B*1..2]-(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..3]->(b:L {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:K {x: m.x}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.y}) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L) WHERE b.y = m.y | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.x}) | b.x + m.y]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.x}) WHERE b.y = m.y | b.x]",
+            "[(n)-[e:A|B*1..2]->(b:L {x: m.x})-->() WHERE b.y = m.y | b.x + m.y]",
+        ] {
+            assert!(bind(first, repeated).is_err(), "{repeated}");
+        }
+        for (projected, repeated) in [
+            ("[(n)-->(b)-->(c) | b.x]", "[(n)-->(b)-->(c) | c.x]"),
+            ("[(n)-->(a)-->(b) | a.x]", "[(n)-->(a)-->(a) | a.x]"),
+            ("[(n)-->(a)-->(a) | a.x]", "[(n)-->(a)-->(b) | a.x]"),
+            ("[(n)-->(a)-->(a) | 1]", "[(n)-->(a)-->(b) | 1]"),
+            ("[(n)-->(a)-->(b) | 1]", "[(n)-->(a)-->(a) | 1]"),
+            ("[(n)-->(b) | b.x]", "[(n)-->(m) | m.x]"),
+            ("(n)-->(m)", "(m)-->(n)"),
+        ] {
+            assert!(
+                bind(projected, repeated).is_err(),
+                "{projected} / {repeated}"
+            );
+        }
+    }
+
+    /// TCK ReturnOrderBy6 [5] and WithOrderBy4 [20], and their neighbours.
+    #[test]
+    fn a_sort_key_that_aggregates_reads_only_simple_keys() {
+        for query in [
+            "MATCH (a)--(b) RETURN a.x + b.x, count(*) AS c ORDER BY a.x + b.x + count(*)",
+            "MATCH (a)--(b) WITH a.x + b.x AS s, count(*) AS c ORDER BY a.x + b.x + count(*) RETURN s",
+        ] {
+            assert!(
+                matches!(
+                    bind_lenient(query).unwrap_err(),
+                    BindError::AmbiguousAggregation { .. }
+                ),
+                "{query}"
+            );
+        }
+        let err = bind_lenient("MATCH (a)--(b) RETURN count(b.x) AS c ORDER BY a.x + count(b.x)")
+            .unwrap_err();
+        assert!(matches!(err, BindError::UndefinedVariable { .. }), "{err}");
+        for query in [
+            "MATCH (a)--(b) RETURN a.x AS x, count(b.x) AS c ORDER BY x + count(b.x)",
+            "MATCH (a)--(b) RETURN a.x AS x, count(b.x) AS c ORDER BY a.x + count(b.x)",
+            "MATCH (a)--(b) RETURN 1 AS one, a.x + 1 AS y, a.x AS x, count(*) AS c \
+             ORDER BY 1 + (a.x + 1) + count(*)",
         ] {
             assert!(bind_lenient(query).is_ok(), "must stay valid: {query}");
         }
@@ -478,94 +682,137 @@ mod tests {
         assert!(command.contains("declare-rel-type \"ev"));
     }
 
+    /// The hints of the first node of the last MATCH, spelled out: `key`, the
+    /// index name, or the bounds, then each pin's place and what it reads.
+    fn hints(query: &str) -> Vec<String> {
+        let bound = bind_strict(query).unwrap();
+        let patterns = bound
+            .clauses
+            .iter()
+            .rev()
+            .find_map(|clause| match clause {
+                BoundClause::Match { patterns, .. } => Some(patterns),
+                _ => None,
+            })
+            .expect("a MATCH");
+        let name = |id: &VarId| bound.variables[id.0 as usize].name.clone();
+        let pin = |pin: &bound::Pin| {
+            let place = match pin.place {
+                bound::PinPlace::Inline(index) => format!("map{index}"),
+                bound::PinPlace::Where { conjunct, on_left } => {
+                    format!("where{conjunct}{}", if on_left { "l" } else { "r" })
+                }
+            };
+            let reads: Vec<String> = pin.reads.iter().map(name).collect();
+            let list = if pin.list { "*" } else { "" };
+            format!("{place}{list}({})", reads.join(","))
+        };
+        let all = |pins: &[Vec<bound::Pin>]| -> String {
+            pins.iter()
+                .map(|pins| pins.iter().map(pin).collect::<Vec<_>>().join("|"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let ends = |bounds: &[(bound::Pin, bool)]| -> String {
+            bounds
+                .iter()
+                .map(|(p, inclusive)| format!("{}{}", pin(p), if *inclusive { "=" } else { "" }))
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        patterns[0]
+            .start
+            .index_hints
+            .iter()
+            .map(|hint| match hint {
+                IndexHint::KeySeek { pins, .. } => format!("key {}", all(pins)),
+                IndexHint::IndexSeek { name, pins, .. } => format!("{name} {}", all(pins)),
+                IndexHint::IndexRange {
+                    name, lower, upper, ..
+                } => format!("{name} [{} .. {}]", ends(lower), ends(upper)),
+            })
+            .collect()
+    }
+
     #[test]
-    fn index_hints_cover_key_and_secondary_indexes() {
-        let bound = bind_strict("MATCH (h:Host {hostname: 'web-01'}) RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::KeySeek {
-                label: "Host".into(),
-                key: vec!["hostname".into()],
-                values: None,
-            })
-        );
-
-        let bound = bind_strict("MATCH (h:Host {os: 'debian'}) RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::IndexSeek {
-                name: "host_os".into(),
-                label: "Host".into(),
-                properties: vec!["os".into()],
-                values: None,
-            })
-        );
-
-        // A computed value pins nothing.
-        let bound = bind_strict("MATCH (a:Host) MATCH (h:Host {os: a.os}) RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[1] else {
-            panic!()
-        };
-        assert!(patterns[0].start.index_hints.is_empty());
+    fn hints_cover_keys_and_indexes_wherever_the_value_is_written() {
+        for (query, expected) in [
+            (
+                "MATCH (h:Host {hostname: 'web-01'}) RETURN h",
+                vec!["key map0()"],
+            ),
+            (
+                "MATCH (h:Host {os: 'debian'}) RETURN h",
+                vec!["host_os map0()"],
+            ),
+            (
+                "MATCH (h:Host) WHERE $h = h.hostname RETURN h",
+                vec!["key where0l()"],
+            ),
+            // The map keeps the last of two values for one property.
+            (
+                "MATCH (h:Host {os: 'a', os: 'b'}) RETURN h",
+                vec!["host_os map1()"],
+            ),
+            // A value from an earlier row, in either place.
+            (
+                "MATCH (a:Host) MATCH (h:Host {os: a.os}) RETURN h",
+                vec!["host_os map0(a)"],
+            ),
+            (
+                "UNWIND $rows AS r MATCH (h:Host) WHERE h.hostname = r.h RETURN h",
+                vec!["key where0r(r)"],
+            ),
+            // What holds for every row is tried before what reads one.
+            (
+                "MATCH (a:Host) MATCH (h:Host) WHERE h.os = a.os AND h.os = 'x' RETURN h",
+                vec!["host_os where1r()|where0r(a)"],
+            ),
+            (
+                "MATCH (h:Host) WHERE h.hostname IN ['a', 'b'] RETURN h",
+                vec!["key where0r*()"],
+            ),
+            // The node's own properties cannot pin it, nor can a list it holds.
+            ("MATCH (h:Host) WHERE h.os = h.hostname RETURN h", vec![]),
+            ("MATCH (h:Host) WHERE 'x' IN h.os RETURN h", vec![]),
+            (
+                "MATCH (h:Host) WHERE h.os = 'a' OR h.os = 'b' RETURN h",
+                vec![],
+            ),
+        ] {
+            assert_eq!(hints(query), expected, "{query}");
+        }
     }
 
     #[test]
     fn where_range_predicates_hint_an_index_range() {
-        use crate::bind::bound::RangeBound;
-        // `os >= 'a' AND os < 'x'` over the declared (Host, os) index.
-        let bound =
-            bind_strict("MATCH (h:Host) WHERE h.os >= 'a' AND h.os < 'x' RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::IndexRange {
-                name: "host_os".into(),
-                label: "Host".into(),
-                property: "os".into(),
-                lower: Some((
-                    RangeBound::Literal(crate::ast::Literal::String("a".into())),
-                    true
-                )),
-                upper: Some((
-                    RangeBound::Literal(crate::ast::Literal::String("x".into())),
-                    false
-                )),
-            })
-        );
-        // The mirrored orientation flips the bound side; parameters count.
-        let bound = bind_strict("MATCH (h:Host) WHERE $min < h.os RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert_eq!(
-            patterns[0].start.index_hints.first().cloned(),
-            Some(IndexHint::IndexRange {
-                name: "host_os".into(),
-                label: "Host".into(),
-                property: "os".into(),
-                lower: Some((RangeBound::Parameter("min".into()), false)),
-                upper: None,
-            })
-        );
-        // An unindexed property gains no hint; OR disqualifies.
-        let bound = bind_strict("MATCH (h:Host) WHERE h.hostname > 'a' RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert!(patterns[0].start.index_hints.is_empty());
-        let bound = bind_strict("MATCH (h:Host) WHERE h.os > 'a' OR h.os < 'x' RETURN h").unwrap();
-        let BoundClause::Match { patterns, .. } = &bound.clauses[0] else {
-            panic!()
-        };
-        assert!(patterns[0].start.index_hints.is_empty());
+        for (query, expected) in [
+            (
+                "MATCH (h:Host) WHERE h.os >= 'a' AND h.os < 'x' RETURN h",
+                vec!["host_os [where0r()= .. where1r()]"],
+            ),
+            // The mirrored spelling bounds the other side.
+            (
+                "MATCH (h:Host) WHERE $min < h.os RETURN h",
+                vec!["host_os [where0l() .. ]"],
+            ),
+            (
+                "MATCH (a:Host) MATCH (h:Host) WHERE h.os <= a.os RETURN h",
+                vec!["host_os [ .. where0r(a)=]"],
+            ),
+            // An equality on the same index is the better lookup.
+            (
+                "MATCH (h:Host {os: 'b'}) WHERE h.os > 'a' RETURN h",
+                vec!["host_os map0()"],
+            ),
+            ("MATCH (h:Host) WHERE h.hostname > 'a' RETURN h", vec![]),
+            (
+                "MATCH (h:Host) WHERE h.os > 'a' OR h.os < 'x' RETURN h",
+                vec![],
+            ),
+        ] {
+            assert_eq!(hints(query), expected, "{query}");
+        }
     }
 
     #[test]
@@ -706,12 +953,9 @@ mod tests {
         assert!(matches!(err, BindError::SetKeyProperty { .. }));
         let err = bind_strict("MATCH (h:Host) REMOVE h.hostname RETURN h").unwrap_err();
         assert!(matches!(err, BindError::SetKeyProperty { .. }));
-        // Replacing the whole map would wipe the key: also rejected.
-        let err = bind_strict("MATCH (h:Host) SET h = {os: 'x'} RETURN h").unwrap_err();
-        assert!(matches!(err, BindError::SetKeyProperty { .. }));
-        // A `+=` naming the key is rejected; one that does not is fine.
-        let err = bind_strict("MATCH (h:Host) SET h += {hostname: 'x'} RETURN h").unwrap_err();
-        assert!(matches!(err, BindError::SetKeyProperty { .. }));
+        // A whole map is judged by its value, when the change is saved.
+        assert!(bind_strict("MATCH (h:Host) SET h = {os: 'x'} RETURN h").is_ok());
+        assert!(bind_strict("MATCH (h:Host) SET h += {hostname: 'x'} RETURN h").is_ok());
         assert!(bind_strict("MATCH (h:Host) SET h.os = 'debian' RETURN h").is_ok());
         assert!(bind_strict("MATCH (h:Host) SET h += {os: 'debian'} RETURN h").is_ok());
         // Lenient mode (schema-free) has no keys, so nothing is rejected.
@@ -734,6 +978,81 @@ mod tests {
             bind_strict("MERGE (h:Host {hostname: 'x'}) ON MATCH SET h.hostname = 'y' RETURN h")
                 .unwrap_err();
         assert!(matches!(err, BindError::SetKeyProperty { .. }));
+    }
+
+    #[test]
+    fn a_pattern_cannot_read_what_it_has_not_created() {
+        for (query, variable) in [
+            ("CREATE (a:P {id: 73, name: a.name})", "a"),
+            ("CREATE (a {x: size([(a)-->(b) | b])})", "a"),
+            ("CREATE (a)-[r:R {x: size([()-[r]->(b) | b])}]->(c)", "r"),
+            ("CREATE (a)-[:R]->(b {x: b.y})", "b"),
+            ("CREATE (a)-[r:R {x: r.y}]->(b)", "r"),
+            ("CREATE (a)-[r:R]->(b {x: r.y})", "r"),
+            ("CREATE p = (a {x: length(p)})", "p"),
+            ("CREATE p = (a)-[:R {x: length(p)}]->(b)", "p"),
+            ("MERGE (a:P {id: a.x})", "a"),
+            ("MERGE (a)-[r:R]->(b {x: r.y})", "r"),
+        ] {
+            let err = bind_lenient(query).unwrap_err();
+            assert!(
+                matches!(&err, BindError::VariableNotYetCreated { name, .. } if name == variable),
+                "{query}: {err}"
+            );
+            assert_eq!(err.tck_detail(), Some("UndefinedVariable"));
+        }
+        for query in [
+            // What is created by then can be read, in this pattern or a
+            // later one.
+            "CREATE (a {x: 1})-[r:R {x: a.x}]->(b {x: a.x})-[:R {x: r.x}]->(c {x: r.x})",
+            "CREATE (a {x: 1}), (b {x: a.x})",
+            "CREATE p = (a {x: 1}), (b {x: length(p)})",
+            "MERGE (a {x: 1})-[:R]->(b {x: a.x})",
+            "MERGE (a {x: 1}) ON CREATE SET a.y = a.x",
+            // A name the map itself introduces is its own.
+            "CREATE (a {x: [a IN [1, 2] | a + 1]})",
+            "CREATE ({x: [y IN [1, 2] | y + 1]})",
+            "MATCH (a) CREATE (a)-[:R]->(b {x: a.x})",
+            "MATCH (a {x: a.y}) RETURN a",
+        ] {
+            if let Err(e) = bind_lenient(query) {
+                panic!("should bind: {query}\n  error: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn skip_and_limit_cannot_read_a_row() {
+        for query in [
+            "MATCH (n) RETURN n LIMIT n.id",
+            "MATCH (n) RETURN n SKIP n.id",
+            "MATCH (n) WITH n LIMIT n.id RETURN n",
+            "MATCH (n) RETURN n SKIP 1 LIMIT n.id",
+            "MATCH (n) RETURN n LIMIT size([x IN [1] | n.id])",
+            "MATCH (n) RETURN n LIMIT size([(n)-->(b) | b])",
+            "MATCH ()-[n]->() RETURN n LIMIT size([()-[n]->(b) | b])",
+        ] {
+            let err = bind_lenient(query).unwrap_err();
+            assert!(
+                matches!(&err, BindError::RowVariableInSkipOrLimit { name, .. } if name == "n"),
+                "{query}: {err}"
+            );
+            assert_eq!(err.tck_detail(), Some("NonConstantExpression"));
+        }
+        let err = bind_lenient("MATCH (n) RETURN n.id AS k LIMIT k").unwrap_err();
+        assert!(matches!(err, BindError::UndefinedVariable { .. }), "{err}");
+        for query in [
+            "MATCH (n) RETURN n SKIP $s LIMIT 1 + $l",
+            "MATCH (n) RETURN n LIMIT size([n IN [1, 2] WHERE n > 1])",
+            "MATCH (n) RETURN n LIMIT reduce(n = 0, x IN [1, 2] | n + x)",
+            // The rows stay readable everywhere else.
+            "MATCH (n) RETURN n.id AS i ORDER BY n.x LIMIT 2",
+            "MATCH (n) WITH n.id AS i SKIP 1 WHERE n.x = 1 RETURN i",
+        ] {
+            if let Err(e) = bind_lenient(query) {
+                panic!("should bind: {query}\n  error: {e}");
+            }
+        }
     }
 
     #[test]

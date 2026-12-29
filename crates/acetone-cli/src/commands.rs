@@ -9,7 +9,7 @@ use acetone_core::graph::{InitOptions, Repository};
 use acetone_core::model::Value;
 use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
 use acetone_core::model::records::{EdgeRecord, NodeRecord};
-use acetone_core::store::ObjectFormat;
+use acetone_core::store::{ConsolidateOptions, ObjectFormat};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::Command;
@@ -142,6 +142,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             label,
             edge,
             out,
+            spreadsheet,
         } => crate::export::run(
             repo_path,
             graph,
@@ -149,6 +150,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             label.as_deref(),
             edge.as_deref(),
             out.as_deref(),
+            spreadsheet,
         ),
         Command::PutNode { label, key, prop } => put_node(repo_path, graph, &label, &key, &prop),
         Command::Rekey {
@@ -212,7 +214,10 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
         },
         Command::Shell { timeout } => crate::query::shell(repo_path, graph, timeout),
         Command::Fsck => fsck(repo_path, graph),
-        Command::Gc => gc(repo_path, graph),
+        Command::Gc {
+            grace_days,
+            keep_unreachable,
+        } => gc(repo_path, graph, (!keep_unreachable).then_some(grace_days)),
         Command::Import {
             format,
             source,
@@ -762,8 +767,8 @@ fn branch(
     let repo = open(repo_path, graph)?;
     if let Some(name) = delete {
         // Ref removal only: the commits stay in the store, reachable by
-        // hash, until a git-level gc expires them (acetone gc never
-        // deletes). The library refuses to delete the checked-out branch.
+        // hash, until `gc`'s grace period is over. The library refuses to
+        // delete the checked-out branch.
         let was = repo
             .delete_branch(name)
             .with_context(|| format!("deleting branch {name:?}"))?;
@@ -834,8 +839,8 @@ fn tag(
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     if let Some(name) = delete {
-        // Ref removal only: the tagged commit stays in the store, reachable
-        // by hash (acetone gc never deletes).
+        // Ref removal only: the tagged commit stays readable by hash
+        // until `gc`'s grace period is over.
         let was = repo
             .delete_tag(name)
             .with_context(|| format!("deleting tag {name:?}"))?;
@@ -1317,6 +1322,26 @@ pub(crate) enum SchemaApplyOutcome {
     Applied(usize),
 }
 
+/// The largest schema document `schema apply` reads, here and in the daemon.
+pub(crate) const SCHEMA_DOCUMENT_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Read a schema document, up to [`SCHEMA_DOCUMENT_MAX_BYTES`].
+fn read_schema_document(source: impl std::io::Read, what: &str) -> Result<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    source
+        .take(SCHEMA_DOCUMENT_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {what}"))?;
+    if bytes.len() > SCHEMA_DOCUMENT_MAX_BYTES {
+        anyhow::bail!(
+            "{what} is over the {} MiB limit",
+            SCHEMA_DOCUMENT_MAX_BYTES / (1024 * 1024)
+        );
+    }
+    String::from_utf8(bytes).with_context(|| format!("reading {what}"))
+}
+
 pub(crate) fn schema_apply(
     repo_path: &Path,
     graph: Option<&str>,
@@ -1324,15 +1349,11 @@ pub(crate) fn schema_apply(
     dry_run: bool,
 ) -> Result<()> {
     let text = if file == "-" {
-        use std::io::Read;
-        let mut buf = String::new();
-        std::io::stdin()
-            .read_to_string(&mut buf)
-            .context("reading the schema document from stdin")?;
-        buf
+        read_schema_document(std::io::stdin(), "the schema document from stdin")?
     } else {
-        std::fs::read_to_string(file)
-            .with_context(|| format!("reading schema document {file:?}"))?
+        let what = format!("schema document {file:?}");
+        let opened = std::fs::File::open(file).with_context(|| format!("reading {what}"))?;
+        read_schema_document(opened, &what)?
     };
     let repo = open(repo_path, graph)?;
     match schema_apply_core(&repo, &text, dry_run, |line| outln!("{line}"))? {
@@ -1923,18 +1944,45 @@ fn migrate(
     let transform = Rechunk::from_raw(min_bytes, mask_bits, max_bytes)
         .context("invalid target chunk parameters")?;
     let report = rewrite_history(&repo, &transform).context("rewriting history")?;
+    if let Some(journal) = &report.recovered {
+        outln!(
+            "migrate: finished an interrupted migration ({})",
+            journal
+                .transform
+                .as_deref()
+                .map_or("which one is not recorded".into(), sanitise_line)
+        );
+        if let Some(backup) = journal.backup_prefix(repo.namespace()) {
+            outln!("the history before it is kept under {backup}");
+        }
+    }
+    let Some(backup) = &report.backup_prefix else {
+        let more = if report.recovered.is_some() {
+            "more "
+        } else {
+            ""
+        };
+        outln!("migrate: nothing {more}to change");
+        return Ok(());
+    };
     outln!(
         "migrate: rewrote {} commit(s), updated {} ref(s), rewrote {} annotated tag(s)",
         report.commits_rewritten,
         report.refs_updated,
         report.tags_rewritten
     );
+    outln!("the old history is kept under {backup}");
     Ok(())
 }
 
-fn gc(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let stats = repo.gc().context("consolidating the object store")?;
+    let mut options = ConsolidateOptions::default();
+    options.expire_unreachable =
+        grace_days.map(|days| std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60));
+    let stats = repo
+        .gc_with(options)
+        .context("consolidating the object store")?;
     let mut notes = String::new();
     if stats.unpacked > 0 {
         notes += &format!("; unpacked {} unreachable object(s)", stats.unpacked);
@@ -1952,6 +2000,16 @@ fn gc(repo_path: &Path, graph: Option<&str>) -> Result<()> {
         stats.pruned_loose,
         stats.pruned_packs,
     );
+    if stats.expired > 0 || stats.unexpired > 0 {
+        outln!(
+            "deleted {} unreachable object(s); {} kept for now",
+            stats.expired,
+            stats.unexpired
+        );
+    }
+    if let Some(why) = stats.expiry_skipped {
+        outln!("deleted no unreachable objects: {why}");
+    }
     Ok(())
 }
 
@@ -1966,9 +2024,17 @@ fn rekey(
     let repo = open(repo_path, graph)?;
     let old = single_key(label, old_key)?;
     let new = single_key(label, new_key)?;
-    let commit = repo
-        .rekey(&old, &new, message)
-        .with_context(|| format!("rekeying {}", format_node_key(&old)))?;
+    let rekeyed = repo.rekey(&old, &new, message);
+    if let Err(acetone_core::graph::GraphError::KeyLengthMismatch { key, .. }) = &rekeyed {
+        let names: Vec<String> = key.iter().map(|name| format_label(name)).collect();
+        bail!(
+            "cannot rekey a {} node: this command takes a key of one property, and the label's \
+             key is ({})",
+            format_label(label),
+            names.join(", ")
+        );
+    }
+    let commit = rekeyed.with_context(|| format!("rekeying {}", format_node_key(&old)))?;
     outln!(
         "rekeyed {} -> {} in {}",
         format_node_key(&old),
@@ -2023,9 +2089,20 @@ fn put_node(
     // Constraint guard (acetone-9gw, PR #184 review): plumbing must not
     // bypass what Cypher CREATE and import enforce. Judged against the
     // post-put state with a one-key focus, so an upsert of the same node is
-    // never a self-collision. Undeclared labels stay raw, as before.
+    // never a self-collision. An undeclared label is refused, as Cypher
+    // refuses it: its nodes would have no key to be found by (ADR-0094).
     {
         let snapshot = repo.workspace_snapshot()?;
+        let declared = snapshot.schema_entries()?.iter().any(|entry| {
+            matches!(entry, acetone_core::model::schema::SchemaEntry::Label { name, .. } if name == label)
+        });
+        if !declared {
+            bail!(
+                "unknown label {} (not declared in the schema): declare it and its key first, \
+                 with `acetone declare-label`",
+                format_label(label)
+            );
+        }
         let violations =
             acetone_core::graph::constraints::check_upsert(&snapshot, &node_key, &record)?;
         if !violations.is_empty() {
@@ -2153,12 +2230,9 @@ fn report(repo_path: &Path, graph: Option<&str>, from: &str, to: &str, json: boo
     if json {
         emit_json(&doc);
     } else {
-        // The markdown embeds repository-controlled free text (commit
-        // subjects, labels, property names): sanitise line-wise at the
-        // terminal boundary, as every human path does. The daemon streams
-        // the raw artefact instead — it is data to the peer, and the
-        // displaying side owns its own boundary (the fsck-findings
-        // precedent).
+        // The rendering already escapes what comes from the graph, so the
+        // daemon gives the same text. Sanitising each line is the terminal
+        // boundary every human path has, whatever it is given.
         let md = crate::report::render_markdown(&doc);
         for line in md.trim_end().lines() {
             outln!("{}", sanitise_line(line));

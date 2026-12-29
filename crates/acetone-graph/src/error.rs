@@ -90,8 +90,10 @@ pub enum GraphError {
         path: PathBuf,
     },
     /// `attach` found no attachable co-tenant graph (acetone-gufe); the
-    /// reason says which precondition failed (nothing on any remote, the
-    /// named graph absent, or its default branch missing).
+    /// reason says which precondition failed: no graph has branches here,
+    /// local or remote-tracking; the named graph has none; its default branch
+    /// is missing; the only graph's name is reserved; or its `HEAD` holds a
+    /// commit that does not settle which branch to be on.
     #[error("no attachable co-tenant graph: {reason}")]
     NoAttachableGraph {
         /// Which precondition failed, in user terms.
@@ -264,6 +266,30 @@ pub enum GraphError {
         /// The other worktree.
         worktree: std::path::PathBuf,
     },
+    /// `migrate` replaces the history under every worktree but moves only its
+    /// own worktree's workspace, so it refuses while another has one
+    /// (ADR-0097).
+    #[error("{}", other_workspaces_message(worktrees, *interrupted))]
+    OtherWorkspaces {
+        /// Each other worktree, with the names of the refs that hold its
+        /// workspace or unfinished merge.
+        worktrees: Vec<(std::path::PathBuf, Vec<String>)>,
+        /// Whether an interrupted migration is waiting to be finished. Then a
+        /// commit would move a branch that it has still to move.
+        interrupted: bool,
+    },
+    /// `migrate` finished an interrupted migration, then failed at the one it
+    /// was asked for.
+    #[error(
+        "an interrupted migration was finished first{}, but the new one failed",
+        backups.as_ref().map(|at| format!(" (the old history is kept under {at})")).unwrap_or_default()
+    )]
+    AfterRecovery {
+        /// The prefix of the finished migration's backup refs, if it has any.
+        backups: Option<String>,
+        /// What stopped the new migration.
+        source: Box<GraphError>,
+    },
     /// The branch no longer points at the commit the workspace started from,
     /// so committing would overwrite what others changed (ADR-0089).
     #[error("{}", branch_moved_message(name, started_from.as_ref(), tip.as_ref(), *merging))]
@@ -304,6 +330,33 @@ pub enum GraphError {
         /// Rendered key.
         key: String,
     },
+    /// A rekey named the key the node already has.
+    #[error("cannot rekey {label:?} {key} to the same key: nothing would change")]
+    RekeySameKey {
+        /// Primary label.
+        label: String,
+        /// Rendered key.
+        key: String,
+    },
+    /// A rekey named another label. A rekey changes a node's key; its label is
+    /// part of what the node is.
+    #[error("cannot rekey a {old:?} node to label {new:?}: rekey keeps the label")]
+    RekeyAcrossLabels {
+        /// The node's label.
+        old: String,
+        /// The label asked for.
+        new: String,
+    },
+    /// A key was given with another number of values than its label declares.
+    #[error("label {label:?} has the key {key:?}, which takes {} value(s), not {got}", .key.len())]
+    KeyLengthMismatch {
+        /// Primary label.
+        label: String,
+        /// The declared key properties.
+        key: Vec<String>,
+        /// The number of values given.
+        got: usize,
+    },
     /// A rekey target key is already taken by another node.
     #[error("cannot rekey to {label:?} {key}: a node with that key already exists")]
     RekeyConflict {
@@ -343,6 +396,26 @@ pub enum GraphError {
         /// The label whose key tuple the change would alter.
         label: String,
     },
+    /// A label's first key declaration disagrees with nodes already stored
+    /// under the label (ADR-0094): a record holds another value for a property
+    /// the key now holds, or a key has another number of values.
+    #[error("{}", key_declaration_message(.label, .nodes, *.total))]
+    KeyDeclarationContradicted {
+        /// The label being declared.
+        label: String,
+        /// The first few such nodes, each rendered with what is wrong.
+        nodes: Vec<String>,
+        /// How many there are in all.
+        total: usize,
+    },
+    /// A node was written whose record holds another value for a property its
+    /// label's key holds, or whose key has another number of values than the
+    /// label declares (ADR-0094).
+    #[error("cannot write a node that contradicts its label's key: {0}")]
+    NodeContradictsKey(
+        /// The node, rendered with what is wrong.
+        String,
+    ),
     /// A schema change would alter a relationship type's discriminator
     /// while relationships of that type exist (acetone-7qw.12) — the edge
     /// counterpart of [`GraphError::LabelKeyChanged`].
@@ -523,6 +596,19 @@ pub enum GraphError {
         /// The graph name.
         name: String,
     },
+    /// A co-tenant `init` named a graph whose branches are already here,
+    /// though it is not attached: a clone copies the branches and not the
+    /// marker (ADR-0092).
+    #[error(
+        "graph {name:?} already has a branch here, {branch:?}; to use that graph, \
+         run `acetone --graph={name} attach`; to start a new one, choose another name"
+    )]
+    GraphBranchesExist {
+        /// The graph name.
+        name: String,
+        /// One of its branches, as a full ref name.
+        branch: String,
+    },
     /// A co-tenant `init` targeted a repository that already contains a
     /// standalone acetone workspace of its own. Co-tenant init starts a fresh
     /// graph and shares the per-worktree workspace ref, so it cannot be layered
@@ -582,6 +668,52 @@ fn render_merge_violations(violations: &[crate::merge::GraphViolation]) -> Strin
         violations.len(),
         named.join("; "),
     )
+}
+
+fn key_declaration_message(label: &str, nodes: &[String], total: usize) -> String {
+    let more = match total.saturating_sub(nodes.len()) {
+        0 => String::new(),
+        more => format!("\n  … and {more} more"),
+    };
+    format!(
+        "cannot declare this key for label {label:?}: {total} existing node{} it; declare \
+         one name for each key value these nodes have, using names their records do not \
+         hold:\n  {}{more}",
+        if total == 1 {
+            " contradicts"
+        } else {
+            "s contradict"
+        },
+        nodes.join("\n  "),
+    )
+}
+
+/// The text of [`GraphError::OtherWorkspaces`].
+fn other_workspaces_message(
+    worktrees: &[(std::path::PathBuf, Vec<String>)],
+    interrupted: bool,
+) -> String {
+    let shown: Vec<String> = worktrees
+        .iter()
+        .map(|(at, refs)| format!("{} ({})", at.display(), refs.join(", ")))
+        .collect();
+    let shown = shown.join("; ");
+    let delete = "delete each ref shown with `git update-ref -d <ref>`, run in that worktree \
+                  (if its directory is gone, `git worktree prune` forgets it)";
+    if interrupted {
+        format!(
+            "cannot finish an interrupted migration while another worktree has an acetone \
+             workspace: {shown}. If the migration was interrupted in one of them, run this \
+             there. In any other, abort a merge or discard the changes, but do not commit, as \
+             the migration may still have to move the branch; then {delete}"
+        )
+    } else {
+        format!(
+            "cannot rewrite history while another worktree has an acetone workspace, which would \
+             be left on the old history: {shown}. Commit or discard its changes, then {delete}. \
+             It reads its checked-out commit until the next write"
+        )
+    }
 }
 
 fn branch_moved_message(

@@ -34,6 +34,33 @@ fine.)
 
 ### Changed
 
+- **The markdown change report puts everything from the graph in code
+  spans** (ADR-0091): names, keys, values and commit subjects, with
+  invisible characters in names escaped. **What to do:** a script that
+  reads the markdown should read `report --json` instead, which has not
+  changed.
+
+- **CSV for a spreadsheet marks formulas as text.** `query --format csv` gives
+  text that starts with `=`, `+`, `-` or `@` a leading apostrophe, unless it
+  is a number. `export --format csv` still writes the exact text; its new
+  `--spreadsheet` option does the same as `query`. Open either with the comma
+  as the only separator. JSON exports write
+  direction-changing characters as `\uXXXX`, which reads back the same.
+
+- **The text of a commit message may not set an `Acetone-…` trailer.** Those
+  record where imported data came from; give one with `commit --trailer`.
+  Other trailers, such as `Signed-off-by:`, work as before. `commit`, `merge`,
+  `import`, `rekey` and `rename-rel-type` now check the message before they
+  change anything, so a refused one, an empty one included, leaves the
+  workspace as it was.
+
+- **`schema apply` reads at most 16 MiB**, as the daemon already did.
+
+- **`CALL` works in a query that writes** (acetone-i8z), as in
+  `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
+  fail with a message about a provider. A procedure reads what is saved, not
+  what the same query has changed so far.
+
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
   error and exits non-zero** (acetone-i0at.3). Queries answer from these
   maps, so a wrong one gives wrong rows; until now it was only an advisory.
@@ -46,6 +73,21 @@ fine.)
   `Severity::Error`, and an asymmetry is always reported against
   `edges_rev`. New: `acetone_prolly::build_sorted`, and
   `acetone_store::ChunkHasher` from `GitStore::chunk_hasher`.
+
+- **The daemon serves others while a client is still sending a payload**
+  (ADR-0090). Payloads arrive before `schema-apply` and `import` take a
+  place among the running requests, and `status` and `schema` answer while
+  queries run. A client that reads its reply slowly still holds its place
+  until it is done. Large frames share a fixed amount of memory. A client that
+  stays below 64 KiB a second, after 30 seconds, is disconnected, and
+  `busy` can now answer a request too. **What to do:** collect a slow
+  source before importing it over the socket, and retry on `busy`.
+
+- **`serve --socket` refuses a path that holds anything but a socket**, and
+  leaves it as it is.
+
+- **A streamed import waits in the repository's git directory**, not in the
+  temporary directory.
 
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
   full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
@@ -63,6 +105,54 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Breaking: `rekey` and `rename-rel-type` refuse uncommitted changes and a
+  merge in progress** (acetone-dxhx.6), before writing anything. Their commit
+  used to take in whatever else was in the workspace, and a rekey during a
+  merge completed it and dropped both sides of a conflict on that node. **What
+  to do:** commit, `acetone discard`, or finish the merge first. A rekey to
+  the same key, or of a label whose key has several properties, now says so.
+  The library's `rekey` no longer changes a node's label. A rekey reads only
+  the node's own edges, not every edge. Format impact: none. Library: new
+  `GraphError::RekeySameKey`, `RekeyAcrossLabels` and `KeyLengthMismatch`.
+
+- **Breaking: `acetone init --co-tenant` refuses a graph name that already
+  has branches in the repository** (ADR-0092, acetone-dxhx.3), local or
+  remote-tracking. In a clone it used to put an empty graph over the real
+  one. **What to do:** run `acetone attach`, or choose another name; to start
+  again under the old name, delete its old branches first. `attach` now works
+  in a bare or mirror clone too: it adopts the local branches, and puts a
+  graph `HEAD` that a mirror clone copied as a commit back on its branch.
+  Format impact: none. Library: new `GraphError::GraphBranchesExist`.
+
+- **Breaking: `WHERE` after `WITH DISTINCT`, or after a `WITH` that
+  aggregates, reads only what the `WITH` keeps** (acetone-7qw.24), as
+  `ORDER BY` already did. `MATCH (n:P) WITH count(*) AS c WHERE n.id = 1
+  RETURN c` used to test one arbitrary node of the group and answer with the
+  count of all of them; it is now refused as an undefined variable. **What to
+  do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
+  A long chain of `WITH` clauses also no longer slows down with each clause.
+
+- **A match starts from its cheapest node, and lookups take values from
+  earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
+  the pattern written from `b`, where it used to read every node. A key or
+  index lookup serves joins, `IN`, computed values, and batches such as
+  `UNWIND $rows AS r MATCH (n:N {id: r.id})`; and it serves a composite key
+  or index whose values are partly in the pattern and partly in the `WHERE`.
+  Rows without an `ORDER BY` may come in another order. A key that is not
+  there still costs a scan of its label, for one key or for one in an `IN`
+  list. Lookup by key does not see a node that bears the label as a secondary
+  one, which only the library can write (acetone-ujss.11); that now holds for
+  joins and `IN` too. Library
+  (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
+  `GraphSource` has a new method, `seek_budget`, with a default.
+
+- **Breaking: a pattern reads the variables it names** (acetone-7qw.24), so
+  these are refused where the variable is not projected: in `ORDER BY` after
+  `DISTINCT` or an aggregation, as in `RETURN DISTINCT m.x AS x ORDER BY
+  size([(n)-->(b) | 1])`, and in a returned expression that also aggregates,
+  as in `RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c`. **What to
+  do:** project the variable too, here `n`.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 
@@ -79,6 +169,20 @@ fine.)
   lists come in id order. `PersistError` has a new variant, `Limit`, for a
   write that meets a limit while its changes are checked. **What to do:** add
   a match arm for it, and call `into_changes` last.
+
+- **Breaking: a node and its label's key can no longer disagree** (ADR-0094,
+  acetone-dxhx.5). `put-node` refuses an undeclared label, as Cypher does.
+  Declaring a label over nodes already stored under it, by any route, is
+  refused if one of them holds another value, or null, for a key property or
+  has a key of another length, and the error lists the nodes. So is writing
+  such a node. Otherwise the declaration now rebuilds the indexes that it
+  changes, which used to go wrong silently: a lookup by the new key could miss
+  a node. `rekey` drops a key property the record repeats, which kept the old
+  value. **What to do:** declare a label before `put-node`; where a
+  declaration is refused, name the key something those records do not hold.
+  Run `acetone reindex` once if an earlier version declared a label over
+  existing nodes. Format impact: none. Library: new
+  `GraphError::KeyDeclarationContradicted` and `NodeContradictsKey`.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
@@ -108,6 +212,29 @@ fine.)
   test a value's range before `toInteger` if it may be out of it, as in
   `CASE WHEN abs(x) < 9e18 THEN toInteger(x) END`; to round a negative tie
   away from zero, write `-round(-x)`.
+
+- **Breaking: a `CREATE` or `MERGE` pattern can no longer read what it has
+  not created yet** (acetone-ujss.3). `CREATE (a:P {id: 1, name: a.name})`
+  stored no name; it is now refused, naming the variable. The same goes for a
+  relationship, or the path, read from its own pattern before it exists. An
+  element created earlier in the pattern can still be read. **What to do:**
+  write the value itself, or `SET` it after the `CREATE`.
+
+- **Breaking: `SKIP` and `LIMIT` refuse a variable from the rows before the
+  query runs** (acetone-ujss.3), as openCypher does. `LIMIT n.id` failed
+  later, with a message about null, and `LIMIT coalesce(n.id, 5)` ran as if
+  every `n.id` were null. **What to do:** use a number or a parameter.
+
+- **`SET n = {…}` and `SET n += {…}` accept a map that keeps the key**
+  (acetone-ujss.4). Naming the label used to refuse any whole map, even one
+  that repeated the key as it was. What counts now is whether the key
+  changes, judged when the statement is saved, with or without the label.
+  **Breaking:** that also covers a node the same statement created, so
+  `CREATE (n:P {id: 1}) SET n += $map` with another `id` in the map is
+  refused. **What to do:** create the node with the key it should have.
+  Library: new `BindError::VariableNotYetCreated` and
+  `RowVariableInSkipOrLimit`, and `PersistError::KeyDropped`; `WriteChanges`
+  has a private field, so take one from `MutableGraph::into_changes`.
 
 - **`AND` and `OR` stop at a left side that decides the answer**
   (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
@@ -143,6 +270,18 @@ fine.)
   Library: `GraphViolation` gains a `StaleDiscriminator` variant, which
   breaks an exhaustive match.
 
+- **Breaking: a merge no longer joins nodes to a key they were not written
+  under** (ADR-0096, acetone-dxhx.7). One branch could change the key of a
+  label it had no nodes of while another added nodes under the old key. The
+  merge was clean, and each node's key was then read as a different property.
+  Each such node is now a conflict: a new `stale-key` kind in `CALL
+  acetone.conflicts()` (the declared key in `base`, the one the node was
+  written under in `ours`), the report and the daemon's `merge` reply. **What
+  to do:** note the node's old key values from the `key` column there, as a
+  query already reads them under the new key; delete the node, commit the
+  merge, then create it again under the new key. Format impact: none. Library: `GraphViolation` gains a `StaleKey`
+  variant, which breaks an exhaustive match.
+
 - **Breaking: a write during a merge resolves only the properties it
   names** (ADR-0088). When a merge conflicted on two properties of one node or
   relationship, fixing one with `SET` cleared the conflict on the other as
@@ -159,6 +298,17 @@ fine.)
   `exec::WriteChanges` has two new fields. **What to do with an old merge:**
   if a merge commit settled a conflict by hand, check the other properties
   that merge listed for the same node.
+
+- **Breaking: a `CALL` beside other clauses needs `YIELD`** (acetone-i8z), as
+  in openCypher. `CALL acetone.log() MATCH (n) RETURN n` gave no rows, and
+  `MATCH (n) CALL acetone.log()` dropped `n`. **What to do:** name the columns,
+  as in `CALL acetone.log() YIELD commit, subject`; the error lists them. A
+  `CALL` that is the whole query still needs none. Library: new
+  `BindError::CallNeedsYield`.
+
+- **A query that ends in `CALL … YIELD …` gives the columns of every `CALL`
+  in it**, not only the last (acetone-i8z). A `WITH` between them still ends
+  what came before it.
 
 - **Breaking: two worktrees can no longer undo each other's commits**
   (ADR-0089). `checkout` refuses a branch another worktree has checked out,
@@ -182,6 +332,23 @@ fine.)
   signatures are unchanged, but the curated `acetone-core` surface can
   no longer produce a commit whose committer is the author. Only the
   store-level `NewCommit::committer` field sets a committer directly.
+
+- **acetone now builds on gix 0.90** (acetone-cnbg), the library it reads and
+  writes git repositories with. Stored data and hashes are unchanged. Three
+  things look different. Errors that come from git storage are worded
+  differently, and give the whole chain of causes. The message of a tag
+  signed with SSH or X.509 no longer includes the signature, as was already
+  so for PGP; a tag message holding a `-----BEGIN PGP MESSAGE-----` block now
+  counts as signed. A search for the repository that starts inside a
+  symlinked directory climbs from the directory the link points to, as git
+  does.
+
+- **The conformance figure counts more disagreements as failures**
+  (ADR-0098). A query that the openCypher TCK refuses at compile time and
+  acetone accepts is now a failure, as is a valid write that acetone refuses;
+  both were reported as unsupported. The engine has not changed. The figure
+  goes from no failures to more than 200, and `docs/conformance.md` breaks
+  them down. The manual now shows that page instead of an older one of its own.
 
 ### Added
 
@@ -239,12 +406,62 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
+  `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,
+  whatever its `id`, and the properties of its relationships were ignored too.
+  Such a pattern now also takes each relationship only once, as `MATCH` does.
+  A query with one may return fewer rows than before.
+
+- **`fsck` names a node that contradicts its label's key** (ADR-0094,
+  acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
+  property a second time with another value, or have a key of another length
+  than its label declares, and `fsck` said clean. The manual says how to repair
+  one. Format impact: none.
+
+- **A relationship added and deleted in one transaction no longer needs its
+  ends** (acetone-dxhx.14). Such a transaction, which only the library can
+  write, was refused with `DanglingEdge` if it also deleted one of the ends,
+  though its result was sound. Format impact: none.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.
   `migrate` now compares every object it reads with its hash, names one that
   does not match and stops before it moves any branch or tag. If it does, see
   "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
+- **`acetone gc` deletes unreachable objects after a grace period**
+  (acetone-i0at.6, ADR-0095). Every save leaves the previous workspace
+  unreachable, and `gc` used to leave all of them, so a store grew with each
+  write. Now a run notes what is unreachable, and a run 14 days later deletes
+  what still is. A commit that no branch or tag reaches is therefore no longer
+  readable by its hash for ever: put a branch on one you may want. Beside code,
+  only acetone's own objects go. `--grace-days <DAYS>` changes the grace period
+  and `--keep-unreachable` keeps the old behaviour. `gc` also removes temporary
+  files and packs that an interrupted run left. Format impact: none. Library:
+  `Repository::gc` now deletes as described; `Repository::gc_with` takes
+  `ConsolidateOptions`, which gains `expire_unreachable` and
+  `whole_repository`; `ConsolidateStats` gains `expired`, `unexpired` and
+  `expiry_skipped`; new `DEFAULT_EXPIRY` and
+  `GraphRefNamespace::owns_whole_repo`.
+
+- **Breaking: `acetone migrate` keeps a way back and strands no worktree**
+  (ADR-0097, acetone-dxhx.4). It moved every branch and tag but only its own
+  worktree's workspace, so work in another worktree could never be committed
+  after a change of chunk parameters. It now refuses while another worktree has a
+  workspace, and names it. The branches and tags it moves are kept under
+  `refs/acetone/migrate-backups/<n>/`, where nothing kept the old history before,
+  and the manual says how to go back and how to delete them. In a repository
+  shared with code, the graph's own workspace was left behind; it now moves. The
+  output counts only what changed. `migrate` also refuses a merge whose conflicts
+  were all resolved to this branch's side, which it used to leave impossible to
+  finish. **What to do:** commit or discard
+  the changes in other worktrees, then delete their workspace refs as the refusal
+  says; delete the backups when you no longer need them, as the repository holds
+  both histories until then. Format impact: none.
+  Library: `FormatTransform` needs a `describe` method, `MigrateReport`
+  gains `backup_prefix` and `recovered`, `MigrateJournal` gains `transform`, and
+  `GraphError::OtherWorkspaces` and `GraphError::AfterRecovery` are new.
 
 - **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
   ADR-0093). An earlier pack used to stay whenever it held one unreachable

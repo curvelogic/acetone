@@ -54,7 +54,8 @@ severities:
 - **`[error]`** — the version is damaged: some data cannot be read back
   faithfully. `fsck` exits non-zero.
 - **`[advisory]`** — a consistency property is violated but the data is
-  structurally intact (for example, a node breaching a declared constraint,
+  structurally intact (for example, a node breaching a declared constraint
+  or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
   or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
 Error findings you may meet, and where this chapter handles them: a manifest
@@ -68,7 +69,8 @@ canonical tree for its contents
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
-The advisory kinds are constraint breaches and "nothing to verify" refs.
+The advisory kinds are constraint breaches, nodes that contradict their label's
+key, and "nothing to verify" refs.
 
 ## A stale writer lock
 
@@ -77,7 +79,7 @@ normally:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-error: git backend error while locking refs for compare-and-swap: The lock for resource '/srv/registry/acetone-refs' could not be obtained after 5.00s after 26 attempt(s). The lockfile at '/srv/registry/acetone-refs.lock' might need manual deletion.
+error: git backend error while locking refs for compare-and-swap: The lock for resource "/srv/registry/acetone-refs" could not be obtained after 5.00s after 26 attempt(s). The lockfile at "/srv/registry/acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
 ```
 
 **What happened.** All acetone writers on a repository are serialised
@@ -139,7 +141,7 @@ error:
 
 ```console
 $ acetone query 'MATCH (s:Service) RETURN s.name, s.version ORDER BY s.name'
-error: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
+error: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 ```
 
 This is what disk-level damage looks like: a graph chunk is stored as a git
@@ -151,8 +153,8 @@ depends on it:
 
 ```console
 $ acetone fsck
-[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
-[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
+[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 fsck: 2 error(s), 0 advisory(ies)
 error: repository has integrity errors
 ```
@@ -601,23 +603,10 @@ $ acetone query --at e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc 'MATCH (s:Service 
 ```
 
 That is the *discarded* commit, still perfectly readable by hash. How long
-does it stay recoverable? `acetone gc` is **representation-only** — it
-repacks, it never deletes objects — so even after:
-
-```console
-$ acetone gc
-gc: packed 24 object(s) (1 delta, 23 whole) into 3228 bytes; pruned 24 loose object(s), 0 superseded pack(s)
-$ acetone query --at e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc 'MATCH (s:Service {name: "billing"}) RETURN s.version'
-┌───────────┐
-│ s.version │
-├───────────┤
-│ 7.0.3     │
-└───────────┘
-1 row
-```
-
-…the commit is still there. Only stock **git** gc expires unreachable
-objects:
+does it stay recoverable? Until its grace period is over. The first `acetone
+gc` that finds it unreachable notes the date, and a run 14 days or more after
+that deletes it (unless a reflog names it). Stock **git** gc deletes
+unreachable objects too, at once if you ask it to:
 
 ```console
 $ git gc --prune=now

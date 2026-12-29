@@ -2661,6 +2661,93 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
     );
 }
 
+/// ADR-0096 through the shipped surfaces: a node written under a key that the
+/// other branch changed is a `stale-key` item in the `merge` reply and the
+/// report, a row of `acetone.conflicts()`, and a refusal at commit, until it is
+/// deleted.
+#[test]
+fn a_merged_key_change_over_the_other_branchs_nodes_is_a_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    let bin = env!("CARGO_BIN_EXE_acetone");
+    assert!(
+        Command::new(bin)
+            .args(["init", repo.to_str().unwrap()])
+            .output()
+            .expect("init")
+            .status
+            .success()
+    );
+    let run = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    run(&["declare-label", "S", "--key", "id"]);
+    run(&["commit", "-m", "base"]);
+    run(&["branch", "work"]);
+    run(&["declare-label", "S", "--key", "name"]);
+    run(&["commit", "-m", "redeclare"]);
+    run(&["checkout", "work"]);
+    run(&["query", "CREATE (:S {id: 7, name: 'x'})"]);
+    run(&["commit", "-m", "work"]);
+    run(&["checkout", "main"]);
+
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let merged = verb(
+        &mut s,
+        serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "work"}}),
+    );
+    assert_eq!(merged["ok"]["outcome"], "conflicts", "{merged}");
+    let expected = serde_json::json!([{
+        "kind": "stale-key",
+        "label": "S",
+        "key": [7],
+        "property": null,
+        "base": ["name"],
+        "ours": ["id"],
+        "theirs": null,
+    }]);
+    assert_eq!(merged["ok"]["conflicts"], expected, "{merged}");
+    let report: serde_json::Value =
+        serde_json::from_str(&run(&["report", "main", "work", "--json"])).expect("json");
+    assert_eq!(report["conflicts"]["items"], expected, "{report}");
+    let rows = run(&[
+        "query",
+        "CALL acetone.conflicts() YIELD kind, label, key, property, base, ours, node \
+         RETURN kind, label, key, property IS NULL AS p, base[0] AS b, ours[0] AS o, \
+         '_Conflict' IN labels(node) AS n",
+        "--format",
+        "csv",
+    ]);
+    assert_eq!(
+        rows.lines().nth(1),
+        Some("stale-key,S,\"\"\"S\"\" [7]\",true,name,id,true"),
+        "{rows}"
+    );
+
+    let refused = acetone(&repo, &["commit", "-m", "merge"]);
+    assert!(!refused.status.success(), "completion must refuse");
+    let message = String::from_utf8(refused.stderr).expect("utf-8");
+    assert!(
+        message.contains("was written under key (\"id\")"),
+        "{message}"
+    );
+    run(&["query", "MATCH (s:S) DETACH DELETE s"]);
+    run(&["query", "CREATE (:S {id: 7, name: 'x'})"]);
+    run(&["commit", "-m", "merge"]);
+    let rows = run(&[
+        "query",
+        "MATCH (s:S {name: 'x'}) RETURN s.id",
+        "--format",
+        "csv",
+    ]);
+    assert_eq!(rows.trim(), "s.id\n7");
+    assert!(run(&["fsck"]).contains("clean"));
+}
+
 /// The ids a read query's rows carry, in row order (acetone-d5is.2).
 fn read_ids(s: &mut UnixStream, id: u64, params: serde_json::Value) -> Vec<String> {
     write_frame(
@@ -2884,4 +2971,92 @@ fn the_discard_verb_resets_the_shared_workspace_and_is_refused_mid_merge() {
     assert_eq!(ab["ok"]["aborted"], true, "{ab}");
     let d = verb(&mut b, serde_json::json!({"id": 24, "verb": "discard"}));
     assert_eq!(d["ok"]["discarded"], false, "{d}");
+}
+
+/// A client that has not finished sending its payload holds up nobody else,
+/// and `status` answers even while the last execution permit is taken.
+#[test]
+fn a_client_that_is_still_sending_holds_no_one_up() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon_args(&repo, &socket, &["--max-concurrent", "1"]);
+    let mut sending: Vec<UnixStream> = Vec::new();
+    for (verb, params) in [
+        ("schema-apply", serde_json::json!({})),
+        ("import", serde_json::json!({"format": "ndjson"})),
+    ] {
+        let mut s = hello(&socket);
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": verb, "params": params}),
+        );
+        write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": ""}));
+        sending.push(s);
+    }
+    let patience = Some(std::time::Duration::from_secs(10));
+    let mut s = hello(&socket);
+    s.set_read_timeout(patience).expect("timeout");
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 2, "verb": "query", "params": {"cypher": "RETURN 1 AS n"}}),
+    );
+    assert_eq!(read_frame(&mut s)["row"]["values"][0], 1);
+    assert_eq!(read_frame(&mut s)["ok"]["rows"], 1);
+
+    // This one takes the only execution permit, and does not read its rows.
+    let mut unread = hello(&socket);
+    write_frame(
+        &mut unread,
+        &serde_json::json!({"id": 3, "verb": "query",
+            "params": {"cypher": "UNWIND range(0, 90000) AS i RETURN i, 'xxxxxxxxxxxxxxxxxxxx' AS p"}}),
+    );
+    // Its first row has come, so it is running.
+    assert!(read_frame(&mut unread)["row"].is_object());
+    for verb in ["status", "schema"] {
+        write_frame(&mut s, &serde_json::json!({"id": 4, "verb": verb}));
+        assert!(read_frame(&mut s)["ok"].is_object(), "{verb}");
+    }
+}
+
+/// The payload waits inside the repository, not in the shared temporary
+/// directory, and leaves nothing behind.
+#[test]
+fn a_streamed_import_is_staged_in_the_repository() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let left = |repo: &Path| {
+        let git_dir = [repo.join(".git"), repo.to_path_buf()]
+            .into_iter()
+            .find(|dir| dir.join("HEAD").exists())
+            .expect("git dir");
+        git_dir.join("acetone-daemon-payloads")
+    };
+    // What a crashed daemon left is cleared at the next start.
+    std::fs::create_dir(left(&repo)).expect("dir");
+    std::fs::write(left(&repo).join("0"), "old").expect("write");
+    let socket = dir.path().join("acetone.sock");
+    let nowhere = dir.path().join("nowhere");
+    let _daemon = start_daemon_env(
+        &repo,
+        &socket,
+        &[],
+        &[("TMPDIR", nowhere.to_str().unwrap())],
+    );
+    assert!(!left(&repo).exists());
+    assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
+    let mut s = hello(&socket);
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "import",
+            "params": {"format": "ndjson", "label": "Doc"}}),
+    );
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "chunk": "{\"id\": \"d9\"}\n"}),
+    );
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
+    let ok = read_frame(&mut s);
+    assert_eq!(ok["ok"]["nodes"], 1, "{ok}");
+    assert_eq!(std::fs::read_dir(left(&repo)).expect("dir").count(), 0);
 }

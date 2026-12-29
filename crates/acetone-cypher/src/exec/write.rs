@@ -82,6 +82,9 @@ pub struct WriteChanges {
     pub named_node_properties: HashMap<EntityId, NamedProperties>,
     /// The relationship counterpart of [`Self::named_node_properties`].
     pub named_rel_properties: HashMap<EntityId, NamedProperties>,
+    /// Each created node that a later clause changed, as it was created. Its
+    /// key is fixed from then on, as a stored node's is.
+    pub(crate) created_as: HashMap<EntityId, NodeValue>,
 }
 
 /// Record that a statement named `properties` on `id`, or every property when
@@ -505,9 +508,16 @@ impl<'a> MutableGraph<'a> {
 
         // Created nodes in their final state (via any later override), then
         // modified base nodes: the overrides that are left.
+        let mut created_as = HashMap::new();
         let mut upserted_nodes: Vec<NodeValue> = created_nodes
             .into_iter()
-            .map(|node| node_overrides.remove(&node.id).unwrap_or(node))
+            .map(|node| match node_overrides.remove(&node.id) {
+                Some(changed) => {
+                    created_as.insert(node.id.clone(), node);
+                    changed
+                }
+                None => node,
+            })
             .collect();
         upserted_nodes.extend(node_overrides.into_values());
         upserted_nodes.retain(|node| !deleted_nodes.contains(&node.id));
@@ -548,6 +558,7 @@ impl<'a> MutableGraph<'a> {
             deleted_rels,
             named_node_properties: self.named_nodes.clone(),
             named_rel_properties: self.named_rels.clone(),
+            created_as,
         }
     }
 }
@@ -651,6 +662,10 @@ impl GraphSource for MutableGraph<'_> {
             return None;
         }
         self.base.seek_count(probe)
+    }
+
+    fn seek_budget(&self) -> usize {
+        self.base.seek_budget()
     }
 
     fn nodes_by_index(

@@ -30,8 +30,8 @@ use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
 use crate::exec::value::Value;
 use crate::exec::{
-    Governor, GraphSnapshot, GraphSource, NoProcedures, ProcedureProvider, QueryLimits,
-    QueryResult, StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
+    Governor, GraphSnapshot, GraphSource, ProcedureProvider, QueryLimits, QueryResult,
+    StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
     key_names_from_schema, virtual_diff_node,
 };
 
@@ -276,8 +276,9 @@ impl<'r> Session<'r> {
             repo: self.repo,
             base,
         };
+        let procedures = RepoProcedures { repo: self.repo };
         let (mut result, changes) =
-            execute_with_governor(&bound, &resolver, &NoProcedures, parameters, governor)?;
+            execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?;
         crate::persist::persist_changes_within(
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
@@ -859,6 +860,39 @@ impl ProcedureProvider for RepoProcedures<'_> {
                                         Value::Null,
                                         Value::Null,
                                         edge_entity(&edge_key),
+                                    ]);
+                                }
+                                GraphViolation::StaleKey {
+                                    node,
+                                    declared,
+                                    minted,
+                                } => {
+                                    // The node counterpart (ADR-0096). A key
+                                    // may have several properties, so
+                                    // `property` is null and `base`/`ours`
+                                    // hold lists of names: declared, and
+                                    // written under. Null for no declaration.
+                                    let node_key =
+                                        NodeKey::decode(&node).map_err(|e| e.to_string())?;
+                                    let node_col = workspace_node(&node_key)?;
+                                    let names = |key: Option<Vec<String>>| match key {
+                                        Some(names) => Value::List(
+                                            names.into_iter().map(Value::String).collect(),
+                                        ),
+                                        None => Value::Null,
+                                    };
+                                    rows.push(vec![
+                                        Value::String("stale-key".into()),
+                                        Value::String(node_key.label().to_string()),
+                                        Value::String(acetone_model::display::format_node_key(
+                                            &node_key,
+                                        )),
+                                        Value::Null,
+                                        names(declared),
+                                        names(minted),
+                                        Value::Null,
+                                        node_col,
+                                        node_entity(&node_key),
                                     ]);
                                 }
                                 GraphViolation::UniqueViolation {

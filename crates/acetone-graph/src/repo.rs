@@ -65,7 +65,7 @@ use acetone_store::{
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::ops::Bound;
 use std::path::Path;
 
@@ -184,14 +184,15 @@ pub struct LogEntry {
 pub struct AttachOutcome {
     /// The graph that was attached.
     pub graph: String,
-    /// The remote whose view was attached (`None` on an already-attached
-    /// no-op where no remote carries the graph any more).
+    /// The remote whose view was attached (`None` where no remote carries the
+    /// graph: its branches were already here).
     pub remote: Option<String>,
     /// Local branch short names created from remote-tracking refs.
     pub branches_created: Vec<String>,
     /// Whether the graph marker was written (false: already present).
     pub marker_written: bool,
-    /// Whether the graph `HEAD` was created (false: already present).
+    /// Whether the graph `HEAD` was put on a branch: created, or moved off the
+    /// commit it held (false: already on one).
     pub head_set: bool,
 }
 
@@ -242,7 +243,9 @@ impl Repository {
     ///
     /// Errors with [`GraphError::InvalidGraphName`] if `graph` is not a valid
     /// single ref-path component, [`GraphError::GraphExists`] if the repository
-    /// already hosts a graph (0.3 is single-graph), and
+    /// already hosts a graph of that name,
+    /// [`GraphError::GraphBranchesExist`] if it holds branches of one that is
+    /// not attached yet (ADR-0092), and
     /// [`GraphError::ExistingAcetoneWorkspace`] if it already contains a
     /// standalone acetone workspace.
     pub fn init_co_tenant(
@@ -268,6 +271,26 @@ impl Repository {
         {
             return Err(GraphError::GraphExists {
                 name: graph.to_owned(),
+            });
+        }
+        //     Nor may its branches: in a clone they are there without the
+        //     marker, and an empty workspace beside them would show the graph
+        //     as empty (ADR-0092).
+        let namespace = GraphRefNamespace::co_tenant(graph);
+        let local = store.list_refs(namespace.branch_prefix())?;
+        let branch = match local.into_iter().next() {
+            Some((name, _)) => Some(name),
+            None => remote_graph_branches(&store)?
+                .iter()
+                .find_map(|(remote, graphs)| {
+                    let (branch, _) = graphs.get(graph)?.first()?;
+                    Some(format!("refs/remotes/{remote}/acetone/{graph}/{branch}"))
+                }),
+        };
+        if let Some(branch) = branch {
+            return Err(GraphError::GraphBranchesExist {
+                name: graph.to_owned(),
+                branch,
             });
         }
         // (2) A co-tenant graph must not be layered onto a *standalone*
@@ -318,7 +341,6 @@ impl Repository {
         let marker = format!("{GRAPHS_REF_PREFIX}{graph}");
         store.write_ref(&marker, None, &filler)?;
 
-        let namespace = GraphRefNamespace::co_tenant(graph);
         // Seed this graph's OWN per-worktree workspace ref (acetone-j6ui),
         // not the shared global one — so a second co-tenant graph does not
         // find an existing workspace on the global ref and refuse.
@@ -349,15 +371,21 @@ impl Repository {
     /// with [`GraphError::AmbiguousAttach`] naming them; a sole candidate
     /// whose name ADR-0085 reserves attaches only when `graph` names it, or
     /// when it is already attached; none — or a named
-    /// graph with no remote-tracking branches — refuses with
+    /// graph with no branches — refuses with
     /// [`GraphError::NoAttachableGraph`]. Candidate names are the
-    /// union across remotes; the chosen graph's branches come from
+    /// union across remotes, or, when no remote carries a graph, the graphs
+    /// with local branches, which is what a bare or mirror clone holds
+    /// (ADR-0092). The chosen graph's branches come from
     /// `origin` where it carries the graph (**origin takes precedence**,
     /// even over a disagreeing second remote — git's own centre of
     /// gravity), else from the sole carrying remote, else from several
     /// remotes only when they agree byte-for-byte — disagreement without
     /// an origin refuses ([`GraphError::DisagreeingRemotes`]) rather than
     /// guessing.
+    ///
+    /// A `HEAD` that holds a commit instead of a branch, as a mirror clone
+    /// copies it, moves to a branch at that commit; with no such branch, or
+    /// several and none the default, attach refuses.
     ///
     /// Deliberately does NOT provision a workspace ref: the graph's
     /// committed state reads through the virtual-workspace fallback, and
@@ -366,33 +394,7 @@ impl Repository {
     /// history.
     pub fn attach_co_tenant(path: &Path, graph: Option<&str>) -> Result<AttachOutcome, GraphError> {
         let store = GitStore::open_discovering(path)?;
-        // Candidate branches by (remote, graph, branch short name).
-        let remote_refs = store.list_refs("refs/remotes/")?;
-        let mut by_remote: BTreeMap<String, BTreeMap<String, Vec<(String, Hash)>>> =
-            BTreeMap::new();
-        for (name, hash) in &remote_refs {
-            let Some(rest) = name.strip_prefix("refs/remotes/") else {
-                continue;
-            };
-            let Some((remote, rest)) = rest.split_once('/') else {
-                continue;
-            };
-            let Some(rest) = rest.strip_prefix("acetone/") else {
-                continue;
-            };
-            let Some((g, branch)) = rest.split_once('/') else {
-                continue;
-            };
-            if validate_graph_name(g).is_err() || branch.is_empty() {
-                continue;
-            }
-            by_remote
-                .entry(remote.to_owned())
-                .or_default()
-                .entry(g.to_owned())
-                .or_default()
-                .push((branch.to_owned(), *hash));
-        }
+        let by_remote = remote_graph_branches(&store)?;
         // Attach must not layer a graph onto a STANDALONE acetone
         // repository — init's ExistingAcetoneWorkspace guard, mirrored
         // (PR #285 review F1): the co-tenant legacy fallback would read the
@@ -411,10 +413,21 @@ impl Repository {
         // Choose the graph NAME first — the union of names across remotes —
         // then the remote view of that graph, so `--graph` works in every
         // remote configuration (PR #285 review F3b).
-        let all_graphs: std::collections::BTreeSet<String> = by_remote
+        // With no remote view of any graph, the candidates are the graphs with
+        // branches here already: a bare or mirror clone copies a graph's
+        // branches as local ones (ADR-0092).
+        let mut all_graphs: BTreeSet<String> = by_remote
             .values()
             .flat_map(|graphs| graphs.keys().cloned())
             .collect();
+        if all_graphs.is_empty() {
+            all_graphs = store
+                .list_refs("refs/heads/acetone/")?
+                .iter()
+                .filter_map(|(name, _)| split_graph_branch(name.strip_prefix("refs/heads/")?))
+                .map(|(graph, _)| graph.to_owned())
+                .collect();
+        }
         let graph = match graph {
             Some(name) => {
                 validate_graph_name(name)?;
@@ -425,7 +438,7 @@ impl Repository {
                 match names.as_slice() {
                     [] => {
                         return Err(GraphError::NoAttachableGraph {
-                            reason: "no remote-tracking acetone branches were found \
+                            reason: "no acetone graph branches were found \
                                      (clone a repository that carries a co-tenant \
                                      graph, or fetch one first)"
                                 .to_owned(),
@@ -458,6 +471,13 @@ impl Repository {
         };
         let namespace = GraphRefNamespace::co_tenant(&graph);
         let marker = format!("{GRAPHS_REF_PREFIX}{graph}");
+        let marker_missing = store.read_ref(&marker)?.is_none();
+        let head = store.read_head(namespace.head_ref())?;
+        let local: GraphBranches = store
+            .list_refs(namespace.branch_prefix())?
+            .into_iter()
+            .filter_map(|(name, tip)| Some((namespace.branch_name(&name)?.to_owned(), tip)))
+            .collect();
 
         // The remote view of the chosen graph: `origin` wins where it
         // carries the graph (documented precedence — git's own centre of
@@ -475,33 +495,26 @@ impl Repository {
             })
             .collect();
         let (remote_used, branches) = if views.is_empty() {
-            // Fully attached locally already? Then the remote no longer
-            // carrying the graph is not an error — narrate the no-op.
-            let locally_complete = store.read_ref(&marker)?.is_some()
-                && store.read_head(namespace.head_ref())?.is_some()
-                && store
-                    .read_ref(&namespace.branch_ref(DEFAULT_BRANCH))?
-                    .is_some();
-            if locally_complete {
-                return Ok(AttachOutcome {
-                    graph,
-                    remote: None,
-                    branches_created: Vec::new(),
-                    marker_written: false,
-                    head_set: false,
+            // No remote carries the graph: attach the branches already here.
+            if local.is_empty() {
+                return Err(GraphError::NoAttachableGraph {
+                    reason: format!(
+                        "graph {graph:?} has no branches here, neither local nor remote-tracking"
+                    ),
                 });
             }
-            return Err(GraphError::NoAttachableGraph {
-                reason: format!("graph {graph:?} has no remote-tracking branches"),
-            });
+            (None, Vec::new())
         } else if let Some(pos) = views.iter().position(|(r, _)| r == "origin") {
-            views.swap_remove(pos)
+            let (remote, branches) = views.swap_remove(pos);
+            (Some(remote), branches)
         } else if views.len() == 1 {
-            views.pop().expect("len 1")
+            let (remote, branches) = views.pop().expect("len 1");
+            (Some(remote), branches)
         } else if views.windows(2).all(|w| w[0].1 == w[1].1) {
             // Several non-origin remotes in byte-for-byte agreement: any
             // view will do; name the first for the record.
-            views.swap_remove(0)
+            let (remote, branches) = views.swap_remove(0);
+            (Some(remote), branches)
         } else {
             return Err(GraphError::DisagreeingRemotes {
                 graph,
@@ -511,14 +524,32 @@ impl Repository {
 
         // The default branch must exist on the chosen remote — it is what
         // the graph HEAD will point at.
-        if !branches.iter().any(|(b, _)| b == DEFAULT_BRANCH) {
+        if let Some(remote) = &remote_used
+            && !branches.iter().any(|(b, _)| b == DEFAULT_BRANCH)
+        {
             return Err(GraphError::NoAttachableGraph {
                 reason: format!(
                     "graph {graph:?} lacks the default branch \
-                     {DEFAULT_BRANCH:?} on remote {remote_used:?}"
+                     {DEFAULT_BRANCH:?} on remote {remote:?}"
                 ),
             });
         }
+
+        // Where the graph HEAD is to point, if it is not on a branch already;
+        // settled before any write.
+        let head_branch = match head {
+            Some(_) => None,
+            None => {
+                let mut tips = local.clone();
+                for (branch, tip) in &branches {
+                    if !local.iter().any(|(b, _)| b == branch) {
+                        tips.push((branch.clone(), *tip));
+                    }
+                }
+                let at = store.head_commit_id(namespace.head_ref())?;
+                Some(choose_head_branch(&graph, &tips, at)?)
+            }
+        };
 
         // Before this attach makes the repository multi-graph, migrate a
         // sole existing graph's workspace off the pre-split shared ref —
@@ -537,13 +568,10 @@ impl Repository {
         // marker's existence onward the repository opens co-tenant and every
         // later step touches only the graph's own namespace. A crash after
         // the marker leaves a partial state a re-run heals (tested).
-        let marker_written = if store.read_ref(&marker)?.is_none() {
+        if marker_missing {
             let filler = store.put(b"")?;
             store.write_ref(&marker, None, &filler)?;
-            true
-        } else {
-            false
-        };
+        }
 
         // Local branches from their remote-tracking values — never moving
         // one that already exists (idempotence; the user's local state
@@ -560,20 +588,18 @@ impl Repository {
         }
         branches_created.sort();
 
-        // The graph HEAD, iff none exists — a re-attach never resets a
-        // pointer the user has since moved.
-        let head_set = if store.read_head(namespace.head_ref())?.is_none() {
-            store.set_head(namespace.head_ref(), &namespace.branch_ref(DEFAULT_BRANCH))?;
-            true
-        } else {
-            false
-        };
+        // The graph HEAD, unless it is on a branch — a re-attach never resets
+        // a pointer the user has since moved.
+        let head_set = head_branch.is_some();
+        if let Some(branch) = head_branch {
+            store.set_head(namespace.head_ref(), &namespace.branch_ref(&branch))?;
+        }
 
         Ok(AttachOutcome {
             graph,
-            remote: Some(remote_used),
+            remote: remote_used,
             branches_created,
-            marker_written,
+            marker_written: marker_missing,
             head_set,
         })
     }
@@ -806,7 +832,7 @@ impl Repository {
     /// condition under which a pre-split shared worktree ref is
     /// unambiguously this graph's (acetone-j6ui). Standalone repositories
     /// have no markers and never take the shared-global fallback anyway.
-    fn is_sole_graph(&self) -> Result<bool, GraphError> {
+    pub(crate) fn is_sole_graph(&self) -> Result<bool, GraphError> {
         Ok(self.store.list_refs(GRAPHS_REF_PREFIX)?.len() <= 1)
     }
 
@@ -966,10 +992,10 @@ impl Repository {
     /// the commit it returns: a branch that moves meanwhile is left alone
     /// ([`GraphError::BranchConflict`]).
     ///
-    /// Deletion is ref plumbing only: no object is removed, so the deleted
-    /// branch's commits remain reachable by hash (and recoverable by
-    /// re-creating a branch there) until an aggressive **git** gc expires
-    /// them — `acetone gc` is representation-only and never deletes.
+    /// Only the ref goes at once. The deleted branch's commits can still be
+    /// read by hash, and recovered by re-creating a branch there, until a `gc`
+    /// deletes them: acetone's does once its grace period (14 days by default)
+    /// has passed since a run first found them unreachable (ADR-0095).
     pub fn delete_branch(&self, name: &str) -> Result<Hash, GraphError> {
         let full = self.namespace.branch_ref(name);
         if self.current_branch()?.as_deref() == Some(full.as_str()) {
@@ -1077,8 +1103,8 @@ impl Repository {
 
     /// Delete tag `name`, returning the ref's former target (for an
     /// annotated tag, the tag object — exactly what `git tag -d` reports).
-    /// Ref plumbing only, like [`Self::delete_branch`]: no object is
-    /// removed, so the tagged commit stays reachable by hash. There is no
+    /// Only the ref goes at once, as with [`Self::delete_branch`]: the tagged
+    /// commit can still be read by hash until a `gc` deletes it. There is no
     /// checked-out guard — tags are never checked out.
     pub fn delete_tag(&self, name: &str) -> Result<Hash, GraphError> {
         let full = self.namespace.tag_ref(name);
@@ -1202,54 +1228,74 @@ impl Repository {
         Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
     }
 
+    /// Refuse an operation that rewrites the graph and commits, unless a commit
+    /// would hold that rewrite alone: on a branch, with no merge in progress
+    /// and no uncommitted changes. Call it under the write lock, before staging
+    /// anything.
+    fn check_ready_to_rewrite(&self) -> Result<(), GraphError> {
+        if self.current_branch()?.is_none() {
+            return Err(GraphError::NoCurrentBranch);
+        }
+        if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
+            return Err(GraphError::MergeInProgress);
+        }
+        if self.is_dirty()? {
+            return Err(GraphError::DirtyWorkspace);
+        }
+        Ok(())
+    }
+
     /// Rekey a node: change its identity from `old` to `new`. A key change
     /// is modelled as delete-plus-create (Invariant #3, spec §5.9): in one
     /// transaction the old node and its incident edges are removed and
-    /// recreated under the new key with the same records, then committed —
-    /// a single commit whose diff shows the transition. Errors if `old` is
-    /// absent, if `new` already exists, or if `old == new`.
+    /// recreated under the new key with the same records, less any key
+    /// property the node's record repeats (ADR-0094), then committed — a
+    /// single commit whose diff shows the transition.
+    ///
+    /// Refuses, before writing anything: the same key
+    /// ([`GraphError::RekeySameKey`]); another label
+    /// ([`GraphError::RekeyAcrossLabels`]), since that changes what the node
+    /// is, not only its name; a merge in progress or uncommitted changes, which
+    /// the commit would take in; a key of another length than the label's
+    /// ([`GraphError::KeyLengthMismatch`]); an absent `old`; and a taken `new`.
     pub fn rekey(&self, old: &NodeKey, new: &NodeKey, message: &str) -> Result<Hash, GraphError> {
         if old == new {
-            return Err(GraphError::RekeyConflict {
+            return Err(GraphError::RekeySameKey {
                 label: new.label().to_string(),
                 key: render_node_key(new),
+            });
+        }
+        // Collapsing one entity into another across labels is `identify`
+        // (ADR-0071), which can share `move_node` but not this rule.
+        if old.label() != new.label() {
+            return Err(GraphError::RekeyAcrossLabels {
+                old: old.label().to_string(),
+                new: new.label().to_string(),
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         // Read the workspace this transaction locked.
         let snapshot = self.workspace_snapshot()?;
-        let record = snapshot
-            .get_node(old)?
-            .ok_or_else(|| GraphError::NoSuchNode {
-                label: old.label().to_string(),
-                key: render_node_key(old),
-            })?;
-        if snapshot.get_node(new)?.is_some() {
-            return Err(GraphError::RekeyConflict {
-                label: new.label().to_string(),
-                key: render_node_key(new),
+        let declared = snapshot
+            .schema_entries()?
+            .into_iter()
+            .find_map(|entry| match entry {
+                SchemaEntry::Label { name, def } if name == old.label() => Some(def.key().to_vec()),
+                _ => None,
             });
-        }
-        // Rewrite every incident edge onto the new endpoint (delete old,
-        // put new) so no edge is left dangling.
-        for (edge, edge_record) in snapshot.edges()? {
-            let touches_src = edge.src() == old;
-            let touches_dst = edge.dst() == old;
-            if !touches_src && !touches_dst {
-                continue;
+        if let Some(names) = &declared {
+            for key in [old, new] {
+                if key.key().len() != names.len() {
+                    return Err(GraphError::KeyLengthMismatch {
+                        label: old.label().to_string(),
+                        key: names.clone(),
+                        got: key.key().len(),
+                    });
+                }
             }
-            let src = if touches_src { new } else { edge.src() };
-            let dst = if touches_dst { new } else { edge.dst() };
-            let rekeyed =
-                EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
-            txn.delete_edge(&edge)?;
-            txn.put_edge(&rekeyed, &edge_record)?;
         }
-        // Delete the old node before creating the new one (ordering per
-        // map): a same-label rekey shares neither key, so this is a plain
-        // move, but the delete-before-put discipline keeps it robust.
-        txn.delete_node(old)?;
-        txn.put_node(new, &record)?;
+        move_node(&mut txn, &snapshot, &declared.unwrap_or_default(), old, new)?;
         txn.commit(message, &[], None)
     }
 
@@ -1274,6 +1320,9 @@ impl Repository {
     ///   discriminator properties (the discriminator is part of the key, so
     ///   two regimes cannot be reconciled) or conflicting property types.
     ///
+    /// Refuses a merge in progress or uncommitted changes, before writing
+    /// anything: the commit would take them in.
+    ///
     /// Workspace-level: it rewrites the current workspace and commits, so
     /// queries at *past* versions still see `old`. A history-rewriting
     /// variant (a `FormatTransform`) is future work.
@@ -1290,6 +1339,7 @@ impl Repository {
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         let snapshot = self.workspace_snapshot()?;
 
         // Partition edges: those to rename (type == old), and the encoded
@@ -1461,7 +1511,8 @@ impl Repository {
     /// [`Transaction::commit`], which takes its own author. The library never
     /// reads an ambient identity (acetone-gid); an identity git cannot store
     /// faithfully is refused with [`StoreError::InvalidSignature`] before the
-    /// merge starts.
+    /// merge starts, and so is a message a commit cannot carry (empty, or
+    /// setting an `Acetone-…` trailer).
     pub fn merge_with_author(
         &self,
         theirs: &str,
@@ -1470,6 +1521,7 @@ impl Repository {
     ) -> Result<MergeOutcome, GraphError> {
         let author = author.unwrap_or_default();
         author.validate()?;
+        acetone_store::validate_message(message, &[])?;
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         // On-a-branch first: merge advances the current branch, so a detached
         // HEAD is unmergeable regardless of workspace state. Reporting
@@ -2088,13 +2140,19 @@ impl Repository {
 
     /// Consolidate the object store into a self-contained packfile, deltaing
     /// rewritten chunks against the predecessors chosen at write time (ADR-0011,
-    /// spec §3.1) and pruning the superseded loose objects and packs. An object
-    /// in a superseded pack that nothing reaches is kept, loose (ADR-0093).
-    /// This is acetone's own periodic maintenance — representation-only,
-    /// preserving every object's bytes and address exactly. Takes the single-writer lock
-    /// so a concurrent write's fresh loose object cannot be pruned mid-run.
+    /// spec §3.1) and pruning the superseded loose objects and packs. This is
+    /// acetone's own periodic maintenance: it preserves the bytes and address of
+    /// every object it packs. acetone's unreachable objects are deleted once
+    /// their grace period is over (ADR-0095). Takes the single-writer lock so a
+    /// concurrent write's fresh loose object cannot be pruned mid-run.
     pub fn gc(&self) -> Result<ConsolidateStats, GraphError> {
-        self.gc_with_hooks(|| {}, || {})
+        self.gc_with(ConsolidateOptions::default())
+    }
+
+    /// [`gc`](Self::gc) with other options, such as another grace period for
+    /// unreachable objects. `whole_repository` is set from the graph's layout.
+    pub fn gc_with(&self, options: ConsolidateOptions) -> Result<ConsolidateStats, GraphError> {
+        self.gc_with_hooks(options, || {}, || {})
     }
 
     /// [`gc`](Self::gc)'s body, with two test seams (acetone-dfh):
@@ -2106,6 +2164,7 @@ impl Repository {
     #[doc(hidden)]
     pub fn gc_with_hooks(
         &self,
+        mut options: ConsolidateOptions,
         after_lock: impl FnOnce(),
         after_recheck: impl FnOnce(),
     ) -> Result<ConsolidateStats, GraphError> {
@@ -2116,13 +2175,14 @@ impl Repository {
         // them by ownership — the graph's own become pack roots, foreign
         // ones join ADR-0051's prune guard — so the old blanket refusal
         // (GcWithLinkedWorktrees) is gone. The enumeration is a
-        // completeness improvement, not the safety floor: the floor is
-        // that pruning only ever removes loose copies of objects in the
+        // completeness improvement, not the safety floor. For pruning the
+        // floor is that it only ever removes loose copies of objects in the
         // freshly installed pack, and an earlier pack only once what else
-        // it held is loose (ADR-0093), so any root it misses (`refs/bisect/*`,
-        // a worktree added mid-gc, chunks a late save writes) keeps its
-        // objects loose and untouched — acetone-dfh's residual analysis,
-        // pinned by the gc tripwire test.
+        // it held is loose (ADR-0093), so any root it misses (a worktree
+        // added mid-gc, chunks a late save writes) keeps its objects —
+        // acetone-dfh's residual analysis, pinned by the gc tripwire test.
+        // Deleting unreachable objects looks further for names than this,
+        // and waits out the grace period (ADR-0095).
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         after_lock();
         after_recheck();
@@ -2159,16 +2219,14 @@ impl Repository {
         // A worktree appearing during consolidation itself loses nothing:
         // pruning only ever removes a loose copy of an object already in the
         // durably installed pack, and a prior pack only once every object it
-        // indexes is in the new pack or written out loose (ADR-0093) — so no
-        // step here deletes the last copy of anything a late worktree
-        // references. Chunks it writes are new
-        // loose objects outside the packed set, untouched by pruning.
+        // indexes is in the new pack or written out loose (ADR-0093). What it
+        // writes or finds stored has a fresh modification time, so expiry
+        // leaves that alone too (ADR-0095).
         let namespace = &self.namespace;
+        options.whole_repository = namespace.owns_whole_repo();
         Ok(self
             .store
-            .consolidate_scoped(ConsolidateOptions::default(), &|name| {
-                namespace.owns_ref(name)
-            })?)
+            .consolidate_scoped(options, &|name| namespace.owns_ref(name))?)
     }
 
     /// Resolve a refspec — full ref name, tag or branch short name, hex
@@ -2543,7 +2601,7 @@ impl Repository {
     /// worktree's foreign-gc durability. (The narrower "id is not valid UTF-8"
     /// case is caught here; a UTF-8 id that still fails git's ref-name rules is
     /// caught downstream by `overwrite_ref`'s `validated_ref_name`.)
-    fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
+    pub(crate) fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
         let git_dir = self.store.git_dir();
         if git_dir == self.store.common_dir() {
             return Ok(None); // main worktree — no anchor needed
@@ -2559,6 +2617,61 @@ impl Repository {
             }),
         }
     }
+}
+
+/// Stage moving the node at `old`, with its record and every incident edge, to
+/// `new`. `names` are the key properties `old`'s label declares. A record may
+/// repeat one of them (ADR-0094): the repeat goes with the old key, and any
+/// other value there is left for the save to refuse. Errors if `old` is absent
+/// or `new` is taken.
+fn move_node(
+    txn: &mut Transaction<'_>,
+    snapshot: &Snapshot<'_>,
+    names: &[String],
+    old: &NodeKey,
+    new: &NodeKey,
+) -> Result<(), GraphError> {
+    let record = snapshot
+        .get_node(old)?
+        .ok_or_else(|| GraphError::NoSuchNode {
+            label: old.label().to_string(),
+            key: render_node_key(old),
+        })?;
+    if snapshot.get_node(new)?.is_some() {
+        return Err(GraphError::RekeyConflict {
+            label: new.label().to_string(),
+            key: render_node_key(new),
+        });
+    }
+    let mut properties = record.properties().clone();
+    for (name, value) in names.iter().zip(old.key()) {
+        if properties.get(name) == Some(value) {
+            properties.remove(name);
+        }
+    }
+    let record = NodeRecord::new(record.secondary_labels().iter().cloned(), properties);
+    // Rewrite every incident edge onto the new endpoint (delete old, put new)
+    // so no edge is left dangling. An edge from the node to itself leads both
+    // ways: it is taken once, among those leading out.
+    let mut incident = snapshot.out_edges(old)?;
+    incident.extend(
+        snapshot
+            .in_edges(old)?
+            .into_iter()
+            .filter(|(edge, _)| edge.src() != old),
+    );
+    for (edge, record) in incident {
+        let src = if edge.src() == old { new } else { edge.src() };
+        let dst = if edge.dst() == old { new } else { edge.dst() };
+        let moved = EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
+        txn.delete_edge(&edge)?;
+        txn.put_edge(&moved, &record)?;
+    }
+    // Delete the old node before creating the new one (ordering per map): a
+    // same-label move shares neither key, so this is a plain move, but the
+    // delete-before-put discipline keeps it robust.
+    txn.delete_node(old)?;
+    txn.put_node(new, &record)
 }
 
 /// Render a node key's values for an error message (`[a, 1]`-style),
@@ -2581,8 +2694,9 @@ fn check_label_key_stability(
 ) -> Result<(), GraphError> {
     let root = base_nodes.to_root(params)?;
     for (label, new_key) in new_keys {
-        // A label absent from the old schema is a fresh declaration, not a
-        // change; an unchanged key tuple is fine.
+        // A label absent from the old schema is a first declaration, which
+        // `check_first_key_declarations` judges; an unchanged key tuple is
+        // fine.
         match old_keys.get(label) {
             Some(old_key) if old_key != new_key => {}
             _ => continue,
@@ -2607,6 +2721,70 @@ fn check_label_key_stability(
         }
     }
     Ok(())
+}
+
+/// A label's first key declaration must agree with the nodes already stored
+/// under it (ADR-0094). It gives their key values names, so a record that
+/// holds another value under one of those names, or a key with another number
+/// of values, would leave two answers to what the property is. Refuses, naming
+/// the nodes; `nodes` is the map this transaction is about to save, so it may
+/// carry the repair as well.
+///
+/// Returns the newly declared labels that `base_nodes` holds nodes of. Those
+/// nodes now draw the key properties from the key, so an index on one of them
+/// is out of date for every such node, not only those this transaction wrote.
+///
+/// Cost: a scan of each newly declared label's nodes.
+fn check_first_key_declarations(
+    store: &GitStore,
+    params: ChunkParams,
+    base_nodes: &MapRoot,
+    nodes: &MapRoot,
+    old_keys: &BTreeMap<String, Vec<String>>,
+    new_entries: &[SchemaEntry],
+) -> Result<BTreeSet<String>, GraphError> {
+    let base_root = base_nodes.to_root(params)?;
+    let root = nodes.to_root(params)?;
+    let mut populated = BTreeSet::new();
+    for entry in new_entries {
+        let SchemaEntry::Label { name, def } = entry else {
+            continue;
+        };
+        if old_keys.contains_key(name) {
+            continue;
+        }
+        let prefix = acetone_model::graph_keys::node_label_prefix(name);
+        let from = (Bound::Included(prefix.as_slice()), Bound::Unbounded);
+        if let Some(first) = acetone_prolly::scan(store, &base_root, from)?.next()
+            && first?.0.starts_with(&prefix)
+        {
+            populated.insert(name.clone());
+        }
+        let mut found = Vec::new();
+        let mut total = 0;
+        for item in acetone_prolly::scan(store, &root, from)? {
+            let (key, value) = item?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            let node = NodeKey::decode(&key)?;
+            let record = NodeRecord::decode(&value)?;
+            if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                total += 1;
+                if found.len() < crate::constraints::REPORT_LIMIT {
+                    found.push(why);
+                }
+            }
+        }
+        if total > 0 {
+            return Err(GraphError::KeyDeclarationContradicted {
+                label: name.clone(),
+                nodes: found,
+                total,
+            });
+        }
+    }
+    Ok(populated)
 }
 
 /// The relationship counterpart of [`check_label_key_stability`]
@@ -3274,6 +3452,90 @@ fn batch_op_key(op: &BatchOp) -> &[u8] {
     }
 }
 
+/// The graph and branch short name in `acetone/<graph>/<branch>`, or `None`
+/// if `name` has another shape or the graph name is not a valid one.
+fn split_graph_branch(name: &str) -> Option<(&str, &str)> {
+    let (graph, branch) = name.strip_prefix("acetone/")?.split_once('/')?;
+    (validate_graph_name(graph).is_ok() && !branch.is_empty()).then_some((graph, branch))
+}
+
+/// A graph's branches, as short names and tips.
+type GraphBranches = Vec<(String, Hash)>;
+
+/// The co-tenant branches the remote-tracking refs hold: by remote, then by
+/// graph. The remote is the longest configured name that leaves a graph's
+/// branch, since a name may contain `/`; for refs no configured remote owns, it is the first
+/// component.
+fn remote_graph_branches(
+    store: &GitStore,
+) -> Result<BTreeMap<String, BTreeMap<String, GraphBranches>>, GraphError> {
+    let mut configured = store.remote_names();
+    configured.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut by_remote: BTreeMap<String, BTreeMap<String, GraphBranches>> = BTreeMap::new();
+    for (name, hash) in store.list_refs("refs/remotes/")? {
+        let Some(tracked) = name.strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        let owned = configured.iter().find_map(|remote| {
+            let rest = tracked.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+            Some((remote.as_str(), split_graph_branch(rest)?))
+        });
+        let split = owned.or_else(|| {
+            let (remote, rest) = tracked.split_once('/')?;
+            Some((remote, split_graph_branch(rest)?))
+        });
+        let Some((remote, (graph, branch))) = split else {
+            continue;
+        };
+        by_remote
+            .entry(remote.to_owned())
+            .or_default()
+            .entry(graph.to_owned())
+            .or_default()
+            .push((branch.to_owned(), hash));
+    }
+    Ok(by_remote)
+}
+
+/// The branch `attach` points a graph's `HEAD` at when it is on none.
+///
+/// `at` is the commit a detached `HEAD` holds: a mirror clone copies the
+/// pointer as the commit it stood for, not as a branch. The branch is then one
+/// whose tip is that commit, so that nothing the graph shows changes.
+fn choose_head_branch(
+    graph: &str,
+    tips: &[(String, Hash)],
+    at: Option<Hash>,
+) -> Result<String, GraphError> {
+    let default_tip = tips.iter().find(|(b, _)| b == DEFAULT_BRANCH);
+    let Some(at) = at else {
+        return match default_tip {
+            Some(_) => Ok(DEFAULT_BRANCH.to_owned()),
+            None => Err(GraphError::NoAttachableGraph {
+                reason: format!("graph {graph:?} lacks the default branch {DEFAULT_BRANCH:?}"),
+            }),
+        };
+    };
+    if default_tip.is_some_and(|(_, tip)| *tip == at) {
+        return Ok(DEFAULT_BRANCH.to_owned());
+    }
+    let mut here = tips.iter().filter(|(_, tip)| *tip == at);
+    match (here.next(), here.next()) {
+        (Some((branch, _)), None) => Ok(branch.clone()),
+        (first, _) => Err(GraphError::NoAttachableGraph {
+            reason: format!(
+                "graph {graph:?} has commit {at} checked out, and {} at it; \
+                 choose a branch with `acetone --graph=<NAME> checkout <branch>`",
+                if first.is_some() {
+                    "several branches are"
+                } else {
+                    "no branch is"
+                }
+            ),
+        }),
+    }
+}
+
 /// Read a ref for refspec resolution: a name that is not a valid direct
 /// ref (invalid format, symbolic) reads as absent rather than an error,
 /// so resolution can fall through to the next interpretation.
@@ -3418,8 +3680,8 @@ impl<'r> Transaction<'r> {
             && self.named.is_empty())
     }
 
-    /// Enforce declared property types over the node records staged in this
-    /// transaction (spec §2, ADR-0066).
+    /// Enforce declared keys (ADR-0094) and property types (spec §2,
+    /// ADR-0066) over the node records staged in this transaction.
     ///
     /// This is the universal chokepoint: `cypher/persist.rs` enforces the same
     /// rule earlier and with a friendlier message for Cypher writes, but
@@ -3442,18 +3704,16 @@ impl<'r> Transaction<'r> {
         if staged.iter().all(|op| matches!(op, BatchOp::Delete(_))) {
             return Ok(());
         }
-        let mut typed_labels: BTreeMap<String, LabelDef> = BTreeMap::new();
+        let mut labels: BTreeMap<String, LabelDef> = BTreeMap::new();
         let schema_root = schema.to_root(params)?;
         for item in acetone_prolly::scan(store, &schema_root, ..)? {
             let (key, value) = item?;
-            if let SchemaEntry::Label { name, def } = SchemaEntry::decode(&key, &value)?
-                && !def.types().is_empty()
-            {
-                typed_labels.insert(name, def);
+            if let SchemaEntry::Label { name, def } = SchemaEntry::decode(&key, &value)? {
+                labels.insert(name, def);
             }
         }
-        // No label declares a type: nothing to enforce, and no record decoding.
-        if typed_labels.is_empty() {
+        // No label is declared: nothing to enforce, and no record decoding.
+        if labels.is_empty() {
             return Ok(());
         }
         for op in staged {
@@ -3461,10 +3721,13 @@ impl<'r> Transaction<'r> {
                 continue;
             };
             let node = NodeKey::decode(key)?;
-            let Some(def) = typed_labels.get(node.label()) else {
+            let Some(def) = labels.get(node.label()) else {
                 continue;
             };
             let record = NodeRecord::decode(value)?;
+            if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                return Err(GraphError::NodeContradictsKey(why));
+            }
             // Shared with the declare-time and merge-time checks, so all
             // three agree by construction — and so key properties, whose
             // values live in the node key rather than the record, are covered
@@ -3639,13 +3902,22 @@ impl<'r> Transaction<'r> {
         };
         // For the referential-integrity check (ADR-0028), captured before the
         // staged ops are consumed below: forward-edge keys added, and node keys
-        // deleted, this transaction.
+        // deleted, this transaction. An edge deleted again after it was added
+        // is not in the result, so only a key whose last op is a put counts.
+        let last_op: HashMap<&[u8], bool> = self
+            .edges_fwd
+            .iter()
+            .map(|op| match op {
+                BatchOp::Put(k, _) => (k.as_slice(), true),
+                BatchOp::Delete(k) => (k.as_slice(), false),
+            })
+            .collect();
         let put_edge_keys: Vec<Vec<u8>> = self
             .edges_fwd
             .iter()
             .filter_map(|op| match op {
-                BatchOp::Put(k, _) => Some(k.clone()),
-                BatchOp::Delete(_) => None,
+                BatchOp::Put(k, _) if last_op[k.as_slice()] => Some(k.clone()),
+                _ => None,
             })
             .collect();
         let deleted_node_keys: Vec<Vec<u8>> = self
@@ -3715,12 +3987,21 @@ impl<'r> Transaction<'r> {
         // label's key tuple while nodes bearing that label already exist — that
         // would orphan every existing node's key from the schema. Such a change
         // needs an explicit `migrate`, not a redeclare.
+        let mut first_declared = BTreeSet::new();
         if schema_changed {
             let old_entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
             let new_entries = Snapshot::new(store, manifest.clone()).schema_entries()?;
             let old_keys = crate::index::schema_index_info(&old_entries).1;
             let new_keys = crate::index::schema_index_info(&new_entries).1;
             check_label_key_stability(store, params, &base_nodes, &old_keys, &new_keys)?;
+            first_declared = check_first_key_declarations(
+                store,
+                params,
+                &base_nodes,
+                &manifest.nodes,
+                &old_keys,
+                &new_entries,
+            )?;
             check_rel_disc_stability(
                 store,
                 params,
@@ -3765,9 +4046,11 @@ impl<'r> Transaction<'r> {
             // definition onto the map built for the old one leaves stale/wrong
             // entries, so a redefined index must be rebuilt from scratch: drop
             // its base root, which sends `maintain` down the full-build path.
-            // Indexes whose definition is unchanged keep their base root and stay
-            // cheap-incremental. (Only possible on a schema change, so the common
-            // path is untouched.)
+            // So must an index on a property that a first key declaration moved
+            // from the record to the key, for nodes this save did not touch.
+            // Other indexes keep their base root and stay cheap-incremental.
+            // (Only possible on a schema change, so the common path is
+            // untouched.)
             let base_for_maintain = if schema_changed {
                 let old_entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
                 let old_defs: BTreeMap<String, IndexDef> =
@@ -3776,9 +4059,19 @@ impl<'r> Transaction<'r> {
                         .into_iter()
                         .collect();
                 let new_defs: BTreeMap<String, IndexDef> = index_defs.iter().cloned().collect();
+                let rekeyed: BTreeSet<&String> = first_declared
+                    .iter()
+                    .filter_map(|label| label_keys.get(label))
+                    .flatten()
+                    .collect();
                 base_indexes
                     .iter()
                     .filter(|(name, _)| old_defs.get(*name) == new_defs.get(*name))
+                    .filter(|(name, _)| {
+                        old_defs.get(*name).is_some_and(|def| {
+                            !def.properties().iter().any(|p| rekeyed.contains(p))
+                        })
+                    })
                     .map(|(k, v)| (k.clone(), *v))
                     .collect()
             } else {
@@ -3882,7 +4175,8 @@ impl<'r> Transaction<'r> {
     /// An identity git cannot store faithfully (empty name, angle brackets,
     /// control characters) fails with `StoreError::InvalidSignature`
     /// (wrapped in [`GraphError::Store`]) **before** any staged write is
-    /// applied, so a refused commit leaves the workspace as it was.
+    /// applied, so a refused commit leaves the workspace as it was. So does
+    /// a message that is empty or sets an `Acetone-…` trailer.
     pub fn commit(
         self,
         message: &str,
@@ -3922,6 +4216,8 @@ impl<'r> Transaction<'r> {
         if let Some(author) = &author {
             author.validate()?;
         }
+        // So is a message or trailer the commit cannot carry.
+        acetone_store::validate_message(message, trailers)?;
         // Committing advances a branch, so a detached-HEAD worktree cannot
         // commit. Resolve the branch *before* applying staged writes, so a
         // detached commit fails cleanly (`NoCurrentBranch`) without partially
