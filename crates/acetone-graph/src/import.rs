@@ -106,6 +106,76 @@ pub trait SourceExtractor {
     fn name(&self) -> &str;
     /// Pull the next canonical record; `Ok(None)` ends the source.
     fn next_record(&mut self) -> Result<Option<ImportRecord>, ImportError>;
+    /// Where in the source the record last pulled stands, such as
+    /// `"row 3 (line 4)"`: errors about a record start with it. `None`, the
+    /// default, if the source has no such places.
+    fn position(&self) -> Option<String> {
+        None
+    }
+    /// What the source calls the column that `field` was read from, so that
+    /// an error can name it. By default a property has its own name, and the
+    /// rest are described by their part in the relationship.
+    fn column(&self, field: SourceField<'_>) -> Option<String> {
+        match field {
+            SourceField::Property(name) => Some(name.to_owned()),
+            _ => None,
+        }
+    }
+}
+
+/// A part of an [`ImportRecord`], as [`SourceExtractor::column`] is asked
+/// about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SourceField<'a> {
+    /// The property of this name.
+    Property(&'a str),
+    /// The value at this place in the source endpoint's key.
+    SourceKey(usize),
+    /// The value at this place in the target endpoint's key.
+    TargetKey(usize),
+    /// The relationship's discriminator.
+    Discriminator,
+}
+
+/// Puts the place in the source into errors about the record last pulled.
+struct Locator<'a> {
+    extractor: &'a dyn SourceExtractor,
+}
+
+impl Locator<'_> {
+    /// An error about the whole record.
+    fn record(&self, message: impl std::fmt::Display) -> GraphError {
+        ImportError::Mapping(match self.extractor.position() {
+            Some(position) => format!("{position}: {message}"),
+            None => message.to_string(),
+        })
+        .into()
+    }
+
+    /// An error about one field of it.
+    fn field(&self, field: SourceField<'_>, message: impl std::fmt::Display) -> GraphError {
+        self.record(match (self.extractor.column(field), field) {
+            (Some(column), _) => format!("column {column:?}: {message}"),
+            (None, SourceField::Property(name)) => format!("property {name:?}: {message}"),
+            (None, SourceField::SourceKey(i)) => format!("source key value {}: {message}", i + 1),
+            (None, SourceField::TargetKey(i)) => format!("target key value {}: {message}", i + 1),
+            (None, SourceField::Discriminator) => format!("discriminator: {message}"),
+        })
+    }
+
+    /// `value` by the coercion table (ADR-0101), for `field`.
+    fn coerce(
+        &self,
+        value: Value,
+        declared: Option<&PropertyType>,
+        field: SourceField<'_>,
+    ) -> Result<Value, GraphError> {
+        match declared {
+            Some(declared) => declared.coerce(value).map_err(|e| self.field(field, e)),
+            None => Ok(value),
+        }
+    }
 }
 
 /// A whole-source extractor over an in-memory record list — the library
@@ -364,6 +434,9 @@ fn stream_batches(
                 done = true;
                 break;
             };
+            let at = Locator {
+                extractor: &*extractor,
+            };
             match record {
                 ImportRecord::Node { label, properties } => {
                     let def = labels.get(&label).ok_or_else(|| {
@@ -371,7 +444,7 @@ fn stream_batches(
                             "no schema for label {label:?}; declare it before importing"
                         ))
                     })?;
-                    node_puts.push(node_key_and_record(&label, def, properties)?);
+                    node_puts.push(node_key_and_record(&label, def, properties, &at)?);
                 }
                 ImportRecord::Edge {
                     rtype,
@@ -380,16 +453,17 @@ fn stream_batches(
                     discriminator,
                     properties,
                 } => {
-                    let src_key = endpoint_key(&src, &labels)?;
-                    let dst_key = endpoint_key(&dst, &labels)?;
+                    let src_key = endpoint_key(&src, &labels, SourceField::SourceKey, &at)?;
+                    let dst_key = endpoint_key(&dst, &labels, SourceField::TargetKey, &at)?;
                     let def = rtypes.get(&rtype);
                     let discriminator =
-                        edge_discriminator(&rtype, def, discriminator, &properties)?;
+                        edge_discriminator(&rtype, def, discriminator, &properties, &at)?;
                     let props = match def {
-                        Some(def) => coerce_props(properties, def.types())?,
+                        Some(def) => coerce_props(properties, def.types(), &at)?,
                         None => properties,
                     };
-                    let edge = EdgeKey::new(src_key, rtype, dst_key, discriminator)?;
+                    let edge = EdgeKey::new(src_key, rtype, dst_key, discriminator)
+                        .map_err(|e| at.record(e))?;
                     edge_puts.push((edge, EdgeRecord::new(props)));
                 }
             }
@@ -677,21 +751,23 @@ fn node_key_and_record(
     label: &str,
     def: &LabelDef,
     properties: BTreeMap<String, Value>,
+    at: &Locator<'_>,
 ) -> Result<(NodeKey, NodeRecord), GraphError> {
-    let properties = coerce_props(properties, def.types())?;
+    let properties = coerce_props(properties, def.types(), at)?;
 
     let key_names = def.key();
     let mut key_values = Vec::with_capacity(key_names.len());
     for name in key_names {
         let value = properties.get(name).cloned().ok_or_else(|| {
-            ImportError::Mapping(format!(
+            at.record(format!(
                 "record for {label:?} is missing key property {name:?}"
             ))
         })?;
+        check_key_value(&value, SourceField::Property(name), at)?;
         key_values.push(value);
     }
     // `NodeKey::new` rejects null/NaN/non-scalar keys (Invariant #3).
-    let node_key = NodeKey::new(label.to_owned(), key_values)?;
+    let node_key = NodeKey::new(label.to_owned(), key_values).map_err(|e| at.record(e))?;
 
     let record_props = properties
         .into_iter()
@@ -709,6 +785,8 @@ fn node_key_and_record(
 fn endpoint_key(
     endpoint: &EndpointRef,
     labels: &BTreeMap<String, LabelDef>,
+    field: fn(usize) -> SourceField<'static>,
+    at: &Locator<'_>,
 ) -> Result<NodeKey, GraphError> {
     let def = labels.get(&endpoint.label).ok_or_else(|| {
         ImportError::Mapping(format!(
@@ -727,10 +805,24 @@ fn endpoint_key(
         .into());
     }
     let mut values = Vec::with_capacity(key_names.len());
-    for (name, value) in key_names.iter().zip(endpoint.key.iter()) {
-        values.push(coerce(value.clone(), def.types().get(name).copied())?);
+    for (i, (name, value)) in key_names.iter().zip(endpoint.key.iter()).enumerate() {
+        let value = at.coerce(value.clone(), def.types().get(name), field(i))?;
+        check_key_value(&value, field(i), at)?;
+        values.push(value);
     }
-    Ok(NodeKey::new(endpoint.label.clone(), values)?)
+    NodeKey::new(endpoint.label.clone(), values).map_err(|e| at.record(e))
+}
+
+/// Refuse a value that no key may hold, naming its column. [`NodeKey::new`]
+/// has the same rule but cannot tell which value broke it.
+fn check_key_value(
+    value: &Value,
+    field: SourceField<'_>,
+    at: &Locator<'_>,
+) -> Result<(), GraphError> {
+    NodeKey::new("k", vec![value.clone()])
+        .map(drop)
+        .map_err(|e| at.field(field, e))
 }
 
 /// An imported relationship's discriminator, held to the rule the Cypher
@@ -749,37 +841,39 @@ fn edge_discriminator(
     def: Option<&RelTypeDef>,
     discriminator: Value,
     properties: &BTreeMap<String, Value>,
+    at: &Locator<'_>,
 ) -> Result<Value, GraphError> {
     let Some(name) = def.and_then(|d| d.discriminator()) else {
         if matches!(discriminator, Value::Null) {
             return Ok(discriminator);
         }
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "relationship type {rtype:?} declares no discriminator, so its \
              relationships cannot carry one (parallel relationships need a \
              declared discriminator; declare one with `schema apply`, or \
              import without --disc)"
-        ))
-        .into());
+        )));
     };
     if matches!(discriminator, Value::Null) {
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "relationship type {rtype:?} declares discriminator property \
              {name:?}: every imported relationship must supply a non-null \
              value (name its source field with --disc)"
-        ))
-        .into());
+        )));
     }
     if properties.contains_key(name) {
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "relationship type {rtype:?} declares discriminator property \
              {name:?}, which is also an ordinary field of the row: name that \
              field with --disc, or drop it"
-        ))
-        .into());
+        )));
     }
     let types = def.map(RelTypeDef::types);
-    let value = coerce(discriminator, types.and_then(|t| t.get(name)).copied())?;
+    let value = at.coerce(
+        discriminator,
+        types.and_then(|t| t.get(name)),
+        SourceField::Discriminator,
+    )?;
     // The deferred types do not form relationship identity, as on the
     // Cypher path (acetone-7vw): a `date`-typed discriminator coerces a
     // CSV string into one, and a library extractor can supply one.
@@ -792,12 +886,11 @@ fn edge_discriminator(
         _ => None,
     };
     if let Some(type_name) = deferred {
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "discriminator property {name:?} of relationship type {rtype:?} has a \
              {type_name} value, which cannot form relationship identity: \
              discriminators must be boolean, integer, float or string"
-        ))
-        .into());
+        )));
     }
     Ok(value)
 }
@@ -806,91 +899,14 @@ fn edge_discriminator(
 fn coerce_props(
     properties: BTreeMap<String, Value>,
     types: &BTreeMap<String, PropertyType>,
+    at: &Locator<'_>,
 ) -> Result<BTreeMap<String, Value>, GraphError> {
     let mut out = BTreeMap::new();
     for (name, value) in properties {
-        let coerced = coerce(value, types.get(&name).copied())?;
+        let coerced = at.coerce(value, types.get(&name), SourceField::Property(&name))?;
         out.insert(name, coerced);
     }
     Ok(out)
-}
-
-/// Coerce one value to a declared property type. `None` (no declared type)
-/// passes the value through unchanged. Coercion is total and deterministic:
-/// strings are parsed for scalar targets; a value already of the target type
-/// is kept; anything else is a mapping error. Temporal/bytes/list targets
-/// accept only an already-correct value in v0.1 (source parsing of those is
-/// deferred).
-fn coerce(value: Value, ptype: Option<PropertyType>) -> Result<Value, GraphError> {
-    let Some(ptype) = ptype else {
-        return Ok(value);
-    };
-    let coerced = match (ptype, value) {
-        // Null passes through for any type: existence/key checks catch a null
-        // where one is disallowed, with a clearer message than coercion would.
-        (_, Value::Null) => Value::Null,
-
-        (PropertyType::String, Value::String(s)) => Value::String(s),
-
-        (PropertyType::Int, Value::Int(i)) => Value::Int(i),
-        (PropertyType::Int, Value::String(s)) => {
-            Value::Int(parse_scalar(&s, "int", |s| s.trim().parse::<i64>().ok())?)
-        }
-
-        (PropertyType::Float, Value::Float(f)) => Value::Float(f),
-        (PropertyType::Float, Value::Int(i)) => Value::Float(i as f64),
-        (PropertyType::Float, Value::String(s)) => {
-            Value::Float(parse_scalar(&s, "float", |s| s.trim().parse::<f64>().ok())?)
-        }
-
-        (PropertyType::Bool, Value::Bool(b)) => Value::Bool(b),
-        (PropertyType::Bool, Value::String(s)) => {
-            Value::Bool(parse_scalar(&s, "bool", |s| match s.trim() {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => None,
-            })?)
-        }
-
-        (PropertyType::Bytes, v @ Value::Bytes(_)) => v,
-        (PropertyType::Date, v @ Value::Date(_)) => v,
-        (PropertyType::Time, v @ Value::Time(_)) => v,
-        (PropertyType::DateTime, v @ Value::DateTime(_)) => v,
-        (PropertyType::Duration, v @ Value::Duration(_)) => v,
-        (PropertyType::List, v @ Value::List(_)) => v,
-
-        (ptype, value) => {
-            return Err(ImportError::Mapping(format!(
-                "cannot coerce {} to {}",
-                value_kind(&value),
-                ptype.as_str()
-            ))
-            .into());
-        }
-    };
-    Ok(coerced)
-}
-
-/// Parse a scalar from a string, mapping failure to a mapping error.
-fn parse_scalar<T>(s: &str, ty: &str, parse: impl Fn(&str) -> Option<T>) -> Result<T, GraphError> {
-    parse(s).ok_or_else(|| ImportError::Mapping(format!("{s:?} is not a valid {ty}")).into())
-}
-
-/// A human-readable kind name for an actual value (for error messages).
-fn value_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::String(_) => "string",
-        Value::Bytes(_) => "bytes",
-        Value::Date(_) => "date",
-        Value::Time(_) => "time",
-        Value::DateTime(_) => "datetime",
-        Value::Duration(_) => "duration",
-        Value::List(_) => "list",
-    }
 }
 
 /// A default commit message when the caller supplies none.
@@ -966,85 +982,5 @@ mod tests {
                 "claim_keys must be the exact inverse of claim_ids"
             );
         }
-    }
-
-    fn coerce_ok(value: Value, ty: PropertyType) -> Value {
-        coerce(value, Some(ty)).expect("coercion should succeed")
-    }
-
-    fn coerce_err(value: Value, ty: PropertyType) {
-        assert!(
-            coerce(value, Some(ty)).is_err(),
-            "coercion should have failed"
-        );
-    }
-
-    #[test]
-    fn no_declared_type_passes_through() {
-        assert_eq!(
-            coerce(Value::String("x".into()), None).unwrap(),
-            Value::String("x".into())
-        );
-    }
-
-    #[test]
-    fn strings_parse_to_scalar_targets() {
-        assert_eq!(
-            coerce_ok(Value::String("42".into()), PropertyType::Int),
-            Value::Int(42)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("  -7 ".into()), PropertyType::Int),
-            Value::Int(-7)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("3.5".into()), PropertyType::Float),
-            Value::Float(3.5)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("true".into()), PropertyType::Bool),
-            Value::Bool(true)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("false".into()), PropertyType::Bool),
-            Value::Bool(false)
-        );
-    }
-
-    #[test]
-    fn already_typed_values_are_kept() {
-        assert_eq!(coerce_ok(Value::Int(9), PropertyType::Int), Value::Int(9));
-        assert_eq!(
-            coerce_ok(Value::String("s".into()), PropertyType::String),
-            Value::String("s".into())
-        );
-    }
-
-    #[test]
-    fn int_widens_to_float_but_not_the_reverse() {
-        assert_eq!(
-            coerce_ok(Value::Int(4), PropertyType::Float),
-            Value::Float(4.0)
-        );
-        // A float is not silently narrowed to an int.
-        coerce_err(Value::Float(4.0), PropertyType::Int);
-    }
-
-    #[test]
-    fn unparseable_scalars_and_type_mismatches_error() {
-        coerce_err(Value::String("notanint".into()), PropertyType::Int);
-        coerce_err(Value::String("maybe".into()), PropertyType::Bool);
-        // A number where a string is declared is a mismatch, not a stringify.
-        coerce_err(Value::Int(3), PropertyType::String);
-        // Temporal/bytes targets accept only an already-correct value in v0.1.
-        coerce_err(Value::String("2020-01-01".into()), PropertyType::Date);
-    }
-
-    #[test]
-    fn null_passes_through_for_any_declared_type() {
-        // Null is left for the key/existence checks to reject with a clearer
-        // message than coercion would give.
-        assert_eq!(coerce_ok(Value::Null, PropertyType::Int), Value::Null);
-        assert_eq!(coerce_ok(Value::Null, PropertyType::String), Value::Null);
     }
 }

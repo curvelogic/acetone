@@ -381,10 +381,10 @@ Usage: acetone put-node [OPTIONS] <LABEL> <KEY>
 
 Arguments:
   <LABEL>  Primary label; it must be declared
-  <KEY>    Key value (parsed as an integer if it looks like one, else a string — see the CLI-level docs)
+  <KEY>    Key value, read as the type the schema declares for it; with none declared, an integer if it is a whole number, else a string
 
 Options:
-      --prop <PROP>    A `KEY=VALUE` non-key property; may be repeated
+      --prop <PROP>    A `KEY=VALUE` non-key property, read by the same rule as the key; may be repeated
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
   -h, --help           Print help

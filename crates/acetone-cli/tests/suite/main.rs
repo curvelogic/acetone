@@ -6,6 +6,7 @@ mod common;
 
 mod authorship;
 mod autodeclare;
+mod coercion;
 mod export;
 mod import;
 mod index;

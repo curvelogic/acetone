@@ -1,22 +1,26 @@
 //! Property-value parsing and display for the plumbing commands.
 //!
-//! Phase 1 has no Cypher front end, so `--prop`/key arguments are typed by
-//! a single, documented heuristic rather than a real literal grammar:
-//! **parse as [`acetone_core::model::Value::Int`] if the whole argument is a
-//! valid `i64`, otherwise take it verbatim as [`acetone_core::model::Value::String`]**.
-//! There is no way to force a numeric-looking string to stay a string, or
-//! to write any other value kind (bool, float, list, temporal) from the
-//! command line — that waits for Cypher literals.
+//! A `--prop` or key argument is text, as a CSV cell is. If the schema
+//! declares a type for the property, the text is read as that type by the
+//! coercion table import uses (ADR-0101). If it declares none, an argument
+//! that is a whole number is an integer and any other is a string.
 
 use acetone_core::model::Value;
-use anyhow::{Result, bail};
+use acetone_core::model::coerce::parse_integer;
+use acetone_core::model::schema::PropertyType;
+use anyhow::{Result, anyhow, bail};
 
-/// Parse one CLI argument as a property/key value using the int-or-string
-/// heuristic documented on the module.
-pub fn parse_value(raw: &str) -> Value {
-    match raw.parse::<i64>() {
-        Ok(i) => Value::Int(i),
-        Err(_) => Value::String(raw.to_owned()),
+/// Read one CLI argument as the value of a property declared as `declared`.
+pub fn parse_value(raw: &str, declared: Option<PropertyType>) -> Result<Value> {
+    if let Some(declared) = declared {
+        return Ok(declared.coerce(Value::String(raw.to_owned()))?);
+    }
+    match parse_integer(raw) {
+        Some(Ok(i)) => Ok(Value::Int(i)),
+        Some(Err(e)) => Err(anyhow!(
+            "{e} (declare the property a string to keep it as text)"
+        )),
+        None => Ok(Value::String(raw.to_owned())),
     }
 }
 
@@ -140,18 +144,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_declared_type_decides_and_a_large_integer_is_refused() {
+        let max = i64::MAX.to_string();
+        let over = "9223372036854775808";
+        assert_eq!(parse_value(&max, None).unwrap(), Value::Int(i64::MAX));
+        assert!(parse_value(over, None).is_err());
+        assert!(parse_value(over, Some(PropertyType::Int)).is_err());
+        assert_eq!(
+            parse_value(over, Some(PropertyType::String)).unwrap(),
+            Value::String(over.into())
+        );
+        assert_eq!(
+            parse_value("1.5", Some(PropertyType::Float)).unwrap(),
+            Value::Float(1.5)
+        );
+    }
+
+    #[test]
     fn int_like_strings_parse_as_int() {
-        assert_eq!(parse_value("42"), Value::Int(42));
-        assert_eq!(parse_value("-7"), Value::Int(-7));
-        assert_eq!(parse_value("0"), Value::Int(0));
+        assert_eq!(parse_value("42", None).unwrap(), Value::Int(42));
+        assert_eq!(parse_value("-7", None).unwrap(), Value::Int(-7));
+        assert_eq!(parse_value("0", None).unwrap(), Value::Int(0));
     }
 
     #[test]
     fn everything_else_is_a_string() {
-        assert_eq!(parse_value("bob"), Value::String("bob".into()));
-        assert_eq!(parse_value("3.14"), Value::String("3.14".into()));
-        assert_eq!(parse_value(""), Value::String("".into()));
-        assert_eq!(parse_value("007x"), Value::String("007x".into()));
+        assert_eq!(
+            parse_value("bob", None).unwrap(),
+            Value::String("bob".into())
+        );
+        assert_eq!(
+            parse_value("3.14", None).unwrap(),
+            Value::String("3.14".into())
+        );
+        assert_eq!(parse_value("", None).unwrap(), Value::String("".into()));
+        assert_eq!(
+            parse_value("007x", None).unwrap(),
+            Value::String("007x".into())
+        );
     }
 
     #[test]

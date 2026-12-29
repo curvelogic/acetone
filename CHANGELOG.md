@@ -125,6 +125,21 @@ fine.)
   do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
   A long chain of `WITH` clauses also no longer slows down with each clause.
 
+- **Breaking: a number that does not fit is refused, not rounded**
+  (ADR-0101). `import` turned a JSON integer past 64 bits into a rounded
+  float, so two records could become one node; it rounded a large integer in a
+  `float` column, and made `1e999` infinity. Import errors now name the row,
+  the column and the value. JSON's `-0` is now the integer 0. CSV, JSON and
+  the plumbing commands share one table of what each declared type takes, so
+  `put-node`, `put-edge`, `get-node`, `blame` and `rekey` read a value as its
+  property's declared type: `put-node T 007` on a `string` key is now the text
+  `007`, not the number 7. `export --format csv` writes a float with its
+  fraction or exponent, `8.0` and not `8`. **What to do:** quote a large JSON
+  number to import it as text, or write it with an exponent to import a float;
+  declare a property a string to give `put-node` a long number as text.
+  Library: `PropertyType::coerce` is the table, and `SourceExtractor` has two
+  new methods with defaults.
+
 - **A match starts from its cheapest node, and lookups take values from
   earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
   the pattern written from `b`, where it used to read every node. A key or
