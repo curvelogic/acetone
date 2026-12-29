@@ -13,13 +13,15 @@
 //!   which git records what it is doing, in any worktree, nor the start of a
 //!   workspace or the journal of an interrupted `migrate` (the reflogs of
 //!   acetone's private refs do not count, and lose the lines that name it);
-//! - nothing that stays refers to it;
+//! - nothing that stays refers to it, loose or in a pack, and git's commit-graph
+//!   does not list it;
 //! - an earlier run first saw it unreachable, and its file was last written or
 //!   touched, longer ago than the grace period.
 //!
 //! The first-seen time is what protects a reader. An object can be years old
 //! when it becomes unreachable, and a query may have been reading it at that
-//! moment. The modification time protects a writer, which touches an object it
+//! moment. The list does not see a spell of being reachable that began and ended
+//! between two runs. The modification time protects a writer, which touches an object it
 //! finds already stored (`GitStore::write_git_object`).
 
 use std::collections::{HashMap, HashSet};
@@ -29,7 +31,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gix::ObjectId;
 use gix::object::Kind;
 
-use crate::consolidate::{fsync_dir, is_valid_pack_stem, remove_if_present, write_synced};
+use crate::consolidate::{
+    fsync_dir, idx_oids, is_valid_pack_stem, remove_if_present, write_synced,
+};
 use crate::error::{StoreError, reason};
 use crate::git::{
     ACETONE_DIR, ANCHORS_ENTRY, GitStore, MANIFEST_ENTRY, START_ENTRY, SUMMARY_ENTRY,
@@ -59,6 +63,8 @@ pub(crate) struct Expired {
     pub(crate) deleted: usize,
     /// acetone's unreachable objects still inside the grace period.
     pub(crate) waiting: usize,
+    /// Why nothing was deleted although some objects were due, if so.
+    pub(crate) skipped: Option<&'static str>,
 }
 
 /// A loose object nothing named, and when its file was last written.
@@ -116,15 +122,28 @@ impl GitStore {
     pub(crate) fn expire_unreachable(
         &self,
         grace: Duration,
+        reachable: HashSet<ObjectId>,
+        retired: &HashSet<ObjectId>,
+        whole_repository: bool,
+    ) -> Result<Expired, StoreError> {
+        self.expire_with(grace, reachable, retired, whole_repository, &|| {})
+    }
+
+    /// [`Self::expire_unreachable`], calling `walked` before the last look at
+    /// the refs, so that a test can move one then.
+    fn expire_with(
+        &self,
+        grace: Duration,
         mut reachable: HashSet<ObjectId>,
         retired: &HashSet<ObjectId>,
         whole_repository: bool,
+        walked: &dyn Fn(),
     ) -> Result<Expired, StoreError> {
         // The refs are read again: packing can take minutes.
         self.add_reachable(self.named_objects()?, &mut reachable);
         let mut loose = self.loose_objects(&reachable)?;
-        let staged = self.staged_objects(&loose)?;
-        self.add_reachable(staged, &mut reachable);
+        let listed = self.listed_objects(&loose)?;
+        self.add_reachable(listed, &mut reachable);
         loose.retain(|oid, _| !reachable.contains(oid));
 
         let now = SystemTime::now();
@@ -158,13 +177,29 @@ impl GitStore {
             .filter(|(oid, first)| older_than(**first, grace) && older_than(loose[*oid], grace))
             .map(|(oid, _)| *oid)
             .collect();
-        let staying: Vec<ObjectId> = loose
+        let mut expired = Expired {
+            deleted: 0,
+            waiting: seen.len(),
+            skipped: None,
+        };
+        if due.is_empty() {
+            return Ok(expired);
+        }
+        let mut staying: Vec<ObjectId> = loose
             .keys()
             .filter(|oid| !due.contains(*oid))
             .copied()
             .collect();
+        // git's own `gc` packs unreachable objects too.
+        let Ok(packed) = self.packed_objects() else {
+            expired.skipped =
+                Some("the index of a pack cannot be read, so what it needs is unknown");
+            return Ok(expired);
+        };
+        staying.extend(packed);
         let mut kept = reachable;
         self.add_reachable(staying, &mut kept);
+        walked();
         // One last look, for a ref moved while the walks above ran.
         self.add_reachable(self.named_objects()?, &mut kept);
         due.retain(|oid| !kept.contains(oid));
@@ -174,7 +209,6 @@ impl GitStore {
             due.retain(|oid| !kept.contains(oid));
         }
 
-        let mut expired = Expired::default();
         for oid in &due {
             if self.delete_untouched(oid, loose[oid])? {
                 expired.deleted += 1;
@@ -370,29 +404,45 @@ impl GitStore {
         }
     }
 
-    /// Those of `loose` that a git index holds: files staged for a commit.
-    ///
-    /// An index stores an object id as plain bytes, so the ids are looked for
-    /// at every position. A chance match only keeps an object.
-    fn staged_objects(&self, loose: &Loose) -> Result<Vec<ObjectId>, StoreError> {
-        let mut staged = Vec::new();
-        if loose.is_empty() {
-            return Ok(staged);
+    /// Every object in a pack of this repository.
+    fn packed_objects(&self) -> Result<Vec<ObjectId>, StoreError> {
+        let mut packed = Vec::new();
+        for (name, path) in files_in(&self.objects_dir().join("pack"))? {
+            if name.ends_with(".idx") {
+                packed.extend(idx_oids(&read_file(&path)?, self.object_hash())?);
+            }
         }
-        for dir in self.git_dirs()? {
+        Ok(packed)
+    }
+
+    /// Those of `loose` that one of git's binary files lists: files staged for a
+    /// commit, in an index, and commits in a commit-graph. `git fsck` calls a
+    /// commit-graph that lists a missing commit an error.
+    ///
+    /// Both store an object id as plain bytes, so the ids are looked for at
+    /// every position. A chance match only keeps an object.
+    fn listed_objects(&self, loose: &Loose) -> Result<Vec<ObjectId>, StoreError> {
+        let mut listed = Vec::new();
+        if loose.is_empty() {
+            return Ok(listed);
+        }
+        let info = self.objects_dir().join("info");
+        let mut dirs = self.git_dirs()?;
+        dirs.extend([info.join("commit-graphs"), info]);
+        for dir in dirs {
             for (_, path) in files_in(&dir)? {
                 let data = read_file(&path)?;
-                if !data.starts_with(b"DIRC") {
+                if !data.starts_with(b"DIRC") && !data.starts_with(b"CGPH") {
                     continue;
                 }
-                staged.extend(
+                listed.extend(
                     data.windows(self.object_hash().len_in_bytes())
                         .filter_map(|bytes| ObjectId::try_from(bytes).ok())
                         .filter(|oid| loose.contains_key(oid)),
                 );
             }
         }
-        Ok(staged)
+        Ok(listed)
     }
 
     /// Every loose object not in `reachable`, with its modification time.
@@ -630,10 +680,25 @@ fn entries(data: &[u8], hash: gix::hash::Kind) -> Option<Vec<(String, ObjectId, 
 /// Rename an object set aside back to its place, unless a writer has put a new
 /// copy there.
 fn put_back(aside: &Path, path: &Path) -> Result<(), StoreError> {
-    if path.exists() {
-        return remove_if_present(aside);
+    // A link, unlike a rename, does not replace what is there: a new copy may
+    // have been touched, and this one looks old.
+    match std::fs::hard_link(aside, path) {
+        Ok(()) => return remove_if_present(aside),
+        Err(_) if path.exists() => return remove_if_present(aside),
+        // Not every file system has hard links.
+        Err(_) => {}
     }
     std::fs::rename(aside, path).map_err(|e| StoreError::backend("putting an object back", e))
+}
+
+/// Set the time of the file at `path` to now. `NotFound` if `gc` sets the file
+/// aside meanwhile: between the open and the touch it would not see the touch.
+/// `opened` is called there, so that a test can be `gc`.
+pub(crate) fn touch(path: &Path, opened: impl FnOnce()) -> std::io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    opened();
+    file.set_modified(SystemTime::now())?;
+    std::fs::metadata(path).map(|_| ())
 }
 
 fn older_than(at: SystemTime, age: Duration) -> bool {
@@ -716,25 +781,93 @@ mod tests {
     use super::*;
     use crate::store::ChunkStore as _;
 
+    fn new_store() -> (tempfile::TempDir, GitStore) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("repo.git")).expect("create");
+        (dir, store)
+    }
+
+    fn age(path: &Path) -> SystemTime {
+        let old = SystemTime::now() - Duration::from_secs(1_000_000);
+        std::fs::File::open(path)
+            .and_then(|file| file.set_modified(old))
+            .expect("age");
+        modified(path).expect("stat").expect("there")
+    }
+
+    /// `gc` sets the object aside after a writer has opened it and before the
+    /// writer touches it: the writer must learn that the file is gone.
+    #[test]
+    fn a_touch_that_gc_did_not_see_does_not_count() {
+        let (_dir, store) = new_store();
+        let oid = store.put(b"wanted again").expect("put").oid();
+        let path = store.loose_path(&oid);
+        let seen = age(&path);
+        let touched = touch(&path, || {
+            assert!(store.delete_untouched(&oid, seen).expect("delete"));
+        });
+        assert_eq!(
+            touched.expect_err("gone").kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    /// A ref can start to name an object while the walks run.
+    #[test]
+    fn a_ref_moved_during_the_walk_keeps_its_object() {
+        for moved in [false, true] {
+            let (_dir, store) = new_store();
+            let hash = store.put(b"wanted again").expect("put");
+            let path = store.loose_path(&hash.oid());
+            age(&path);
+            let name = store.repo().common_dir().join("refs/heads/late");
+            let walked = || {
+                if moved {
+                    std::fs::write(&name, format!("{hash}\n")).expect("ref");
+                }
+            };
+            store
+                .expire_with(
+                    Duration::ZERO,
+                    HashSet::new(),
+                    &HashSet::new(),
+                    true,
+                    &walked,
+                )
+                .expect("expire");
+            assert_eq!(path.exists(), moved);
+        }
+    }
+
+    /// The new copy is the one whose time a writer relies on.
+    #[test]
+    fn putting_an_object_back_leaves_a_new_copy_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (aside, path) = (dir.path().join("aside"), dir.path().join("object"));
+        std::fs::write(&aside, "old").expect("write");
+        age(&aside);
+        std::fs::write(&path, "new").expect("write");
+        put_back(&aside, &path).expect("put back");
+        assert_eq!(std::fs::read(&path).expect("read"), b"new");
+        assert!(!aside.exists());
+
+        std::fs::rename(&path, &aside).expect("rename");
+        put_back(&aside, &path).expect("put back");
+        assert!(path.exists() && !aside.exists());
+    }
+
     /// A writer that stores an object at the moment it is being deleted ends up
     /// with the object stored, whichever of the two is first.
     #[test]
     fn a_touch_during_the_deletion_saves_the_object() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let (dir, store) = new_store();
         let path = dir.path().join("repo.git");
-        let store = GitStore::create(&path).expect("create");
         let writer = GitStore::open(&path).expect("open");
         let oid = store.put(b"wanted again").expect("put").oid();
-        let old = SystemTime::now() - Duration::from_secs(1_000_000);
         let mut deleted = 0;
         for round in 0..1000 {
             store.put(b"wanted again").expect("put");
-            std::fs::File::open(store.loose_path(&oid))
-                .and_then(|file| file.set_modified(old))
-                .expect("age");
-            let seen = modified(&store.loose_path(&oid))
-                .expect("stat")
-                .expect("there");
+            let seen = age(&store.loose_path(&oid));
             let barrier = std::sync::Barrier::new(2);
             std::thread::scope(|scope| {
                 scope.spawn(|| {

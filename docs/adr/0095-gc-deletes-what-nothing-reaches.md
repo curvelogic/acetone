@@ -33,7 +33,9 @@ After packing, `gc` deletes a loose object when all of these hold.
    They lose the lines that name a deleted object, because `git fsck` calls
    such a line an error.
 3. **Nothing that stays refers to it**, the user's own unreachable objects
-   included.
+   included, loose or in a pack: git's own `gc` moves unreachable objects into
+   a cruft pack. Nor does git's commit-graph list it, since `git fsck` fails on
+   a commit-graph that lists a missing commit.
 4. **The grace period is over**, by two clocks: since a run first saw the object
    unreachable, and since its file was last written or touched. The first
    protects a reader, the second a writer. The first is kept in
@@ -50,8 +52,8 @@ the file gone and writes it. A writer that finds its object in a pack makes
 sure that the pack directory has not changed since it loaded the pack's index.
 
 **`gc` deletes nothing** if an object that a ref needs is missing, since what
-that object referred to looks unreachable, or if the repository sets
-`extensions.preciousObjects`.
+that object referred to looks unreachable, if the index of a pack cannot be
+read, or if the repository sets `extensions.preciousObjects`. It says which.
 
 **Leftovers.** `gc` tracks a pack before installing it, so one that is killed
 leaves nothing untracked. Packs that carry acetone's `.keep` and are not tracked
@@ -66,6 +68,15 @@ through a temporary file.
   nothing goes on the first run.
 - A commit that no ref reaches can be read by its hash for at least 14 days
   after the next `gc`, not for ever. The manual says to put a branch on it.
+- The first-seen time does not start again for an object that became reachable
+  and unreachable once more between two runs. A reader of that second spell has
+  less than the grace period.
+- A branch made on an unreachable commit while a `gc` is deleting that commit
+  can end up naming nothing: making a ref writes no object, so nothing is
+  touched. `gc` reads the refs again just before it deletes, so this takes a
+  commit past its grace period and a moment's bad luck. git has the same gap.
+- What a cruft pack or a commit-graph keeps goes only after git has dropped the
+  pack or rewritten the graph, which its own `gc` does.
 - `--grace-days 0` gives up both protections. It is for a repository that
   nothing else is using.
 - In a shallow clone every branch lacks a parent, so nothing is deleted.

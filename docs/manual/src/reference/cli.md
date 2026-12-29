@@ -94,7 +94,9 @@ Create a new acetone repository in `PATH` (default: `--repo`, or `.`).
 - `--co-tenant <GRAPH>` — create the graph as a **co-tenant** of an existing
   git repository, on its own ref namespace
   (`refs/heads/acetone/<GRAPH>/*`) alongside the code, instead of a
-  standalone repository. `GRAPH` names the graph.
+  standalone repository. `GRAPH` names the graph. Refused where the
+  repository already has branches of that graph, local or remote-tracking,
+  as a clone does: use `acetone attach`.
 
 ### `acetone attach`
 
@@ -103,12 +105,16 @@ graph's branches (as remote-tracking refs) but not its local-only state
 — the graph marker, the graph's `HEAD` pointer, local branches.
 `attach` recreates exactly those from `refs/remotes/…/acetone/…`,
 idempotently: an existing local branch is never moved, and a graph
-`HEAD` you have since pointed elsewhere is never reset, so re-running
-it is always safe. With several attachable graphs, pick one with the
-global `--graph` flag; with none, it refuses cleanly. `clone` +
-`attach` is the whole dance — and the blessed alternative to running
-`init` in a clone. No workspace is provisioned: the graph's committed
-state reads immediately, and the first write materialises the
+`HEAD` you have since pointed at another branch is never reset, so
+re-running it is always safe. Where no remote-tracking ref carries a
+graph, it attaches the local branches instead: that is what a `git clone
+--bare` holds. A `git clone --mirror` copies the graph's `HEAD` as a
+commit rather than a branch, and `attach` puts it back on a branch at
+that commit, `main` if it is there. With several attachable graphs, pick
+one with the global `--graph` flag; with none, it refuses cleanly.
+`clone` + `attach` is the whole dance — and the blessed alternative to
+running `init` in a clone. No workspace is provisioned: the graph's
+committed state reads immediately, and the first write materialises the
 workspace.
 
 ### `acetone status`
@@ -156,9 +162,9 @@ takes `--oneline` too.
 With no argument, list branches. With `NAME`, create that branch — at the
 current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
-`--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
-commit or graph data is deleted, so the branch's commits stay reachable by
-hash. A branch that this or another worktree has checked out is refused.
+`--delete NAME` (`-d`) deletes a branch instead. Only the ref goes at once:
+commits that nothing else reaches can still be read by hash until `acetone gc`
+deletes them, 14 days or more after a gc first finds them unreachable. A branch that this or another worktree has checked out is refused.
 Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
@@ -174,7 +180,8 @@ any ancestry suffix) — with
 `-m` for a message (default: the tag name) and `--author` for the tagger
 (the same rule as `commit`'s: the fallback is `GIT_AUTHOR_NAME`/
 `GIT_AUTHOR_EMAIL`, not git's `GIT_COMMITTER_*`). `--delete NAME` (`-d`) deletes
-a tag instead: ref removal only, the tagged commit stays reachable by hash.
+a tag instead. Only the ref goes at once; a tagged commit that nothing else
+reaches lasts as long as a deleted branch's.
 Takes `--json`.
 
 Tags are written to the graph's own namespace, so their short names resolve
@@ -566,4 +573,5 @@ List nodes in key order, optionally restricted to one primary label. Takes
 
 Change a node's key. A key change is modelled as delete-plus-create in one
 commit (Invariant #3: `SET` can never change a key); incident edges are
-rewritten onto the new key.
+rewritten onto the new key. The commit holds the rekey alone, so it is refused
+while the workspace has uncommitted changes or a merge is in progress.

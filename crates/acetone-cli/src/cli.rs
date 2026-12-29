@@ -75,6 +75,8 @@ pub enum Command {
         /// Create the graph as a **co-tenant** of an existing git repository,
         /// on its own ref namespace (`refs/heads/acetone/<GRAPH>/*`) alongside
         /// the code, instead of a standalone repository. GRAPH names the graph.
+        /// Refused where that graph's branches are here already, as in a
+        /// clone: use `attach`.
         #[arg(long, value_name = "GRAPH")]
         co_tenant: Option<String>,
         /// Directory to create the repository in (default: --repo, or `.`).
@@ -84,10 +86,11 @@ pub enum Command {
     ///
     /// A `git clone` does not transfer a co-tenant graph's local-only
     /// state (its marker, its HEAD pointer, local branches). `attach`
-    /// recreates them from the remote-tracking refs — idempotent, safe to
-    /// re-run — so `clone` + `attach` is the whole dance. This is also the
-    /// blessed alternative to running `init` in a clone. With several
-    /// attachable graphs, pick one with the global `--graph` flag.
+    /// recreates them from the remote-tracking refs, or adopts the local
+    /// branches of a bare or mirror clone — idempotent, safe to re-run —
+    /// so `clone` + `attach` is the whole dance. This is also the blessed
+    /// alternative to running `init` in a clone. With several attachable
+    /// graphs, pick one with the global `--graph` flag.
     Attach,
     /// Show the current branch, head commit and workspace state.
     Status {
@@ -183,9 +186,10 @@ pub enum Command {
         /// (`main~1`, `HEAD^`) (default: the current head commit). The new
         /// branch is not checked out.
         refspec: Option<String>,
-        /// Delete branch NAME instead. Ref removal only — no commit or
-        /// graph data is deleted, so the branch's commits stay reachable by
-        /// hash. Refuses a branch that this or another worktree has checked
+        /// Delete branch NAME instead. Only the ref goes at once: commits that
+        /// nothing else reaches can still be read by hash until `acetone gc`
+        /// deletes them, 14 days or more after a gc first finds them
+        /// unreachable. Refuses a branch that this or another worktree has checked
         /// out.
         #[arg(
             short = 'd',
@@ -222,8 +226,10 @@ pub enum Command {
         /// when both are set, else acetone's neutral identity.
         #[arg(long, value_name = "AUTHOR", requires = "name")]
         author: Option<String>,
-        /// Delete tag NAME instead. Ref removal only — no commit or graph
-        /// data is deleted, so the tagged commit stays reachable by hash.
+        /// Delete tag NAME instead. Only the ref goes at once: a tagged commit
+        /// that nothing else reaches can still be read by hash until `acetone
+        /// gc` deletes it, 14 days or more after a gc first finds it
+        /// unreachable.
         #[arg(
             short = 'd',
             long = "delete",
@@ -680,7 +686,8 @@ pub enum Command {
     ///
     /// A key change is modelled as delete-plus-create in one commit
     /// (Invariant #3); incident edges are rewritten onto the new key. `SET`
-    /// cannot change a key.
+    /// cannot change a key. Refused while the workspace has uncommitted
+    /// changes or a merge is in progress.
     Rekey {
         /// The node's primary label.
         label: String,
@@ -697,7 +704,8 @@ pub enum Command {
     /// NEW in one commit and moves its schema declaration. If NEW already
     /// exists, edges that would collide onto an identical key are refused
     /// unless `--merge` is given (which unions their properties, still
-    /// refusing a property the two edges disagree on).
+    /// refusing a property the two edges disagree on). Refused while the
+    /// workspace has uncommitted changes or a merge is in progress.
     RenameRelType {
         /// The current relationship type.
         old: String,

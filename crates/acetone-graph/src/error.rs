@@ -90,8 +90,10 @@ pub enum GraphError {
         path: PathBuf,
     },
     /// `attach` found no attachable co-tenant graph (acetone-gufe); the
-    /// reason says which precondition failed (nothing on any remote, the
-    /// named graph absent, or its default branch missing).
+    /// reason says which precondition failed: no graph has branches here,
+    /// local or remote-tracking; the named graph has none; its default branch
+    /// is missing; the only graph's name is reserved; or its `HEAD` holds a
+    /// commit that does not settle which branch to be on.
     #[error("no attachable co-tenant graph: {reason}")]
     NoAttachableGraph {
         /// Which precondition failed, in user terms.
@@ -303,6 +305,33 @@ pub enum GraphError {
         label: String,
         /// Rendered key.
         key: String,
+    },
+    /// A rekey named the key the node already has.
+    #[error("cannot rekey {label:?} {key} to the same key: nothing would change")]
+    RekeySameKey {
+        /// Primary label.
+        label: String,
+        /// Rendered key.
+        key: String,
+    },
+    /// A rekey named another label. A rekey changes a node's key; its label is
+    /// part of what the node is.
+    #[error("cannot rekey a {old:?} node to label {new:?}: rekey keeps the label")]
+    RekeyAcrossLabels {
+        /// The node's label.
+        old: String,
+        /// The label asked for.
+        new: String,
+    },
+    /// A key was given with another number of values than its label declares.
+    #[error("label {label:?} has the key {key:?}, which takes {} value(s), not {got}", .key.len())]
+    KeyLengthMismatch {
+        /// Primary label.
+        label: String,
+        /// The declared key properties.
+        key: Vec<String>,
+        /// The number of values given.
+        got: usize,
     },
     /// A rekey target key is already taken by another node.
     #[error("cannot rekey to {label:?} {key}: a node with that key already exists")]
@@ -542,6 +571,19 @@ pub enum GraphError {
     GraphExists {
         /// The graph name.
         name: String,
+    },
+    /// A co-tenant `init` named a graph whose branches are already here,
+    /// though it is not attached: a clone copies the branches and not the
+    /// marker (ADR-0092).
+    #[error(
+        "graph {name:?} already has a branch here, {branch:?}; to use that graph, \
+         run `acetone --graph={name} attach`; to start a new one, choose another name"
+    )]
+    GraphBranchesExist {
+        /// The graph name.
+        name: String,
+        /// One of its branches, as a full ref name.
+        branch: String,
     },
     /// A co-tenant `init` targeted a repository that already contains a
     /// standalone acetone workspace of its own. Co-tenant init starts a fresh

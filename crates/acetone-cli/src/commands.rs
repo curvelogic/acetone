@@ -837,8 +837,8 @@ fn tag(
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     if let Some(name) = delete {
-        // Ref removal only: the tagged commit stays in the store, reachable
-        // by hash (acetone gc never deletes).
+        // Ref removal only: the tagged commit stays readable by hash
+        // until `gc`'s grace period is over.
         let was = repo
             .delete_tag(name)
             .with_context(|| format!("deleting tag {name:?}"))?;
@@ -1967,11 +1967,8 @@ fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<
             stats.unexpired
         );
     }
-    if stats.expiry_skipped {
-        outln!(
-            "deleted no unreachable objects: an object that a ref needs is missing, \
-             so acetone cannot tell what else is in use (run `acetone fsck`)"
-        );
+    if let Some(why) = stats.expiry_skipped {
+        outln!("deleted no unreachable objects: {why}");
     }
     Ok(())
 }
@@ -1987,9 +1984,17 @@ fn rekey(
     let repo = open(repo_path, graph)?;
     let old = single_key(label, old_key)?;
     let new = single_key(label, new_key)?;
-    let commit = repo
-        .rekey(&old, &new, message)
-        .with_context(|| format!("rekeying {}", format_node_key(&old)))?;
+    let rekeyed = repo.rekey(&old, &new, message);
+    if let Err(acetone_core::graph::GraphError::KeyLengthMismatch { key, .. }) = &rekeyed {
+        let names: Vec<String> = key.iter().map(|name| format_label(name)).collect();
+        bail!(
+            "cannot rekey a {} node: this command takes a key of one property, and the label's \
+             key is ({})",
+            format_label(label),
+            names.join(", ")
+        );
+    }
+    let commit = rekeyed.with_context(|| format!("rekeying {}", format_node_key(&old)))?;
     outln!(
         "rekeyed {} -> {} in {}",
         format_node_key(&old),

@@ -123,9 +123,11 @@ pub struct ConsolidateStats {
     pub expired: usize,
     /// acetone's unreachable objects still inside the grace period.
     pub unexpired: usize,
-    /// Whether unreachable objects were left alone because something a ref
-    /// needs is missing, so not everything in use could be found.
-    pub expiry_skipped: bool,
+    /// Why unreachable objects were left alone, if they were to be deleted:
+    /// something a ref needs is missing or a pack's index is damaged, so not
+    /// everything in use could be found, or the repository's configuration
+    /// forbids it.
+    pub expiry_skipped: Option<&'static str>,
 }
 
 /// A topological emission plan: the order to write objects in (every base
@@ -325,8 +327,17 @@ impl GitStore {
         // What a missing object referred to looks unreachable and is not, so
         // nothing is deleted while a ref needs something that is not there.
         let complete = graph_complete && guard_complete;
+        let expiry_skipped = if options.expire_unreachable.is_none() {
+            None
+        } else if !complete {
+            Some("an object that a ref needs is missing, so what else is in use is unknown")
+        } else if self.objects_are_precious() {
+            Some("the repository sets extensions.preciousObjects")
+        } else {
+            None
+        };
         let expired = match options.expire_unreachable {
-            Some(grace) if complete && !self.objects_are_precious() => {
+            Some(grace) if expiry_skipped.is_none() => {
                 let mut reachable = present;
                 reachable.extend(guard);
                 self.expire_unreachable(
@@ -350,7 +361,7 @@ impl GitStore {
             kept_packs: retired.kept,
             expired: expired.deleted,
             unexpired: expired.waiting,
-            expiry_skipped: options.expire_unreachable.is_some() && !complete,
+            expiry_skipped: expiry_skipped.or(expired.skipped),
         })
     }
 
@@ -1090,7 +1101,10 @@ fn cap_chains(base: &mut HashMap<ObjectId, ObjectId>, sorted: &[ObjectId]) {
 /// gate pack pruning on "every object is elsewhere". Returns a typed error on
 /// anything malformed rather than panicking (indices are untrusted on a
 /// hostile clone).
-fn idx_oids(bytes: &[u8], hash_kind: gix::hash::Kind) -> Result<Vec<ObjectId>, StoreError> {
+pub(crate) fn idx_oids(
+    bytes: &[u8],
+    hash_kind: gix::hash::Kind,
+) -> Result<Vec<ObjectId>, StoreError> {
     let corrupt = |why: &str| StoreError::corrupt("pack index", why.to_string());
     let hash_len = hash_kind.len_in_bytes();
     if bytes.len() < 8 || bytes[0..4] != [0xff, b't', b'O', b'c'] || bytes[4..8] != [0, 0, 0, 2] {
