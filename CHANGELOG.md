@@ -71,6 +71,15 @@ fine.)
   the node's own edges, not every edge. Format impact: none. Library: new
   `GraphError::RekeySameKey`, `RekeyAcrossLabels` and `KeyLengthMismatch`.
 
+- **Breaking: `acetone init --co-tenant` refuses a graph name that already
+  has branches in the repository** (ADR-0092, acetone-dxhx.3), local or
+  remote-tracking. In a clone it used to put an empty graph over the real
+  one. **What to do:** run `acetone attach`, or choose another name; to start
+  again under the old name, delete its old branches first. `attach` now works
+  in a bare or mirror clone too: it adopts the local branches, and puts a
+  graph `HEAD` that a mirror clone copied as a commit back on its branch.
+  Format impact: none. Library: new `GraphError::GraphBranchesExist`.
+
 - **Breaking: `WHERE` after `WITH DISTINCT`, or after a `WITH` that
   aggregates, reads only what the `WITH` keeps** (acetone-7qw.24), as
   `ORDER BY` already did. `MATCH (n:P) WITH count(*) AS c WHERE n.id = 1
