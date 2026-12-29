@@ -1804,7 +1804,9 @@ fn collect_range_bounds(expr: &BoundExpr, out: &mut RangeBounds) {
 /// iteration constructs, whose locals hash by stack position exactly as
 /// the correspondence stack pairs them — and spans never contribute.
 /// A variable a comprehension's pattern introduces hashes by the place where
-/// the pattern first names it; the others hash as variables do. Hashing is `DefaultHasher`
+/// the pattern first names it; the others hash as variables do. Every arm
+/// also hashes how many children it has and which optional ones are there, so
+/// trees that differ only in where a child stands do not collide. Hashing is `DefaultHasher`
 /// (SipHash, randomly keyed per process), so bucket collisions are not
 /// craftable; a digest match is always CONFIRMED with `same_bound`.
 ///
@@ -1887,6 +1889,7 @@ fn digest_tree(
         BoundExpr::Function { def, args, .. } => {
             10u8.hash(&mut h);
             def.name.hash(&mut h);
+            args.len().hash(&mut h);
             for arg in args {
                 digest_tree(arg, fresh, locals, out).hash(&mut h);
             }
@@ -1897,6 +1900,7 @@ fn digest_tree(
             11u8.hash(&mut h);
             def.name.hash(&mut h);
             distinct.hash(&mut h);
+            arg.is_some().hash(&mut h);
             if let Some(arg) = arg {
                 digest_tree(arg, fresh, locals, out).hash(&mut h);
             }
@@ -1908,6 +1912,7 @@ fn digest_tree(
             ..
         } => {
             12u8.hash(&mut h);
+            (operand.is_some(), whens.len(), else_expr.is_some()).hash(&mut h);
             if let Some(operand) = operand {
                 digest_tree(operand, fresh, locals, out).hash(&mut h);
             }
@@ -1921,12 +1926,14 @@ fn digest_tree(
         }
         BoundExpr::ListLiteral { items, .. } => {
             13u8.hash(&mut h);
+            items.len().hash(&mut h);
             for item in items {
                 digest_tree(item, fresh, locals, out).hash(&mut h);
             }
         }
         BoundExpr::MapLiteral { entries, .. } => {
             14u8.hash(&mut h);
+            entries.len().hash(&mut h);
             for (key, value) in entries {
                 key.hash(&mut h);
                 digest_tree(value, fresh, locals, out).hash(&mut h);
@@ -1939,6 +1946,7 @@ fn digest_tree(
         }
         BoundExpr::Slice { base, from, to, .. } => {
             16u8.hash(&mut h);
+            (from.is_some(), to.is_some()).hash(&mut h);
             digest_tree(base, fresh, locals, out).hash(&mut h);
             if let Some(from) = from {
                 digest_tree(from, fresh, locals, out).hash(&mut h);
@@ -1955,6 +1963,7 @@ fn digest_tree(
             ..
         } => {
             17u8.hash(&mut h);
+            (where_clause.is_some(), map.is_some()).hash(&mut h);
             digest_tree(list, fresh, locals, out).hash(&mut h);
             locals.push(variable.0);
             if let Some(where_clause) = where_clause {
@@ -2007,6 +2016,7 @@ fn digest_tree(
             // them and runs whole_match at every node: a missing digest
             // silently narrows what binds (PR #254 review blocker).
             20u8.hash(&mut h);
+            where_clause.is_some().hash(&mut h);
             digest_pattern_shape(pattern, fresh, locals, &mut h);
             let depth = locals.len();
             locals.extend(pattern_vars(pattern).filter(|var| fresh.contains(var)));
@@ -2903,6 +2913,95 @@ fn contains_aggregate(expr: &BoundExpr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every shape the digest must tell apart, or a query built from the
+    /// pair could make every sort key be compared with every projected one.
+    #[test]
+    fn different_shapes_have_different_digests() {
+        let shapes = [
+            "n[1..]",
+            "n[..1]",
+            "n[1..1]",
+            "n[..]",
+            "n[1]",
+            "CASE 1 WHEN 2 THEN 3 END",
+            "CASE WHEN 1 THEN 2 ELSE 3 END",
+            "CASE 1 WHEN 2 THEN 3 ELSE 4 END",
+            "CASE WHEN 1 THEN 2 WHEN 3 THEN 4 END",
+            "CASE 1 WHEN 2 THEN 3 WHEN 4 THEN 5 END",
+            "CASE WHEN 1 THEN 2 WHEN 3 THEN 4 ELSE 5 END",
+            "[x IN n WHERE x]",
+            "[x IN n | x]",
+            "[x IN n]",
+            "[x IN n WHERE x | x]",
+            "all(x IN n WHERE x)",
+            "any(x IN n WHERE x)",
+            "reduce(a = 1, x IN n | a)",
+            "reduce(a = 1, x IN n | x)",
+            "[1, 2]",
+            "[[1, 2]]",
+            "[[1], 2]",
+            "{a: 1, b: 2}",
+            "{a: {b: 2}}",
+            "coalesce(1, 2)",
+            "coalesce(1, 2, 2)",
+            "n IS NULL",
+            "n IS NOT NULL",
+            "n.a",
+            "n:a",
+            "n + 1",
+            "n - 1",
+            "1 - n",
+            "-n",
+            "NOT n",
+            "$n",
+            "(n)-->()",
+            "(n)<--()",
+            "(n)--()",
+            "(n)-->(m)",
+            "(m)-->(n)",
+            "(n)-->()-->()",
+            "(n)-[:a]->()",
+            "(n)-[:a|b]->()",
+            "(n)-[*]->()",
+            "(n)-[*1..]->()",
+            "(n)-[*..1]->()",
+            "(n:a)-->()",
+            "(n)-->(:a)",
+            "(n {a: 1})-->()",
+            "(n)-->({a: 1})",
+            "(n)-[{a: 1}]->()",
+            "[(n)-->(a) | 1]",
+            "[(n)-->() | 1]",
+            "[(n)-[a]->() | 1]",
+            "[a = (n)-->() | 1]",
+            "[(n)-->(a) WHERE 1 | 1]",
+            "[(n)-->(a) WHERE 1 | a]",
+            "[(n)-->(a) | a]",
+            "[(n)-->(a)-->(b) | 1]",
+            "[(n)-->(a)-->(b) | a]",
+            "[(n)-->(a)-->(b) | b]",
+            "[(n)-->(a)-->(a) | 1]",
+            "[(n)-->(a)-->(b)-->(a) | 1]",
+            "[(n)-->(a)-->(b)-->(b) | 1]",
+        ];
+        let source = format!("MATCH (n)-->(m) RETURN {}", shapes.join(", "));
+        let query = crate::parser::parse(&source).expect("parses");
+        let bound =
+            super::bind(&source, &query, &Catalogue::empty(), BindMode::Lenient).expect("binds");
+        let Some(BoundClause::Return(projection)) = bound.clauses.last() else {
+            panic!("ends in RETURN");
+        };
+        // `n` and `m` are bound first.
+        let fresh: HashSet<u32> = (2..1000).collect();
+        let mut seen: HashMap<u64, &str> = HashMap::new();
+        for (item, shape) in projection.items.iter().zip(shapes) {
+            let digest = digest_tree(&item.expr, &fresh, &mut Vec::new(), &mut HashMap::new());
+            if let Some(other) = seen.insert(digest, shape) {
+                panic!("{shape} and {other} share a digest");
+            }
+        }
+    }
 
     /// The digest already tells these apart, so only the comparator itself
     /// shows whether it would.

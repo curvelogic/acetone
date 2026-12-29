@@ -183,12 +183,12 @@ mod tests {
     }
 
     /// As above, for patterns that differ only in which variable they name
-    /// twice. When these shared a digest, every sort key was compared with
-    /// every projected one.
+    /// twice, or in where a child stands after them. When these shared a
+    /// digest, every sort key was compared with every projected one.
     #[test]
     fn grouping_key_validation_stays_linear_on_patterns() {
         let chain: String = (0..60).map(|i| format!("--(a{i})")).collect();
-        let list = |last: &str, alias: bool| {
+        let list = |tail: &str, alias: bool| {
             let items: Vec<String> = (0..600)
                 .map(|i| {
                     let alias = if alias {
@@ -196,23 +196,32 @@ mod tests {
                     } else {
                         String::new()
                     };
-                    format!("[(n){chain}--({last}) | 1]{alias}")
+                    format!("[(n){chain}{tail}]{alias}")
                 })
                 .collect();
             items.join(", ")
         };
-        let query = format!(
-            "MATCH (n) RETURN DISTINCT n AS z, {} ORDER BY {}",
-            list("a0", true),
-            list("a1", false)
-        );
-        let started = std::time::Instant::now();
-        bind_lenient(&query).expect("valid");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "bind took {:?}",
-            started.elapsed()
-        );
+        for (projected, repeated) in [
+            ("--(a0) | 1", "--(a1) | 1"),
+            (" | [1][0..]", " | [1][..0]"),
+            (
+                " | CASE 1 WHEN 2 THEN 3 END",
+                " | CASE WHEN 1 THEN 2 ELSE 3 END",
+            ),
+        ] {
+            let query = format!(
+                "MATCH (n) RETURN DISTINCT n AS z, {} ORDER BY {}",
+                list(projected, true),
+                list(repeated, false)
+            );
+            let started = std::time::Instant::now();
+            bind_lenient(&query).expect("valid");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{repeated}: bind took {:?}",
+                started.elapsed()
+            );
+        }
     }
 
     #[test]
