@@ -59,6 +59,10 @@ pub struct QueryLimits {
     pub max_scanned_candidates: u64,
     /// The largest a single list/collection (e.g. `range()`) may be.
     pub max_collection_len: u64,
+    /// The most memory the query's own rows and values may hold at once, in
+    /// bytes. An estimate from fixed per-value sizes, not a measurement, so
+    /// it is the same on every machine (ADR-0087).
+    pub max_memory_bytes: u64,
     /// Optional wall-clock backstop. `None` (the default) keeps the default
     /// execution path deterministic and free of clock reads.
     pub wall_clock: Option<Duration>,
@@ -81,6 +85,7 @@ impl Default for QueryLimits {
             max_result_rows: 1_000_000,
             max_expansion_steps: 1_000_000,
             max_collection_len: 10_000_000,
+            max_memory_bytes: 4 << 30,
             wall_clock: None,
         }
     }
@@ -97,6 +102,7 @@ impl QueryLimits {
             max_expansion_steps: u64::MAX,
             max_scanned_candidates: u64::MAX,
             max_collection_len: u64::MAX,
+            max_memory_bytes: u64::MAX,
             wall_clock: None,
         }
     }
@@ -134,6 +140,13 @@ impl QueryLimits {
         self
     }
 
+    /// Set the cap on the memory the query's rows and values may hold at
+    /// once, in estimated bytes (ADR-0087).
+    pub fn with_max_memory_bytes(mut self, bytes: u64) -> Self {
+        self.max_memory_bytes = bytes;
+        self
+    }
+
     /// Arm (or with `None`, disarm) the optional wall-clock backstop. The
     /// default execution path stays free of clock reads while this is `None`;
     /// the caps above are deterministic *work* bounds, and on a store-backed
@@ -149,6 +162,10 @@ impl QueryLimits {
 /// (when enabled) costs one `Instant::now()` per stride rather than per charge.
 const CLOCK_POLL_STRIDE: u64 = 4096;
 
+/// Bytes held that count as one work unit towards the next clock poll. Large
+/// values take time to copy, and the odometer does not see it.
+const BYTES_PER_POLL_UNIT: u64 = 256;
+
 /// The per-query budget. Charged at every row/hop/collection growth seam;
 /// returns [`ExecError::ResourceExceeded`] the moment a cap is crossed, so the
 /// executor stops before it hangs or OOMs.
@@ -159,7 +176,13 @@ pub struct Governor {
     /// Anchor candidates examined across the query.
     scanned: Cell<u64>,
     deadline: Option<Instant>,
-    work_at_last_poll: Cell<u64>,
+    /// Work units, and bytes in [`BYTES_PER_POLL_UNIT`]s, since the last poll.
+    since_poll: Cell<u64>,
+    /// Estimated bytes of the rows and values alive now.
+    held: Cell<u64>,
+    /// Estimated bytes of the changes a write has pending. Apart from `held`,
+    /// because they outlive every clause.
+    pending: Cell<u64>,
 }
 
 impl Governor {
@@ -180,7 +203,9 @@ impl Governor {
             expansion: Cell::new(0),
             scanned: Cell::new(0),
             deadline,
-            work_at_last_poll: Cell::new(0),
+            since_poll: Cell::new(0),
+            held: Cell::new(0),
+            pending: Cell::new(0),
         }
     }
 
@@ -203,15 +228,81 @@ impl Governor {
         if work > self.limits.max_work_units {
             return Err(Self::exceeded(ResourceLimit::WorkUnits));
         }
-        if let Some(deadline) = self.deadline
-            && work.wrapping_sub(self.work_at_last_poll.get()) >= CLOCK_POLL_STRIDE
-        {
-            self.work_at_last_poll.set(work);
-            if Instant::now() >= deadline {
-                return Err(Self::exceeded(ResourceLimit::WallClock));
-            }
+        self.advance_clock(n)
+    }
+
+    /// Count `units` towards the next clock poll, and poll when it is due.
+    fn advance_clock(&self, units: u64) -> Result<(), ExecError> {
+        if self.deadline.is_none() {
+            return Ok(());
+        }
+        let since = self.since_poll.get().saturating_add(units);
+        self.since_poll.set(since);
+        if since >= CLOCK_POLL_STRIDE {
+            return self.poll_clock();
         }
         Ok(())
+    }
+
+    /// Check the wall clock now. For steps whose cost the odometer does not
+    /// see: a store read, a clause, one entity of a write being saved.
+    pub(crate) fn poll_clock(&self) -> Result<(), ExecError> {
+        self.since_poll.set(0);
+        match self.deadline {
+            Some(deadline) if Instant::now() >= deadline => {
+                Err(Self::exceeded(ResourceLimit::WallClock))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuse if `extra` more bytes would pass `max_memory_bytes`. For a value
+    /// about to be allocated, or one that lives only briefly.
+    pub(crate) fn check_memory(&self, extra: u64) -> Result<(), ExecError> {
+        let total = self
+            .held
+            .get()
+            .saturating_add(self.pending.get())
+            .saturating_add(extra);
+        if total > self.limits.max_memory_bytes {
+            return Err(Self::exceeded(ResourceLimit::MemoryBytes));
+        }
+        Ok(())
+    }
+
+    /// Count `bytes` as held until they are released or settled.
+    pub(crate) fn hold(&self, bytes: u64) -> Result<(), ExecError> {
+        self.held.set(self.held.get().saturating_add(bytes));
+        self.check_memory(0)?;
+        self.advance_clock(bytes / BYTES_PER_POLL_UNIT)
+    }
+
+    /// Stop counting `bytes` that [`Self::hold`] counted.
+    pub(crate) fn release(&self, bytes: u64) {
+        self.held.set(self.held.get().saturating_sub(bytes));
+    }
+
+    /// Bytes held now: a mark to pass to [`Self::settle`].
+    pub(crate) fn held(&self) -> u64 {
+        self.held.get()
+    }
+
+    /// Everything held since `mark` is gone except `kept` bytes.
+    pub(crate) fn settle(&self, mark: u64, kept: u64) -> Result<(), ExecError> {
+        self.held.set(mark);
+        self.hold(kept)
+    }
+
+    /// Set the size of a write's pending changes.
+    pub(crate) fn set_pending(&self, bytes: u64) -> Result<(), ExecError> {
+        self.pending.set(bytes);
+        self.check_memory(0)
+    }
+
+    /// The most bytes a lookup memo may keep: `cap`, or the whole memory
+    /// limit where that is smaller.
+    pub(crate) fn memo_cap(&self, cap: u64) -> u64 {
+        cap.min(self.limits.max_memory_bytes)
     }
 
     /// Charge one row about to be pushed into a set that currently holds

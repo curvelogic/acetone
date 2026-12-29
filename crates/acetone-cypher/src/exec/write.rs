@@ -7,8 +7,7 @@
 //! pending changes and itself implements [`GraphSource`], so a `MATCH`
 //! after a `CREATE` sees the created elements.
 //!
-//! Every applied change is also appended to an ordered [`Mutation`] log
-//! (kept for audit/determinism). For persistence, [`MutableGraph::changes`]
+//! For persistence, [`MutableGraph::changes`]
 //! summarises the query's *net effect* as final entity states — the shape
 //! `crate::persist` replays into acetone-graph `put_node`/`put_edge`/
 //! `delete_*` (mex.2); persisting final states, not each granular op,
@@ -26,48 +25,6 @@ use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 /// above the memcomparable key encoder's whole type-tag space (0x00..=0x0c),
 /// so an overlay id can never equal a storage-derived key (acetone-j5m).
 pub(crate) const OVERLAY_ID_TAG: u8 = 0xFF;
-
-/// One graph change, recorded in application order. The variants beyond
-/// create arrive with the SET/REMOVE (acetone-eah) and DELETE
-/// (acetone-921) beads. A `value` of `None` on a property mutation is a
-/// removal (openCypher: `SET x.p = null` and `REMOVE x.p` both delete).
-#[derive(Debug, Clone)]
-pub enum Mutation {
-    CreateNode(NodeValue),
-    CreateRel(RelValue),
-    SetNodeProperty {
-        id: EntityId,
-        key: String,
-        value: Option<Value>,
-    },
-    ReplaceNodeProperties {
-        id: EntityId,
-        properties: BTreeMap<String, Value>,
-    },
-    AddNodeLabel {
-        id: EntityId,
-        label: String,
-    },
-    RemoveNodeLabel {
-        id: EntityId,
-        label: String,
-    },
-    SetRelProperty {
-        id: EntityId,
-        key: String,
-        value: Option<Value>,
-    },
-    ReplaceRelProperties {
-        id: EntityId,
-        properties: BTreeMap<String, Value>,
-    },
-    DeleteNode {
-        id: EntityId,
-    },
-    DeleteRel {
-        id: EntityId,
-    },
-}
 
 /// The cumulative side effects of a write query — the openCypher
 /// "side effects" the TCK verifies, and what the CLI reports after a write
@@ -116,7 +73,7 @@ pub struct WriteChanges {
 }
 
 /// A read-only base graph plus an overlay of pending creates. Reads merge
-/// the two; writes append to the overlay and the mutation log.
+/// the two; writes go to the overlay.
 ///
 /// Created relationships may connect base nodes, created nodes, or a mix;
 /// `expand` therefore scans both the base's edges and the overlay's.
@@ -124,6 +81,8 @@ pub struct MutableGraph<'a> {
     base: &'a dyn GraphSource,
     created_nodes: Vec<NodeValue>,
     created_rels: Vec<RelValue>,
+    /// Where each created entity sits in its vector above.
+    created_index: HashMap<EntityId, usize>,
     /// Current state of any mutated node/relationship, keyed by identity —
     /// covers base *and* created entities (a created entity mutated later
     /// gets an override entry that shadows its `created_*` value). Reads
@@ -136,7 +95,8 @@ pub struct MutableGraph<'a> {
     /// key (the id alone does not encode the endpoints).
     deleted_nodes: HashSet<EntityId>,
     deleted_rels: HashMap<EntityId, RelValue>,
-    log: Vec<Mutation>,
+    /// Estimated bytes of all of the above, against the memory limit.
+    bytes: u64,
     summary: WriteSummary,
     /// Monotonic counter for synthesising overlay identities. Shared
     /// across nodes and relationships so no two overlay elements collide.
@@ -149,11 +109,12 @@ impl<'a> MutableGraph<'a> {
             base,
             created_nodes: Vec::new(),
             created_rels: Vec::new(),
+            created_index: HashMap::new(),
             node_overrides: HashMap::new(),
             rel_overrides: HashMap::new(),
             deleted_nodes: HashSet::new(),
             deleted_rels: HashMap::new(),
-            log: Vec::new(),
+            bytes: 0,
             summary: WriteSummary::default(),
             next_id: 0,
         }
@@ -186,8 +147,10 @@ impl<'a> MutableGraph<'a> {
             labels,
             properties,
         };
+        self.bytes = self.bytes.saturating_add(node.held_bytes());
+        self.created_index
+            .insert(node.id.clone(), self.created_nodes.len());
         self.created_nodes.push(node.clone());
-        self.log.push(Mutation::CreateNode(node.clone()));
         self.summary.nodes_created += 1;
         node
     }
@@ -207,8 +170,10 @@ impl<'a> MutableGraph<'a> {
             end,
             properties,
         };
+        self.bytes = self.bytes.saturating_add(rel.held_bytes());
+        self.created_index
+            .insert(rel.id.clone(), self.created_rels.len());
         self.created_rels.push(rel.clone());
-        self.log.push(Mutation::CreateRel(rel.clone()));
         self.summary.relationships_created += 1;
         rel
     }
@@ -224,7 +189,7 @@ impl<'a> MutableGraph<'a> {
         self.node_overrides
             .get(id)
             .cloned()
-            .or_else(|| self.created_nodes.iter().find(|n| n.id == *id).cloned())
+            .or_else(|| self.created_node(id).cloned())
             .or_else(|| self.base.node(id))
     }
 
@@ -233,16 +198,31 @@ impl<'a> MutableGraph<'a> {
     /// row's `RelValue`), overlay-aware.
     pub fn current_rel(&self, rel: &RelValue) -> RelValue {
         self.rel_overrides.get(&rel.id).cloned().unwrap_or_else(|| {
-            self.created_rels
-                .iter()
-                .find(|r| r.id == rel.id)
+            self.created_index
+                .get(&rel.id)
+                .and_then(|at| self.created_rels.get(*at))
                 .cloned()
                 .unwrap_or_else(|| rel.clone())
         })
     }
 
+    /// The node created as `id`, before any later change to it.
+    fn created_node(&self, id: &EntityId) -> Option<&NodeValue> {
+        self.created_index
+            .get(id)
+            .and_then(|at| self.created_nodes.get(*at))
+    }
+
+    /// Estimated bytes of the pending changes (ADR-0087).
+    pub(crate) fn held_bytes(&self) -> u64 {
+        self.bytes
+    }
+
     fn store_node(&mut self, node: NodeValue) {
-        self.node_overrides.insert(node.id.clone(), node);
+        self.bytes = self.bytes.saturating_add(node.held_bytes());
+        if let Some(old) = self.node_overrides.insert(node.id.clone(), node) {
+            self.bytes = self.bytes.saturating_sub(old.held_bytes());
+        }
     }
 
     /// Set (or, with `None`, remove) a node property. Returns the updated
@@ -262,11 +242,6 @@ impl<'a> MutableGraph<'a> {
                 node.properties.remove(&key);
             }
         }
-        self.log.push(Mutation::SetNodeProperty {
-            id: id.clone(),
-            key,
-            value,
-        });
         self.summary.properties_set += 1;
         self.store_node(node.clone());
         Some(node)
@@ -294,10 +269,6 @@ impl<'a> MutableGraph<'a> {
             }
             written += 1;
         }
-        self.log.push(Mutation::ReplaceNodeProperties {
-            id: id.clone(),
-            properties: node.properties.clone(),
-        });
         self.summary.properties_set += written;
         self.store_node(node.clone());
         Some(node)
@@ -308,10 +279,6 @@ impl<'a> MutableGraph<'a> {
         let mut node = self.current_node(id)?;
         if !node.labels.contains(&label) {
             node.labels.push(label.clone());
-            self.log.push(Mutation::AddNodeLabel {
-                id: id.clone(),
-                label,
-            });
             self.summary.labels_added += 1;
             self.store_node(node.clone());
         }
@@ -323,10 +290,6 @@ impl<'a> MutableGraph<'a> {
         let mut node = self.current_node(id)?;
         if let Some(pos) = node.labels.iter().position(|l| l == label) {
             node.labels.remove(pos);
-            self.log.push(Mutation::RemoveNodeLabel {
-                id: id.clone(),
-                label: label.to_string(),
-            });
             self.summary.labels_removed += 1;
             self.store_node(node.clone());
         }
@@ -334,7 +297,10 @@ impl<'a> MutableGraph<'a> {
     }
 
     fn store_rel(&mut self, rel: RelValue) {
-        self.rel_overrides.insert(rel.id.clone(), rel);
+        self.bytes = self.bytes.saturating_add(rel.held_bytes());
+        if let Some(old) = self.rel_overrides.insert(rel.id.clone(), rel) {
+            self.bytes = self.bytes.saturating_sub(old.held_bytes());
+        }
     }
 
     /// Set (or remove) a relationship property. `current` is the caller's
@@ -354,11 +320,6 @@ impl<'a> MutableGraph<'a> {
                 rel.properties.remove(&key);
             }
         }
-        self.log.push(Mutation::SetRelProperty {
-            id: rel.id.clone(),
-            key,
-            value,
-        });
         self.summary.properties_set += 1;
         self.store_rel(rel.clone());
         rel
@@ -384,10 +345,6 @@ impl<'a> MutableGraph<'a> {
             }
             written += 1;
         }
-        self.log.push(Mutation::ReplaceRelProperties {
-            id: rel.id.clone(),
-            properties: rel.properties.clone(),
-        });
         self.summary.properties_set += written;
         self.store_rel(rel.clone());
         rel
@@ -420,8 +377,8 @@ impl<'a> MutableGraph<'a> {
     /// its value is retained so persistence can rebuild the edge key.
     pub fn delete_rel(&mut self, rel: &RelValue) {
         if !self.deleted_rels.contains_key(&rel.id) {
+            self.bytes = self.bytes.saturating_add(rel.held_bytes());
             self.deleted_rels.insert(rel.id.clone(), rel.clone());
-            self.log.push(Mutation::DeleteRel { id: rel.id.clone() });
             self.summary.relationships_deleted += 1;
         }
     }
@@ -430,7 +387,6 @@ impl<'a> MutableGraph<'a> {
     /// relationships (plain DELETE) or has already detached them.
     pub fn delete_node(&mut self, id: &EntityId) {
         if self.deleted_nodes.insert(id.clone()) {
-            self.log.push(Mutation::DeleteNode { id: id.clone() });
             self.summary.nodes_deleted += 1;
         }
     }
@@ -451,11 +407,6 @@ impl<'a> MutableGraph<'a> {
 
     pub fn summary(&self) -> &WriteSummary {
         &self.summary
-    }
-
-    /// Consume the graph, yielding the ordered mutation log and the summary.
-    pub fn into_log(self) -> (Vec<Mutation>, WriteSummary) {
-        (self.log, self.summary)
     }
 
     /// The net effect of this query as final entity states (acetone-mex.2).
@@ -743,8 +694,7 @@ mod tests {
         // No incoming R from a's perspective.
         assert!(graph.expand(&a.id, Direction::In, &[]).is_empty());
 
-        let (log, summary) = graph.into_log();
-        assert_eq!(log.len(), 3); // two nodes, one rel
+        let summary = graph.summary();
         assert_eq!(summary.nodes_created, 2);
         assert_eq!(summary.relationships_created, 1);
     }

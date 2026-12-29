@@ -113,7 +113,7 @@ share unchanged subtrees. The structure behind every acetone map, and what
 makes diff and merge fast.
 
 **resource governor** — the per-query budget (`QueryLimits`) the query
-engine enforces — caps on result rows and other resources — so a runaway
+engine enforces — caps on result rows, memory and other resources — so a runaway
 query fails with a typed error instead of exhausting the process. The caps
 are deterministic *work* bounds; the CLI additionally arms a 60-second
 wall-clock backstop by default (`--timeout`), which the library does not

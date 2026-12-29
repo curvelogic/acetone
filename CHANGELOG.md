@@ -16,6 +16,14 @@ fine.)
 
 ## [Unreleased]
 
+### Added
+
+- **A limit on the memory a query holds** (ADR-0087):
+  `QueryLimits::max_memory_bytes`, 4 GiB by default, with
+  `with_max_memory_bytes` to change it. It counts what the query's rows,
+  values and pending changes hold at one moment, by a fixed estimate, so a
+  query meets it at the same point on every machine.
+
 ### Changed
 
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
@@ -33,6 +41,19 @@ fine.)
   graphs that already have such names keep working, and the manual shows how
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
+
+- **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
+  which the limit does not count.
+
+- **The time limit covers the whole statement.** `--timeout` and
+  `QueryLimits::wall_clock` now start before parsing, and also bound working
+  out what a write will save. A write that runs out of time changes nothing.
+
+- **Creating many nodes in one statement takes time in proportion to their
+  number**, where it grew with the square of it.
+
+- **Breaking (library): `Mutation` and `MutableGraph::into_log` are gone.**
+  Nothing read the log they exposed; use `MutableGraph::changes`.
 
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`

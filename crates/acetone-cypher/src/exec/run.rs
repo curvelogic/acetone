@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ast::{AtRef, Direction};
 use crate::bind::bound::*;
 use crate::exec::eval::ResourceLimit;
-use crate::exec::eval::{EvalCtx, ExecError, Row, eval, truth};
+use crate::exec::eval::{EvalCtx, ExecError, Row, eval, eval_held, truth};
 use crate::exec::governor::{Governor, QueryLimits};
 use crate::exec::source::{
     GraphSource, NoProcedures, ProcedureProvider, SeekProbe, SingleVersion, VersionResolver,
@@ -203,6 +203,10 @@ fn run_versioned(
     let mut identifier_vars: HashSet<VarId> = HashSet::new();
 
     for (index, clause) in query.clauses.iter().enumerate() {
+        // Between clauses only the rows are alive. Starting each clause from
+        // their size also means a slip in one clause's counting ends with it.
+        governor.settle(0, rows.iter().map(Row::held_bytes).sum())?;
+        governor.poll_clock()?;
         match clause {
             BoundClause::Match {
                 optional,
@@ -251,7 +255,10 @@ fn run_versioned(
                 let cap = unwind_row_cap(query.clauses.get(index + 1), &ctx)?;
                 let mut out = Vec::new();
                 'rows: for row in rows {
-                    let list = eval(expr, &row, &ctx)?;
+                    // The list counts until its last item has a row.
+                    let mark = governor.held();
+                    let list = eval_held(expr, &row, &ctx)?;
+                    let list_bytes = governor.held() - mark;
                     match list {
                         Value::Null => {} // UNWIND null produces no rows
                         Value::List(items) => {
@@ -264,6 +271,7 @@ fn run_versioned(
                                 governor.row(out.len())?;
                                 let mut next = row.clone();
                                 next.set(*alias, item);
+                                governor.hold(next.held_bytes())?;
                                 out.push(next);
                             }
                         }
@@ -274,6 +282,7 @@ fn run_versioned(
                             });
                         }
                     }
+                    governor.release(list_bytes + row.held_bytes());
                 }
                 rows = out;
             }
@@ -324,7 +333,7 @@ fn run_versioned(
                 rows = set_clause(rows, items, &mut graph, parameters, governor)?;
             }
             BoundClause::Remove { items, .. } => {
-                rows = remove_clause(rows, items, &mut graph)?;
+                rows = remove_clause(rows, items, &mut graph, governor)?;
             }
             BoundClause::Delete {
                 detach, targets, ..
@@ -387,6 +396,7 @@ fn run_versioned(
                                 message,
                                 span: *span,
                             })?;
+                    governor.poll_clock()?;
                     for tuple in result_rows {
                         // The provider contract is one value per declared
                         // yield column; a mis-sized tuple binds nulls or leaks
@@ -410,6 +420,8 @@ fn run_versioned(
                             }
                         }
                         governor.row(produced.len())?;
+                        let tuple_bytes: u64 = tuple.iter().map(Value::held_bytes).sum();
+                        governor.hold(next.held_bytes().saturating_add(tuple_bytes))?;
                         produced.push((next, tuple));
                     }
                 }
@@ -499,10 +511,15 @@ fn create_clause(
 ) -> Result<Vec<Row>, ExecError> {
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
+        // `mark` leaves this row out: it is counted again, grown, below.
+        governor.release(row.held_bytes());
+        let mark = governor.held();
+        governor.hold(row.held_bytes())?;
         for pattern in patterns {
             create_path(pattern, &mut row, graph, parameters, governor)?;
         }
         governor.row(out.len())?;
+        governor.settle(mark, row.held_bytes())?;
         out.push(row);
     }
     Ok(out)
@@ -539,6 +556,7 @@ fn create_path(
             }
         };
         let rel = graph.create_rel(start_id, rel_type, end_id, props);
+        governor.set_pending(graph.held_bytes())?;
         if let Some(var) = rel_pattern.var {
             row.set(var, Value::Relationship(rel.clone()));
         }
@@ -597,6 +615,7 @@ fn resolve_or_create_node(
             .or_insert_with(|| Value::String(acetone_model::schema::mint_surrogate_id()));
     }
     let created = graph.create_node(node.labels.clone(), props);
+    governor.set_pending(graph.held_bytes())?;
     if let Some(var) = node.var {
         row.set(var, Value::Node(created.clone()));
     }
@@ -626,6 +645,9 @@ fn merge_clause(
 ) -> Result<Vec<Row>, ExecError> {
     let mut out = Vec::new();
     for row in rows {
+        governor.release(row.held_bytes());
+        let mut mark = governor.held();
+        governor.hold(row.held_bytes())?;
         // Try to match the whole pattern against the current graph.
         let matched: Vec<Row> = {
             let ctx = EvalCtx::new(&*graph, parameters, governor);
@@ -647,15 +669,22 @@ fn merge_clause(
             }
             refresh_entities(&mut created, graph);
             governor.row(out.len())?;
+            governor.settle(mark, created.held_bytes())?;
             out.push(created);
         } else {
-            // Apply ON MATCH SET to every match.
+            // Apply ON MATCH SET to every match. `kept` is what the matches
+            // still to come hold.
+            let mut kept: u64 = matched.iter().map(Row::held_bytes).sum();
+            governor.settle(mark, kept)?;
             for mut matched_row in matched {
+                kept -= matched_row.held_bytes();
                 for item in on_match {
                     apply_set_item(item, &mut matched_row, graph, parameters, governor)?;
                 }
                 refresh_entities(&mut matched_row, graph);
                 governor.row(out.len())?;
+                mark += matched_row.held_bytes();
+                governor.settle(mark, kept)?;
                 out.push(matched_row);
             }
         }
@@ -678,11 +707,14 @@ fn set_clause(
 ) -> Result<Vec<Row>, ExecError> {
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
+        let before = row.held_bytes();
         for item in items {
             apply_set_item(item, &mut row, graph, parameters, governor)?;
         }
         refresh_entities(&mut row, graph);
         governor.row(out.len())?;
+        governor.release(before);
+        governor.hold(row.held_bytes())?;
         out.push(row);
     }
     Ok(out)
@@ -763,7 +795,7 @@ fn apply_set_item(
             }
         },
     }
-    Ok(())
+    governor.set_pending(graph.held_bytes())
 }
 
 /// `SET x = {..}` (replace) or `SET x += {..}` (merge).
@@ -824,6 +856,7 @@ fn remove_clause(
     rows: Vec<Row>,
     items: &[BoundRemoveItem],
     graph: &mut MutableGraph,
+    governor: &Governor,
 ) -> Result<Vec<Row>, ExecError> {
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
@@ -868,6 +901,8 @@ fn remove_clause(
             }
         }
         refresh_entities(&mut row, graph);
+        governor.set_pending(graph.held_bytes())?;
+        governor.poll_clock()?;
         out.push(row);
     }
     Ok(out)
@@ -916,6 +951,7 @@ fn delete_clause(
     // DELETE of a still-connected node is an error (checked only now that
     // all the clause's edge deletions have been applied).
     for id in &node_ids {
+        governor.poll_clock()?;
         if detach {
             graph.detach_delete_node(id);
         } else {
@@ -928,6 +964,7 @@ fn delete_clause(
             graph.delete_node(id);
         }
     }
+    governor.set_pending(graph.held_bytes())?;
     Ok(rows)
 }
 
@@ -1058,6 +1095,16 @@ pub(crate) struct MatchState {
     pub(crate) used_rels: HashSet<EntityId>,
 }
 
+impl MatchState {
+    /// Estimated bytes (ADR-0087). Constant time. An entry of `used_rels` is
+    /// a shared pointer in a hash table with room to spare.
+    fn held_bytes(&self) -> u64 {
+        self.row
+            .held_bytes()
+            .saturating_add(40 * self.used_rels.len() as u64)
+    }
+}
+
 fn match_clause(
     rows: Vec<Row>,
     optional: bool,
@@ -1065,6 +1112,7 @@ fn match_clause(
     where_clause: Option<&BoundExpr>,
     ctx: &EvalCtx,
 ) -> Result<Vec<Row>, ExecError> {
+    let governor = ctx.governor;
     // Variables this clause mentions; on an empty optional match, those
     // not already bound in the incoming row get nulls.
     let mut mentioned: Vec<VarId> = Vec::new();
@@ -1081,19 +1129,27 @@ fn match_clause(
 
     let mut out = Vec::new();
     for row in rows {
+        governor.release(row.held_bytes());
+        let mark = governor.held();
+        governor.hold(row.held_bytes())?;
         let mut states = vec![MatchState {
             row: row.clone(),
             used_rels: HashSet::new(),
         }];
+        // The first pattern starts from a copy of `row`, counted here; each
+        // later one from states counted as they matched.
+        governor.hold(states[0].held_bytes())?;
         for pattern in patterns {
             let mut next = Vec::new();
             for state in states {
+                let state_bytes = state.held_bytes();
                 // Bound the cross-pattern (cartesian) intermediate set too, not
                 // just each pattern's own matches and the final output.
                 for matched in match_path(pattern, state, ctx)? {
                     ctx.governor.row(next.len())?;
                     next.push(matched);
                 }
+                governor.release(state_bytes);
             }
             states = next;
         }
@@ -1107,6 +1163,7 @@ fn match_clause(
             }
             matched.push(state.row);
         }
+        let before = out.len();
         if matched.is_empty() && optional {
             let mut nulled = row;
             for var in &mentioned {
@@ -1124,6 +1181,7 @@ fn match_clause(
                 out.push(state_row);
             }
         }
+        governor.settle(mark, out[before..].iter().map(Row::held_bytes).sum())?;
     }
     Ok(out)
 }
@@ -1164,7 +1222,9 @@ pub(crate) fn match_path(
                 &owned
             }
             None => {
-                shared = ctx.scans.nodes_by_labels(ctx.graph, &pattern.start.labels);
+                shared = ctx
+                    .scans
+                    .nodes_by_labels(ctx.graph, &pattern.start.labels, ctx.governor);
                 &shared
             }
         },
@@ -1195,6 +1255,7 @@ pub(crate) fn match_path(
         let path_state = PathBuild {
             nodes: vec![anchor.clone()],
             rels: Vec::new(),
+            bytes: anchor.held_bytes(),
         };
         walk_steps(
             pattern,
@@ -1475,6 +1536,19 @@ fn literal_value(literal: &crate::ast::Literal) -> Value {
 struct PathBuild {
     nodes: Vec<NodeValue>,
     rels: Vec<RelValue>,
+    /// Estimated bytes of both.
+    bytes: u64,
+}
+
+impl PathBuild {
+    fn push(&mut self, rel: &RelValue, node: &NodeValue) {
+        self.bytes = self
+            .bytes
+            .saturating_add(rel.held_bytes())
+            .saturating_add(node.held_bytes());
+        self.rels.push(rel.clone());
+        self.nodes.push(node.clone());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1499,12 +1573,16 @@ fn walk_steps(
             );
         }
         ctx.governor.row(results.len())?;
+        ctx.governor.hold(done.held_bytes())?;
         results.push(done);
         return Ok(());
     };
 
     match rel_pattern.var_length {
         None => {
+            // An expansion is a store read, or a walk over a write's pending
+            // relationships: slow beside the one unit an edge is charged.
+            ctx.governor.poll_clock()?;
             for (rel, neighbour) in ctx
                 .scans
                 .expand(
@@ -1512,6 +1590,7 @@ fn walk_steps(
                     &from.id,
                     rel_pattern.direction,
                     &rel_pattern.types,
+                    ctx.governor,
                 )
                 .iter()
             {
@@ -1556,8 +1635,10 @@ fn walk_steps(
                     }
                 }
                 let mut next_path = path.clone();
-                next_path.rels.push(rel.clone());
-                next_path.nodes.push(neighbour.clone());
+                next_path.push(rel, neighbour);
+                // Counted while the rest of the pattern is walked from here.
+                let step_bytes = next.held_bytes().saturating_add(next_path.bytes);
+                ctx.governor.hold(step_bytes)?;
                 walk_steps(
                     pattern,
                     at + 1,
@@ -1567,6 +1648,7 @@ fn walk_steps(
                     ctx,
                     results,
                 )?;
+                ctx.governor.release(step_bytes);
             }
         }
         Some(bounds) => {
@@ -1597,6 +1679,19 @@ struct VarHopFrame {
     state: MatchState,
     path: PathBuild,
     hops: Vec<RelValue>,
+    /// Estimated bytes of `hops`.
+    hops_bytes: u64,
+}
+
+impl VarHopFrame {
+    /// Estimated bytes (ADR-0087). Constant time in the path's length.
+    fn held_bytes(&self) -> u64 {
+        self.from
+            .held_bytes()
+            .saturating_add(self.state.held_bytes())
+            .saturating_add(self.path.bytes)
+            .saturating_add(self.hops_bytes)
+    }
 }
 
 /// Explore a variable-length relationship pattern by an explicit-stack DFS
@@ -1643,19 +1738,25 @@ fn expand_var_length(
         },
         _ => None,
     };
-    let mut stack = vec![VarHopFrame {
+    let first = VarHopFrame {
         from,
         state,
         path,
         hops,
-    }];
-    while let Some(VarHopFrame {
-        from,
-        state,
-        path,
-        hops,
-    }) = stack.pop()
-    {
+        hops_bytes: 0,
+    };
+    ctx.governor.hold(first.held_bytes())?;
+    let mut stack = vec![first];
+    while let Some(frame) = stack.pop() {
+        ctx.governor.poll_clock()?;
+        let frame_bytes = frame.held_bytes();
+        let VarHopFrame {
+            from,
+            state,
+            path,
+            hops,
+            hops_bytes,
+        } = frame;
         let pinned_complete = pinned.as_ref().is_none_or(|ids| {
             ids.len() == hops.len() && ids.iter().zip(&hops).all(|(id, hop)| *id == hop.id)
         });
@@ -1698,6 +1799,7 @@ fn expand_var_length(
             }
         }
         if hops.len() >= max {
+            ctx.governor.release(frame_bytes);
             continue;
         }
         // Collect this node's expansions, then push them in reverse so the DFS
@@ -1710,6 +1812,7 @@ fn expand_var_length(
                 &from.id,
                 rel_pattern.direction,
                 &rel_pattern.types,
+                ctx.governor,
             )
             .iter()
         {
@@ -1737,17 +1840,20 @@ fn expand_var_length(
             };
             next_state.used_rels.insert(rel.id.clone());
             let mut next_path = path.clone();
-            next_path.rels.push(rel.clone());
-            next_path.nodes.push(neighbour.clone());
+            next_path.push(rel, neighbour);
             let mut next_hops = hops.clone();
             next_hops.push(rel.clone());
-            children.push(VarHopFrame {
+            let child = VarHopFrame {
                 from: neighbour.clone(),
                 state: next_state,
                 path: next_path,
                 hops: next_hops,
-            });
+                hops_bytes: hops_bytes.saturating_add(rel.held_bytes()),
+            };
+            ctx.governor.hold(child.held_bytes())?;
+            children.push(child);
         }
+        ctx.governor.release(frame_bytes);
         for child in children.into_iter().rev() {
             stack.push(child);
         }
@@ -1869,6 +1975,7 @@ fn project(
                 let value = eval(&projection.items[index].expr, &row, ctx)?;
                 key.extend(value.distinct_key());
             }
+            ctx.governor.hold(key.len() as u64)?;
             match group_index.entry(key) {
                 std::collections::hash_map::Entry::Occupied(entry) => {
                     groups[*entry.get()].push(row);
@@ -1886,6 +1993,8 @@ fn project(
             groups.push(Vec::new());
         }
         for group in groups {
+            let mark = ctx.governor.held();
+            let group_bytes: u64 = group.iter().map(Row::held_bytes).sum();
             let representative = group.first().cloned().unwrap_or_default();
             let mut out = representative.clone();
             for item in &projection.items {
@@ -1893,16 +2002,21 @@ fn project(
                 out.set(item.var, value);
             }
             ctx.governor.row(merged.len())?;
+            ctx.governor.settle(mark, out.held_bytes())?;
+            ctx.governor.release(group_bytes);
             merged.push(out);
         }
     } else {
         for row in rows {
+            let mark = ctx.governor.held();
             let mut out = row.clone();
             for item in &projection.items {
-                let value = eval(&item.expr, &row, ctx)?;
+                let value = eval_held(&item.expr, &row, ctx)?;
                 out.set(item.var, value);
             }
             ctx.governor.row(merged.len())?;
+            ctx.governor.settle(mark, out.held_bytes())?;
+            ctx.governor.release(row.held_bytes());
             merged.push(out);
         }
     }
@@ -1919,11 +2033,14 @@ fn project(
         for row in merged {
             let mut key = Vec::new();
             for item in &projection.items {
-                key.extend(row.get(item.var).distinct_key());
+                key.extend(row.get_ref(item.var).distinct_key());
             }
+            ctx.governor.hold(key.len() as u64)?;
             if seen.insert(key) {
                 ctx.governor.row(kept.len())?;
                 kept.push(row);
+            } else {
+                ctx.governor.release(row.held_bytes());
             }
         }
         merged = kept;
@@ -1935,7 +2052,7 @@ fn project(
         for row in merged {
             let mut key = Vec::new();
             for (expr, descending) in &projection.order_by {
-                key.push((OrdValue(eval(expr, &row, ctx)?), *descending));
+                key.push((OrdValue(eval_held(expr, &row, ctx)?), *descending));
             }
             keyed.push((key, row));
         }
@@ -2039,6 +2156,7 @@ fn eval_with_group(
     representative: &Row,
     ctx: &EvalCtx,
 ) -> Result<Value, ExecError> {
+    let mark = ctx.governor.held();
     let mut aggregates = Vec::new();
     collect_aggregates(expr, &mut aggregates);
     let mut slots = std::collections::HashMap::with_capacity(aggregates.len());
@@ -2060,7 +2178,9 @@ fn eval_with_group(
         // the ownership-invalidation argument is unchanged.
         scans: std::rc::Rc::clone(&ctx.scans),
     };
-    eval(expr, representative, &inner)
+    let value = eval(expr, representative, &inner)?;
+    ctx.governor.settle(mark, value.held_bytes())?;
+    Ok(value)
 }
 
 /// Enumerate every Aggregate node in the expression for accumulation.
@@ -2182,9 +2302,18 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
         match arg {
             None => values.push(Value::Int(1)), // count(*)
             Some(expr) => {
-                let value = eval(expr, row, ctx)?;
+                let mark = ctx.governor.held();
+                let value = eval_held(expr, row, ctx)?;
+                if value.is_null() || (def.name == "count" && !*distinct) {
+                    // Nothing to keep: count() needs only how many there are.
+                    ctx.governor.settle(mark, 0)?;
+                }
                 if !value.is_null() {
-                    values.push(value);
+                    values.push(if def.name == "count" && !*distinct {
+                        Value::Int(1)
+                    } else {
+                        value
+                    });
                 }
             }
         }
@@ -2196,7 +2325,9 @@ fn accumulate(aggregate: &BoundExpr, group: &[Row], ctx: &EvalCtx) -> Result<Val
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let mut unique: Vec<Value> = Vec::new();
         for value in values {
-            if seen.insert(value.distinct_key()) {
+            let key = value.distinct_key();
+            ctx.governor.hold(key.len() as u64)?;
+            if seen.insert(key) {
                 ctx.governor.collection_push(unique.len())?;
                 unique.push(value);
             }

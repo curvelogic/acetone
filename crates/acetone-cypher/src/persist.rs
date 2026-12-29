@@ -38,8 +38,8 @@ use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::PropertyType;
 
 use crate::bind::Catalogue;
-use crate::exec::WriteChanges;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
+use crate::exec::{ExecError, Governor, QueryLimits, WriteChanges};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PersistError {
@@ -150,6 +150,9 @@ pub enum PersistError {
     Key(#[from] GraphKeyError),
     #[error(transparent)]
     Graph(#[from] GraphError),
+    /// The statement ran out of time while its changes were being worked out.
+    #[error(transparent)]
+    Limit(#[from] ExecError),
 }
 
 /// Replay `changes` into `txn`, deriving storage identities against
@@ -162,6 +165,19 @@ pub fn persist_changes(
     txn: &mut Transaction<'_>,
     catalogue: &Catalogue,
     base: &Snapshot<'_>,
+) -> Result<(), PersistError> {
+    let governor = Governor::new(QueryLimits::unbounded());
+    persist_changes_within(changes, txn, catalogue, base, &governor)
+}
+
+/// As [`persist_changes`], stopping when `governor`'s time runs out. Nothing
+/// is saved then: the caller drops the transaction.
+pub(crate) fn persist_changes_within(
+    changes: &WriteChanges,
+    txn: &mut Transaction<'_>,
+    catalogue: &Catalogue,
+    base: &Snapshot<'_>,
+    governor: &Governor,
 ) -> Result<(), PersistError> {
     // Derive every upserted node's key first (so relationship endpoints
     // that reference a freshly-created node resolve), checking identity
@@ -183,6 +199,7 @@ pub fn persist_changes(
         .collect();
 
     for node in &changes.upserted_nodes {
+        governor.poll_clock()?;
         // A created node carries an overlay id (its key does not decode); a
         // modified base node carries its storage id (which decodes back to its
         // original, immutable key). Unchanged deferred-typed properties survive
@@ -231,7 +248,7 @@ pub fn persist_changes(
     // unique value freed by a SET is claimable in the same statement)
     // and the in-statement claims can catch two NEW nodes colliding
     // (acetone-ryg).
-    let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys);
+    let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys, governor);
     for (node, (key, _)) in changes.upserted_nodes.iter().zip(&node_records) {
         checker.check(node, key)?;
     }
@@ -240,15 +257,18 @@ pub fn persist_changes(
     // key (the rekey path) nets to the create rather than the delete
     // clobbering it: staged ops apply in order per map.
     for rel in &changes.deleted_rels {
+        governor.poll_clock()?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
         txn.delete_edge(&edge)?;
     }
     for id in &changes.deleted_nodes {
+        governor.poll_clock()?;
         // A deleted base node's id is the memcomparable node-key encoding.
         let key = NodeKey::decode(id.0.as_ref())?;
         txn.delete_node(&key)?;
     }
     for (key, record) in &node_records {
+        governor.poll_clock()?;
         txn.put_node(key, record)?;
     }
     // A CREATE cannot make a duplicate/parallel edge: acetone v0.1 has no
@@ -267,12 +287,14 @@ pub fn persist_changes(
         // either base or an earlier create fails the insert.
         let mut existing: HashSet<Vec<u8>> = HashSet::new();
         for (key, _) in base.edges()? {
+            governor.poll_clock()?;
             let enc = key.encode_fwd()?;
             if !deleted_edge_keys.contains(&enc) {
                 existing.insert(enc);
             }
         }
         for rel in &changes.created_rels {
+            governor.poll_clock()?;
             let edge = created_edge_key(rel, &entity_to_key, catalogue)?;
             if !existing.insert(edge.encode_fwd()?) {
                 return Err(PersistError::DuplicateEdge {
@@ -291,6 +313,7 @@ pub fn persist_changes(
         }
     }
     for rel in &changes.modified_rels {
+        governor.poll_clock()?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
         let mut properties = convert_map(&rel.properties)?;
         // The discriminator is identity (spec §2): a SET that changes it
@@ -483,6 +506,7 @@ struct UniqueChecker<'a> {
     base: &'a Snapshot<'a>,
     written_keys: &'a HashSet<Vec<u8>>,
     deleted_keys: &'a HashSet<Vec<u8>>,
+    governor: &'a Governor,
     /// `(label, property, canonical value encoding)` claimed so far this
     /// statement.
     statement_claims: HashSet<(String, String, Vec<u8>)>,
@@ -494,12 +518,14 @@ impl<'a> UniqueChecker<'a> {
         base: &'a Snapshot<'a>,
         written_keys: &'a HashSet<Vec<u8>>,
         deleted_keys: &'a HashSet<Vec<u8>>,
+        governor: &'a Governor,
     ) -> Self {
         UniqueChecker {
             catalogue,
             base,
             written_keys,
             deleted_keys,
+            governor,
             statement_claims: HashSet::new(),
         }
     }
@@ -647,6 +673,7 @@ impl<'a> UniqueChecker<'a> {
     ) -> Result<Vec<NodeKey>, PersistError> {
         let mut out = Vec::new();
         for (other_key, other_record) in self.base.nodes()? {
+            self.governor.poll_clock()?;
             if other_key.label() == label && other_record.properties().get(property) == Some(value)
             {
                 out.push(other_key);
@@ -1181,6 +1208,51 @@ mod tests {
             if let Value::List(items) = value {
                 stack.extend(items);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod time_limit_tests {
+    use super::*;
+    use crate::exec::catalogue_from_schema;
+    use acetone_graph::repo::{InitOptions, Repository};
+    use acetone_model::schema::{LabelDef, SchemaEntry};
+
+    /// Working out what to save is held to the time limit by itself, not only
+    /// by the checks before and after it.
+    #[test]
+    fn persisting_stops_when_time_runs_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+        let schema = [SchemaEntry::Label {
+            name: "N".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        }];
+        let changes = WriteChanges {
+            upserted_nodes: vec![NodeValue {
+                id: EntityId::from_bytes([crate::exec::write::OVERLAY_ID_TAG, 1]),
+                labels: vec!["N".into()],
+                properties: BTreeMap::from([("id".to_owned(), Value::Int(1))]),
+            }],
+            deleted_nodes: Vec::new(),
+            created_rels: Vec::new(),
+            modified_rels: Vec::new(),
+            deleted_rels: Vec::new(),
+        };
+        let catalogue = catalogue_from_schema(schema.to_vec());
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        for (clock, in_time) in [
+            (std::time::Duration::ZERO, false),
+            (std::time::Duration::MAX, true),
+        ] {
+            let mut txn = repo.begin_write().expect("begin");
+            let governor = Governor::new(QueryLimits::default().with_wall_clock(Some(clock)));
+            let result =
+                persist_changes_within(&changes, &mut txn, &catalogue, &snapshot, &governor);
+            assert_eq!(result.is_ok(), in_time, "{result:?}");
+            assert!(in_time || matches!(result, Err(PersistError::Limit(_))));
         }
     }
 }
