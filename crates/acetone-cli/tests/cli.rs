@@ -2,6 +2,7 @@
 //! process through the full Phase 1 surface (bead acetone-63m.6), the
 //! same way a user or the sprint-demo script would.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -2578,8 +2579,10 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
         stderr(&refused)
     );
     assert_eq!(ok(&repo, &["log"]), old, "nothing moved");
+    // What the manual says to do.
+    ok(&other, &["discard"]);
     shell(&format!(
-        "git worktree remove --force '{}'",
+        "cd '{}' && git update-ref -d refs/worktree/acetone/workspace",
         other.display()
     ));
 
@@ -2611,6 +2614,73 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
     );
     let gone = acetone(&repo, &["query", "--at", backup, count]);
     assert!(!gone.status.success(), "{}", stdout(&gone));
+}
+
+/// A `migrate` that finishes an interrupted one says where that one kept the old
+/// history (ADR-0097).
+#[test]
+fn migrate_says_what_it_finished() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let ok = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let refs = || -> BTreeMap<String, String> {
+        git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+            .lines()
+            .map(|line| line.split_once(' ').expect("two fields"))
+            .map(|(name, hash)| (name.to_owned(), hash.to_owned()))
+            .collect()
+    };
+    ok(&["declare-label", "Host", "--key", "name"]);
+    ok(&["commit", "-m", "seed"]);
+    let before = refs();
+    ok(&["migrate", "--mask-bits", "13"]);
+    let after = refs();
+
+    // Put everything back, and leave the journal a crash would have left.
+    let what = "rechunk mask-bits=13";
+    let mut journal = format!("acetone-migrate-journal v2\ntransform {what}\n");
+    for (name, new) in &after {
+        match before.get(name) {
+            Some(old) if old == new => {}
+            Some(old) => {
+                journal += &format!("{old} {new} {name}\n");
+                git(&["update-ref", name, old]);
+            }
+            None => {
+                journal += &format!("- {new} {name}\n");
+                git(&["update-ref", "-d", name]);
+            }
+        }
+    }
+    let file = dir.path().join("journal");
+    std::fs::write(&file, journal).expect("write");
+    let blob = git(&["hash-object", "-w", file.to_str().expect("utf-8")]);
+    git(&["update-ref", "refs/acetone/migrate-journal", blob.trim()]);
+
+    assert_eq!(
+        ok(&["migrate", "--mask-bits", "13"]),
+        format!(
+            "migrate: finished an interrupted migration ({what})\n\
+             the history before it is kept under refs/acetone/migrate-backups/1/\n\
+             migrate: nothing more to change\n"
+        )
+    );
+    assert_eq!(refs(), after);
 }
 
 /// `acetone schema` dumps the declared schema grouped into labels,

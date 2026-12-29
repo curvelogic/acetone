@@ -20,9 +20,14 @@ workspace moved: the swing named the ref used before each graph had its own.
 1. **`migrate` refuses while another worktree has a workspace** of the same
    graph, or an unfinished merge, and names each such worktree
    (`GraphError::OtherWorkspaces`). It looks before it starts and again just
-   before the swing, and holds its own worktree's writer lock throughout. A
-   worktree that acetone has not written in reads what its `HEAD` names, so it
-   follows by itself and does not count.
+   before the swing, and holds its own worktree's writer lock throughout.
+   Finishing an interrupted run looks too, before it moves any ref, and keeps
+   the journal if it refuses. A worktree without a workspace reads what its
+   `HEAD` names and does not count: on a branch it follows by itself, and with
+   a detached `HEAD` it stays on the old commit, which the backups keep. So the way out is to
+   commit or discard, then delete the workspace ref. `git worktree remove` is
+   not advised: after a commit by acetone it needs `--force`, which would also
+   drop uncommitted code in a repository shared with code.
 2. **Every branch and tag that moves is backed up**, in the same ref
    transaction, at `refs/acetone/migrate-backups/<n>/heads/<branch>` or
    `…/tags/<tag>`, where `n` counts migrations. For a co-tenant graph the
@@ -33,8 +38,9 @@ workspace moved: the swing named the ref used before each graph had its own.
    makes no backup.
 4. **The journal names the transform.** Its header becomes
    `acetone-migrate-journal v2`, followed by a `transform` line. Version 1 is
-   still read. Finishing an interrupted run says which run it was. A
-   `FormatTransform` must now implement `describe`.
+   still read. Finishing an interrupted run says which run it was and where its
+   backups are, also when the new run then fails (`GraphError::AfterRecovery`).
+   A `FormatTransform` must now implement `describe`.
 5. **The swing moves the graph's own workspace ref**, and in a linked worktree
    the anchor that protects it (ADR-0044).
 

@@ -1931,9 +1931,17 @@ fn migrate(
                 .as_deref()
                 .map_or("which one is not recorded".into(), sanitise_line)
         );
+        if let Some(backup) = journal.backup_prefix(repo.namespace()) {
+            outln!("the history before it is kept under {backup}");
+        }
     }
     let Some(backup) = &report.backup_prefix else {
-        outln!("migrate: nothing to change");
+        let more = if report.recovered.is_some() {
+            "more "
+        } else {
+            ""
+        };
+        outln!("migrate: nothing {more}to change");
         return Ok(());
     };
     outln!(

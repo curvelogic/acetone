@@ -237,11 +237,23 @@ standalone repository that *is* the graph — no code co-tenant, no fetched
 clones to diverge — and wants a single-format history, or wants to retune
 storage. It refuses a dirty or mid-merge workspace, and it refuses while
 [another worktree](history-branch-merge.md#several-worktrees) has a workspace,
-which it could not move to the new history: commit or discard the changes there,
-remove that worktree with `git worktree remove`, and add it again afterwards. It
-compares every object it
-reads with its hash, and if one does not match it names it and stops before it
-moves any branch or tag
+which it could not move to the new history. The refusal names the worktree and
+the ref that holds the workspace. Commit or discard the changes there, then
+delete that ref, in that worktree:
+
+```console
+$ cd ../review
+$ acetone commit -m "finish the review"
+$ git update-ref -d refs/worktree/acetone/workspace
+```
+
+This drops any change not committed, and nothing else. Until its next write the
+worktree reads the commit it has checked out, so one on a branch follows the
+branch to the new history. One with a detached `HEAD` stays on the old commit:
+check out a branch there after the migration.
+
+`migrate` compares every object it reads with its hash, and if one does not
+match it names it and stops before it moves any branch or tag
 ([recovery](../recovery/runbook.md#a-corrupt-object)). It does not read the old
 indexes or reverse edge maps, which it rebuilds, so to check the old history
 itself, run `fsck` first. Annotated tags come
@@ -308,7 +320,10 @@ fsck: clean
 Every commit re-encoded, every hash new, messages and topology intact, and
 fsck vouches for the result. The rewrite is deterministic — re-running the
 same migrate produces the same hashes, so an interrupted run is completed by
-running it again.
+running it again, in the same worktree. Do not write in another worktree until
+then. If you did, the run refuses and says so: discard those changes rather than
+commit them, as a commit would move a branch the migration may still have to
+move, and delete the workspace ref as above.
 
 #### Going back, and letting go
 
@@ -321,8 +336,10 @@ $ acetone query --at refs/acetone/migrate-backups/1/heads/main \
     "MATCH (n) RETURN count(n)"
 ```
 
-To go back, commit or discard your changes, put every branch and tag back, and
-let the workspace follow:
+To go back, commit or discard your changes. If another worktree has a workspace,
+do the same there and delete its workspace ref, as for the migration itself, or
+its next commit is refused. Then put every branch and tag back, and let the
+workspace follow:
 
 ```console
 $ git for-each-ref --format='update refs/%(refname:lstrip=4) %(objectname)' \

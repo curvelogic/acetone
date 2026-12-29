@@ -354,12 +354,15 @@ fine.)
   `refs/acetone/migrate-backups/<n>/`, where nothing kept the old history before,
   and the manual says how to go back and how to delete them. In a repository
   shared with code, the graph's own workspace was left behind; it now moves. The
-  output counts only what changed. **What to do:** commit or discard the changes
-  in other worktrees and remove them first; delete the backups when you no longer
-  need them, as the repository holds both histories until then. Format impact:
-  none. Library: `FormatTransform` needs a `describe` method, `MigrateReport`
+  output counts only what changed. `migrate` also refuses a merge whose conflicts
+  were all resolved to this branch's side, which it used to leave impossible to
+  finish. **What to do:** commit or discard
+  the changes in other worktrees, then delete their workspace refs as the refusal
+  says; delete the backups when you no longer need them, as the repository holds
+  both histories until then. Format impact: none.
+  Library: `FormatTransform` needs a `describe` method, `MigrateReport`
   gains `backup_prefix` and `recovered`, `MigrateJournal` gains `transform`, and
-  there is a new `GraphError::OtherWorkspaces`.
+  `GraphError::OtherWorkspaces` and `GraphError::AfterRecovery` are new.
 
 - **`acetone gc` frees the space of its earlier packs** (acetone-i0at.5,
   ADR-0093). An earlier pack used to stay whenever it held one unreachable

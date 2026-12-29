@@ -4,11 +4,12 @@
 
 use acetone_graph::GraphError;
 use acetone_graph::fsck::check;
+use acetone_graph::merge::MergeOutcome;
 use acetone_graph::migrate::{
     FormatTransform, MigrateJournal, Rechunk, pending_migration, rewrite_history,
     rewrite_history_with_hook,
 };
-use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::repo::{InitOptions, Repository, ResolveSide};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::Manifest;
@@ -270,21 +271,241 @@ fn migrate_refuses_while_another_worktree_has_a_workspace() {
     assert_eq!(refs(&path), before);
     assert_eq!(pending_migration(&repo).expect("read"), None);
 
-    // The advice given works.
-    git(
-        &path,
-        &[
-            "worktree",
-            "remove",
-            "--force",
-            used_at.to_str().expect("utf-8"),
-        ],
-    );
+    // The advice given works, in the main worktree and in a linked one, after a
+    // commit and after nothing but a discard.
+    for hint in ["git update-ref -d", WORKSPACE] {
+        assert!(message.contains(hint), "{message}");
+    }
+    git(&path, &["update-ref", "-d", WORKSPACE]);
+    used.checkout_branch("side/one").expect("checkout");
+    add(&used, 150, 151);
+    refused(&repo);
+    git(&used_at, &["update-ref", "-d", WORKSPACE]);
     rewrite_history(&repo, &small_chunks()).expect("migrate");
-    let (again, _) = add_worktree(&path, "used");
-    again.create_branch("later", Some("main")).expect("branch");
-    again.checkout_branch("later").expect("checkout");
-    add(&again, 200, 201);
+    for repo in [&repo, &used] {
+        assert_sound(repo);
+    }
+    add(&used, 151, 152);
+    add(&repo, 200, 201);
+}
+
+/// Each ref that can hold another worktree's work is enough to refuse, also the
+/// two a graph beside code had before each graph had its own. All that are
+/// there are named, as each must go.
+#[test]
+fn every_ref_that_holds_another_worktrees_work_counts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (alone, alone_path) = repository(dir.path());
+    let code = dir.path().join("code");
+    std::fs::create_dir(&code).expect("mkdir");
+    git(&code, &["init", "-q"]);
+    let commit = [
+        "-c",
+        "user.name=Dev",
+        "-c",
+        "user.email=dev@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "code",
+    ];
+    git(&code, &commit);
+    let shared = Repository::init_co_tenant(&code, "g", InitOptions::default()).expect("init");
+    add(&shared, 0, 3);
+
+    let own = [WORKSPACE, "refs/worktree/acetone/merge-head"];
+    let of_graph = [
+        "refs/worktree/acetone/g/workspace",
+        "refs/worktree/acetone/g/merge-head",
+    ];
+    for (repo, path, names) in [
+        (&alone, &alone_path, own.to_vec()),
+        (&shared, &code, [own, of_graph].concat()),
+    ] {
+        let (_, other_at) = add_worktree(path, &format!("other-{}", names.len()));
+        let head = git(path, &["rev-parse", "HEAD"]);
+        let refused = |expected: &[&str]| match rewrite_history(repo, &small_chunks()) {
+            Err(GraphError::OtherWorkspaces {
+                mut worktrees,
+                interrupted: false,
+            }) => {
+                assert_eq!(worktrees.len(), 1);
+                let (at, mut found) = worktrees.remove(0);
+                assert_eq!(at.file_name(), other_at.file_name());
+                found.sort();
+                let mut expected = expected.to_vec();
+                expected.sort();
+                assert_eq!(found, expected);
+            }
+            other => panic!("{expected:?}: expected a refusal, got {other:?}"),
+        };
+        for &name in &names {
+            git(&other_at, &["update-ref", name, head.trim()]);
+            refused(&[name]);
+            git(&other_at, &["update-ref", "-d", name]);
+        }
+        for name in &names {
+            git(&other_at, &["update-ref", name, head.trim()]);
+        }
+        refused(&names);
+    }
+}
+
+/// Another worktree may be written in while a migration lies interrupted.
+/// Finishing it then would strand that work, so it is refused before any ref
+/// moves, until the advice given is followed.
+#[test]
+fn resuming_does_not_strand_another_worktree() {
+    for moved in [0, 5] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, path) = repository(dir.path());
+        let (other, other_at) = add_worktree(&path, "other");
+        rewrite_history_with_hook(&repo, &small_chunks(), |journal| {
+            repo.store().write_refs_atomic(&journal.swings[..moved])?;
+            Err(GraphError::Migrate("power cut".into()))
+        })
+        .expect_err("stopped");
+        let mut tx = other.begin_write().expect("begin");
+        tx.put_node(&node(999), &NodeRecord::new([], BTreeMap::new()))
+            .expect("put");
+        tx.save().expect("save");
+
+        let before = refs(&path);
+        let pending = pending_migration(&repo).expect("read");
+        let message = match rewrite_history(&repo, &small_chunks()) {
+            Err(
+                err @ GraphError::OtherWorkspaces {
+                    interrupted: true, ..
+                },
+            ) => err.to_string(),
+            other => panic!("{moved}: expected a refusal, got {other:?}"),
+        };
+        for hint in [
+            other_at.to_str().expect("utf-8"),
+            WORKSPACE,
+            "do not commit",
+        ] {
+            assert!(message.contains(hint), "{message}");
+        }
+        // The worktree it was interrupted in is the one to finish it.
+        match rewrite_history(&other, &small_chunks()) {
+            Err(GraphError::OtherWorkspaces {
+                worktrees,
+                interrupted: true,
+            }) => assert_eq!(worktrees[0].0, path.canonicalize().expect("path")),
+            other => panic!("{moved}: expected a refusal, got {other:?}"),
+        }
+        assert_eq!(refs(&path), before, "{moved}: nothing moved");
+        assert_eq!(pending_migration(&repo).expect("read"), pending);
+
+        other.discard_workspace().expect("discard");
+        git(&other_at, &["update-ref", "-d", WORKSPACE]);
+        let report = rewrite_history(&repo, &small_chunks()).expect("resume");
+        assert_eq!(report.recovered, pending);
+        assert_eq!(
+            pending.expect("pending").backup_prefix(repo.namespace()),
+            Some("refs/acetone/migrate-backups/1/".to_owned())
+        );
+        assert_sound(&repo);
+        other.checkout_branch("side/one").expect("checkout");
+        add(&other, 150, 151);
+        assert_sound(&other);
+    }
+}
+
+/// If only the journal was left to clear, work in another worktree is on the new
+/// history already. The old run is finished, and the new one refuses as ever.
+#[test]
+fn a_finished_swing_does_not_hold_back_other_worktrees() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, path) = repository(dir.path());
+    let (other, _) = add_worktree(&path, "other");
+    rewrite_history_with_hook(&repo, &small_chunks(), |journal| {
+        repo.store().write_refs_atomic(&journal.swings)?;
+        Err(GraphError::Migrate("power cut".into()))
+    })
+    .expect_err("stopped");
+    other.checkout_branch("side/one").expect("checkout");
+    let mut tx = other.begin_write().expect("begin");
+    tx.put_node(&node(999), &NodeRecord::new([], BTreeMap::new()))
+        .expect("put");
+    tx.save().expect("save");
+    let err = rewrite_history(&repo, &small_chunks()).expect_err("another worktree");
+    assert!(
+        matches!(&err, GraphError::AfterRecovery { source, .. }
+            if matches!(**source, GraphError::OtherWorkspaces { interrupted: false, .. })),
+        "{err:?}"
+    );
+    assert_eq!(pending_migration(&repo).expect("read"), None);
+    add(&other, 150, 151);
+    assert_sound(&other);
+}
+
+/// Once an interrupted migration is finished, an error from the new one says so
+/// and where the old history is.
+#[test]
+fn an_error_after_a_resume_tells_of_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, path) = repository(dir.path());
+    rewrite_history_with_hook(&repo, &small_chunks(), |_| {
+        Err(GraphError::Migrate("power cut".into()))
+    })
+    .expect_err("stopped");
+    let tree = git(&path, &["rev-parse", "main^{tree}"]);
+    git(&path, &["update-ref", "refs/tags/odd", tree.trim()]);
+    let err = rewrite_history(&repo, &small_chunks()).expect_err("a tag on a tree");
+    let backups = "refs/acetone/migrate-backups/1/";
+    assert!(err.to_string().contains(backups), "{err}");
+    assert!(
+        matches!(&err, GraphError::AfterRecovery { source, .. }
+            if matches!(**source, GraphError::NotACommit { .. })),
+        "{err:?}"
+    );
+    assert_eq!(pending_migration(&repo).expect("read"), None);
+    assert_eq!(
+        refs(&path)
+            .keys()
+            .filter(|r| r.starts_with(backups))
+            .count(),
+        4
+    );
+}
+
+/// A merge whose conflicts were all resolved to what this branch had leaves the
+/// workspace as the commit is, but it is still a merge, and the commit it waits
+/// to join would be left on the old history.
+#[test]
+fn migrate_refuses_a_resolved_merge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, path) = repository(dir.path());
+    let set = |value: i64| {
+        let mut tx = repo.begin_write().expect("begin");
+        let props = BTreeMap::from([("v".to_owned(), Value::Int(value))]);
+        tx.put_node(&node(1), &NodeRecord::new([], props))
+            .expect("put");
+        tx.commit("set", &[], None).expect("commit");
+    };
+    set(100);
+    repo.checkout_branch("side/one").expect("checkout");
+    set(200);
+    repo.checkout_branch("main").expect("checkout");
+    let outcome = repo.merge("side/one", "merge").expect("merge");
+    assert!(matches!(outcome, MergeOutcome::Conflicts(_)));
+    repo.resolve_all(ResolveSide::Ours).expect("resolve");
+    assert_eq!(repo.workspace_manifest().expect("ws").conflicts, None);
+
+    let before = refs(&path);
+    let refused = rewrite_history(&repo, &small_chunks());
+    assert!(
+        matches!(refused, Err(GraphError::MergeInProgress)),
+        "{refused:?}"
+    );
+    assert_eq!(refs(&path), before);
+    let tx = repo.begin_write().expect("begin");
+    tx.commit("merged", &[], None).expect("finish the merge");
+    rewrite_history(&repo, &small_chunks()).expect("migrate");
+    assert_sound(&repo);
 }
 
 /// `inner`, but it runs `meanwhile` once, during the rewrite.

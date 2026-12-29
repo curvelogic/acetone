@@ -1125,11 +1125,14 @@ impl GitStore {
     }
 
     /// The other worktrees of this repository that hold any ref in `names`, as
-    /// paths to show a user, the main one first. A linked worktree counts
+    /// paths to show a user, each with the names it holds, the main one first. A linked worktree counts
     /// whether or not its directory still exists, until `git worktree prune`
     /// forgets it. One that cannot be read is an error, so that a guard built
     /// on this does not fail open.
-    pub fn other_worktrees_with_ref(&self, names: &[&str]) -> Result<Vec<PathBuf>, StoreError> {
+    pub fn other_worktrees_with_ref(
+        &self,
+        names: &[&str],
+    ) -> Result<Vec<(PathBuf, Vec<String>)>, StoreError> {
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         let same = |a: &Path, b: &Path| real(a) == real(b);
         let unreadable = |shown: &Path, e: &dyn std::fmt::Display| {
@@ -1144,15 +1147,18 @@ impl GitStore {
         };
         let mut found = Vec::new();
         let mut check = |repo: &gix::Repository, shown: PathBuf| -> Result<(), StoreError> {
+            let mut held = Vec::new();
             for name in names {
                 if repo
                     .try_find_reference(*name)
                     .map_err(|e| unreadable(&shown, &e))?
                     .is_some()
                 {
-                    found.push(shown);
-                    return Ok(());
+                    held.push((*name).to_owned());
                 }
+            }
+            if !held.is_empty() {
+                found.push((shown, held));
             }
             Ok(())
         };
