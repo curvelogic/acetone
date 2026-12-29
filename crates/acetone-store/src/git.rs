@@ -520,7 +520,7 @@ impl GitStore {
         let root = if header.kind() == gix::object::Kind::Commit {
             let data = self.read_object_checked(version, &header, header.kind(), WHAT)?;
             let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
-                .map_err(|e| StoreError::corrupt(WHAT, e.to_string()))?;
+                .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
             Hash::from_oid(commit.tree())
         } else {
             *version
@@ -561,7 +561,7 @@ impl GitStore {
                 .ok_or_else(|| StoreError::corrupt(WHAT, "tree object is missing"))?;
             let data = self.read_object_checked(&hash, &header, gix::object::Kind::Tree, WHAT)?;
             let tree = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
-                .map_err(|e| StoreError::corrupt(WHAT, e.to_string()))?;
+                .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
             Ok(tree.entries.iter().map(|e| (*e).into()).collect())
         };
         // Every name in a well laid out tree is lower-case hexadecimal of one
