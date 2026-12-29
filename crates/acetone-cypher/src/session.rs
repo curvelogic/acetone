@@ -30,8 +30,8 @@ use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
 use crate::exec::value::Value;
 use crate::exec::{
-    Governor, GraphSnapshot, GraphSource, NoProcedures, ProcedureProvider, QueryLimits,
-    QueryResult, StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
+    Governor, GraphSnapshot, GraphSource, ProcedureProvider, QueryLimits, QueryResult,
+    StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
     key_names_from_schema, virtual_diff_node,
 };
 
@@ -276,8 +276,9 @@ impl<'r> Session<'r> {
             repo: self.repo,
             base,
         };
+        let procedures = RepoProcedures { repo: self.repo };
         let (mut result, changes) =
-            execute_with_governor(&bound, &resolver, &NoProcedures, parameters, governor)?;
+            execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?;
         crate::persist::persist_changes_within(
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;

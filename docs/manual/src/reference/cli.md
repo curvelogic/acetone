@@ -94,7 +94,9 @@ Create a new acetone repository in `PATH` (default: `--repo`, or `.`).
 - `--co-tenant <GRAPH>` — create the graph as a **co-tenant** of an existing
   git repository, on its own ref namespace
   (`refs/heads/acetone/<GRAPH>/*`) alongside the code, instead of a
-  standalone repository. `GRAPH` names the graph.
+  standalone repository. `GRAPH` names the graph. Refused where the
+  repository already has branches of that graph, local or remote-tracking,
+  as a clone does: use `acetone attach`.
 
 ### `acetone attach`
 
@@ -103,12 +105,16 @@ graph's branches (as remote-tracking refs) but not its local-only state
 — the graph marker, the graph's `HEAD` pointer, local branches.
 `attach` recreates exactly those from `refs/remotes/…/acetone/…`,
 idempotently: an existing local branch is never moved, and a graph
-`HEAD` you have since pointed elsewhere is never reset, so re-running
-it is always safe. With several attachable graphs, pick one with the
-global `--graph` flag; with none, it refuses cleanly. `clone` +
-`attach` is the whole dance — and the blessed alternative to running
-`init` in a clone. No workspace is provisioned: the graph's committed
-state reads immediately, and the first write materialises the
+`HEAD` you have since pointed at another branch is never reset, so
+re-running it is always safe. Where no remote-tracking ref carries a
+graph, it attaches the local branches instead: that is what a `git clone
+--bare` holds. A `git clone --mirror` copies the graph's `HEAD` as a
+commit rather than a branch, and `attach` puts it back on a branch at
+that commit, `main` if it is there. With several attachable graphs, pick
+one with the global `--graph` flag; with none, it refuses cleanly.
+`clone` + `attach` is the whole dance — and the blessed alternative to
+running `init` in a clone. No workspace is provisioned: the graph's
+committed state reads immediately, and the first write materialises the
 workspace.
 
 ### `acetone status`
@@ -540,8 +546,10 @@ else as a string.
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 
 Insert or replace a node. `--prop` sets a non-key property and may be
-repeated. Declared constraints (`--require`, `--unique`) are enforced as on
-the Cypher write path; a write to an undeclared label stays raw.
+repeated. The label must be declared, as in Cypher, with a key of one
+property; `--prop` cannot give that property a second value. Declared
+constraints (`--require`, `--unique`) are enforced as on the Cypher write
+path.
 
 ### `acetone get-node <LABEL> <KEY>`
 

@@ -11,35 +11,12 @@
 //! something the seek guard may rely on, and the reachability corollary: the
 //! whole path exercised through the binary, not the library.
 
-use std::path::Path;
-use std::process::{Command, Output};
-
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("utf8")
-}
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
-}
+use crate::common::{acetone, init, shell, stderr, stdout};
 
 /// A repository with `Host` declared, keyed on `hostname`.
 fn repo_with_host(dir: &tempfile::TempDir, types: &[&str]) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let mut args = vec!["declare-label", "Host", "--key", "hostname"];
     for t in types {
         args.push("--type");
@@ -89,7 +66,7 @@ fn every_type_name_is_accepted() {
 fn malformed_type_flags_are_rejected() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let cases: &[(&str, &str)] = &[
         // No colon at all.
@@ -124,7 +101,7 @@ fn declaring_one_property_twice_is_an_error_not_last_wins() {
     // about the type an index probe will trust.
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let out = acetone(
         &repo,
@@ -372,24 +349,12 @@ fn the_shell_declare_label_form_takes_types_too() {
     // added to one and not the other is half an interface.
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    use std::io::Write;
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(b":declare-label Host --key hostname --type os:string\n:schema\n")
-        .expect("write");
-    let out = child.wait_with_output().expect("wait");
+    let out = shell(
+        &repo,
+        ":declare-label Host --key hostname --type os:string\n:schema\n",
+    );
     let text = stdout(&out);
     assert!(
         text.contains("\"os\": string"),
@@ -457,28 +422,14 @@ fn declaring_a_type_and_writing_conforming_values_in_one_transaction_succeeds() 
     // land in one workspace before any commit.
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    use std::io::Write;
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(
-            b":declare-label Host --key hostname --type cores:int\n\
+    let out = shell(
+        &repo,
+        ":declare-label Host --key hostname --type cores:int\n\
               CREATE (h:Host {hostname: 'h1', cores: 4})\n\
               MATCH (h:Host) RETURN h.cores AS c\n",
-        )
-        .expect("write");
-    let out = child.wait_with_output().expect("wait");
+    );
     let text = stdout(&out);
     assert!(
         text.contains('4'),
@@ -697,7 +648,7 @@ fn a_cli_built_graph_answers_a_string_key_lookup_like_the_scan() {
 fn rel_property_types_round_trip_through_the_cli() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path();
-    assert!(init(repo).status.success(), "init");
+    init(repo);
     assert!(
         acetone(repo, &["declare-label", "Host", "--key", "hostname"])
             .status

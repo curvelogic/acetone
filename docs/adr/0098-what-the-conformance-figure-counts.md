@@ -9,7 +9,8 @@ runner reported no failures at all, and two of its rules made that so:
 
 - A query that the TCK refuses at compile time and acetone accepts was
   "unsupported (compile classification)", together with queries acetone refuses
-  with a different error. 209 scenarios were of the first kind.
+  with a different error. 209 scenarios were of the first kind when this was
+  decided.
 - Any refusal of a query containing a word such as `SET` or `CREATE` was
   "deferred syntax". So a valid write that acetone cannot parse or bind was a
   design decision, and a word in a string literal could have the same effect.
@@ -43,8 +44,11 @@ earlier than `docs/conformance.md` and gave a different pass rate.
 
 ## Consequences
 
-- Failures go from 0 to 217. Passes rise by five, from scenarios that were not
-  run before. No engine code changed.
+- Failures went from 0 to 217 when this was measured, and passes rose by five,
+  from scenarios that were not run before. No engine code changed. Two engine
+  fixes made at the same time (acetone-7qw.24, acetone-ujss.3) then turned four
+  of the failures into passes, which left 213. Running the scenarios that the
+  harness used to skip (acetone-953m.8) adds six, which makes 219.
 - One scenario run for the first time gives a wrong result: `keys(n)` lists a
   property that was created as null.
 - Every other unsupported scenario is counted by its reason, so the part that
