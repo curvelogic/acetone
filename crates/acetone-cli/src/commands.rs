@@ -142,6 +142,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             label,
             edge,
             out,
+            spreadsheet,
         } => crate::export::run(
             repo_path,
             graph,
@@ -149,6 +150,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             label.as_deref(),
             edge.as_deref(),
             out.as_deref(),
+            spreadsheet,
         ),
         Command::PutNode { label, key, prop } => put_node(repo_path, graph, &label, &key, &prop),
         Command::Rekey {
@@ -1317,6 +1319,26 @@ pub(crate) enum SchemaApplyOutcome {
     Applied(usize),
 }
 
+/// The largest schema document `schema apply` reads, here and in the daemon.
+pub(crate) const SCHEMA_DOCUMENT_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Read a schema document, up to [`SCHEMA_DOCUMENT_MAX_BYTES`].
+fn read_schema_document(source: impl std::io::Read, what: &str) -> Result<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    source
+        .take(SCHEMA_DOCUMENT_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {what}"))?;
+    if bytes.len() > SCHEMA_DOCUMENT_MAX_BYTES {
+        anyhow::bail!(
+            "{what} is over the {} MiB limit",
+            SCHEMA_DOCUMENT_MAX_BYTES / (1024 * 1024)
+        );
+    }
+    String::from_utf8(bytes).with_context(|| format!("reading {what}"))
+}
+
 pub(crate) fn schema_apply(
     repo_path: &Path,
     graph: Option<&str>,
@@ -1324,15 +1346,11 @@ pub(crate) fn schema_apply(
     dry_run: bool,
 ) -> Result<()> {
     let text = if file == "-" {
-        use std::io::Read;
-        let mut buf = String::new();
-        std::io::stdin()
-            .read_to_string(&mut buf)
-            .context("reading the schema document from stdin")?;
-        buf
+        read_schema_document(std::io::stdin(), "the schema document from stdin")?
     } else {
-        std::fs::read_to_string(file)
-            .with_context(|| format!("reading schema document {file:?}"))?
+        let what = format!("schema document {file:?}");
+        let opened = std::fs::File::open(file).with_context(|| format!("reading {what}"))?;
+        read_schema_document(opened, &what)?
     };
     let repo = open(repo_path, graph)?;
     match schema_apply_core(&repo, &text, dry_run, |line| outln!("{line}"))? {

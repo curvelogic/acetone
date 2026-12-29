@@ -160,7 +160,8 @@ Streamed frame vocabulary (each carries the request's `id`):
   sync.
 - **`commit`** `{message, trailer?, allow_empty?, author?}` → `ok {"commit":
   <hex>}`. `trailer` is an array of `"Key=value"` strings recorded as
-  commit trailers.
+  commit trailers. A `message` whose last paragraph reads as an
+  `Acetone-…` trailer is refused.
 - **`author`** (on `commit`, `import` and `merge`) is `{"name":
   <string>, "email": <string>}`, the commit's git author. Absent or
   `null`, the commit is authored by the neutral `acetone
@@ -216,7 +217,8 @@ Streamed frame vocabulary (each carries the request's `id`):
   before/after, endpoint metadata, merge conflicts) streamed as
   outbound `chunk` frames: the structured JSON document with
   `json: true` (byte-identical to `acetone report --json` stdout), the
-  markdown artefact otherwise. Terminal `ok {"nodes", "edges",
+  markdown artefact otherwise, with everything that comes from the graph
+  in code spans. Terminal `ok {"nodes", "edges",
   "conflicts"}` counts.
 
 An unknown verb is a typed `unknown-verb` error naming the served set;

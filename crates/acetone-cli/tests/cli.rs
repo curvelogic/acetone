@@ -4092,11 +4092,13 @@ fn report_conflict_items_carry_typed_keys_matching_the_change_list() {
     assert!(out.status.success(), "{}", stderr(&out));
     let md = stdout(&out);
     assert!(
-        md.contains("- cell `Person` [\"acme\",7]: `team` base \"core\""),
+        md.contains("- cell `Person` `[\"acme\",7]`: `team` base `\"core\"`"),
         "{md}"
     );
     assert!(
-        md.contains("- cell `Person` [\"acme\",7] KNOWS \u{2192} `Person` [\"acme\",8]: `since`"),
+        md.contains(
+            "- cell `Person` `[\"acme\",7]` `KNOWS` \u{2192} `Person` `[\"acme\",8]`: `since`"
+        ),
         "{md}"
     );
     assert!(!md.contains("\\\""), "no escaped quotes: {md}");

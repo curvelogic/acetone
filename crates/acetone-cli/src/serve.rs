@@ -1209,7 +1209,7 @@ fn run_report(
 /// streams to its own bound in a later unit. Overridable via
 /// `ACETONE_SERVE_PAYLOAD_MAX_BYTES` so a test can exercise the cap without a
 /// 16 MiB payload (the production default otherwise stands).
-const SCHEMA_APPLY_MAX_BYTES: usize = 16 * 1024 * 1024;
+const SCHEMA_APPLY_MAX_BYTES: usize = crate::commands::SCHEMA_DOCUMENT_MAX_BYTES;
 
 /// Total-size cap on a streamed `import` source. Imports can be large, so
 /// this is generous (1 GiB) — the honest ceiling is the daemon's own disk,

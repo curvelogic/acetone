@@ -18,6 +18,24 @@ fine.)
 
 ### Changed
 
+- **The markdown change report puts everything from the graph in code
+  spans** (ADR-0091): names, keys, values and commit subjects, with
+  invisible characters in names escaped. **What to do:** a script that
+  reads the markdown should read `report --json` instead, which has not
+  changed.
+
+- **CSV can be opened safely in a spreadsheet.** `query --format csv` gives
+  text that starts with `=`, `+`, `-` or `@` a leading apostrophe, unless it
+  is a number. `export --format csv` still writes the exact text; its new
+  `--spreadsheet` option does the same as `query`. JSON exports write
+  direction-changing characters as `\uXXXX`, which reads back the same.
+
+- **The text of a commit message may not set an `Acetone-…` trailer.** Those
+  record where imported data came from; give one with `--trailer`. Other
+  trailers, such as `Signed-off-by:`, work as before.
+
+- **`schema apply` reads at most 16 MiB**, as the daemon already did.
+
 - **Breaking: `acetone fsck` treats a wrong index or reverse edge map as an
   error and exits non-zero** (acetone-i0at.3). Queries answer from these
   maps, so a wrong one gives wrong rows; until now it was only an advisory.

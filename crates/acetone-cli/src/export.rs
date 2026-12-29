@@ -27,6 +27,7 @@
 //! rejected rather than silently mis-exported (see `edge_table`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::IsTerminal;
 use std::path::Path;
 
 use acetone_core::model::Value;
@@ -36,10 +37,13 @@ use acetone_core::model::schema::SchemaEntry;
 use anyhow::{Context, Result, bail};
 
 use crate::output::outln;
+use crate::value::sanitise_identifier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
     Csv,
+    /// CSV whose text cells a spreadsheet cannot run ([`spreadsheet_text`]).
+    SpreadsheetCsv,
     Json,
     Ndjson,
 }
@@ -55,7 +59,7 @@ impl Format {
     }
     fn ext(self) -> &'static str {
         match self {
-            Format::Csv => "csv",
+            Format::Csv | Format::SpreadsheetCsv => "csv",
             Format::Json => "json",
             Format::Ndjson => "ndjson",
         }
@@ -70,8 +74,13 @@ pub fn run(
     label: Option<&str>,
     edge: Option<&str>,
     out: Option<&Path>,
+    spreadsheet: bool,
 ) -> Result<()> {
-    let format = Format::parse(format)?;
+    let format = match Format::parse(format)? {
+        Format::Csv if spreadsheet => Format::SpreadsheetCsv,
+        _ if spreadsheet => bail!("--spreadsheet applies to --format csv only"),
+        format => format,
+    };
     let repo = crate::commands::open(repo_path, graph)?;
     let snapshot = repo.workspace_snapshot()?;
     let schema = snapshot.schema_entries()?;
@@ -84,12 +93,20 @@ pub fn run(
         (Some(label), None) => {
             let table = node_table(&nodes, &key_names, label);
             write_table(&table, format, out)?;
-            outln!("exported {} {} node(s)", table.rows.len(), label);
+            outln!(
+                "exported {} {} node(s)",
+                table.rows.len(),
+                sanitise_identifier(label)
+            );
         }
         (None, Some(rtype)) => {
             let table = edge_table(&edges, rtype)?;
             write_table(&table, format, out)?;
-            outln!("exported {} {} edge(s)", table.rows.len(), rtype);
+            outln!(
+                "exported {} {} edge(s)",
+                table.rows.len(),
+                sanitise_identifier(rtype)
+            );
         }
         (None, None) => {
             let dir = out.context("exporting the whole graph needs --out <dir>")?;
@@ -270,13 +287,21 @@ fn export_all(
         let table = node_table(nodes, key_names, label);
         let path = dir.join(safe_filename(label, "", format)?);
         write_table(&table, format, Some(&path))?;
-        outln!("exported {} node(s) → {}", table.rows.len(), path.display());
+        outln!(
+            "exported {} node(s) → {}",
+            table.rows.len(),
+            sanitise_identifier(&path.display().to_string())
+        );
     }
     for rtype in &rtypes {
         let table = edge_table(edges, rtype)?;
         let path = dir.join(safe_filename(rtype, "rel-", format)?);
         write_table(&table, format, Some(&path))?;
-        outln!("exported {} edge(s) → {}", table.rows.len(), path.display());
+        outln!(
+            "exported {} edge(s) → {}",
+            table.rows.len(),
+            sanitise_identifier(&path.display().to_string())
+        );
     }
     Ok(())
 }
@@ -306,7 +331,8 @@ pub(crate) fn safe_filename(name: &str, prefix: &str, format: Format) -> Result<
 /// frames (acetone-zavr.4), so the two surfaces cannot drift.
 pub(crate) fn render_table(table: &Table, format: Format) -> String {
     match format {
-        Format::Csv => to_csv(table),
+        Format::Csv => to_csv(table, false),
+        Format::SpreadsheetCsv => to_csv(table, true),
         Format::Json => to_json(table, false),
         Format::Ndjson => to_json(table, true),
     }
@@ -318,18 +344,36 @@ fn write_table(table: &Table, format: Format, out: Option<&Path>) -> Result<()> 
     match out {
         Some(path) => std::fs::write(path, text)
             .with_context(|| format!("writing export to {}", path.display()))?,
+        // A pipe gets the exact text; a person's terminal gets what is safe
+        // to show.
+        None if std::io::stdout().is_terminal() => outln!("{}", for_terminal(text.trim_end())),
         None => outln!("{}", text.trim_end()),
     }
     Ok(())
 }
 
-fn to_csv(table: &Table) -> String {
+/// `text` as it may be shown on a terminal, line breaks kept.
+fn for_terminal(text: &str) -> String {
+    text.split('\n')
+        .map(crate::value::sanitise_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn to_csv(table: &Table, spreadsheet: bool) -> String {
+    let text_cell = |text: String| {
+        if spreadsheet {
+            spreadsheet_text(text)
+        } else {
+            text
+        }
+    };
     let mut out = String::new();
     out.push_str(
         &table
             .columns
             .iter()
-            .map(|c| csv_field(c))
+            .map(|c| csv_field(&text_cell(c.clone())))
             .collect::<Vec<_>>()
             .join(","),
     );
@@ -339,6 +383,7 @@ fn to_csv(table: &Table) -> String {
             .columns
             .iter()
             .map(|col| match row.get(col) {
+                Some(v @ Value::String(_)) => csv_field(&text_cell(csv_cell(v))),
                 Some(v) => csv_field(&csv_cell(v)),
                 None => String::new(),
             })
@@ -350,6 +395,8 @@ fn to_csv(table: &Table) -> String {
     out
 }
 
+/// JSON text. Characters that would change how a terminal shows the text are
+/// written as `\uXXXX`, which a parser reads back as the same character.
 fn to_json(table: &Table, ndjson: bool) -> String {
     let objects: Vec<serde_json::Value> = table
         .rows
@@ -363,7 +410,7 @@ fn to_json(table: &Table, ndjson: bool) -> String {
             serde_json::Value::Object(map)
         })
         .collect();
-    if ndjson {
+    let text = if ndjson {
         objects
             .iter()
             .map(|o| serde_json::to_string(o).expect("json"))
@@ -371,7 +418,8 @@ fn to_json(table: &Table, ndjson: bool) -> String {
             .join("\n")
     } else {
         serde_json::to_string_pretty(&objects).expect("json")
-    }
+    };
+    crate::json::escape_residual_controls(&text)
 }
 
 /// A CSV cell rendering of a scalar/list value (lists as JSON text). Bytes and
@@ -406,8 +454,23 @@ fn json_of(value: &Value) -> serde_json::Value {
     }
 }
 
+/// `text` as a cell a spreadsheet keeps as text. Spreadsheets run a cell that
+/// starts with `=`, `+`, `-` or `@` (or their full-width forms, or a tab or
+/// carriage return before one) as a formula; a leading apostrophe marks it as
+/// text. A number is left as it is.
+pub(crate) fn spreadsheet_text(text: String) -> String {
+    let formula = text.starts_with([
+        '=', '+', '-', '@', '\t', '\r', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+    ]);
+    if formula && text.parse::<f64>().is_err() {
+        format!("'{text}")
+    } else {
+        text
+    }
+}
+
 /// Quote a CSV field when it contains a comma, quote, or newline (RFC 4180).
-fn csv_field(text: &str) -> String {
+pub(crate) fn csv_field(text: &str) -> String {
     if text.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
@@ -477,7 +540,7 @@ mod tests {
             &[("note", Value::String("has \"quote\"".into()))],
         )];
         let table = node_table(&nodes, &key_names(&schema()), "Host");
-        let csv = to_csv(&table);
+        let csv = to_csv(&table, false);
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines[0], "name,note");
         assert_eq!(lines[1], "\"a,b\",\"has \"\"quote\"\"\"");

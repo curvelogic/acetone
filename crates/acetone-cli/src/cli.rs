@@ -504,6 +504,12 @@ pub enum Command {
         /// table with no `--out` goes to stdout.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
+        /// With `--format csv`, write a file that is safe to open in a
+        /// spreadsheet: text that would run as a formula (it starts with
+        /// `=`, `+`, `-` or `@`) gets a leading apostrophe. Such a file does
+        /// not import back exactly.
+        #[arg(long)]
+        spreadsheet: bool,
     },
     /// Run an openCypher read query against the graph.
     #[command(visible_alias = "cypher")]
