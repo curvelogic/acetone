@@ -549,4 +549,5 @@ List nodes in key order, optionally restricted to one primary label. Takes
 
 Change a node's key. A key change is modelled as delete-plus-create in one
 commit (Invariant #3: `SET` can never change a key); incident edges are
-rewritten onto the new key.
+rewritten onto the new key. The commit holds the rekey alone, so it is refused
+while the workspace has uncommitted changes or a merge is in progress.

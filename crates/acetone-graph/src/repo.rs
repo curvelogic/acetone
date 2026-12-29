@@ -1202,54 +1202,73 @@ impl Repository {
         Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
     }
 
+    /// Refuse an operation that rewrites the graph and commits, unless a commit
+    /// would hold that rewrite alone: on a branch, with no merge in progress
+    /// and no uncommitted changes. Call it under the write lock, before staging
+    /// anything.
+    fn check_ready_to_rewrite(&self) -> Result<(), GraphError> {
+        if self.current_branch()?.is_none() {
+            return Err(GraphError::NoCurrentBranch);
+        }
+        if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
+            return Err(GraphError::MergeInProgress);
+        }
+        if self.is_dirty()? {
+            return Err(GraphError::DirtyWorkspace);
+        }
+        Ok(())
+    }
+
     /// Rekey a node: change its identity from `old` to `new`. A key change
     /// is modelled as delete-plus-create (Invariant #3, spec §5.9): in one
     /// transaction the old node and its incident edges are removed and
     /// recreated under the new key with the same records, then committed —
-    /// a single commit whose diff shows the transition. Errors if `old` is
-    /// absent, if `new` already exists, or if `old == new`.
+    /// a single commit whose diff shows the transition.
+    ///
+    /// Refuses, before writing anything: the same key
+    /// ([`GraphError::RekeySameKey`]); another label
+    /// ([`GraphError::RekeyAcrossLabels`]), since that changes what the node
+    /// is, not only its name; a merge in progress or uncommitted changes, which
+    /// the commit would take in; a key of another length than the label's
+    /// ([`GraphError::KeyLengthMismatch`]); an absent `old`; and a taken `new`.
     pub fn rekey(&self, old: &NodeKey, new: &NodeKey, message: &str) -> Result<Hash, GraphError> {
         if old == new {
-            return Err(GraphError::RekeyConflict {
+            return Err(GraphError::RekeySameKey {
                 label: new.label().to_string(),
                 key: render_node_key(new),
+            });
+        }
+        // Collapsing one entity into another across labels is `identify`
+        // (ADR-0071), which can share `move_node` but not this rule.
+        if old.label() != new.label() {
+            return Err(GraphError::RekeyAcrossLabels {
+                old: old.label().to_string(),
+                new: new.label().to_string(),
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         // Read the workspace this transaction locked.
         let snapshot = self.workspace_snapshot()?;
-        let record = snapshot
-            .get_node(old)?
-            .ok_or_else(|| GraphError::NoSuchNode {
-                label: old.label().to_string(),
-                key: render_node_key(old),
-            })?;
-        if snapshot.get_node(new)?.is_some() {
-            return Err(GraphError::RekeyConflict {
-                label: new.label().to_string(),
-                key: render_node_key(new),
+        let declared = snapshot
+            .schema_entries()?
+            .into_iter()
+            .find_map(|entry| match entry {
+                SchemaEntry::Label { name, def } if name == old.label() => Some(def.key().to_vec()),
+                _ => None,
             });
-        }
-        // Rewrite every incident edge onto the new endpoint (delete old,
-        // put new) so no edge is left dangling.
-        for (edge, edge_record) in snapshot.edges()? {
-            let touches_src = edge.src() == old;
-            let touches_dst = edge.dst() == old;
-            if !touches_src && !touches_dst {
-                continue;
+        if let Some(names) = declared {
+            for key in [old, new] {
+                if key.key().len() != names.len() {
+                    return Err(GraphError::KeyLengthMismatch {
+                        label: old.label().to_string(),
+                        key: names,
+                        got: key.key().len(),
+                    });
+                }
             }
-            let src = if touches_src { new } else { edge.src() };
-            let dst = if touches_dst { new } else { edge.dst() };
-            let rekeyed =
-                EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
-            txn.delete_edge(&edge)?;
-            txn.put_edge(&rekeyed, &edge_record)?;
         }
-        // Delete the old node before creating the new one (ordering per
-        // map): a same-label rekey shares neither key, so this is a plain
-        // move, but the delete-before-put discipline keeps it robust.
-        txn.delete_node(old)?;
-        txn.put_node(new, &record)?;
+        move_node(&mut txn, &snapshot, old, new)?;
         txn.commit(message, &[], None)
     }
 
@@ -1274,6 +1293,9 @@ impl Repository {
     ///   discriminator properties (the discriminator is part of the key, so
     ///   two regimes cannot be reconciled) or conflicting property types.
     ///
+    /// Refuses a merge in progress or uncommitted changes, before writing
+    /// anything: the commit would take them in.
+    ///
     /// Workspace-level: it rewrites the current workspace and commits, so
     /// queries at *past* versions still see `old`. A history-rewriting
     /// variant (a `FormatTransform`) is future work.
@@ -1290,6 +1312,7 @@ impl Repository {
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         let snapshot = self.workspace_snapshot()?;
 
         // Partition edges: those to rename (type == old), and the encoded
@@ -2556,6 +2579,50 @@ impl Repository {
             }),
         }
     }
+}
+
+/// Stage moving the node at `old`, with its record and every incident edge, to
+/// `new`. Errors if `old` is absent or `new` is taken.
+fn move_node(
+    txn: &mut Transaction<'_>,
+    snapshot: &Snapshot<'_>,
+    old: &NodeKey,
+    new: &NodeKey,
+) -> Result<(), GraphError> {
+    let record = snapshot
+        .get_node(old)?
+        .ok_or_else(|| GraphError::NoSuchNode {
+            label: old.label().to_string(),
+            key: render_node_key(old),
+        })?;
+    if snapshot.get_node(new)?.is_some() {
+        return Err(GraphError::RekeyConflict {
+            label: new.label().to_string(),
+            key: render_node_key(new),
+        });
+    }
+    // Rewrite every incident edge onto the new endpoint (delete old, put new)
+    // so no edge is left dangling. An edge from the node to itself leads both
+    // ways: it is taken once, among those leading out.
+    let mut incident = snapshot.out_edges(old)?;
+    incident.extend(
+        snapshot
+            .in_edges(old)?
+            .into_iter()
+            .filter(|(edge, _)| edge.src() != old),
+    );
+    for (edge, record) in incident {
+        let src = if edge.src() == old { new } else { edge.src() };
+        let dst = if edge.dst() == old { new } else { edge.dst() };
+        let moved = EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
+        txn.delete_edge(&edge)?;
+        txn.put_edge(&moved, &record)?;
+    }
+    // Delete the old node before creating the new one (ordering per map): a
+    // same-label move shares neither key, so this is a plain move, but the
+    // delete-before-put discipline keeps it robust.
+    txn.delete_node(old)?;
+    txn.put_node(new, &record)
 }
 
 /// Render a node key's values for an error message (`[a, 1]`-style),

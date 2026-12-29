@@ -47,6 +47,16 @@ fine.)
   to rename them. To attach such a graph in a fresh clone, name it with
   `--graph`.
 
+- **Breaking: `rekey` and `rename-rel-type` refuse uncommitted changes and a
+  merge in progress** (acetone-dxhx.6), before writing anything. Their commit
+  used to take in whatever else was in the workspace, and a rekey during a
+  merge completed it and dropped both sides of a conflict on that node. **What
+  to do:** commit, `acetone discard`, or finish the merge first. A rekey to
+  the same key, or of a label whose key has several properties, now says so.
+  The library's `rekey` no longer changes a node's label. A rekey reads only
+  the node's own edges, not every edge. Format impact: none. Library: new
+  `GraphError::RekeySameKey`, `RekeyAcrossLabels` and `KeyLengthMismatch`.
+
 - **Breaking: typed conflict keys in the change report and the daemon's
   `merge` reply.** `acetone report --json` (and the daemon's `report`
   verb) is now `report_version` 2: each `conflicts.items[]` entry names
