@@ -915,9 +915,22 @@ impl Repository {
     }
 
     /// The commit a merge in progress takes as `ours`: the tip of the branch
-    /// it will advance. Refused with no branch checked out, where the
-    /// checked-out commit need not be the merge's.
-    fn merge_ours(&self) -> Result<Hash, GraphError> {
+    /// it will advance. With `HEAD` detached, the checked-out commit need not
+    /// be that one, so it is the commit the workspace records it started from
+    /// (ADR-0089), and [`GraphError::MergeState`] if it records none.
+    pub fn merge_ours(&self) -> Result<Hash, GraphError> {
+        if self.current_branch()?.is_none()
+            && let Some(target) = self.workspace_ref_target()?
+            && let Some(WorkspaceStart::Commit(ours)) = self.store.workspace_start(&target)?
+        {
+            return Ok(ours);
+        }
+        self.merge_branch_tip()
+    }
+
+    /// The tip of the branch a merge in progress will advance, for what
+    /// finishes or drops the merge. Refused with no branch checked out.
+    fn merge_branch_tip(&self) -> Result<Hash, GraphError> {
         if self.current_branch()?.is_none() {
             return Err(GraphError::MergeState(
                 "merge in progress but no branch is checked out; point HEAD back \
@@ -1679,7 +1692,7 @@ impl Repository {
         if !has_merge_head && !has_conflicts {
             return Err(GraphError::MergeState("no merge in progress to abort"));
         }
-        let ours = self.merge_ours()?;
+        let ours = self.merge_branch_tip()?;
         // Three steps, ordered so that a crash between any two leaves either
         // the merge still in progress (as if the abort had not started) or a
         // half-aborted state that `commit` refuses and a re-run abort
@@ -1945,9 +1958,7 @@ impl Repository {
         // any violation as a conflict. A completing merge always has a branch
         // tip and a base (the branch is frozen at `ours` for the whole merge);
         // their absence means a corrupt or injected MERGE_HEAD.
-        let tip = self.head_commit()?.ok_or(GraphError::MergeState(
-            "merge in progress but the branch is unborn",
-        ))?;
+        let tip = self.merge_ours()?;
         // Defensive (acetone-mws, m2 — the same guard `commit` applies): a
         // MERGE_HEAD already in the branch tip's history is stale, a prior
         // completion whose `delete_ref` failed. There is no live merge to
@@ -1996,7 +2007,7 @@ impl Repository {
         let theirs = self
             .merge_head()?
             .ok_or(GraphError::MergeState("no merge in progress"))?;
-        let ours = self.merge_ours()?;
+        let ours = self.merge_branch_tip()?;
         let source = self.manifest_at_commit(&match side {
             ResolveSide::Ours => ours,
             ResolveSide::Theirs => theirs,
@@ -3359,7 +3370,7 @@ fn provision_empty_workspace(
 /// The names of every co-tenant graph marker in `store`, stripped and
 /// sorted (acetone-j6ui). `list_refs` returns direct refs sorted by full
 /// name, and the prefix is common, so the stripped names are sorted too.
-fn list_graph_names(store: &GitStore) -> Result<Vec<String>, GraphError> {
+pub(crate) fn list_graph_names(store: &GitStore) -> Result<Vec<String>, GraphError> {
     Ok(store
         .list_refs(GRAPHS_REF_PREFIX)?
         .into_iter()

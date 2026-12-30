@@ -492,7 +492,12 @@ pub(crate) fn status(repo_path: &Path, graph: Option<&str>, json: bool) -> Resul
     outln!("workspace: {}", if dirty { "dirty" } else { "clean" });
     // A merge in progress: show how many conflicts remain to resolve.
     if let Some(remaining) = merge_remaining {
-        if remaining == 0 {
+        if remaining == 0 && branch.is_none() {
+            outln!(
+                "merge: in progress, all conflicts resolved — point HEAD back at the branch \
+                 the merge was started on, then `acetone commit` to finish"
+            );
+        } else if remaining == 0 {
             outln!("merge: in progress, all conflicts resolved — run `acetone commit` to finish");
         } else if merge_has_graph {
             outln!(
