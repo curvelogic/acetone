@@ -27,10 +27,35 @@ argument.
 
 ### `--json`
 
-The read commands `status`, `log`, `branch`, `diff`, `list-nodes`, `get-node`
-and `schema` take `--json` and emit a single machine-readable JSON document.
-Property values, labels and commit text are escaped on the way out, so hostile
-graph data never reaches the terminal raw.
+Every command takes `--json` and prints a single JSON document, except
+`init`, `attach`, `import`, `export`, `query` (which has `--format json`),
+`schema apply`, `serve` and `shell`. Property values, labels and commit text
+are escaped on the way out, so hostile graph data never reaches the terminal
+raw.
+
+For `commit`, `checkout`, `discard`, `merge`, `resolve` and `fsck` the document
+is what the [daemon](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md)
+answers for the verb of that name. `fsck` adds `findings`, a list of texts, and
+`resolve` adds `violations`, what is still wrong with the resolved graph. The
+others that write print:
+
+| Command | Document |
+|---|---|
+| `declare-label`, `declare-rel-type`, `declare-index` | the declaration, as `schema --json` lists it |
+| `put-node` | the node, as `get-node --json` prints it |
+| `put-edge` | the relationship's `rel_type`, `src`, `dst` and `disc`, as in `diff --json` |
+| `rekey`, `rename-rel-type` | `commit`, `old` and `new` |
+| `reindex` | `{"reindexed": true}` |
+| `migrate` | `commits_rewritten`, `refs_updated`, `tags_rewritten`, `backup` (where the old history is kept, or null) and `recovered` (the `transform` and `backup` of an interrupted migration that was finished first, or null) |
+| `gc` | counts of what was packed, deleted and kept, and `expiry_skipped`, why nothing unreachable was deleted, or null |
+
+A `--json` command that fails prints `{"error": {"kind", "message"}}` instead.
+The message is the one on stderr. The kind is one of the daemon's
+[error kinds](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md#error-kinds),
+or `other` for an error that does not come from the graph library. Three
+failures print their usual document and no error: a node that `get-node` or
+`blame` does not find (`null`), a merge that stops on conflicts, and an `fsck`
+that finds errors. After a usage error stdout is empty.
 
 > **Stability:** the JSON *shape* is **unstable pre-1.0** and may change at any
 > minor release, with the change noted in the CHANGELOG. The CLI is its own
@@ -57,16 +82,23 @@ the file formats are `csv`, `json` and `ndjson`.
 
 ### Exit codes
 
-Verified against the binary:
+| Code | Meaning |
+|---|---|
+| 0 | Done. |
+| 1 | Any failure without a code of its own, a node that `get-node` or `blame` does not find included. |
+| 2 | A usage error: an unknown command or flag, or a missing argument. The usage text is on stderr. |
+| 3 | Conflicts are left: `merge` stopped on them, or `commit` cannot complete the merge until they are resolved. |
+| 4 | `fsck` found errors. One that could not check exits 1. |
+| 5 | Another writer was at work. Run the command again. If the message names a lock that a dead process left, remove it first. |
 
-- **0** — success.
-- **1** — an operational error; the message goes to stderr prefixed `error:`.
-  Two deliberate uses: `get-node` on a miss exits 1 (with `--json` it also
-  prints `null` to stdout, so a script can parse the result *and* detect
-  absence from the exit code), and `fsck` exits non-zero when any
-  error-severity finding exists.
-- **2** — a usage error (unknown command or flag, missing argument), with the
-  usage text on stderr.
+The message goes to stderr, prefixed `error:`. `shell` with its input from a
+pipe or a file runs every statement, says on stderr which failed, and exits 1
+at the end if any did.
+
+There is one exception. If the reader of stdout goes away before a result
+ends, as in `acetone log | head -1`, the command stops quietly and exits 0. So
+do not take the exit code of `fsck` or `merge` through a pipe that may close
+early.
 
 ### Relationship to git
 
@@ -120,7 +152,7 @@ workspace.
 ### `acetone status`
 
 Show the current branch, head commit and workspace state (clean, dirty or
-merging). Takes `--json`.
+merging).
 
 ### `acetone commit -m <MESSAGE> [--trailer KEY=VALUE]... [--author <AUTHOR>]`
 
@@ -221,7 +253,7 @@ Merge another version into the current branch. The workspace must be clean
 and a branch checked out; fast-forwards when possible, otherwise a clean
 three-way merge writes a two-parent merge commit. Conflicts — cell-level (a
 key edited incompatibly) or graph-level (a dangling edge or broken schema
-constraint) — enter a merge-in-progress state: resolve cell conflicts with
+constraint) — enter a merge-in-progress state and exit 3: resolve cell conflicts with
 `acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
 conflicted property (a write resolves only the properties it names), repair
 graph violations by editing the graph, then `acetone commit` to complete (it
@@ -552,7 +584,8 @@ workspace (commit separately with `acetone commit`). Conveniences:
 lists, `:param-clear` drops), `:autodeclare on|off` (let writes coin
 relationship types for the rest of the session — ADR-0060, off by default;
 bare `:autodeclare` shows the state; the toggle is session-scoped and
-survives `:checkout`), `:quit`. Each statement runs under the same
+survives `:checkout`), `:quit`. With its input from a pipe or a file, the shell
+runs every statement and [exits 1](#exit-codes) at the end if any failed. Each statement runs under the same
 default 60-second wall-clock budget as `acetone query`; start the shell with
 `--timeout <SECONDS>` to change it (`0` disables).
 
@@ -572,8 +605,8 @@ contradict their label's key, and relationships
 their type declares are advisories. A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
-counted. Writes nothing. Exits non-zero when any error-severity finding exists,
-and when there is no graph to check: in a repository that holds none, or with a
+counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1
+when there is no graph to check: in a repository that holds none, or with a
 `--graph` it does not have. See the [recovery runbook](../recovery/runbook.md).
 
 ### `acetone gc [--grace-days DAYS] [--keep-unreachable]`
