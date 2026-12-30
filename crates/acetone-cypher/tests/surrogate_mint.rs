@@ -207,7 +207,7 @@ fn a_null_id_is_refused() {
             .expect_err(clause);
         assert_eq!(
             err.to_string(),
-            "null is not permitted in a node key tuple",
+            "cannot persist: node \"Note\" is missing key property \"_id\" (null counts as absent)",
             "{clause}"
         );
     }

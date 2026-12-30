@@ -32,7 +32,7 @@ error:  CREATE creates the node "Host" ["c"] twice in the same statement; each C
 
 ### save/missing-key
 input:  CREATE (:Host {os: 'x'})
-error:  cannot persist: node "Host" is missing key property "hostname"
+error:  cannot persist: node "Host" is missing key property "hostname" (null counts as absent)
 
 ### save/no-label
 input:  CREATE (n {hostname: 'c'})

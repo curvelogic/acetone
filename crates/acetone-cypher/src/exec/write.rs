@@ -198,12 +198,14 @@ impl<'a> MutableGraph<'a> {
     }
 
     /// Create a node with `labels` and `properties`; returns the new node
-    /// value (its identity is freshly synthesised for this query).
+    /// value (its identity is freshly synthesised for this query). A null
+    /// leaves its property out, as `SET` does (ADR-0112).
     pub fn create_node(
         &mut self,
         labels: Vec<String>,
-        properties: BTreeMap<String, Value>,
+        mut properties: BTreeMap<String, Value>,
     ) -> NodeValue {
+        properties.retain(|_, value| !value.is_null());
         let node = NodeValue {
             id: self.fresh_id(),
             labels,
@@ -221,14 +223,16 @@ impl<'a> MutableGraph<'a> {
         node
     }
 
-    /// Create a relationship of `rel_type` from `start` to `end`.
+    /// Create a relationship of `rel_type` from `start` to `end`. A null leaves
+    /// its property out.
     pub fn create_rel(
         &mut self,
         start: EntityId,
         rel_type: String,
         end: EntityId,
-        properties: BTreeMap<String, Value>,
+        mut properties: BTreeMap<String, Value>,
     ) -> RelValue {
+        properties.retain(|_, value| !value.is_null());
         let rel = RelValue {
             id: self.fresh_id(),
             rel_type,
