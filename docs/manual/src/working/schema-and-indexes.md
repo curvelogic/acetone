@@ -126,7 +126,9 @@ a node is created without one:
 - `CREATE (n:Note {text: "hi"}) RETURN n._id` makes a new `_id` and returns it.
   `MERGE` makes one only when nothing matches.
 - `import --label Note` makes one for each row whose `_id` is absent, an empty
-  CSV cell or `null`, and says how many.
+  CSV cell or `null`, and says how many. A cell that holds `""` is
+  [the empty string](importing.md#an-empty-csv-cell), an `_id` like any other,
+  so a file that writes `""` for "nothing" makes all those rows one node.
 - An `_id` that you give is kept, whatever its text. In Cypher one that is null
   is refused, since it is more likely an unset parameter.
 

@@ -428,7 +428,9 @@ one that cannot be fails the import, and the error names its row, its column
 and the value.
 
 - **Node mode**: `--label <LABEL>` maps each row to a node; the label's
-  declared key selects which fields form the node key. `--labels <FIELD>`
+  declared key selects which fields form the node key. A label with a
+  [surrogate key](../working/schema-and-indexes.md#surrogate-keys) gives a row
+  that has no `_id` a new one, and the summary says how many. `--labels <FIELD>`
   names the field with the list of a node's secondary labels, in a CSV the text
   of a JSON list. A node imported without it has none, even if it had some.
   Check the spelling: a CSV whose header lacks FIELD is refused, but JSON and

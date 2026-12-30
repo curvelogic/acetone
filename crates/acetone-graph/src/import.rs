@@ -64,7 +64,9 @@ pub enum ImportError {
 /// separates key properties from the record.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImportRecord {
-    /// A node of `label` whose `properties` include its key properties.
+    /// A node of `label` whose `properties` include its key properties. A
+    /// `KEY SURROGATE` label's `_id` may be left out, or null: the node then
+    /// gets a new one (ADR-0124).
     Node {
         /// The node's primary label.
         label: String,

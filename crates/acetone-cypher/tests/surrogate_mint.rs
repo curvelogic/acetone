@@ -205,11 +205,11 @@ fn a_null_id_is_refused() {
         let err = Session::new(&repo)
             .run(&format!("{clause} (n:Note {{_id: null, text: 'x'}})"))
             .expect_err(clause);
-        assert!(
-            err.to_string().contains("\"_id\"") || err.to_string().contains("null"),
-            "{clause}: {err}"
+        assert_eq!(
+            err.to_string(),
+            "null is not permitted in a node key tuple",
+            "{clause}"
         );
-        println!("{clause}: {err}");
     }
 }
 
