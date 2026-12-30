@@ -340,6 +340,26 @@ fn an_integer_and_a_float_key_are_told_apart() {
     assert!(ok(&repo, &["get-node", "F", "8.0"]).contains("written"));
 }
 
+/// An integer that no float equals does not stop the other number in its key
+/// from being found as either.
+#[test]
+fn a_key_with_an_inexact_integer_is_found_by_either_number() {
+    let (_dir, repo) = repo();
+    let declare = |types: &[&str]| {
+        let key = ["declare-label", "G", "--key", "a", "--key", "b"];
+        ok(&repo, &[&key[..], types].concat());
+    };
+    declare(&[]);
+    ok(&repo, &["put-node", "G", "[2, 9007199254740993]"]);
+    declare(&["--type", "a:float", "--type", "b:float"]);
+    for given in ["[2, 9007199254740993]", "[2.0, 9007199254740993]"] {
+        let node = ok(&repo, &["get-node", "G", given]);
+        assert!(node.contains("[2, 9007199254740993]"), "{given}: {node}");
+    }
+    let message = refused(&repo, &["get-node", "G", "[3, 9007199254740993]"]);
+    assert!(message.contains("cannot be held exactly"), "{message}");
+}
+
 /// ADR-0114: an argument is a literal, as `--param` reads one, so a value's
 /// type is the one it is written with, and a bare word is never text.
 #[test]
