@@ -1935,6 +1935,69 @@ fn call_conflicts_surfaces_base_ours_theirs_side_by_side() {
 }
 
 #[test]
+fn branches_that_merged_each_other_are_asked_again_about_what_they_disagree_on() {
+    // acetone-dxhx.16: each branch merged the other and kept its own `name`,
+    // so the two common ancestors disagree on it. On `size` only `main` had
+    // changed anything, and that value is the base.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    assert!(init(&repo).status.success());
+    let run = |args: &[&str]| {
+        let output = acetone(&repo, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        output
+    };
+    let commit = |branch: &str, props: &[&str]| {
+        run(&["checkout", branch]);
+        let mut args = vec!["put-node", "N", "1"];
+        args.extend(props.iter().flat_map(|prop| ["--prop", prop]));
+        run(&args);
+        run(&["commit", "-m", "edit"]);
+    };
+    run(&["declare-label", "N", "--key", "id"]);
+    run(&["put-node", "N", "1", "--prop", "name=old"]);
+    run(&["commit", "-m", "base"]);
+    run(&["branch", "side"]);
+    commit("main", &["name=m", "size=s"]);
+    commit("side", &["name=t"]);
+    run(&["branch", "main-was", "main"]);
+    for (branch, other) in [("main", "side"), ("side", "main-was")] {
+        run(&["checkout", branch]);
+        assert!(
+            !acetone(&repo, &["merge", other, "-m", "x"])
+                .status
+                .success()
+        );
+        run(&["resolve", "--all-ours"]);
+        run(&["commit", "-m", "x"]);
+    }
+    commit("main", &["name=m", "size=m2"]);
+    commit("side", &["name=t", "size=t2"]);
+
+    let merge = acetone(&repo, &["merge", "main", "-m", "again"]);
+    assert!(!merge.status.success());
+    let text = stdout(&merge);
+    assert!(text.contains("merge produced 2 conflict(s)"), "{text}");
+    let text = stdout(&run(&["status"]));
+    assert!(text.contains("2 conflict(s) to resolve"), "{text}");
+    let rows = run(&[
+        "query",
+        "CALL acetone.conflicts() YIELD property, base, ours, theirs \
+         RETURN property, base, ours, theirs ORDER BY property",
+        "--format",
+        "json",
+    ]);
+    let rows: serde_json::Value = serde_json::from_str(&stdout(&rows)).expect("json");
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            {"property": "name", "base": null, "ours": "t", "theirs": "m"},
+            {"property": "size", "base": "s", "ours": "t2", "theirs": "m2"},
+        ])
+    );
+}
+
+#[test]
 fn conflicts_node_falls_back_to_theirs_when_ours_deleted() {
     // acetone-14c.4b: the _Conflict node shows ours' value, but when ours
     // deleted the node (delete-vs-modify), it falls back to theirs'.

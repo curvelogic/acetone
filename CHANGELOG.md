@@ -526,14 +526,15 @@ fine.)
   write, was refused with `DanglingEdge` if it also deleted one of the ends,
   though its result was sound. Format impact: none.
 
-- **A merge between branches that merged each other no longer depends on when
-  their commits were made** (ADR-0106, acetone-dxhx.11). Such branches have two
-  common ancestors. The one with the smaller commit hash was taken as the base,
-  and where each branch had settled a conflict its own way, that chose whose
-  value was kept. The choice now depends on what is stored, not on the clock:
-  the same history gives the same result in every repository with the same
-  object format and chunk parameters. It may still be made without reporting a
-  conflict; the manual says what to look for. Format impact: none.
+- **A merge between branches that merged each other no longer drops a value in
+  silence** (ADR-0106, ADR-0107, acetone-dxhx.11, acetone-dxhx.16). If the two
+  had met a conflict and each settled it its own way, their next merge kept one
+  of the values and said nothing; which one depended on when the commits were
+  made. It now reports the conflict again, as git does, with a null `base`. The
+  same holds where one branch deleted what the other kept, or where they
+  repaired a dangling relationship or a constraint differently. What the
+  branches did not disagree on still merges cleanly, and some merges that
+  reported a conflict on such a value no longer do. Format impact: none.
 
 - **A detached worktree shows its commit** (acetone-dxhx.10). `status` said
   "no commits yet", `log` and `blame` found nothing, and `HEAD` did not

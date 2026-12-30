@@ -441,8 +441,8 @@ fn merge_a_disputed_criss_cross(attempt: usize) -> (bool, String) {
     (a < b, merged)
 }
 
-/// Which of two bases is taken decides which side's value a criss-cross merge
-/// keeps, so it must not turn on commit hashes, which hold the time.
+/// The result of a criss-cross merge must not turn on commit hashes, which hold
+/// the time.
 #[test]
 fn a_criss_cross_merges_the_same_whatever_the_commit_hashes() {
     let mut seen = BTreeMap::new();
@@ -455,6 +455,7 @@ fn a_criss_cross_merges_the_same_whatever_the_commit_hashes() {
     }
     assert_eq!(seen.len(), 2, "both hash orders were tried");
     assert_eq!(seen[&true], seen[&false]);
+    assert!(seen[&true].starts_with("conflicts"), "{}", seen[&true]);
 }
 
 // --- (6) merging into a branch other than main -------------------------------

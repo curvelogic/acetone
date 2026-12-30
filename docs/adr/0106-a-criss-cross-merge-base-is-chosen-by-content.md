@@ -1,6 +1,6 @@
 # ADR-0106: A criss-cross merge base is chosen by content
 
-*Status: accepted (Phase 14, `acetone-dxhx.11`) · Date: 2026-12-30 · Deviates from: nothing in the spec, which did not say*
+*Status: amended by ADR-0107, which merges the ancestors and keeps this order (Phase 14, `acetone-dxhx.11`) · Date: 2026-12-30 · Deviates from: nothing in the spec, which did not say*
 
 ## Context
 
