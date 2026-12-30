@@ -18,7 +18,7 @@ A quick index:
 
 | Symptom | Section |
 |---|---|
-| Writes fail with a lock error; reads fine | [Stale writer lock](#a-stale-writer-lock) |
+| Writes fail with a lock error; reads work | [Stale writer lock](#a-stale-writer-lock) |
 | A query fails with an object-store error | [Corrupt object](#a-corrupt-object) |
 | `fsck` names a file under `objects/pack` | [Damaged pack file](#a-damaged-pack-file) |
 | `fsck` says a chunk is absent from the store | [Missing object](#a-missing-object) |
@@ -35,7 +35,7 @@ A quick index:
 
 Three rules before touching a repository you suspect is damaged:
 
-1. **Stop the writers.** acetone is single-writer per repository; most of the
+1. **Stop the writers**, in every worktree; most of the
    states below are made worse only by more writes. Reads are almost never
    dangerous — diagnose freely.
 2. **Copy the repository first.** An acetone repository is one directory.
@@ -87,65 +87,113 @@ key, and "nothing to verify" refs.
 
 ## A stale writer lock
 
-**Symptom.** Every write fails after a ~5 second pause; reads work
+**Symptom.** Commands that write fail at once, and go on failing; reads work
 normally:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-error: git backend error while locking refs for compare-and-swap: The lock for resource "/srv/registry/acetone-refs" could not be obtained after 5.00s after 26 attempt(s). The lockfile at "/srv/registry/acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
+error: repository is locked by another writer (pid=15145 unix-time=1798600556 start=31071); if that process is dead, remove /srv/registry/acetone-writer.lock manually
 ```
 
-**What happened.** All acetone writers on a repository are serialised
-through one lock file, `acetone-refs.lock`, in the repository's git
-directory. It is held only for the duration of one ref update and removed
-when the writer finishes — unless the writer was killed while holding it
-(SIGKILL, power loss, a container evicted mid-write). The stale file then
-makes every subsequent write back off for about five seconds and fail,
-rather than hang or corrupt anything.
+**What happened.** A command that writes holds a lock file,
+`acetone-writer.lock`, in its worktree's git directory until it finishes
+([The writer lock](../working/maintenance-and-migration.md#the-writer-lock)).
+If it is stopped first (Ctrl-C, a kill, power loss, a container evicted
+mid-write), the file stays. Here an `import` was killed.
 
-**Diagnosis.** Reads are never blocked by this lock, so the repository is
-fully inspectable:
+**Diagnosis.** The error names the holder. `pid` is its process id, and
+`unix-time` is when it took the lock, in seconds since 1970. See when the lock
+was taken, and whether that process exists and when it started:
 
 ```console
-$ acetone query 'MATCH (s:Service {name: "billing"}) RETURN s.version'
-┌───────────┐
-│ s.version │
-├───────────┤
-│ 7.0.2     │
-└───────────┘
-1 row
-$ acetone status
-On branch main
-HEAD: 26405c52d75030aa4c20b862af6f12aa0f354eb3
-workspace: clean
-nodes: 12, edges: 15, schema entries: 7
+$ date -u -d @1798600556
+Wed Dec 30 03:15:56 UTC 2026
+$ TZ=UTC ps -o pid,lstart,args -p 15145
+  PID                  STARTED COMMAND
 ```
 
-Confirm the lock file exists and that **no acetone process is still
-running** against this repository (`ps` / your process supervisor). A live
-writer legitimately holds the lock for milliseconds; the stale case is a
-lock file with no living owner.
+(On macOS, the first is `date -u -r 1798600556`.)
 
-**Recovery.** Once you are sure no acetone process is running against the
-repository, delete the file and retry:
+- **No such process**, as here: the lock is stale, if you looked in the right
+  place. A process id means something only on the machine, and inside the
+  container, that gave it out. If the repository is shared with another
+  container or another machine, look there too: a writer that is alive in one
+  container is invisible from the next.
+- **A process that started after the lock was taken**: the writer died and its
+  id was given out again, whatever the new process is. The lock is stale.
+- **A process that started before**, and is acetone or a program that uses it:
+  it is a live writer. Wait for it and try again. A large `import`, a `gc` or a
+  `migrate` can take minutes.
+- **A process that started before, and is something else**: the id was given out
+  somewhere else, by another container or another machine. Look for the writer
+  there.
+
+`status`, `fsck` and queries take no lock, so you can look at the graph
+meanwhile.
+
+**Recovery.** When you are sure that the writer is dead, delete the file the
+error names:
 
 ```console
-$ rm /srv/registry/acetone-refs.lock
-$ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-1 property set
+$ rm /srv/registry/acetone-writer.lock
 ```
 
-This is safe because the lock only serialises writers; it protects no data
-itself. Ref updates are atomic compare-and-swap operations underneath, so
-even the killed writer left either the old state or the new state — never
-half of each.
+Never do this while the writer may be alive: the next command would write
+beside it, and the workspace would keep the changes of only one of them.
 
-For a repository operated through linked git worktrees, the lock lives in
-the **common** (main) git directory, not the per-worktree one.
+The file protects the graph but holds none of it, and every step a writer takes
+is a single update that either happened or did not, so nothing is left half
+written. What the stopped command had finished is still there. Look at
+`status`, then:
 
-**Prevention.** None needed in normal operation — the lock cannot go stale
-without a killed process or power loss. If a supervisor regularly SIGKILLs
-acetone mid-write, give it a grace period.
+- **`import`** stores its rows in batches and commits at the end, so `status`
+  may say `workspace: dirty`, with part of the rows. `acetone discard` removes
+  them. After `import --branch X`, look at the branch too, even if the workspace
+  is clean: the import works with X checked out, so you may still be on it. Once
+  the workspace is clean, `acetone checkout` the branch you were on. Then run the
+  import again.
+- **`rekey` and `rename-rel-type`** also change the workspace before they commit.
+  If it is dirty, `acetone discard`, and run the command again.
+- **`checkout` and `merge`** may have stopped halfway: see
+  [an interrupted checkout or merge](#an-interrupted-checkout-or-merge). A merge
+  that met conflicts can stop between storing them and recording the merge. Then
+  `status` says only `workspace: dirty`, and `acetone discard` refuses because a
+  merge is in progress. `acetone merge --abort` goes back to where the merge
+  started, and you can merge again.
+- **`migrate`** is finished by running it again, in the same worktree.
+- **Anything else**: run the command again if its change is not there.
+
+`import`, `rekey`, `rename-rel-type` and `merge` start only from a clean
+workspace, so what `discard` or `merge --abort` throws away is their own work,
+unless somebody has written since.
+
+**In a linked worktree** the file is in that worktree's own git directory, and
+stops writers there only. The error gives the full path; so does
+`git rev-parse --git-path acetone-writer.lock`, run in the worktree.
+
+**If you run `acetone serve`**, its own writes recover by themselves: a daemon
+that meets the lock of a dead process removes it. It judges by the process id
+it can see, so do not let a daemon and a command in different containers write
+to one worktree.
+
+**The other lock.** A process killed during a ref update, which takes
+milliseconds, can leave `acetone-refs.lock` as well or instead. Commands then
+fail after a five second wait, in every worktree, with an error that ends:
+
+```console
+The lockfile at "/srv/registry/acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
+```
+
+That file is empty, so it cannot say who made it. Check that **no** acetone
+process is running against the repository, in any worktree or container, and
+delete it.
+
+**Prevention.** Let a write finish: a command stops at once on Ctrl-C or
+SIGTERM, and leaves its lock. So does `acetone serve --stdio`: stop it by closing
+its standard input. `acetone serve --socket` finishes the requests it is serving
+when it gets SIGTERM, for up to 30 seconds by default
+(`ACETONE_SERVE_DRAIN_GRACE_SECS`), so its supervisor should wait at least as
+long before it kills it.
 
 ## A corrupt object
 
