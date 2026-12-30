@@ -172,15 +172,116 @@ fn visiting_nodes_agrees_with_the_scan() {
 }
 
 /// A query on a label reads the nodes that bear it, as the primary label or
-/// not, and no others: the others here cannot be read (ADR-0115). A write still
-/// loads every node.
+/// not, and no others: the others here cannot be read (ADR-0115).
 #[test]
 fn a_query_on_a_label_leaves_other_nodes_unread() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    add_unreadable_nodes(&repo);
+
+    let session = Session::new(&repo);
+    let count = |query: &str| match session.run(query) {
+        Ok(Outcome::Read(result)) => result.rows.len(),
+        Ok(Outcome::Write(_)) => panic!("{query}: a read"),
+        Err(e) => panic!("{query}: {e}"),
+    };
+    assert_eq!(count("MATCH (n:Host) RETURN n"), 4);
+    assert_eq!(count("MATCH (n:Host) RETURN n LIMIT 2"), 2);
+    assert_eq!(
+        count("MATCH (m:Host {id: 'a'}) MATCH (n:Host) RETURN n, m"),
+        4
+    );
+    session
+        .run("MATCH (n) RETURN n")
+        .expect_err("a query on every node reads them all");
+}
+
+/// A write reads what it touches, and no more (ADR-0121).
+#[test]
+fn a_write_by_key_leaves_other_nodes_unread() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    add_unreadable_nodes(&repo);
+    let session = Session::new(&repo);
+    for write in [
+        "MATCH (n:Host {id: 'a'}) SET n.note = 'x'",
+        "CREATE (:Host {id: 'new'})",
+        "CREATE (:Host {id: 'n1'}) MERGE (n:Host {id: 'a'}) SET n.note = 'y'",
+        "MATCH (n:Host {id: 'new'}) DELETE n",
+    ] {
+        if let Err(e) = session.run(write) {
+            panic!("{write}: {e}");
+        }
+    }
+}
+
+/// A read that fails answers as if nothing were there, which a write must not
+/// act on: here that would delete some nodes and create one (ADR-0121).
+#[test]
+fn a_write_whose_read_failed_saves_nothing() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    add_unreadable_nodes(&repo);
+    let session = Session::new(&repo);
+    let before = repo.workspace_manifest().expect("manifest").encode();
+    for write in [
+        "MATCH (n) DETACH DELETE n",
+        "OPTIONAL MATCH (n) WITH count(n) AS c CREATE (:Host {id: 'zz'})",
+        "MATCH (n:Host {id: 'a'}) SET n.note = 'x' WITH n MATCH (m) SET m.note = 'x'",
+    ] {
+        match session.run(write) {
+            Err(acetone_cypher::session::QueryError::Graph(_)) => {}
+            other => panic!("{write}: {other:?}"),
+        }
+        let after = repo.workspace_manifest().expect("manifest").encode();
+        assert_eq!(after, before, "{write}");
+    }
+}
+
+/// Each row of a statement finds its key by a lookup, though the rows before it
+/// have changed nodes: scans would pass the limit here (ADR-0121).
+#[test]
+fn a_statement_that_merges_many_keys_scans_for_none() {
+    let (_d, repo) = repo();
+    let mut txn = repo.begin_write().expect("begin");
+    txn.put_schema(&SchemaEntry::Label {
+        name: "N".into(),
+        def: LabelDef::new(
+            vec!["k".into()],
+            BTreeMap::from([("k".to_owned(), PropertyType::Int)]),
+            [],
+            [],
+        )
+        .expect("label"),
+    })
+    .expect("schema");
+    for k in 0..300 {
+        let key = NodeKey::new("N", vec![MV::Int(k)]).expect("key");
+        txn.put_node(&key, &NodeRecord::new([], BTreeMap::new()))
+            .expect("node");
+    }
+    txn.save().expect("save");
+    let mut limits = acetone_cypher::exec::QueryLimits::default();
+    limits.max_scanned_candidates = 1_000;
+    // 150 are there, 150 are not, and each of those comes round again.
+    let write = "UNWIND range(150, 449) + range(300, 449) AS k MERGE (n:N {k: k}) SET n.x = k";
+    let session = Session::new(&repo);
+    let Outcome::Write(result) = session
+        .run_with(write, &BTreeMap::new(), &limits)
+        .expect("write")
+    else {
+        panic!("a write");
+    };
+    assert_eq!(result.stats.nodes_created, 150);
+    assert_eq!(result.stats.properties_set, 450);
+}
+
+/// Four nodes whose records cannot be read, before `Host` in key order and
+/// after it, and an `Extra` that is also a `Host`.
+fn add_unreadable_nodes(repo: &Repository) {
     use acetone_model::manifest::MapRoot;
     use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
 
-    let (_d, repo) = repo();
-    seed(&repo);
     let of = |label: &str| NodeKey::new(label, vec![MV::Int(1)]).expect("key");
     let mut unreadable = NodeRecord::new([], BTreeMap::new())
         .encode()
@@ -222,22 +323,6 @@ fn a_query_on_a_label_leaves_other_nodes_unread() {
     repo.store()
         .overwrite_ref(acetone_graph::repo::WORKTREE_WORKSPACE_REF, &tree)
         .expect("ref");
-
-    let session = Session::new(&repo);
-    let count = |query: &str| match session.run(query) {
-        Ok(Outcome::Read(result)) => result.rows.len(),
-        Ok(Outcome::Write(_)) => panic!("{query}: a read"),
-        Err(e) => panic!("{query}: {e}"),
-    };
-    assert_eq!(count("MATCH (n:Host) RETURN n"), 4);
-    assert_eq!(count("MATCH (n:Host) RETURN n LIMIT 2"), 2);
-    assert_eq!(
-        count("MATCH (m:Host {id: 'a'}) MATCH (n:Host) RETURN n, m"),
-        4
-    );
-    session
-        .run("MATCH (n) RETURN n")
-        .expect_err("a query on every node reads them all");
 }
 
 #[test]

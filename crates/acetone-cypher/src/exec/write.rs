@@ -15,12 +15,14 @@
 //! (Load-Bearing Invariant #1 — identical final contents yield identical
 //! roots regardless of order) is provided by the prolly-tree layer.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use acetone_graph::conflicts::NamedProperties;
 
 use crate::ast::Direction;
+use crate::exec::changed_nodes::ChangedNodes;
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 
@@ -130,6 +132,11 @@ pub struct MutableGraph<'a> {
     created_rels: Vec<RelValue>,
     /// Where each created entity sits in its vector above.
     created_index: HashMap<EntityId, usize>,
+    /// The created relationships at each node, by place in `created_rels`.
+    created_incident: HashMap<EntityId, Vec<usize>>,
+    /// The nodes of `created_nodes` and `node_overrides` that are not deleted,
+    /// by value, for lookups.
+    changed: RefCell<ChangedNodes>,
     /// Current state of any mutated node/relationship, keyed by identity —
     /// covers base *and* created entities (a created entity mutated later
     /// gets an override entry that shadows its `created_*` value). Reads
@@ -161,6 +168,8 @@ impl<'a> MutableGraph<'a> {
             created_nodes: Vec::new(),
             created_rels: Vec::new(),
             created_index: HashMap::new(),
+            created_incident: HashMap::new(),
+            changed: RefCell::default(),
             node_overrides: HashMap::new(),
             rel_overrides: HashMap::new(),
             deleted_nodes: HashSet::new(),
@@ -206,6 +215,7 @@ impl<'a> MutableGraph<'a> {
             .saturating_add(ENTRY_BYTES);
         self.created_index
             .insert(node.id.clone(), self.created_nodes.len());
+        self.changed.get_mut().add(&node);
         self.created_nodes.push(node.clone());
         self.summary.nodes_created += 1;
         node
@@ -229,9 +239,19 @@ impl<'a> MutableGraph<'a> {
         self.bytes = self
             .bytes
             .saturating_add(rel.held_bytes())
-            .saturating_add(ENTRY_BYTES);
-        self.created_index
-            .insert(rel.id.clone(), self.created_rels.len());
+            .saturating_add(3 * ENTRY_BYTES);
+        let at = self.created_rels.len();
+        self.created_incident
+            .entry(rel.start.clone())
+            .or_default()
+            .push(at);
+        if rel.end != rel.start {
+            self.created_incident
+                .entry(rel.end.clone())
+                .or_default()
+                .push(at);
+        }
+        self.created_index.insert(rel.id.clone(), at);
         self.created_rels.push(rel.clone());
         self.summary.relationships_created += 1;
         rel
@@ -275,12 +295,23 @@ impl<'a> MutableGraph<'a> {
     /// Estimated bytes of the pending changes (ADR-0087).
     pub(crate) fn held_bytes(&self) -> u64 {
         self.bytes
+            .saturating_add(self.changed.borrow().held_bytes())
     }
 
     fn store_node(&mut self, node: NodeValue) {
         self.bytes = self.bytes.saturating_add(node.held_bytes());
+        self.unfile(&node.id);
+        self.changed.get_mut().add(&node);
         if let Some(old) = self.node_overrides.insert(node.id.clone(), node) {
             self.bytes = self.bytes.saturating_sub(old.held_bytes());
+        }
+    }
+
+    /// Take a node's present state out of the lookups, if it was changed.
+    fn unfile(&mut self, id: &EntityId) {
+        let created = || self.created_nodes.get(*self.created_index.get(id)?);
+        if let Some(node) = self.node_overrides.get(id).or_else(created) {
+            self.changed.get_mut().remove(node);
         }
     }
 
@@ -467,6 +498,7 @@ impl<'a> MutableGraph<'a> {
     /// relationships (plain DELETE) or has already detached them.
     pub fn delete_node(&mut self, id: &EntityId) {
         if self.deleted_nodes.insert(id.clone()) {
+            self.unfile(id);
             self.bytes = self.bytes.saturating_add(ENTRY_BYTES);
             self.summary.nodes_deleted += 1;
         }
@@ -567,8 +599,8 @@ impl<'a> MutableGraph<'a> {
 impl MutableGraph<'_> {
     /// Apply any recorded property/label override to a node value read from
     /// the base or created set.
-    /// Whether any write has landed in the overlay — base indexes and key
-    /// maps are then no longer authoritative and seeks must scan.
+    /// Whether any node has been changed, so that the base alone cannot answer
+    /// for nodes.
     fn overlay_dirty(&self) -> bool {
         !self.created_nodes.is_empty()
             || !self.node_overrides.is_empty()
@@ -577,6 +609,51 @@ impl MutableGraph<'_> {
 
     fn overlay_node(&self, node: NodeValue) -> NodeValue {
         self.node_overrides.get(&node.id).cloned().unwrap_or(node)
+    }
+
+    /// Every changed node that is not deleted, in its present state.
+    fn changed_nodes(&self) -> impl Iterator<Item = &NodeValue> {
+        let created = self
+            .created_nodes
+            .iter()
+            .filter(|node| !self.node_overrides.contains_key(&node.id));
+        created
+            .chain(self.node_overrides.values())
+            .filter(|node| !self.deleted_nodes.contains(&node.id))
+    }
+
+    /// The answer to a lookup (ADR-0121): what the base found, less the nodes
+    /// changed since, and the changed nodes that match now. In id order, which
+    /// is a scan's.
+    fn with_changed(&self, in_base: Vec<NodeValue>, changed: BTreeSet<EntityId>) -> Vec<NodeValue> {
+        let mut nodes = in_base;
+        nodes.retain(|node| {
+            !self.node_overrides.contains_key(&node.id) && !self.deleted_nodes.contains(&node.id)
+        });
+        nodes.extend(changed.iter().filter_map(|id| self.current_node(id)));
+        nodes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        nodes
+    }
+
+    fn changed_equal(
+        &self,
+        properties: &[String],
+        values: &[&Value],
+    ) -> Option<BTreeSet<EntityId>> {
+        self.changed
+            .borrow_mut()
+            .equal(properties, values, self.changed_nodes())
+    }
+
+    fn changed_between(
+        &self,
+        property: &str,
+        lower: Option<(&Value, bool)>,
+        upper: Option<(&Value, bool)>,
+    ) -> Option<BTreeSet<EntityId>> {
+        self.changed
+            .borrow_mut()
+            .between(property, lower, upper, self.changed_nodes())
     }
 
     /// Apply any recorded property override to a relationship value.
@@ -614,32 +691,42 @@ impl GraphSource for MutableGraph<'_> {
 
     fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
         let has_labels = |node: &NodeValue| labels.iter().all(|l| node.labels.contains(l));
-        // A changed node may have gained or lost a label.
-        let in_base: &[String] = if self.node_overrides.is_empty() {
-            labels
-        } else {
-            &[]
-        };
+        // Changed nodes of the base come from the overlay, as one may have
+        // gained or lost a label, but in their place in the base's order.
+        let mut changed: Vec<&NodeValue> = self
+            .node_overrides
+            .values()
+            .filter(|node| !self.created_index.contains_key(&node.id))
+            .filter(|node| !self.deleted_nodes.contains(&node.id) && has_labels(node))
+            .collect();
+        changed.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        let mut changed = changed.into_iter().peekable();
         let mut flow = ControlFlow::Continue(());
-        self.base.visit_nodes(in_base, &mut |node| {
-            if !self.deleted_nodes.contains(&node.id) {
-                let node = self.overlay_node(node);
-                if has_labels(&node) {
-                    flow = f(node);
-                }
+        self.base.visit_nodes(labels, &mut |node| {
+            while flow.is_continue()
+                && let Some(before) = changed.next_if(|c| c.id < node.id)
+            {
+                flow = f(before.clone());
+            }
+            if flow.is_continue()
+                && !self.deleted_nodes.contains(&node.id)
+                && !self.node_overrides.contains_key(&node.id)
+            {
+                flow = f(node);
             }
             flow
         });
-        for node in &self.created_nodes {
+        let created = self
+            .created_nodes
+            .iter()
+            .filter(|node| !self.deleted_nodes.contains(&node.id))
+            .map(|node| self.node_overrides.get(&node.id).unwrap_or(node))
+            .filter(|node| has_labels(node));
+        for node in changed.chain(created) {
             if flow.is_break() {
                 return;
             }
-            if !self.deleted_nodes.contains(&node.id) {
-                let node = self.overlay_node(node.clone());
-                if has_labels(&node) {
-                    flow = f(node);
-                }
-            }
+            flow = f(node.clone());
         }
     }
 
@@ -666,7 +753,8 @@ impl GraphSource for MutableGraph<'_> {
             })
             .map(|(rel, neighbour)| (self.overlay_rel(rel), self.overlay_node(neighbour)))
             .collect();
-        for rel in &self.created_rels {
+        let created = self.created_incident.get(node).into_iter().flatten();
+        for rel in created.filter_map(|at| self.created_rels.get(*at)) {
             if self.deleted_rels.contains_key(&rel.id) {
                 continue;
             }
@@ -694,15 +782,30 @@ impl GraphSource for MutableGraph<'_> {
     }
 
     fn seek_count(&self, probe: &SeekProbe) -> Option<usize> {
-        // Sizing follows the same authority rule as the seeks themselves:
-        // once any write has landed in the overlay, the base's indexes and
-        // key maps are no longer authoritative, so neither are its counts
-        // (acetone-7qw.10 — without this delegation the costed-choice pass
-        // silently never ran: every read is executed through this wrapper).
-        if self.overlay_dirty() {
-            return None;
+        let in_base = self.base.seek_count(probe)?;
+        if !self.overlay_dirty() {
+            return Some(in_base);
         }
-        self.base.seek_count(probe)
+        let changed = match probe {
+            SeekProbe::Key { label, values } => self.changed_equal(
+                self.base.key_names(label)?,
+                &values.iter().collect::<Vec<_>>(),
+            ),
+            SeekProbe::Index {
+                properties, values, ..
+            } => self.changed_equal(properties, &values.iter().collect::<Vec<_>>()),
+            SeekProbe::Range {
+                property,
+                lower,
+                upper,
+                ..
+            } => self.changed_between(
+                property,
+                lower.as_ref().map(|(v, i)| (v, *i)),
+                upper.as_ref().map(|(v, i)| (v, *i)),
+            ),
+        }?;
+        Some(in_base.saturating_add(changed.len()))
     }
 
     fn seek_budget(&self) -> usize {
@@ -715,14 +818,12 @@ impl GraphSource for MutableGraph<'_> {
         properties: &[String],
         values: &[&Value],
     ) -> Option<Vec<NodeValue>> {
-        // The base's index is authoritative only while the overlay is empty:
-        // a created, modified, or deleted node could change which nodes match,
-        // and the base index knows nothing of the overlay. Once any write has
-        // landed, fall back to a scan (`None`) so correctness is preserved.
-        if self.overlay_dirty() {
-            return None;
+        let in_base = self.base.nodes_by_index(name, properties, values)?;
+        if !self.overlay_dirty() {
+            return Some(in_base);
         }
-        self.base.nodes_by_index(name, properties, values)
+        let changed = self.changed_equal(properties, values)?;
+        Some(self.with_changed(in_base, changed))
     }
 
     fn nodes_by_index_range(
@@ -732,24 +833,32 @@ impl GraphSource for MutableGraph<'_> {
         lower: Option<(&Value, bool)>,
         upper: Option<(&Value, bool)>,
     ) -> Option<Vec<NodeValue>> {
-        // Same overlay-empty guard as `nodes_by_index` (PR #206 review
-        // finding 2: without this forward the hint is dead on the main
-        // execution path, which always wraps sources in MutableGraph).
-        if self.overlay_dirty() {
-            return None;
+        let in_base = self
+            .base
+            .nodes_by_index_range(name, property, lower, upper)?;
+        if !self.overlay_dirty() {
+            return Some(in_base);
         }
-        self.base.nodes_by_index_range(name, property, lower, upper)
+        let changed = self.changed_between(property, lower, upper)?;
+        Some(self.with_changed(in_base, changed))
     }
 
     fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {
-        if self.overlay_dirty() {
-            return None;
+        if !self.overlay_dirty() {
+            return self.base.nodes_by_key(label, key_values);
         }
-        self.base.nodes_by_key(label, key_values)
+        let names = self.base.key_names(label)?;
+        let in_base = self.base.nodes_by_key(label, key_values)?;
+        let changed = self.changed_equal(names, &key_values.iter().collect::<Vec<_>>())?;
+        Some(self.with_changed(in_base, changed))
     }
 
     fn has_key(&self, label: &str, key: &[String]) -> bool {
         self.base.has_key(label, key)
+    }
+
+    fn key_names(&self, label: &str) -> Option<&[String]> {
+        self.base.key_names(label)
     }
 }
 
@@ -834,6 +943,33 @@ mod tests {
         assert!(changes.deleted_nodes.is_sorted());
     }
 
+    #[test]
+    fn a_changed_node_is_found_by_its_present_value_alone() {
+        let empty = EmptyGraph;
+        let mut graph = MutableGraph::new(&empty);
+        let v = ["v".to_owned()];
+        let found = |graph: &MutableGraph, n: i64| {
+            let found = graph.changed_equal(&v, &[&Value::Int(n)]);
+            found.expect("an integer can be looked up").len()
+        };
+        let one = BTreeMap::from([("v".to_owned(), Value::Int(1))]);
+        let node = graph.create_node(vec!["A".into()], one);
+        assert_eq!(found(&graph, 1), 1);
+        for n in [2, 3] {
+            graph.set_node_property(&node.id, "v".into(), Some(Value::Int(n)));
+            assert_eq!((found(&graph, n - 1), found(&graph, n)), (0, 1));
+        }
+        assert_eq!(graph.changed.borrow().held_bytes(), {
+            let mut filed = ChangedNodes::default();
+            let node = graph.node(&node.id).expect("node");
+            filed.equal(&v, &[&Value::Int(3)], [&node].into_iter());
+            filed.held_bytes()
+        });
+        graph.delete_node(&node.id);
+        assert_eq!(found(&graph, 3), 0);
+        assert_eq!(graph.changed.borrow().held_bytes(), 0);
+    }
+
     /// A base that must be asked for the labels it is searched for.
     struct ByLabelOnly(MemoryGraph);
 
@@ -895,9 +1031,15 @@ mod tests {
         assert_eq!(out[0].1.id, b.id);
         // No incoming R from a's perspective.
         assert!(graph.expand(&a.id, Direction::In, &[]).is_empty());
+        let back = graph.expand(&b.id, Direction::In, &[]);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].1.id, a.id);
 
         let summary = graph.summary();
         assert_eq!(summary.nodes_created, 2);
         assert_eq!(summary.relationships_created, 1);
+        // One to itself is found once.
+        graph.create_rel(b.id.clone(), "R".into(), b.id.clone(), BTreeMap::new());
+        assert_eq!(graph.expand(&b.id, Direction::Undirected, &[]).len(), 2);
     }
 }

@@ -247,7 +247,7 @@ impl<'s> StoreBackedSource<'s> {
 
     /// Record the first error and yield the fallback the trait method returns.
     /// A later error is a downstream symptom of the first, so the first is kept.
-    fn fail<T>(&self, error: GraphError, fallback: T) -> T {
+    pub(crate) fn fail<T>(&self, error: GraphError, fallback: T) -> T {
         let first = self.error.take().or(Some(error));
         self.error.set(first);
         fallback
@@ -527,6 +527,10 @@ impl GraphSource for StoreBackedSource<'_> {
 
     fn has_key(&self, label: &str, key: &[String]) -> bool {
         self.key_names.get(label).is_some_and(|names| names == key)
+    }
+
+    fn key_names(&self, label: &str) -> Option<&[String]> {
+        self.key_names.get(label).map(Vec::as_slice)
     }
 
     fn nodes_by_index(

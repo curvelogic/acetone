@@ -318,6 +318,18 @@ fine.)
   `GraphSource::nodes_by_key` may give an empty `Some`, for a key that no node
   has; new `GraphSource::has_key`, with a default.
 
+- **A write no longer loads the whole graph** (ADR-0121, acetone-yljb.8,
+  acetone-yljb.9, acetone-yljb.10). On 200,000 nodes and as many
+  relationships, setting a property on one node took 1.7 s and now takes
+  0.01 s. Lookups also see what the statement itself has changed, where they
+  used to scan: merging 10,000 new keys into 50,000 nodes met the scan limit
+  and now takes 0.6 s. A statement that touches most of a graph loads it once
+  that is cheaper, and can take up to two fifths longer than before. A write
+  that finds a node by its key no longer sees a second node that bears the
+  label only as a secondary one, just as a read does not. Library: new
+  `GraphSource::key_names`, with a default, `Snapshot::estimate_edges` and
+  `Snapshot::stored_edge_keys`.
+
 - **`AT` no longer misses rows where a label's key has since changed**
   (ADR-0120). It looked up values of today's key property among the older
   version's keys.

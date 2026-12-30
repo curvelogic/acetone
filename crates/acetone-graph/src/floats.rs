@@ -78,6 +78,20 @@ pub(crate) fn node_spellings(key: &NodeKey, def: &LabelDef) -> Result<Vec<NodeKe
         .collect()
 }
 
+/// The keys of the relationships that `key` may name, its own first.
+pub(crate) fn edge_spellings(key: &EdgeKey, def: &RelTypeDef) -> Result<Vec<EdgeKey>, GraphError> {
+    let other = match def.discriminator() {
+        Some(name) if is_float(def.types(), name) => equal_number(key.disc()),
+        _ => None,
+    };
+    let mut all = vec![key.clone()];
+    if let Some(disc) = other {
+        let (src, dst) = (key.src().clone(), key.dst().clone());
+        all.push(EdgeKey::new(src, key.rtype(), dst, disc)?);
+    }
+    Ok(all)
+}
+
 /// `key` as a new node has it: with floats in its float columns.
 pub(crate) fn new_node_key(key: &NodeKey, def: &LabelDef) -> Result<NodeKey, GraphError> {
     let mut values = key.key().to_vec();

@@ -5099,6 +5099,23 @@ impl<'s> Snapshot<'s> {
         Ok(stored)
     }
 
+    /// The keys under which the relationship that `key` names is stored, as
+    /// [`Self::stored_node_keys`] is for a node: its discriminator may be the
+    /// equal integer or float where `def` declares it a `float`.
+    pub fn stored_edge_keys(
+        &self,
+        key: &EdgeKey,
+        def: &RelTypeDef,
+    ) -> Result<Vec<EdgeKey>, GraphError> {
+        let mut stored = Vec::new();
+        for spelling in crate::floats::edge_spellings(key, def)? {
+            if self.get_edge(&spelling)?.is_some() {
+                stored.push(spelling);
+            }
+        }
+        Ok(stored)
+    }
+
     /// Stream the raw node-map entries in key order without decoding —
     /// callers decode lazily (e.g. the streaming UNIQUE seed skips
     /// non-unique labels before touching record bytes, ADR-0062).
@@ -5282,6 +5299,12 @@ impl<'s> Snapshot<'s> {
     /// correctness input: a wrong estimate can only pick a slower plan.
     pub fn estimate_nodes(&self) -> Option<usize> {
         let root = self.root(&self.manifest.nodes).ok()?;
+        acetone_prolly::estimate_entries(self.store, &root).ok()
+    }
+
+    /// Roughly how many relationships there are, as [`Self::estimate_nodes`].
+    pub fn estimate_edges(&self) -> Option<usize> {
+        let root = self.root(&self.manifest.edges_fwd).ok()?;
         acetone_prolly::estimate_entries(self.store, &root).ok()
     }
 

@@ -31,6 +31,7 @@ use acetone_model::schema::{PropertyType, SchemaEntry};
 use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
 use crate::exec::value::Value;
+use crate::exec::write_source::WriteSource;
 use crate::exec::{
     Governor, GraphSnapshot, GraphSource, ProcedureProvider, QueryLimits, QueryResult,
     StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
@@ -232,12 +233,7 @@ impl<'r> Session<'r> {
         governor: &Governor,
     ) -> Result<QueryResult, QueryError> {
         let schema = snapshot.schema_entries()?;
-        let catalogue = catalogue_from_schema(schema.clone());
-        let mode = if catalogue.is_empty() {
-            BindMode::Lenient
-        } else {
-            BindMode::Strict
-        };
+        let (catalogue, mode) = catalogue_and_mode(&schema);
         let bound = bind(cypher, parsed, &catalogue, mode)?;
         let base = StoreBackedSource::new(snapshot, &schema).with_deadline(governor.deadline());
         let resolver = StoreResolver {
@@ -274,7 +270,8 @@ impl<'r> Session<'r> {
         let mut txn = self.repo.begin_write()?;
         // Read the workspace the transaction locked, and run the query over it.
         let snapshot = self.repo.workspace_snapshot()?;
-        let (base, catalogue, mode) = build_base(&snapshot)?;
+        let schema = snapshot.schema_entries()?;
+        let (catalogue, mode) = catalogue_and_mode(&schema);
         let bound = crate::bind::bind_with(cypher, parsed, &catalogue, mode, self.autodeclare)?;
         // A conflicted schema entry is ABSENT from the merged schema map,
         // so mid-merge the binder would see the type as unknown and coin
@@ -295,13 +292,18 @@ impl<'r> Session<'r> {
                 def,
             })?;
         }
-        let resolver = RepoResolver {
+        let base = WriteSource::new(&snapshot, &schema, governor.deadline());
+        let resolver = StoreResolver {
             repo: self.repo,
-            base,
+            base: &base,
         };
         let procedures = RepoProcedures { repo: self.repo };
         let (mut result, changes) =
             execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?;
+        // A failed read answered as if nothing were there: save nothing.
+        if let Some(error) = base.take_error() {
+            return Err(QueryError::Graph(error));
+        }
         crate::persist::persist_changes_within(
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
@@ -464,49 +466,28 @@ fn collect_pattern_labels(path: &PathPattern, out: &mut Vec<String>) {
     }
 }
 
-/// Build the executor's in-memory graph source, the binder catalogue and the
-/// bind mode from a stored snapshot. Strict binding when the schema declares
-/// structure; a schema-free repository (raw Phase 1 data) stays queryable under
-/// openCypher's permissive read semantics (recorded decision `acetone-yzc.6`).
-fn build_base(snapshot: &Snapshot<'_>) -> Result<(GraphSnapshot, Catalogue, BindMode), QueryError> {
-    let nodes = snapshot.nodes()?;
-    let edges = snapshot.edges()?;
-    let schema = snapshot.schema_entries()?;
-    let base = GraphSnapshot::from_records_with_schema(&nodes, &edges, &schema);
-    let catalogue = catalogue_from_schema(schema);
+/// The binder catalogue and the bind mode of a schema. Strict binding when the
+/// schema declares structure; a schema-free repository (raw Phase 1 data) stays
+/// queryable under openCypher's permissive read semantics (recorded decision
+/// `acetone-yzc.6`).
+fn catalogue_and_mode(schema: &[SchemaEntry]) -> (Catalogue, BindMode) {
+    let catalogue = catalogue_from_schema(schema.to_vec());
     let mode = if catalogue.is_empty() {
         BindMode::Lenient
     } else {
         BindMode::Strict
     };
-    Ok((base, catalogue, mode))
+    (catalogue, mode)
 }
 
-/// A version resolver backed by the open repository: clause-group `AT <ref>`
-/// reads the graph at that commit. The base version is the snapshot the query
-/// runs against (the workspace, or the `AT`/`query_at` version).
-struct RepoResolver<'r> {
-    repo: &'r Repository,
-    base: GraphSnapshot,
-}
-
-impl VersionResolver for RepoResolver<'_> {
-    fn base(&self) -> &dyn GraphSource {
-        &self.base
-    }
-
-    fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String> {
-        materialise_at(self.repo, refspec)
-    }
-}
-
-/// A version resolver whose base is the lazy [`StoreBackedSource`] (the read
-/// path, ADR-0040). Clause-group `AT <ref>` still materialises a
+/// A version resolver whose base reads the store lazily: a
+/// [`StoreBackedSource`] for a read (ADR-0040), a [`WriteSource`] for a write
+/// (ADR-0121). Clause-group `AT <ref>` still materialises a
 /// [`GraphSnapshot`]: a boxed `GraphSource` must own its data, so it cannot
 /// borrow a per-call snapshot.
 struct StoreResolver<'r, 's> {
     repo: &'r Repository,
-    base: &'s StoreBackedSource<'s>,
+    base: &'s dyn GraphSource,
 }
 
 impl VersionResolver for StoreResolver<'_, '_> {

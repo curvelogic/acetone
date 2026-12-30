@@ -207,6 +207,8 @@ fn run_versioned(
         // Between clauses only the rows are alive. Starting each clause from
         // their size also means a slip in one clause's counting ends with it.
         governor.settle(0, rows.iter().map(Row::held_bytes).sum())?;
+        // A lookup among the changed nodes files them, so reads add to this.
+        governor.set_pending(graph.held_bytes())?;
         governor.poll_clock()?;
         match clause {
             BoundClause::Match {

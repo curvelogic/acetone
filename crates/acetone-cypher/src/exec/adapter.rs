@@ -563,6 +563,10 @@ impl GraphSource for GraphSnapshot {
         self.key_names.get(label).is_some_and(|names| names == key)
     }
 
+    fn key_names(&self, label: &str) -> Option<&[String]> {
+        self.key_names.get(label).map(Vec::as_slice)
+    }
+
     fn nodes_by_index_range(
         &self,
         index_name: &str,
@@ -577,37 +581,11 @@ impl GraphSource for GraphSnapshot {
             _ => return None,
         }
         let map = self.by_index.get(index_name)?;
-        let ranges = range_families(lower, upper)?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for (start, end) in ranges {
-            // An inverted range (`> 5 AND < 3`) selects nothing —
-            // BTreeMap::range would panic on it.
-            let start_bytes = match &start {
-                std::ops::Bound::Included(b) | std::ops::Bound::Excluded(b) => b.as_slice(),
-                std::ops::Bound::Unbounded => &[],
-            };
-            let end_bytes = match &end {
-                std::ops::Bound::Included(b) | std::ops::Bound::Excluded(b) => b.as_slice(),
-                std::ops::Bound::Unbounded => &[0xff],
-            };
-            if start_bytes > end_bytes {
-                continue;
-            }
-            if start_bytes == end_bytes
-                && matches!(
-                    (&start, &end),
-                    (std::ops::Bound::Excluded(_), _) | (_, std::ops::Bound::Excluded(_))
-                )
-            {
-                continue;
-            }
-            for (_, indices) in map.range((start, end)) {
-                for &i in indices {
-                    if seen.insert(i) {
-                        out.push(self.nodes[i].clone());
-                    }
-                }
+        for &i in in_value_range(map, lower, upper)?.into_iter().flatten() {
+            if seen.insert(i) {
+                out.push(self.nodes[i].clone());
             }
         }
         Some(out)
@@ -649,6 +627,42 @@ impl GraphSource for GraphSnapshot {
     }
 }
 
+/// What `map`, by encoded value, holds between the bounds, or `None` if a
+/// range cannot say (see [`range_families`]).
+pub(crate) fn in_value_range<'m, T>(
+    map: &'m BTreeMap<Vec<u8>, T>,
+    lower: Option<(&Value, bool)>,
+    upper: Option<(&Value, bool)>,
+) -> Option<Vec<&'m T>> {
+    use std::ops::Bound;
+    let mut out = Vec::new();
+    for (start, end) in range_families(lower, upper)? {
+        // An inverted range (`> 5 AND < 3`) selects nothing —
+        // BTreeMap::range would panic on it.
+        let start_bytes = match &start {
+            Bound::Included(b) | Bound::Excluded(b) => b.as_slice(),
+            Bound::Unbounded => &[],
+        };
+        let end_bytes = match &end {
+            Bound::Included(b) | Bound::Excluded(b) => b.as_slice(),
+            Bound::Unbounded => &[0xff],
+        };
+        if start_bytes > end_bytes {
+            continue;
+        }
+        if start_bytes == end_bytes
+            && matches!(
+                (&start, &end),
+                (Bound::Excluded(_), _) | (_, Bound::Excluded(_))
+            )
+        {
+            continue;
+        }
+        out.extend(map.range((start, end)).map(|(_, held)| held));
+    }
+    Some(out)
+}
+
 /// The bounded cartesian of per-component probe encodings for a pinned
 /// value tuple (key seek and single/composite index seek alike): each
 /// component contributes its runtime-equality-compatible encodings
@@ -661,7 +675,7 @@ impl GraphSource for GraphSnapshot {
 /// component has no encoding at all (null/NaN/unstorable) — such a pin
 /// is null-blind and matches nothing, so an empty candidate set is the
 /// correct, cheap answer.
-fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
+pub(crate) fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
     if values.iter().any(|value| probe_set_incomplete(value)) {
         return None;
     }
@@ -953,7 +967,7 @@ fn index_value_bytes(node: &NodeValue, label: &str, property: &str) -> Option<Ve
 
 /// Encode a runtime [`Value`] as an index key value, or `None` when it is not
 /// index-eligible (null, NaN, or a non-storable kind — map/node/rel/path).
-fn encode_index_value(value: &Value) -> Option<Vec<u8>> {
+pub(crate) fn encode_index_value(value: &Value) -> Option<Vec<u8>> {
     encode_model_value(&model_value_of(value)?)
 }
 
