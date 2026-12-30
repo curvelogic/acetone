@@ -3605,6 +3605,17 @@ pub(crate) fn read_manifest_chunk(store: &GitStore, hash: &Hash) -> Result<Manif
     Ok(Manifest::decode(&bytes)?)
 }
 
+/// The span of node keys whose primary label is `label`: from its prefix up to,
+/// but not including, the first key past it.
+fn label_range(label: &str) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    let prefix = acetone_model::graph_keys::node_label_prefix(label);
+    let end = match acetone_model::graph_keys::prefix_successor(&prefix) {
+        Some(end) => Bound::Excluded(end),
+        None => Bound::Unbounded,
+    };
+    (Bound::Included(prefix), end)
+}
+
 /// A write transaction: staged mutations against the workspace, applied
 /// atomically by [`Transaction::save`] (or [`Transaction::commit`]).
 /// Holds the single-writer lock for its lifetime.
@@ -4943,10 +4954,108 @@ impl<'s> Snapshot<'s> {
         &self,
     ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
     {
-        Ok(self.scan_nodes()?.map(|item| {
+        self.decoded_nodes((Bound::Unbounded, Bound::Unbounded))
+    }
+
+    /// The nodes whose primary label is `label`, in key order, each read as it
+    /// is asked for. A node's key begins with that label, so nothing else is
+    /// read. A node that bears `label` as a secondary one is not among them:
+    /// see [`Self::nodes_bearing`].
+    pub fn nodes_of_label(
+        &self,
+        label: &str,
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        self.decoded_nodes(label_range(label))
+    }
+
+    /// The nodes that bear every one of `labels`, as the primary label or a
+    /// secondary one, each read as it is asked for. No labels means every node.
+    ///
+    /// First come those whose primary label is the first of `labels`, then the
+    /// others, each part in key order. Only a node's record says which
+    /// secondary labels it bears, so the second part passes over every other
+    /// node, but reads no further into its record than those labels
+    /// (ADR-0111). A caller that stops within the first part never starts it.
+    pub fn nodes_bearing<'a>(
+        &'a self,
+        labels: &'a [String],
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + 'a, GraphError>
+    {
+        let bears_all = move |key: &NodeKey, record: &NodeRecord| {
+            labels
+                .iter()
+                .all(|label| label == key.label() || record.secondary_labels().contains(label))
+        };
+        let first = labels.first();
+        let own = match first {
+            Some(first) => label_range(first),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        let before = match &own.0 {
+            Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from.clone()))),
+            _ => None,
+        };
+        let after = match &own.1 {
+            Bound::Excluded(to) => Some((Bound::Included(to.clone()), Bound::Unbounded)),
+            _ => None,
+        };
+        let own = self.decoded_nodes(own)?.filter(move |item| match item {
+            Ok((key, record)) => bears_all(key, record),
+            Err(_) => true,
+        });
+        let others = before
+            .into_iter()
+            .chain(after)
+            // Opened only when the part before it has been read.
+            .flat_map(move |range| {
+                let (entries, failed) = match self.raw_nodes(range) {
+                    Ok(entries) => (Some(entries), None),
+                    Err(e) => (None, Some(Err(e))),
+                };
+                failed.into_iter().chain(entries.into_iter().flatten())
+            })
+            .filter_map(move |item| {
+                let read = |(key, value): (acetone_prolly::Bytes, acetone_prolly::Bytes)| {
+                    let secondary = NodeRecord::decode_secondary_labels(&value)?;
+                    if !first.is_some_and(|first| secondary.contains(first)) {
+                        return Ok(None);
+                    }
+                    let node = (NodeKey::decode(&key)?, NodeRecord::decode(&value)?);
+                    Ok(bears_all(&node.0, &node.1).then_some(node))
+                };
+                item.and_then(read).transpose()
+            });
+        Ok(own.chain(others))
+    }
+
+    /// The nodes with keys in `range`, decoded.
+    fn decoded_nodes(
+        &self,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        Ok(self.raw_nodes(range)?.map(|item| {
             let (key, value) = item?;
             Ok((NodeKey::decode(&key)?, NodeRecord::decode(&value)?))
         }))
+    }
+
+    /// The node-map entries with keys in `range`, as stored.
+    fn raw_nodes(
+        &self,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> Result<
+        impl Iterator<Item = Result<(acetone_prolly::Bytes, acetone_prolly::Bytes), GraphError>> + '_,
+        GraphError,
+    > {
+        let root = self.root(&self.manifest.nodes)?;
+        let range = (
+            range.0.as_ref().map(Vec::as_slice),
+            range.1.as_ref().map(Vec::as_slice),
+        );
+        Ok(acetone_prolly::scan(self.store, &root, range)?
+            .map(|item| item.map_err(GraphError::from)))
     }
 
     /// All edges (from the forward map), in key order.

@@ -9,6 +9,7 @@ use acetone_cypher::ast::Direction;
 use acetone_cypher::exec::source::GraphSource;
 use acetone_cypher::exec::store_source::StoreBackedSource;
 use acetone_cypher::exec::value::Value as RtValue;
+use acetone_cypher::session::{Outcome, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
@@ -168,6 +169,75 @@ fn visiting_nodes_agrees_with_the_scan() {
         }
     }
     assert!(src.take_error().is_none());
+}
+
+/// A query on a label reads the nodes that bear it, as the primary label or
+/// not, and no others: the others here cannot be read (ADR-0111). A write still
+/// loads every node.
+#[test]
+fn a_query_on_a_label_leaves_other_nodes_unread() {
+    use acetone_model::manifest::MapRoot;
+    use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
+
+    let (_d, repo) = repo();
+    seed(&repo);
+    let of = |label: &str| NodeKey::new(label, vec![MV::Int(1)]).expect("key");
+    let mut unreadable = NodeRecord::new([], BTreeMap::new())
+        .encode()
+        .expect("record");
+    unreadable.pop();
+    unreadable.extend(b"\xff not properties");
+    let also_host = NodeRecord::new(["Host".to_owned()], BTreeMap::new());
+    // Before `Host` in key order and after it, by length and by letter.
+    let mut puts: Vec<_> = ["A", "Aaaaaaaaaaaaa", "Z", "Zzzzzzzzzzzzz"]
+        .map(|label| BatchOp::Put(of(label).encode().expect("key"), unreadable.clone()))
+        .into();
+    puts.push(BatchOp::Put(
+        of("Extra").encode().expect("key"),
+        also_host.encode().expect("record"),
+    ));
+
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    let params = manifest.chunk_params;
+    let nodes = manifest.nodes.to_root(params).expect("root");
+    let nodes = apply_batch(repo.store(), &nodes, puts).expect("batch");
+    manifest.nodes = MapRoot::from_root(&nodes);
+    let mut anchors = Vec::new();
+    for root in [
+        &manifest.schema,
+        &manifest.nodes,
+        &manifest.edges_fwd,
+        &manifest.edges_rev,
+    ]
+    .into_iter()
+    .chain(manifest.indexes.values())
+    {
+        let root = root.to_root(params).expect("root");
+        anchors.extend(reachable_chunks(repo.store(), &root).expect("chunks"));
+    }
+    let tree = repo
+        .store()
+        .write_workspace_tree(&manifest.encode(), &anchors)
+        .expect("tree");
+    repo.store()
+        .overwrite_ref(acetone_graph::repo::WORKTREE_WORKSPACE_REF, &tree)
+        .expect("ref");
+
+    let session = Session::new(&repo);
+    let count = |query: &str| match session.run(query) {
+        Ok(Outcome::Read(result)) => result.rows.len(),
+        Ok(Outcome::Write(_)) => panic!("{query}: a read"),
+        Err(e) => panic!("{query}: {e}"),
+    };
+    assert_eq!(count("MATCH (n:Host) RETURN n"), 4);
+    assert_eq!(count("MATCH (n:Host) RETURN n LIMIT 2"), 2);
+    assert_eq!(
+        count("MATCH (m:Host {id: 'a'}) MATCH (n:Host) RETURN n, m"),
+        4
+    );
+    session
+        .run("MATCH (n) RETURN n")
+        .expect_err("a query on every node reads them all");
 }
 
 #[test]

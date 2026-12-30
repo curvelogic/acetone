@@ -8,8 +8,10 @@
 //!   only those node records (the scalability win the secondary index exists
 //!   for);
 //! - `expand` reads only a node's incident edges (`edges_fwd`/`edges_rev`);
-//! - a full label scan still materialises (`all_nodes`) — inherently
-//!   O(version) — but a seek/expand-anchored query never reaches it.
+//! - a match on a label decodes only the nodes that bear it (ADR-0111), though
+//!   it passes over the stored bytes of the others;
+//! - a match on every node still reads the version, but a seek/expand-anchored
+//!   query never reaches it.
 //!
 //! ## Two correctness hazards, handled here
 //!
@@ -389,8 +391,17 @@ impl GraphSource for StoreBackedSource<'_> {
         }
     }
 
+    fn nodes_by_labels(&self, labels: &[String]) -> Vec<NodeValue> {
+        let mut nodes = Vec::new();
+        self.visit_nodes(labels, &mut |node| {
+            nodes.push(node);
+            ControlFlow::Continue(())
+        });
+        nodes
+    }
+
     fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
-        let nodes = match self.snapshot.nodes_in_order() {
+        let nodes = match self.snapshot.nodes_bearing(labels) {
             Ok(nodes) => nodes,
             Err(e) => return self.fail(e, ()),
         };
@@ -399,8 +410,7 @@ impl GraphSource for StoreBackedSource<'_> {
                 Ok(node) => node,
                 Err(e) => return self.fail(e, ()),
             };
-            let node = node_value(&key, &record, &self.key_names);
-            if labels.iter().all(|l| node.labels.contains(l)) && f(node).is_break() {
+            if f(node_value(&key, &record, &self.key_names)).is_break() {
                 return;
             }
         }

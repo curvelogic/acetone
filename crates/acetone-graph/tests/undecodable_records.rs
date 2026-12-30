@@ -7,9 +7,10 @@ use std::path::Path;
 
 use acetone_graph::GraphError;
 use acetone_graph::conflicts::build_conflicts_map;
+use acetone_graph::constraints::check_upsert;
 use acetone_graph::fsck::{self, Finding, FindingKind, MapId};
 use acetone_graph::merge::{CellConflict, ConflictMap, MergeConflict};
-use acetone_graph::repo::{InitOptions, Repository, WORKTREE_WORKSPACE_REF};
+use acetone_graph::repo::{InitOptions, Repository, Snapshot, WORKTREE_WORKSPACE_REF};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::keys::encode_key;
@@ -360,4 +361,118 @@ fn relationship_types_are_checked_when_only_the_relationships_change() -> Result
     save(&repo, &good);
     assert_eq!(found(&repo)?, 1, "breach in a later version checked");
     Ok(())
+}
+
+/// `labels` as a record's secondary labels, then properties that do not decode.
+fn unreadable_past_its_labels(labels: &[&str]) -> Vec<u8> {
+    let labels = labels.iter().map(|label| (*label).to_owned());
+    let mut bytes = NodeRecord::new(labels, BTreeMap::new())
+        .encode()
+        .expect("record");
+    assert_eq!(bytes.pop(), Some(0xa0), "the empty property map comes last");
+    bytes.extend_from_slice(GARBAGE);
+    bytes
+}
+
+/// How many nodes a read decodes, counted by spoiling the properties of each in
+/// turn: the read fails for those it decodes and for no others. `host` declares
+/// the label `Host` anew.
+fn nodes_decoded(
+    host: Option<LabelDef>,
+    nodes: &[(NodeKey, Vec<&str>)],
+    read: impl Fn(&Snapshot<'_>) -> Result<(), GraphError>,
+) -> usize {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded(dir.path());
+    let manifest = repo.workspace_manifest().expect("manifest");
+    let entries = nodes.iter().map(|(key, labels)| {
+        let labels = labels.iter().map(|label| (*label).to_owned());
+        let record = NodeRecord::new(labels, BTreeMap::new());
+        (key.encode().expect("key"), record.encode().expect("record"))
+    });
+    let mut whole = manifest.clone();
+    if let Some(def) = host {
+        let name = "Host".to_owned();
+        let entry = SchemaEntry::Label { name, def };
+        let entry = (entry.map_key(), entry.encode_value());
+        whole.schema = with_entries(&repo, &manifest, Some(&manifest.schema), vec![entry]);
+    }
+    whole.nodes = with_entries(&repo, &manifest, Some(&manifest.nodes), entries.collect());
+    save(&repo, &whole);
+    read(&repo.workspace_snapshot().expect("snapshot")).expect("every node is sound");
+
+    nodes
+        .iter()
+        .filter(|(key, labels)| {
+            let spoiled = (
+                key.encode().expect("key"),
+                unreadable_past_its_labels(labels),
+            );
+            let mut manifest = whole.clone();
+            manifest.nodes = with_entries(&repo, &whole, Some(&whole.nodes), vec![spoiled]);
+            save(&repo, &manifest);
+            read(&repo.workspace_snapshot().expect("snapshot")).is_err()
+        })
+        .count()
+}
+
+/// Reading a label decodes the nodes that bear it and no others
+/// (acetone-yljb.2, ADR-0111).
+#[test]
+fn reading_a_label_decodes_only_the_nodes_that_bear_it() {
+    let node = |label: &str, id| NodeKey::new(label, vec![Value::Int(id)]).expect("key");
+    let nodes = [
+        (node("A", 1), vec![]),
+        (node("A", 2), vec!["M"]),
+        (node("M", 1), vec![]),
+        (node("M", 2), vec!["Z"]),
+        // A label that `M` is the beginning of.
+        (node("MM", 1), vec![]),
+        (node("Z", 1), vec!["A", "M"]),
+        (node("Z", 2), vec!["A"]),
+    ];
+    let bearing = |labels: &[&str], most: usize| {
+        let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
+        nodes_decoded(None, &nodes, move |snapshot| {
+            for node in snapshot.nodes_bearing(&labels)?.take(most) {
+                node?;
+            }
+            Ok(())
+        })
+    };
+    assert_eq!(bearing(&["M"], usize::MAX), 4);
+    assert_eq!(bearing(&["Missing"], usize::MAX), 0);
+    assert_eq!(bearing(&[], usize::MAX), nodes.len());
+    // Those with the label as their primary one come first.
+    assert_eq!(bearing(&["M"], 2), 2);
+
+    let of_label = nodes_decoded(None, &nodes, |snapshot| {
+        snapshot.nodes_of_label("M")?.try_for_each(|n| n.map(drop))
+    });
+    assert_eq!(of_label, 2);
+}
+
+/// Whether a node has its required and typed properties is asked of that node
+/// alone; UNIQUE reads its label as well (acetone-7qw.15).
+#[test]
+fn checking_one_write_reads_other_nodes_only_for_unique() {
+    let nodes = [
+        (host(10), vec![]),
+        (
+            NodeKey::new("Other", vec![Value::Int(1)]).expect("key"),
+            vec![],
+        ),
+    ];
+    for (unique, decoded) in [(vec![], 0), (vec!["region".to_owned()], 1)] {
+        let types = BTreeMap::from([("region".to_owned(), PropertyType::String)]);
+        let required = vec!["region".to_owned()];
+        let def = LabelDef::new(vec!["id".to_owned()], types, required, unique).expect("label");
+        let read = |snapshot: &Snapshot<'_>| {
+            let record = NodeRecord::new([], props("region", Value::String("us".into())));
+            let found = check_upsert(snapshot, &host(11), &record)?;
+            assert!(found.is_empty(), "{found:?}");
+            Ok(())
+        };
+        assert_eq!(nodes_decoded(Some(def), &nodes, read), decoded);
+    }
 }

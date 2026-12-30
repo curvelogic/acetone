@@ -2450,20 +2450,21 @@ fn list_nodes(
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let snapshot = repo.workspace_snapshot()?;
-    let nodes = snapshot.nodes()?;
+    let nodes = match label {
+        Some(label) => snapshot
+            .nodes_of_label(label)?
+            .collect::<Result<Vec<_>, _>>()?,
+        None => snapshot.nodes()?,
+    };
     if json {
         let rows: Vec<Json> = nodes
             .iter()
-            .filter(|(key, _)| !label.is_some_and(|l| l != key.label()))
             .map(|(key, record)| node_to_json(key, record))
             .collect();
         emit_json(&Json::Array(rows));
         return Ok(());
     }
     for (key, _record) in &nodes {
-        if label.is_some_and(|l| l != key.label()) {
-            continue;
-        }
         outln!("{}", format_node_key(key));
     }
     Ok(())
