@@ -747,6 +747,10 @@ impl GraphSource for MutableGraph<'_> {
         }
         self.base.nodes_by_key(label, key_values)
     }
+
+    fn has_key(&self, label: &str, key: &[String]) -> bool {
+        self.base.has_key(label, key)
+    }
 }
 
 #[cfg(test)]
