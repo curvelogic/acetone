@@ -26,6 +26,7 @@ use std::ops::ControlFlow;
 
 use acetone_graph::repo::{Repository, Snapshot};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::schema::{PropertyType, SchemaEntry};
 
 use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
@@ -517,6 +518,20 @@ struct RepoProcedures<'r> {
     repo: &'r Repository,
 }
 
+impl RepoProcedures<'_> {
+    /// Whether `label` is keyed on one property, declared `float`.
+    fn has_float_key(&self, label: &str) -> Result<bool, acetone_graph::GraphError> {
+        let schema = self.repo.workspace_snapshot()?.schema_entries()?;
+        Ok(schema.iter().any(|entry| match entry {
+            SchemaEntry::Label { name, def } => {
+                name == label
+                    && matches!(def.key(), [key] if def.types().get(key) == Some(&PropertyType::Float))
+            }
+            _ => false,
+        }))
+    }
+}
+
 impl ProcedureProvider for RepoProcedures<'_> {
     fn call(&self, name: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, String> {
         match name {
@@ -595,18 +610,36 @@ impl ProcedureProvider for RepoProcedures<'_> {
             "acetone.blame" => {
                 let label = as_string(&args[0], "acetone.blame", "label")?;
                 // The key is a single-column value: a string (read as an
-                // integer if it is one) or an integer literal. The CLI's key
+                // integer if it is one) or a number literal. The CLI's key
                 // arguments follow the declared type instead (ADR-0101).
-                let key_value = match &args[1] {
+                let mut key_value = match &args[1] {
                     Value::String(s) => parse_scalar(s),
                     Value::Int(n) => acetone_model::Value::Int(*n),
+                    Value::Float(x) => acetone_model::Value::Float(*x),
                     other => {
                         return Err(format!(
-                            "acetone.blame key must be a string or integer, got {}",
+                            "acetone.blame key must be a string or a number, got {}",
                             other.type_name()
                         ));
                     }
                 };
+                let blame = |key: &acetone_model::Value| {
+                    let key = NodeKey::new(label.as_str(), vec![key.clone()])
+                        .map_err(|e| e.to_string())?;
+                    self.repo.blame(&key).map_err(|e| e.to_string())
+                };
+                // A float key holds the float, or the integer if an earlier
+                // version wrote it (ADR-0116).
+                let mut commits = blame(&key_value)?;
+                if commits.is_empty()
+                    && self.has_float_key(&label).map_err(|e| e.to_string())?
+                    && let Some(other) = acetone_model::coerce::equal_number(&key_value)
+                {
+                    commits = blame(&other)?;
+                    if !commits.is_empty() {
+                        key_value = other;
+                    }
+                }
                 // Echo the key column from the value actually looked up, not
                 // the raw argument: a string the heuristic reinterpreted
                 // ('007' -> Int(7)) must not echo a key that was never probed.
@@ -615,9 +648,6 @@ impl ProcedureProvider for RepoProcedures<'_> {
                     acetone_model::Value::String(s) => s.clone(),
                     other => acetone_model::display::format_value(other),
                 };
-                let node_key =
-                    NodeKey::new(label.as_str(), vec![key_value]).map_err(|e| e.to_string())?;
-                let commits = self.repo.blame(&node_key).map_err(|e| e.to_string())?;
                 // Subjects come from the same first-parent walk blame
                 // performed (both are newest-first over the identical
                 // chain), so "why is this fact here" is one call

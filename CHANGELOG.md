@@ -62,6 +62,21 @@ fine.)
   import of a source with nulls may make one commit that only drops them.
   Format impact: none.
 
+- **Breaking: a `float` property stores floats, and `1` equals `1.0` under
+  `UNIQUE`** (acetone-3r0z.1, acetone-3r0z.2, ADR-0116). A query or a library
+  call that wrote `1` to a property, key or discriminator declared `float`
+  stored the integer, so `CREATE (:N {id: 1})` and `CREATE (:N {id: 1.0})` made
+  two nodes. They now name one, and an integer that no float equals is refused.
+  `UNIQUE` takes `1` and `1.0` for one value, whatever type is declared, as
+  `DISTINCT` does. `acetone.blame` finds a float key by either number, and takes
+  a float. **What to do:** run `fsck`. It lists integers stored in float
+  properties, which are still found by either number, and values that now
+  collide. The manual gives the
+  [repair](docs/manual/src/working/schema-and-indexes.md#integers-in-a-float-property).
+  Library: new `PropertyType::stored_form`, `coerce::equal_number`,
+  `keys::equality_key`, `Snapshot::stored_node_keys` and
+  `GraphError::InexactFloat`. Format impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that

@@ -37,7 +37,8 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **schema constraints** — nodes breaching a declared `--require` or
   `--unique` constraint are named, per version, and so are relationships
   [without the discriminator](parallel-relationships.md#a-relationship-without-its-discriminator)
-  their type declares;
+  their type declares, and
+  [integers stored where a float is declared](schema-and-indexes.md#integers-in-a-float-property);
 - **declared keys** — nodes that
   [contradict their label's key](schema-and-indexes.md#a-node-that-contradicts-its-key)
   are named, per version.

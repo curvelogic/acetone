@@ -192,11 +192,9 @@ impl PropertyType {
     /// type (see the [`PropertyType::List`] docs), so neither does this.
     ///
     /// **`float` admits an integer**, the one widening allowed. It is
-    /// lossless, it matches what the import path already does ([`PropertyType::coerce`]
-    /// turns an `Int` into a `Float` for a `float` declaration rather than
-    /// failing), and without it `SET n.ratio = 1` would be refused on a
-    /// `float` property while importing the same `1` succeeded — two
-    /// enforcement paths disagreeing about the same value. The reverse is not
+    /// there for one that an earlier version stored: every write now stores the
+    /// equal float ([`PropertyType::stored_form`], ADR-0116), so
+    /// `SET n.ratio = 1` is accepted and stores `1.0`. The reverse is not
     /// allowed: narrowing a float to an integer is lossy, and import rejects
     /// it too.
     ///

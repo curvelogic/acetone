@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::keys::equality_key;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_store::{Hash, Signature};
@@ -573,7 +574,16 @@ fn stream_batches(
         }
 
         let mut txn = repo.begin_write()?;
-        for (key, record) in &node_puts {
+        let stored = repo.workspace_snapshot()?;
+        for (key, record) in &mut node_puts {
+            // The node this row replaces may be stored under the equal integer
+            // (ADR-0116), and its claims are under that key.
+            if let Some(def) = labels.get(key.label())
+                && def.types().values().any(|ty| *ty == PropertyType::Float)
+                && let Some(held) = stored.stored_node_keys(key, def)?.into_iter().next()
+            {
+                *key = held;
+            }
             tracker.record(&labels, key, record)?;
             node_keys.add(&key.encode()?);
             txn.put_node(key, record)?;
@@ -621,15 +631,17 @@ struct ConstraintTracker {
     /// Interned `(label, property)` pairs; ids index this list.
     pairs: Vec<(String, String)>,
     pair_ids: BTreeMap<(String, String), u16>,
-    /// `(pair id, value encoding)` -> claim id.
+    /// `(pair id, equality key of the value)` -> claim id.
     claim_ids: BTreeMap<(u16, Vec<u8>), u32>,
-    /// Claim id -> `(pair id, value encoding)` — the inverse of
+    /// Claim id -> `(pair id, equality key of the value)` — the inverse of
     /// `claim_ids`, grown at the same single site (`claim_id`), so
     /// violation reconstruction is an index instead of a linear scan over
     /// every interned claim (acetone-7qw.2: that scan made violation
     /// handling O(violations × workspace unique values), minutes of stall
     /// from one malformed CSV against a large graph).
     claim_keys: Vec<(u16, Vec<u8>)>,
+    /// Claim id -> the first value claimed, for a report to show.
+    shown: Vec<Value>,
     /// Claim id -> owner key encodings, each flagged *imported*.
     owners: Vec<BTreeMap<Vec<u8>, bool>>,
     /// Owner key encoding -> the claim ids it currently holds.
@@ -649,6 +661,7 @@ impl ConstraintTracker {
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
+            shown: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
             missing: BTreeMap::new(),
@@ -695,8 +708,8 @@ impl ConstraintTracker {
         Ok(id)
     }
 
-    fn claim_id(&mut self, pair: u16, value_enc: Vec<u8>) -> Result<u32, ImportError> {
-        if let Some(id) = self.claim_ids.get(&(pair, value_enc.clone())) {
+    fn claim_id(&mut self, pair: u16, value: &Value, same: Vec<u8>) -> Result<u32, ImportError> {
+        if let Some(id) = self.claim_ids.get(&(pair, same.clone())) {
             return Ok(*id);
         }
         // Three-way growth in lockstep: the id is minted from `owners.len()`
@@ -710,8 +723,9 @@ impl ConstraintTracker {
                 "more than u32::MAX distinct UNIQUE claims in one import".to_owned(),
             )
         })?;
-        self.claim_ids.insert((pair, value_enc.clone()), id);
-        self.claim_keys.push((pair, value_enc));
+        self.claim_ids.insert((pair, same.clone()), id);
+        self.claim_keys.push((pair, same));
+        self.shown.push(value.clone());
         self.owners.push(BTreeMap::new());
         Ok(id)
     }
@@ -738,10 +752,11 @@ impl ConstraintTracker {
         let mut held = Vec::new();
         for property in def.unique() {
             if let Some(value) = record.properties().get(property) {
-                let value_enc = acetone_model::values::encode_value(value)
-                    .map_err(acetone_model::records::RecordEncodeError::from)?;
+                let Some(same) = equality_key(value) else {
+                    continue;
+                };
                 let pair = self.pair_id(key.label(), property)?;
-                let claim = self.claim_id(pair, value_enc)?;
+                let claim = self.claim_id(pair, value, same)?;
                 self.owners[claim as usize].insert(encoded.clone(), imported);
                 held.push(claim);
             }
@@ -797,14 +812,15 @@ impl ConstraintTracker {
         let mut breached: Vec<_> = self
             .claim_keys
             .iter()
+            .zip(&self.shown)
             .zip(&self.owners)
             .filter(|(_, owners)| owners.len() > 1 && owners.values().any(|imported| *imported))
-            .map(|((pair, value), owners)| (&self.pairs[*pair as usize], &value[..], owners))
+            .map(|(((pair, same), shown), owners)| {
+                (&self.pairs[*pair as usize], &same[..], shown, owners)
+            })
             .collect();
-        breached.sort_unstable_by_key(|(pair, value, _)| (*pair, *value));
-        for ((label, property), value_enc, owners) in breached {
-            let value = acetone_model::values::decode_value(value_enc)
-                .map_err(|e| GraphError::Import(ImportError::Mapping(e.to_string())))?;
+        breached.sort_unstable_by_key(|(pair, same, ..)| (*pair, *same));
+        for ((label, property), _, value, owners) in breached {
             let nodes = owners
                 .keys()
                 .map(|encoded| NodeKey::decode(encoded))
@@ -812,7 +828,7 @@ impl ConstraintTracker {
             violations.push(crate::constraints::ConstraintViolation::Unique {
                 label: label.clone(),
                 property: property.clone(),
-                value,
+                value: value.clone(),
                 nodes,
             });
         }
@@ -1033,6 +1049,7 @@ mod tests {
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
+            shown: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
             missing: BTreeMap::new(),
@@ -1061,6 +1078,7 @@ mod tests {
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
+            shown: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
             missing: BTreeMap::new(),
@@ -1074,8 +1092,12 @@ mod tests {
         // distinct ids and distinct inverse entries (review minor 3).
         for i in 0..100u8 {
             let pair = if i % 2 == 0 { pair_a } else { pair_b };
-            let id = tracker.claim_id(pair, vec![i / 2]).expect("claim");
-            let again = tracker.claim_id(pair, vec![i / 2]).expect("claim");
+            let id = tracker
+                .claim_id(pair, &Value::Null, vec![i / 2])
+                .expect("claim");
+            let again = tracker
+                .claim_id(pair, &Value::Null, vec![i / 2])
+                .expect("claim");
             assert_eq!(id, again, "re-interning must return the same id");
         }
         assert_eq!(tracker.claim_ids.len(), tracker.claim_keys.len());
