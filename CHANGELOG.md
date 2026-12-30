@@ -25,7 +25,36 @@ fine.)
   adds and removes included, by a fixed estimate, so a query meets it at the
   same point on every machine.
 
+- **`MERGE` takes a relationship with no direction** (acetone-ujss.5).
+  `MERGE (a)-[:R]-(b)` matches one either way round, and creates one from left
+  to right if there is none, as openCypher defines.
+
+- **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
+  `SET (n).name = 'x'`.
+
 ### Changed
+
+- **The markdown change report puts everything from the graph in code
+  spans** (ADR-0091): names, keys, values and commit subjects, with
+  invisible characters in names escaped. **What to do:** a script that
+  reads the markdown should read `report --json` instead, which has not
+  changed.
+
+- **CSV for a spreadsheet marks formulas as text.** `query --format csv` gives
+  text that starts with `=`, `+`, `-` or `@` a leading apostrophe, unless it
+  is a number. `export --format csv` still writes the exact text; its new
+  `--spreadsheet` option does the same as `query`. Open either with the comma
+  as the only separator. JSON exports write
+  direction-changing characters as `\uXXXX`, which reads back the same.
+
+- **The text of a commit message may not set an `Acetone-…` trailer.** Those
+  record where imported data came from; give one with `commit --trailer`.
+  Other trailers, such as `Signed-off-by:`, work as before. `commit`, `merge`,
+  `import`, `rekey` and `rename-rel-type` now check the message before they
+  change anything, so a refused one, an empty one included, leaves the
+  workspace as it was.
+
+- **`schema apply` reads at most 16 MiB**, as the daemon already did.
 
 - **`CALL` works in a query that writes** (acetone-i8z), as in
   `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
@@ -44,6 +73,21 @@ fine.)
   `Severity::Error`, and an asymmetry is always reported against
   `edges_rev`. New: `acetone_prolly::build_sorted`, and
   `acetone_store::ChunkHasher` from `GitStore::chunk_hasher`.
+
+- **The daemon serves others while a client is still sending a payload**
+  (ADR-0090). Payloads arrive before `schema-apply` and `import` take a
+  place among the running requests, and `status` and `schema` answer while
+  queries run. A client that reads its reply slowly still holds its place
+  until it is done. Large frames share a fixed amount of memory. A client that
+  stays below 64 KiB a second, after 30 seconds, is disconnected, and
+  `busy` can now answer a request too. **What to do:** collect a slow
+  source before importing it over the socket, and retry on `busy`.
+
+- **`serve --socket` refuses a path that holds anything but a socket**, and
+  leaves it as it is.
+
+- **A streamed import waits in the repository's git directory**, not in the
+  temporary directory.
 
 - **Breaking: the form of a refspec decides what it means** (ADR-0085). A
   full commit hash is always that commit, `HEAD` (or `@`, now accepted) is
@@ -196,6 +240,16 @@ fine.)
   (acetone-ujss.2), so `x = 0 OR 4 / x = 2` no longer divides by zero. A
   right side written as a number, string, list or map is still an error, as
   in `false AND 1`.
+
+- **Errors name the Cypher that acetone does not support** (acetone-ujss.5).
+  `UNION`, `FOREACH`, `LOAD CSV`, `shortestPath()`, `exists()` and the `CALL`,
+  `EXISTS`, `COUNT` and `COLLECT` subqueries each say so where they stand, with
+  what to write instead. So does a misplaced `ORDER BY`, `SKIP`, `LIMIT` or
+  `WHERE`. A chain of too many operators is refused for its length, and an
+  error about a `CALL` points at the procedure or the yielded column.
+  Library: new `ParseError::Unsupported` and `ExpressionTooLong` (a long chain
+  used to give `RecursionLimit`) and `BindError::UnsupportedFunction`;
+  `CallClause` has a `name_span` and `YieldItem` a `span`.
 
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).
@@ -365,6 +419,13 @@ fine.)
   property a second time with another value, or have a key of another length
   than its label declares, and `fsck` said clean. The manual says how to repair
   one. Format impact: none.
+
+- **`resolve --all-ours` or `--all-theirs` no longer stops at a relationship
+  whose node that side deleted** (ADR-0028, acetone-dxhx.15). It was refused
+  until the relationship was deleted. The resolution is now saved and names
+  the relationship, and `commit` refuses until it is repaired, as when the
+  merge itself leaves one. The library's `Repository::resolve_all` and the
+  daemon's `resolve` behave the same. Format impact: none.
 
 - **A relationship added and deleted in one transaction no longer needs its
   ends** (acetone-dxhx.14). Such a transaction, which only the library can

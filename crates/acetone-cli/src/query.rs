@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow};
 
 use unicode_width::UnicodeWidthStr;
 
+use crate::export::{csv_field, spreadsheet_text};
 use crate::output::{errln, outln};
 use crate::value::{sanitise_identifier, sanitise_line};
 
@@ -270,11 +271,15 @@ fn render_table(result: &QueryResult, max_rows: Option<usize>) {
     // `N row(s)` line and the "more rows" notice.
     let total = cells.len();
     let shown = max_rows.map_or(total, |cap| total.min(cap));
+    let headers: Vec<String> = result
+        .columns
+        .iter()
+        .map(|name| sanitise_identifier(name))
+        .collect();
     // Column width is the maximum *display* width (Unicode TR#11) over the
     // header and the visible cells — char count is wrong for CJK/emoji (2
     // cells) and combining marks (0), which would misalign the borders.
-    let widths: Vec<usize> = result
-        .columns
+    let widths: Vec<usize> = headers
         .iter()
         .enumerate()
         .map(|(col, name)| {
@@ -301,7 +306,7 @@ fn render_table(result: &QueryResult, max_rows: Option<usize>) {
     };
 
     outln!("{}", separator("┌", "┬", "┐"));
-    outln!("{}", format_row(&result.columns, &widths));
+    outln!("{}", format_row(&headers, &widths));
     outln!("{}", separator("├", "┼", "┤"));
     for row in &cells[..shown] {
         outln!("{}", format_row(row, &widths));
@@ -332,13 +337,16 @@ fn format_row(cells: &[String], widths: &[usize]) -> String {
     line
 }
 
+/// CSV for reading and for spreadsheets: cells are escaped as the table's
+/// are, and text a spreadsheet would run as a formula is marked as text
+/// ([`crate::export::spreadsheet_text`]).
 fn render_csv(result: &QueryResult) {
     outln!(
         "{}",
         result
             .columns
             .iter()
-            .map(|c| csv_field(c))
+            .map(|c| csv_field(&spreadsheet_text(sanitise_identifier(c))))
             .collect::<Vec<_>>()
             .join(",")
     );
@@ -346,18 +354,16 @@ fn render_csv(result: &QueryResult) {
         let line = row
             .iter()
             .enumerate()
-            .map(|(column, v)| csv_field(&render_cell(v, result, column)))
+            .map(|(column, v)| {
+                let cell = render_cell(v, result, column);
+                csv_field(&match v {
+                    Value::String(_) => spreadsheet_text(cell),
+                    _ => cell,
+                })
+            })
             .collect::<Vec<_>>()
             .join(",");
         outln!("{line}");
-    }
-}
-
-fn csv_field(text: &str) -> String {
-    if text.contains([',', '"', '\n']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text.to_string()
     }
 }
 

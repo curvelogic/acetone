@@ -1000,7 +1000,7 @@ mod tests {
     fn refusing_a_valid_write_is_a_failure() {
         // The binder's refusal, then the parser's.
         for query in [
-            "MATCH (a), (b) MERGE (a)-[r:R]-(b) RETURN r",
+            "CREATE () WITH * CREATE ()",
             "MATCH (n) SET n.p = 1 RETURN n AS",
         ] {
             let verdict = classify(&plan(query, rows(&["r"], &[], false)));
