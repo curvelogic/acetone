@@ -88,8 +88,8 @@ crc32fast = "1"
 # csv: the de-facto Rust CSV reader (BurntSushi), for the built-in CSV import
 # extractor (ADR-0021). Battle-tested, MIT/Unlicense, confined to acetone-cli.
 csv = "1"
-# serde_json: the de-facto JSON parser, for the built-in JSON/NDJSON import
-# extractor (ADR-0021). MIT/Apache-2.0, confined to acetone-cli. Used with its
+# serde_json: the de-facto JSON parser, for the JSON form of a value in
+# acetone-model (ADR-0105) and the CLI's JSON (ADR-0021). MIT/Apache-2.0. Used with its
 # own value model only (no serde derives), so no `serde` derive dependency.
 # `raw_value` keeps a number's text, so import can tell an integer that is too
 # large from a float (ADR-0101).

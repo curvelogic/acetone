@@ -278,6 +278,21 @@ fine.)
   should read stderr. The `table` format of `query` has not changed. A table
   exported to stdout also keeps the spaces and blank cells at its end.
 
+- **Breaking: a value has one JSON form** (ADR-0105, acetone-rrbj.3), in
+  `query --format json`, the daemon's rows, exports and the change report, and
+  import reads it back. Bytes, dates, times, datetimes and durations are
+  objects such as `{"$type": "date", "days": 20000}` where `query` and `export`
+  gave bare hex or debugging text; CSV exports hold the text of that object. A
+  float that is not a number, or is infinite, is `{"$type": "float", "value":
+  "NaN"}`, where it was null or a string. A map with a key `$type` in a query
+  result is wrapped as `{"$type": "map", "entries": {…}}`. A whole float always
+  shows a fraction or an exponent, so 1e15 no longer reads as an integer, in
+  `toString` too, and `diff`, `get-node` and messages show the keys `1` and
+  `1.0` apart. The daemon sends a value nested past 128 levels, which used to
+  arrive as null. Import now takes lists in lists. **What to do:** a client that
+  reads these kinds of value should read the objects; `docs/protocol.md` lists
+  them. Format impact: none. Library: new `acetone_model::json`.
+
 - **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
   NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
   used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to

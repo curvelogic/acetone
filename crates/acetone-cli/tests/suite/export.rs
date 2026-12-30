@@ -162,7 +162,7 @@ fn import_exported(repo: &Path, exp: &Path, ext: &str) {
 }
 
 /// Assert two repos have identical node/edge/schema map roots.
-fn assert_same_roots(a: &Path, b: &Path) {
+pub fn assert_same_roots(a: &Path, b: &Path) {
     let ra = Repository::open(&a.join("repo")).expect("open a");
     let rb = Repository::open(&b.join("repo")).expect("open b");
     let ma = ra.workspace_manifest().expect("manifest a");

@@ -10,11 +10,11 @@
 //! | `int` | an integer; text of an integer |
 //! | `float` | a float; an integer a float holds exactly; text of either |
 //! | `bool` | a boolean; the text `true` or `false` |
-//! | any other | a value of that type |
+//! | any other | a value of that type; the text of its JSON form ([`crate::json`]) |
 //!
 //! Null passes for every type: whether a value must be there is the key's
-//! and `REQUIRE`'s business. Spaces round the text of an `int`, `float` or
-//! `bool` are ignored. An integer that its type cannot hold exactly is
+//! and `REQUIRE`'s business. Spaces round text are ignored, except
+//! for a `string`. An integer that its type cannot hold exactly is
 //! refused, because rounding would give two different keys the same value. A
 //! number written with a fraction or an exponent asks for a float, and is the
 //! float nearest to it.
@@ -28,7 +28,7 @@ use thiserror::Error;
 #[non_exhaustive]
 pub enum CoercionError {
     /// Text that does not spell a value of the type.
-    #[error("{text} is not a valid {}", .to.as_str())]
+    #[error("{text} is not a valid {}{}", .to.as_str(), form(.to))]
     Text {
         /// The text, quoted, escaped and shortened for display.
         text: String,
@@ -54,11 +54,28 @@ pub enum CoercionError {
     },
 }
 
+/// For a type whose text is its JSON form (ADR-0105), what that looks like.
+fn form(to: &PropertyType) -> &'static str {
+    match to {
+        PropertyType::Bytes => r#"; write it as {"$type": "bytes", "hex": "00ff"}"#,
+        PropertyType::Date => r#"; write it as {"$type": "date", "days": 20000}"#,
+        PropertyType::Time => r#"; write it as {"$type": "time", "nanos": 0}"#,
+        PropertyType::DateTime => {
+            r#"; write it as {"$type": "datetime", "epoch_nanos": 0, "offset_minutes": 0}"#
+        }
+        PropertyType::Duration => {
+            r#"; write it as {"$type": "duration", "months": 0, "days": 0, "nanos": 0}"#
+        }
+        PropertyType::List => r#"; write it as JSON, such as [1, "two"]"#,
+        _ => "",
+    }
+}
+
 /// Characters of a refused value that a message shows.
 const SHOWN: usize = 60;
 
 /// `text`, cut to a length that suits a message.
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     match text.char_indices().nth(SHOWN) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_owned(),
@@ -134,6 +151,10 @@ impl PropertyType {
                 _ => return Err(bad_text(&s)),
             },
             (_, value) if self.matches(&value) => value,
+            (_, Value::String(s)) => match crate::json::from_json(&s) {
+                Ok(value) if value != Value::Null && self.matches(&value) => value,
+                _ => return Err(bad_text(&s)),
+            },
             (_, value) => {
                 return Err(CoercionError::Kind {
                     from: PropertyType::of(&value).map_or("null", PropertyType::as_str),
@@ -155,6 +176,17 @@ mod tests {
 
     fn refused(ty: PropertyType, value: Value) -> String {
         ty.coerce(value).expect_err("refused").to_string()
+    }
+
+    #[test]
+    fn a_refusal_shows_a_form_that_is_taken() {
+        use PropertyType::*;
+        for ty in [Bytes, Date, Time, DateTime, Duration, List] {
+            let message = refused(ty, text("2020-01-01"));
+            let example = &message[message.find(['{', '[']).expect("an example")..];
+            let value = ty.coerce(text(example)).expect("the example is taken");
+            assert!(ty.matches(&value), "{message}");
+        }
     }
 
     #[test]
@@ -294,8 +326,11 @@ mod tests {
         coerce_err(Value::String("maybe".into()), PropertyType::Bool);
         // A number where a string is declared is a mismatch, not a stringify.
         coerce_err(Value::Int(3), PropertyType::String);
-        // Temporal/bytes targets accept only an already-correct value in v0.1.
+        // The other types take their JSON form, not another spelling.
         coerce_err(Value::String("2020-01-01".into()), PropertyType::Date);
+        for text in ["null", "[1]", r#"{"$type":"time","nanos":1}"#] {
+            coerce_err(Value::String(text.into()), PropertyType::Date);
+        }
     }
 
     #[test]

@@ -285,7 +285,7 @@ impl Value {
             Value::Null => "null".to_owned(),
             Value::Bool(b) => b.to_string(),
             Value::Int(n) => n.to_string(),
-            Value::Float(x) => x.to_string(),
+            Value::Float(x) => acetone_model::display::format_float(*x),
             Value::String(s) => format!("{s:?}"),
             Value::List(items) => {
                 let parts: Vec<String> = items.iter().map(Value::format).collect();

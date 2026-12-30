@@ -941,12 +941,18 @@ fn run_query(
             let is_write = outcome.is_write();
             let (Outcome::Read(result) | Outcome::Write(result)) = outcome;
             for row in &result.rows {
-                let values: Vec<Json> = row
-                    .iter()
-                    .map(|v| {
-                        serde_json::from_str(&crate::query::json_value(v)).unwrap_or(Json::Null)
-                    })
-                    .collect();
+                let values: Vec<Json> = match row.iter().map(crate::json::query_to_json).collect() {
+                    Ok(values) => values,
+                    Err(e) => {
+                        return write_frame(
+                            stream,
+                            &json!({"id": id, "error": {
+                                "kind": "result-too-large",
+                                "message": e.to_string(),
+                            }}),
+                        );
+                    }
+                };
                 // An over-cap RESULT frame must not leave the client on a
                 // bare EOF (PR #259 review major 7): convert the framing
                 // refusal into a typed terminal error so the contract's

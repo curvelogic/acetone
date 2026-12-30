@@ -25,6 +25,8 @@ only by ADR. History of note within major 1:
 - **0.8**: the `merge` verb's `conflicts` are typed items, not
   rendered strings, and the change report is `report_version` 2
   (breaking; see "The change report").
+- **0.8**: a value has one JSON form wherever it is sent (breaking; see
+  "Values").
 - **0.8**: `commit`, `import` and `merge` accept `author` (additive),
   with the `invalid-author` error kind.
 - **0.8**: `busy` can also answer a request, and a peer that stays too
@@ -133,6 +135,39 @@ Streamed frame vocabulary (each carries the request's `id`):
 | `{"table": {"name", "kind", "rows"}}` | out | announces a whole-graph export table |
 | `{"finding": <string>}` | out | one fsck finding |
 
+## Values
+
+A value from the graph has one JSON form (ADR-0105) in a `row` frame, an
+exported JSON table, the change report and a conflict item, and `import`
+reads it back as the same value:
+
+| Value | JSON |
+|---|---|
+| null, boolean, string, list | the same |
+| integer | a number with no fraction or exponent |
+| float | a number with one or the other: `1.0`, `1000000000000000.0`, `1e+16` |
+| a float that is no number | `{"$type": "float", "value": "NaN"}`, or `"Infinity"` or `"-Infinity"` |
+| bytes | `{"$type": "bytes", "hex": …}` |
+| date | `{"$type": "date", "days": …}`, days since 1970-01-01 |
+| time | `{"$type": "time", "nanos": …}`, nanoseconds since midnight |
+| datetime | `{"$type": "datetime", "epoch_nanos": …, "offset_minutes": …}` |
+| duration | `{"$type": "duration", "months": …, "days": …, "nanos": …}` |
+
+A `row` frame can also hold what a query builds. A map is an object, and one
+with a key named `$type` is `{"$type": "map", "entries": {…}}`, so no map can
+pass for a value above. A node is `{"labels", "properties"}`, where
+`properties` is always the plain object of its properties, whatever their
+names; a relationship is `{"type"}` and a path `{"length"}`. An expression that uses a
+bytes or temporal value, such as `toString(n.d)`, gives text.
+
+A stored list can nest 128 deep, and one a query builds 256. Some JSON
+parsers stop at 128 levels unless told otherwise. A value that could not be
+written would be a `result-too-large` error, never `null`.
+
+Before 0.8, `row` frames and exports gave bytes as bare hex and the temporal
+types as debugging text, a large whole float had no fraction, and a value
+nested past 128 levels arrived as `null`.
+
 ## Verbs
 
 - **`query`** `{cypher, parameters?, autodeclare?, at?}` — read or write.
@@ -165,7 +200,7 @@ Streamed frame vocabulary (each carries the request's `id`):
   parsed they are the same number. A name given twice in one JSON
   object is not detected (the parser keeps the last value), whereas
   `--param` refuses a second binding. Temporal and bytes values have no parameter form on
-  either channel. An ill-typed `parameters` is `bad-request`, naming
+  either channel: an object with `$type` is bound as the `MAP` it is. An ill-typed `parameters` is `bad-request`, naming
   the parameter, before the query runs; a `$name` the query uses but
   `parameters` does not bind is the CLI's `exec` error (`missing
   parameter 'name'`). Parameters compose with `at` and `autodeclare`,
@@ -279,12 +314,7 @@ dst: {label, key}, disc, properties}`), `summary`, and `conflicts`:
 null with no merge in progress, else `{"in_progress": true, "items":
 […]}`. Keys are typed JSON arrays, never display strings. Property
 values (in `nodes[]`/`edges[]` and a conflict item's `base`, `ours` and
-`theirs`) are JSON scalars where one fits; bytes and the temporal types
-are tagged objects, `{"$type": "bytes", "hex": …}`, `{"$type": "date",
-"days": …}`, `{"$type": "time", "nanos": …}`, `{"$type": "datetime",
-"epoch_nanos": …, "offset_minutes": …}` and `{"$type": "duration",
-"months": …, "days": …, "nanos": …}`, and a non-finite float is its
-string form. Each conflict item carries `kind`, the conflicted entity in
+`theirs`) and key components have the form given under [Values](#values). Each conflict item carries `kind`, the conflicted entity in
 the change list's own shape, and `property`, `base`, `ours` and
 `theirs` (a JSON object: rely on the names, not their order):
 
@@ -303,8 +333,8 @@ column carries the same entity as a map, so the report, the `merge`
 verb and the query surface agree. Version history: **2** (0.8) replaced
 each item's display-string `key` (and, for a relationship, the type in
 `label`) with the typed fields above, and renders `base`, `ours` and
-`theirs` with the tagged forms above, as `nodes[]` properties already
-were.
+`theirs` with the tagged forms, as `nodes[]` properties already were; and
+a non-finite float is a tagged object, where it was a string.
 
 ### Relationships and their discriminator
 

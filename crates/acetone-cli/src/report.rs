@@ -12,7 +12,6 @@
 
 use std::collections::BTreeSet;
 
-use acetone_core::cypher::exec::value::Value as QueryValue;
 use acetone_core::cypher::session::Session;
 use acetone_core::graph::Repository;
 use acetone_core::graph::diff::ChangeKind;
@@ -21,7 +20,7 @@ use acetone_core::store::CommitStore;
 use anyhow::{Context, Result};
 use serde_json::{Map, Value as Json, json};
 
-use crate::json::value_to_json;
+use crate::json::{query_to_json, value_to_json};
 
 /// Build the report document for `from..to` on this repository. The
 /// `conflicts` section reflects the WORKSPACE's merge state (null when no
@@ -98,8 +97,7 @@ pub(crate) fn build(repo: &Repository, from: &str, to: &str) -> Result<Json> {
 /// trailing newline `outln!` would), so the CLI's stdout and the daemon's
 /// chunk stream carry identical bytes.
 pub(crate) fn rendered_json(doc: &Json) -> String {
-    let text = serde_json::to_string_pretty(doc).unwrap_or_else(|_| "null".into());
-    crate::json::escape_residual_controls(&text)
+    crate::json::pretty(doc)
 }
 
 fn kind_name(kind: ChangeKind) -> &'static str {
@@ -228,13 +226,13 @@ pub(crate) fn conflict_items(repo: &Repository) -> Result<Vec<Json>> {
     ) else {
         anyhow::bail!("acetone.conflicts() did not yield its documented columns");
     };
-    Ok(result
+    result
         .rows
         .iter()
         .map(|row| {
             let mut item = Map::new();
-            item.insert("kind".into(), typed_json(&row[kind]));
-            match typed_json(&row[entity]) {
+            item.insert("kind".into(), query_to_json(&row[kind])?);
+            match query_to_json(&row[entity])? {
                 Json::Object(fields) if fields.contains_key("rel_type") => {
                     // The edges[] identity fields: rel_type, src, dst, disc.
                     for name in ["rel_type", "src", "dst", "disc"] {
@@ -248,7 +246,7 @@ pub(crate) fn conflict_items(repo: &Repository) -> Result<Vec<Json>> {
                 }
                 // No entity: a schema-key conflict, named by its encoded key.
                 _ => {
-                    item.insert("schema_key".into(), typed_json(&row[key]));
+                    item.insert("schema_key".into(), query_to_json(&row[key])?);
                 }
             }
             for (name, at) in [
@@ -257,30 +255,11 @@ pub(crate) fn conflict_items(repo: &Repository) -> Result<Vec<Json>> {
                 ("ours", ours),
                 ("theirs", theirs),
             ] {
-                item.insert(name.into(), typed_json(&row[at]));
+                item.insert(name.into(), query_to_json(&row[at])?);
             }
-            Json::Object(item)
+            Ok(Json::Object(item))
         })
-        .collect())
-}
-
-/// A query value as report JSON. A stored carrier (a bytes or temporal
-/// value, ADR-0038) is unwrapped to its model value and rendered by
-/// [`value_to_json`], so a typed key component serialises exactly as it
-/// does in `nodes[]`/`edges[]`; every other value takes the rendering
-/// `query --format json` uses.
-fn typed_json(value: &QueryValue) -> Json {
-    match value {
-        QueryValue::Stored(model) => value_to_json(model),
-        QueryValue::List(items) => Json::Array(items.iter().map(typed_json).collect()),
-        QueryValue::Map(entries) => Json::Object(
-            entries
-                .iter()
-                .map(|(k, v)| (k.clone(), typed_json(v)))
-                .collect(),
-        ),
-        other => serde_json::from_str(&crate::query::json_value(other)).unwrap_or(Json::Null),
-    }
+        .collect()
 }
 
 /// The human artefact: markdown a reviewer pastes into a PR or reads in a
@@ -454,24 +433,6 @@ fn code_span(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A stored carrier (a bytes or temporal key component, ADR-0038) in a
-    /// conflict item renders exactly as `value_to_json` renders it in
-    /// `nodes[]`, not as its query-surface string (acetone-y629).
-    #[test]
-    fn typed_json_unwraps_stored_carriers_like_the_change_list() {
-        let date = Value::Date(acetone_core::model::Date { days: 19_000 });
-        let bytes = Value::Bytes(vec![0xde, 0xad]);
-        let key = QueryValue::List(vec![
-            QueryValue::Stored(date.clone()),
-            QueryValue::Stored(bytes.clone()),
-            QueryValue::Int(3),
-        ]);
-        assert_eq!(
-            typed_json(&key),
-            crate::json::key_tuple_to_json(&[date, bytes, Value::Int(3)])
-        );
-    }
 
     /// A change touching only secondary labels must be visible in the
     /// report (PR #280 review SF-2). The delta follows property_deltas'

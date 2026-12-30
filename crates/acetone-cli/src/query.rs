@@ -9,10 +9,12 @@ use acetone_core::cypher::exec::value::{NodeValue, RelValue, Value};
 use acetone_core::cypher::exec::{QueryLimits, QueryResult};
 use acetone_core::cypher::session::{Outcome as QueryOutcome, Session};
 use anyhow::{Context, Result, anyhow};
+use serde_json::Value as Json;
 
 use unicode_width::UnicodeWidthStr;
 
 use crate::export::{csv_field, spreadsheet_text};
+use crate::json::{TooDeep, check_nesting, query_to_json};
 use crate::output::{errln, outln};
 use crate::value::{sanitise_identifier, sanitise_line};
 
@@ -78,7 +80,7 @@ pub fn run(
                 .map_err(|e| at_error(e, cypher, timeout_secs))?;
             // One-shot command: never cap (a scripted `query --format table`
             // piped to a file must get every row).
-            render(&result, format, None);
+            render(&result, format, None)?;
             // Advisories travel with versioned reads too (PR #216 review;
             // previously dropped only on this path).
             for note in &result.advisories {
@@ -89,7 +91,7 @@ pub fn run(
             let outcome = session
                 .run_with(cypher, &params, &limits)
                 .map_err(|e| anyhow!("{}", render_query_error(&e, cypher, timeout_secs)))?;
-            render_outcome(&outcome, format, None);
+            render_outcome(&outcome, format, None)?;
         }
     }
     Ok(())
@@ -134,14 +136,14 @@ fn parse_params(specs: &[String]) -> Result<BTreeMap<String, Value>> {
 }
 
 /// Render a query outcome: the rows, plus a write summary when a write ran.
-fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize>) {
+fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize>) -> Result<()> {
     // A write-only statement (no RETURN) has no columns; its table output is
     // the mutation summary alone — a "(no columns)" placeholder above it is
     // noise (acetone-cbl.3). The machine formats stay as they are: their
     // consumers expect a result document even when it is empty.
     let write_only = outcome.is_write() && outcome.result().columns.is_empty();
     if !(write_only && format == Format::Table) {
-        render(outcome.result(), format, max_rows);
+        render(outcome.result(), format, max_rows)?;
     }
     if outcome.is_write() {
         // The table is for a person, and says how many rows it has in the
@@ -171,6 +173,7 @@ fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize
     for note in &outcome.result().advisories {
         errln!("{}", sanitise_line(note));
     }
+    Ok(())
 }
 
 /// Map a `--at` query error, giving the flag-specific hint for a write attempt.
@@ -257,12 +260,13 @@ fn status_line(line: &str, to_stdout: bool) {
 /// Render a result. `max_rows` caps how many rows the table renderer prints
 /// (with a notice for the remainder); `None` means "all rows". Only the
 /// interactive shell passes `Some(_)` — one-shot `acetone query` never caps.
-fn render(result: &QueryResult, format: Format, max_rows: Option<usize>) {
+fn render(result: &QueryResult, format: Format, max_rows: Option<usize>) -> Result<()> {
     match format {
         Format::Table => render_table(result, max_rows),
-        Format::Json => render_json(result),
+        Format::Json => render_json(result)?,
         Format::Csv => render_csv(result),
     }
+    Ok(())
 }
 
 fn render_table(result: &QueryResult, max_rows: Option<usize>) {
@@ -380,15 +384,22 @@ fn render_csv(result: &QueryResult) {
     }
 }
 
-fn render_json(result: &QueryResult) {
+fn render_json(result: &QueryResult) -> Result<()> {
+    // Before anything is printed, so that no reader gets half a document.
+    for value in result.rows.iter().flatten() {
+        check_nesting(value)?;
+    }
     outln!("[");
     for (index, row) in result.rows.iter().enumerate() {
         let fields: Vec<String> = result
             .columns
             .iter()
             .zip(row)
-            .map(|(col, value)| format!("{}: {}", json_string(col), json_value(value)))
-            .collect();
+            .map(|(col, value)| {
+                let value = json_text(&query_to_json(value)?);
+                Ok(format!("{}: {value}", json_string(col)))
+            })
+            .collect::<Result<_, TooDeep>>()?;
         let comma = if index + 1 == result.rows.len() {
             ""
         } else {
@@ -397,6 +408,7 @@ fn render_json(result: &QueryResult) {
         outln!("  {{{}}}{comma}", fields.join(", "));
     }
     outln!("]");
+    Ok(())
 }
 
 // --- Value rendering ---------------------------------------------------------
@@ -416,8 +428,7 @@ const DEPTH_ELISION: &str = "\u{2026}";
 /// One table/CSV cell: columns the executor flagged as identifier-shaped
 /// (`labels(n)`, `keys(n)`, `type(r)`, procedure identifier yields —
 /// acetone-0ds) take the stricter identifier escaping; everything else takes
-/// the ordinary value rendering. JSON output ignores the flag ([`json_value`]
-/// keeps the raw round-trip).
+/// the ordinary value rendering. JSON output ignores the flag.
 fn render_cell(value: &Value, result: &QueryResult, column: usize) -> String {
     if result
         .identifier_columns
@@ -476,7 +487,7 @@ fn render_value_at(value: &Value, depth: usize) -> String {
         // whose contents are "null" (which renders as itself). Trade-off: a
         // string literally spelled "NULL" still collides with this marker —
         // acceptable, and only in table/CSV; `--format json` uses unambiguous
-        // JSON `null` via `json_value` and is unaffected.
+        // JSON `null` and is unaffected.
         Value::Null => "NULL".to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Int(n) => n.to_string(),
@@ -544,65 +555,22 @@ fn render_rel(rel: &RelValue) -> String {
     format!("[:{}]", sanitise_identifier(&rel.rel_type))
 }
 
-/// JSON rendering (a minimal, dependency-free serialiser). Nesting past
-/// [`MAX_RENDER_DEPTH`] is elided as the JSON string `"…"`, like the
-/// table/CSV renderer.
-pub(crate) fn json_value(value: &Value) -> String {
-    json_value_at(value, 0)
-}
-
-fn json_value_at(value: &Value, depth: usize) -> String {
-    if depth >= MAX_RENDER_DEPTH {
-        return json_string(DEPTH_ELISION);
-    }
+/// Write JSON on one line, spaced as the rows are.
+fn json_text(value: &Json) -> String {
     match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(n) => n.to_string(),
-        Value::Float(x) => {
-            if x.is_finite() {
-                acetone_core::cypher::exec::functions::format_float(*x)
-            } else {
-                // JSON has no NaN/Infinity; render as strings.
-                json_string(&acetone_core::cypher::exec::functions::format_float(*x))
-            }
+        Json::String(s) => json_string(s),
+        Json::Array(items) => {
+            let inner: Vec<String> = items.iter().map(json_text).collect();
+            format!("[{}]", inner.join(", "))
         }
-        Value::String(s) => json_string(s),
-        Value::List(items) => {
-            let inner = items
+        Json::Object(entries) => {
+            let inner: Vec<String> = entries
                 .iter()
-                .map(|item| json_value_at(item, depth + 1))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{inner}]")
+                .map(|(name, value)| format!("{}: {}", json_string(name), json_text(value)))
+                .collect();
+            format!("{{{}}}", inner.join(", "))
         }
-        Value::Map(entries) => {
-            let inner = entries
-                .iter()
-                .map(|(k, v)| format!("{}: {}", json_string(k), json_value_at(v, depth + 1)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{{{inner}}}")
-        }
-        Value::Node(node) => {
-            let labels = node
-                .labels
-                .iter()
-                .map(|l| json_string(l))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let props = node
-                .properties
-                .iter()
-                .map(|(k, v)| format!("{}: {}", json_string(k), json_value_at(v, depth + 1)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{{\"labels\": [{labels}], \"properties\": {{{props}}}}}")
-        }
-        Value::Relationship(rel) => format!("{{\"type\": {}}}", json_string(&rel.rel_type)),
-        Value::Path(path) => format!("{{\"length\": {}}}", path.rels.len()),
-        // Carried as its string rendering, JSON-escaped like any string (ADR-0038).
-        Value::Stored(mv) => json_string(&acetone_core::cypher::exec::value::render_stored(mv)),
+        scalar => scalar.to_string(),
     }
 }
 
@@ -908,8 +876,7 @@ fn run_in_shell(
         .autodeclare(autodeclare)
         .run_with(cypher, params, &cli_limits(timeout_secs))
         .map_err(|e| anyhow!("{}", render_query_error(&e, cypher, timeout_secs)))?;
-    render_outcome(&outcome, format, Some(SHELL_ROW_CAP));
-    Ok(())
+    render_outcome(&outcome, format, Some(SHELL_ROW_CAP))
 }
 
 /// Split a meta-command's argument string into leading positionals and
@@ -1114,7 +1081,7 @@ fn handle_meta(
 
 #[cfg(test)]
 mod tests {
-    use super::{DEPTH_ELISION, Value, json_string, json_value, render_value};
+    use super::{DEPTH_ELISION, Value, json_string, json_text, render_value};
 
     #[test]
     fn renderers_bound_recursion_over_deep_nesting() {
@@ -1128,8 +1095,7 @@ mod tests {
         }
         let text = render_value(&value);
         assert!(text.contains(DEPTH_ELISION));
-        let json = json_value(&value);
-        assert!(json.contains(DEPTH_ELISION));
+        assert!(super::query_to_json(&value).is_err());
         // Tear the fixture down iteratively so its drop glue cannot recurse
         // off the stack either.
         let mut stack = vec![value];
@@ -1148,7 +1114,8 @@ mod tests {
             Value::List(vec![Value::String("a".into())]),
         ]);
         assert_eq!(render_value(&value), "[1, [a]]");
-        assert_eq!(json_value(&value), "[1, [\"a\"]]");
+        let json = super::query_to_json(&value).expect("shallow");
+        assert_eq!(json_text(&json), "[1, [\"a\"]]");
     }
 
     #[test]
