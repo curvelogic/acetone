@@ -629,11 +629,27 @@ impl ProcedureProvider for RepoProcedures<'_> {
                     self.repo.blame(&key).map_err(|e| e.to_string())
                 };
                 // A float key holds the float, or the integer if an earlier
-                // version wrote it (ADR-0116).
+                // version wrote it (ADR-0116). The node that is there now
+                // comes first: a rekey leaves the other number a history.
+                let mut other = None;
+                if self.has_float_key(&label).map_err(|e| e.to_string())? {
+                    other = acetone_model::coerce::equal_number(&key_value);
+                }
+                if let Some(other) = &mut other {
+                    let snapshot = self.repo.workspace_snapshot().map_err(|e| e.to_string())?;
+                    let there = |value: &acetone_model::Value| {
+                        let key = NodeKey::new(label.as_str(), vec![value.clone()])
+                            .map_err(|e| e.to_string())?;
+                        let node = snapshot.get_node(&key).map_err(|e| e.to_string())?;
+                        Ok::<_, String>(node.is_some())
+                    };
+                    if !there(&key_value)? && there(other)? {
+                        std::mem::swap(&mut key_value, other);
+                    }
+                }
                 let mut commits = blame(&key_value)?;
                 if commits.is_empty()
-                    && self.has_float_key(&label).map_err(|e| e.to_string())?
-                    && let Some(other) = acetone_model::coerce::equal_number(&key_value)
+                    && let Some(other) = other
                 {
                     commits = blame(&other)?;
                     if !commits.is_empty() {

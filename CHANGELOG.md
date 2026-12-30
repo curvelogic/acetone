@@ -66,7 +66,9 @@ fine.)
   `UNIQUE`** (acetone-3r0z.1, acetone-3r0z.2, ADR-0116). A query or a library
   call that wrote `1` to a property, key or discriminator declared `float`
   stored the integer, so `CREATE (:N {id: 1})` and `CREATE (:N {id: 1.0})` made
-  two nodes. They now name one, and an integer that no float equals is refused.
+  two nodes. They now name one, and an integer that no float equals is refused. If one is
+  already in such a property, its node or relationship cannot be changed until
+  the property has another value or is declared `int`.
   `UNIQUE` takes `1` and `1.0` for one value, whatever type is declared, as
   `DISTINCT` does. `acetone.blame` finds a float key by either number, and takes
   a float. **What to do:** run `fsck`. It lists integers stored in float

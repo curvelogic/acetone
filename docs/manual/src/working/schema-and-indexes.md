@@ -332,6 +332,10 @@ fsck: 0 error(s), 2 advisory(ies)
 - **A discriminator**: delete the relationship and create it again with the
   same properties.
 
+- **An integer that no float equals**: give the property another value, or
+  declare it `int`. Until then acetone refuses to change that node or
+  relationship in any other way. In a key it does not stand in the way.
+
 If `rekey` says that nothing would change, there are two nodes, `1` and `1.0`. A
 match on `{id: 1}` finds both. Copy what you need from one to the other, then
 delete it: `MATCH (n:Sensor) WHERE toString(n.id) = '1' DETACH DELETE n`.

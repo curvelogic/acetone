@@ -2503,10 +2503,21 @@ fn put_edge(
     let src = single_key(&repo, src_label, src_key)?;
     let dst = single_key(&repo, dst_label, dst_key)?;
     let disc = edge_discriminator(&repo, rtype, disc)?;
-    let edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
+    let integer = match acetone_core::model::coerce::equal_number(&disc) {
+        Some(integer @ Value::Int(_)) => Some(integer),
+        _ => None,
+    };
+    let mut edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
+    // One stored under an integer discriminator keeps it (ADR-0116).
+    if let Some(integer) = integer
+        && repo.workspace_snapshot()?.get_edge(&edge_key)?.is_none()
+    {
+        let (src, dst) = (edge_key.src().clone(), edge_key.dst().clone());
+        edge_key = EdgeKey::new(src, rtype, dst, integer).context("building edge key")?;
+    }
     outln!("put edge {}", format_edge_key(&edge_key));
     Ok(())
 }

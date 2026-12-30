@@ -66,6 +66,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use acetone_model::Value;
+use acetone_model::coerce::equal_number;
 use acetone_model::display;
 use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey};
 use acetone_model::keys::decode_key;
@@ -2073,6 +2074,9 @@ fn check_declared_floats(
                     let remedy = match (origin, in_key) {
                         (Origin::Commit { .. }, _) => {
                             "a commit cannot be corrected, only a later one"
+                        }
+                        _ if equal_number(&Value::Int(integer)).is_none() => {
+                            "no float equals it, so give it another value or declare the type int"
                         }
                         (_, true) => of_key,
                         (_, false) => "set it again",

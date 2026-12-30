@@ -19,8 +19,11 @@ use acetone_graph::repo::{InitOptions, RenamePolicy, Repository, ResolveSide, Tr
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
+use acetone_model::schema::IndexDef;
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use common::{assert_derived_maps_match, assert_sound};
+use proptest::collection::btree_map;
+use proptest::prelude::*;
 use stored::store_as_0_7_0;
 
 const PAST: i64 = (1 << 53) + 1;
@@ -621,7 +624,7 @@ fn fsck_lists_the_integers_with_a_remedy() {
     };
     one(&["\"N\" [1] ", "\"id\"", "the integer 1", "rekey it"]);
     one(&["\"N\" [1] ", "\"x\"", "the integer 2", "set it again"]);
-    one(&["\"N\" [9007199254740993] ", "\"id\"", "rekey it"]);
+    one(&["\"N\" [9007199254740993] ", "\"id\"", "no float equals it"]);
     one(&[
         "relationship",
         "\"d\"",
@@ -809,4 +812,140 @@ fn fsck_lists_a_repeated_key_once() {
     let found = findings(&repo);
     let floats = found.iter().filter(|f| f.contains("declared float"));
     assert_eq!(floats.count(), 2, "{found:#?}");
+}
+
+/// `i` as an integer, or as the float equal to it.
+fn number(i: i64, as_float: bool) -> Value {
+    if as_float { float(i as f64) } else { int(i) }
+}
+
+/// A put, with the value it gives, or a delete.
+type Op = Option<i64>;
+/// Which node, or which relationship: its ends and its discriminator.
+type EdgeId = (i64, i64, i64);
+/// One save: an operation for some nodes and some relationships, and the
+/// number each names them by (node, or source, target and discriminator).
+type Save = (BTreeMap<i64, (Op, bool)>, BTreeMap<EdgeId, (Op, [bool; 3])>);
+
+fn a_save() -> impl Strategy<Value = Save> {
+    let op = || prop_oneof![3 => (0i64..4).prop_map(Some), 1 => Just(None)];
+    let node = (op(), any::<bool>());
+    let edge = (op(), any::<[bool; 3]>());
+    (
+        btree_map(0i64..3, node, 0..4),
+        btree_map((0i64..3, 0i64..3, 0i64..2), edge, 0..6),
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Each number names one node and one relationship, whichever way each
+    /// write gives it. A stored integer stays one until it is deleted, what is
+    /// new is a float, and the derived maps follow.
+    #[test]
+    fn a_number_names_one_thing_however_it_is_written(
+        old_nodes in btree_map(0i64..3, any::<bool>(), 0..4),
+        old_edges in btree_map((0i64..3, 0i64..3, 0i64..2), any::<bool>(), 0..6),
+        saves in proptest::collection::vec(a_save(), 1..4),
+    ) {
+        let (_dir, repo) = repo();
+        // The model: whether each is stored as a float, and the value it has.
+        let mut nodes_now: BTreeMap<i64, (bool, Value)> =
+            old_nodes.into_iter().map(|(id, f)| (id, (f, int(0)))).collect();
+        let mut edges_now: BTreeMap<EdgeId, (bool, i64)> = old_edges
+            .into_iter()
+            .filter(|((from, to, _), _)| nodes_now.contains_key(from) && nodes_now.contains_key(to))
+            .map(|(id, f)| (id, (f, 0)))
+            .collect();
+        let expected = |nodes_now: &BTreeMap<i64, (bool, Value)>,
+                        edges_now: &BTreeMap<EdgeId, (bool, i64)>| {
+            let end = |id: &i64| number(*id, nodes_now[id].0);
+            // In the order of the encoded keys, as they are stored.
+            let nodes: BTreeMap<_, _> = nodes_now
+                .iter()
+                .map(|(id, (_, x))| {
+                    let key = n(end(id));
+                    (key.encode().expect("key"), (key, props(&[("x", x.clone())])))
+                })
+                .collect();
+            let edges: BTreeMap<_, _> = edges_now
+                .iter()
+                .map(|((from, to, d), (f, note))| {
+                    let key = edge(end(from), "D", end(to), number(*d, *f));
+                    (key.encode_fwd().expect("key"), (key, props(&[("note", int(*note))])))
+                })
+                .collect();
+            (nodes.into_values().collect::<Vec<_>>(), edges.into_values().collect::<Vec<_>>())
+        };
+        let (start_nodes, start_edges) = expected(&nodes_now, &edges_now);
+        // Nothing to store is nothing to commit.
+        if !start_nodes.is_empty() {
+            store_as_0_7_0(
+                &repo,
+                &start_nodes.into_iter().map(|(k, p)| (k, NodeRecord::new([], p))).collect::<Vec<_>>(),
+                &start_edges.into_iter().map(|(k, p)| (k, EdgeRecord::new(p))).collect::<Vec<_>>(),
+            );
+        }
+        let def = IndexDef::new("N", vec!["x".into()]).expect("index");
+        write(&repo, |tx| tx.put_schema(&SchemaEntry::Index { name: "n_x".into(), def }))
+            .expect("index");
+
+        for (node_ops, mut edge_ops) in saves {
+            let stays = |id: &i64| match node_ops.get(id) {
+                Some((op, _)) => op.is_some(),
+                None => nodes_now.contains_key(id),
+            };
+            // A relationship goes with its end, and is not put without one.
+            for id in edges_now.keys() {
+                if !(stays(&id.0) && stays(&id.1)) {
+                    edge_ops.entry(*id).or_insert((None, [true; 3])).0 = None;
+                }
+            }
+            edge_ops.retain(|id, (op, _)| op.is_none() || (stays(&id.0) && stays(&id.1)));
+            write(&repo, |tx| {
+                for (id, (op, as_float)) in &node_ops {
+                    let key = n(number(*id, *as_float));
+                    match op {
+                        Some(x) => tx.put_node(&key, &record(&[("x", int(*x))]))?,
+                        None => tx.delete_node(&key)?,
+                    }
+                }
+                for ((from, to, d), (op, [f, t, by])) in &edge_ops {
+                    let key = edge(number(*from, *f), "D", number(*to, *t), number(*d, *by));
+                    match op {
+                        Some(note) => {
+                            let note = EdgeRecord::new(props(&[("note", int(*note))]));
+                            tx.put_edge(&key, &note)?;
+                        }
+                        None => tx.delete_edge(&key)?,
+                    }
+                }
+                Ok(())
+            })
+            .expect("save");
+            for (id, (op, _)) in node_ops {
+                match op {
+                    Some(x) => {
+                        let as_float = nodes_now.get(&id).is_none_or(|(f, _)| *f);
+                        nodes_now.insert(id, (as_float, float(x as f64)));
+                    }
+                    None => drop(nodes_now.remove(&id)),
+                }
+            }
+            for (id, (op, _)) in edge_ops {
+                match op {
+                    Some(note) => {
+                        let as_float = edges_now.get(&id).is_none_or(|(f, _)| *f);
+                        edges_now.insert(id, (as_float, note));
+                    }
+                    None => drop(edges_now.remove(&id)),
+                }
+            }
+            let (want_nodes, want_edges) = expected(&nodes_now, &edges_now);
+            prop_assert_eq!(nodes(&repo), want_nodes);
+            prop_assert_eq!(edges(&repo), want_edges);
+            assert_derived_maps_match(&repo);
+        }
+    }
 }

@@ -305,3 +305,29 @@ fn a_float_key_finds_a_node_stored_under_an_integer() {
     ok(&repo, &["put-node", "F", "2.5"]);
     ok(&repo, &["get-node", "F", "2.5"]);
 }
+
+#[test]
+fn put_edge_names_the_relationship_it_wrote() {
+    let (_dir, repo) = repo();
+    let doc = repo.with_file_name("schema.json");
+    let by = |types: &str| {
+        let text = format!(
+            r#"{{"relationship_types": [{{"name": "BY", "discriminator": "by"{types}}}]}}"#
+        );
+        std::fs::write(&doc, text).expect("write");
+        ok(&repo, &["schema", "apply", doc.to_str().expect("path")]);
+    };
+    let put = |by: &str| {
+        let ends = ["put-edge", "Plain", "a", "BY", "Plain", "a"];
+        ok(&repo, &[&ends[..], &["--disc", by]].concat())
+    };
+    ok(&repo, &["put-node", "Plain", "a"]);
+    by("");
+    assert!(put("7").contains("[7]"));
+    // Declared over the integer there, which stays; a new one is a float.
+    by(r#", "types": {"by": "float"}"#);
+    for given in ["7", "7.0"] {
+        assert!(put(given).contains("[7]"), "{given}");
+    }
+    assert!(put("8").contains("[8.0]"));
+}

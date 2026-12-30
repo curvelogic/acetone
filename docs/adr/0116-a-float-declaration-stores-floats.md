@@ -48,6 +48,12 @@ queries, `DISTINCT` and grouping take them for one value.
 - A graph that relied on `1` and `1.0` being two values of a `UNIQUE` property
   is now in breach, and one that keyed nodes on integers past 2^53 under a
   `float` key can add no more of them. It should declare the key `int`.
+- An integer that no float equals, stored before in a property since declared
+  `float`, makes `save` refuse any write of its node or relationship, `rekey`
+  and `rename-rel-type` included, until the property has another value or is
+  declared `int`. Keeping it would leave every later write to decide again
+  whether the value is new. In a key it is kept, since its node could not
+  otherwise be written or deleted.
 - Until the statement ends, the query that writes an integer still sees one:
   `CREATE (n:N {id: 1}) RETURN n.id` gives `1`, and the next query `1.0`.
 - A merge can still bring an integer key from one branch beside the equal float

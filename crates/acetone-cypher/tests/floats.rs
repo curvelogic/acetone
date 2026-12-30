@@ -295,3 +295,40 @@ fn an_undeclared_key_does_not_change_its_kind_of_number() {
     run(&repo, "CREATE (:P {id: 1.0})").expect("another node");
     assert_eq!(ids(&repo), [Value::Int(1), Value::Float(1.0)]);
 }
+
+#[test]
+fn blame_follows_the_node_that_is_there_after_a_repair() {
+    let (_dir, repo) = old_repo(false);
+    let commit = |message: &str| {
+        let txn = repo.begin_write().expect("begin");
+        txn.commit(message, &[], None).expect("commit");
+    };
+    commit("made");
+    let key = |id| NodeKey::new("P", vec![id]).expect("key");
+    let (old, new) = (key(Value::Int(1)), key(Value::Float(1.0)));
+    repo.rekey(&old, &new, "repaired").expect("rekey");
+    run(&repo, "MATCH (n:P) SET n.y = 1").expect("set");
+    commit("changed");
+    for key in ["1", "1.0"] {
+        let query =
+            format!("CALL acetone.blame('P', {key}) YIELD key, subject RETURN key, subject");
+        let row = |subject: &str| vec!["\"1.0\"".to_owned(), format!("{subject:?}")];
+        assert_eq!(
+            run(&repo, &query).expect("blame"),
+            [row("changed"), row("repaired")]
+        );
+    }
+}
+
+#[test]
+fn blame_tells_apart_two_nodes_of_one_number() {
+    let (_dir, repo) = repo(false, false);
+    run(&repo, "CREATE (:P {id: 1}), (:P {id: 1.0})").expect("create");
+    declare(&repo, true, false);
+    let txn = repo.begin_write().expect("begin");
+    txn.commit("made", &[], None).expect("commit");
+    for key in ["1", "1.0"] {
+        let query = format!("CALL acetone.blame('P', {key}) YIELD key RETURN key");
+        assert_eq!(run(&repo, &query).expect("blame"), [[format!("{key:?}")]]);
+    }
+}
