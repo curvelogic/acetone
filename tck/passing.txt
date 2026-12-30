@@ -81,10 +81,12 @@ clauses/delete/Delete1 [3] Detach deleting connected nodes and relationships
 clauses/delete/Delete1 [4] Delete on null node
 clauses/delete/Delete1 [5] Ignore null when deleting node
 clauses/delete/Delete1 [6] Detach delete on null node
+clauses/delete/Delete1 [8] Failing when deleting a label
 clauses/delete/Delete2 [1] Delete relationships
 clauses/delete/Delete2 [2] Delete optionally matched relationship
 clauses/delete/Delete2 [3] Delete relationship with bidirectional matching
 clauses/delete/Delete2 [4] Ignore null when deleting relationship
+clauses/delete/Delete2 [5] Failing when deleting a relationship type
 clauses/delete/Delete3 [1] Detach deleting paths
 clauses/delete/Delete3 [2] Delete on null path
 clauses/delete/Delete4 [1] Undirected expand followed by delete and count
@@ -98,6 +100,7 @@ clauses/delete/Delete5 [5] Detach delete nodes from nested map/list
 clauses/delete/Delete5 [6] Delete relationships from nested map/list
 clauses/delete/Delete5 [7] Delete paths from nested map/list
 clauses/delete/Delete5 [8] Failing when using undefined variable in DELETE
+clauses/delete/Delete5 [9] Failing when deleting an integer expression
 clauses/delete/Delete6 [1] Limiting to zero results after deleting nodes affects the result set but not the side effects
 clauses/delete/Delete6 [2] Skipping all results after deleting nodes affects the result set but not the side effects
 clauses/delete/Delete6 [3] Skipping and limiting to a few results after deleting nodes affects the result set but not the side effects
@@ -561,6 +564,9 @@ clauses/return/Return2 [11] RETURN does not lose precision on large integers
 clauses/return/Return2 [12] Projecting a list of nodes and relationships
 clauses/return/Return2 [13] Projecting a map of nodes and relationships
 clauses/return/Return2 [14] Do not fail when returning type of deleted relationships
+clauses/return/Return2 [15] Fail when returning properties of deleted nodes
+clauses/return/Return2 [16] Fail when returning labels of deleted nodes
+clauses/return/Return2 [17] Fail when returning properties of deleted relationships
 clauses/return/Return2 [18] Fail on projecting a non-existent function
 clauses/return/Return3 [1] Returning multiple expressions
 clauses/return/Return3 [2] Returning multiple node property values
@@ -1180,6 +1186,7 @@ expressions/graph/Graph8 [4] Using `keys()` on an optionally matched node
 expressions/graph/Graph8 [5] Using `keys()` on a relationship, non-empty result
 expressions/graph/Graph8 [6] Using `keys()` on a relationship, empty result
 expressions/graph/Graph8 [7] Using `keys()` on an optionally matched relationship
+expressions/graph/Graph8 [8] Using `keys()` and `IN` to check property existence
 expressions/graph/Graph9 [1] `properties()` on a node
 expressions/graph/Graph9 [2] `properties()` on a relationship
 expressions/graph/Graph9 [3] `properties()` on null
