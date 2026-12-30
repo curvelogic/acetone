@@ -164,7 +164,7 @@ fn a_float_past_the_edge_that_equals_nothing_is_a_miss() {
     let (_dir, repo, schema, _) = graph();
     let mut txn = repo.begin_write().expect("begin");
     let rounded = NodeKey::new("N", vec![Stored::Int(P53 + 5)]).expect("key");
-    txn.put_node(&rounded, &NodeRecord::default())
+    txn.put_node(&rounded, &NodeRecord::new([], BTreeMap::new()))
         .expect("node");
     txn.save().expect("save");
     let snapshot = repo.workspace_snapshot().expect("snapshot");
