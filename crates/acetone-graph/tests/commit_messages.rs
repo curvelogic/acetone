@@ -54,7 +54,7 @@ fn refuses_and_changes_nothing<T: std::fmt::Debug>(
         assert!(
             matches!(
                 err,
-                GraphError::Store(StoreError::InvalidTrailer { .. } | StoreError::Corrupt { .. })
+                GraphError::Store(StoreError::InvalidTrailer { .. } | StoreError::EmptyMessage)
             ),
             "{message:?}: {err:?}"
         );

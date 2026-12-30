@@ -300,7 +300,9 @@ nested past 128 levels arrived as `null`.
   `ok {"created": <name>, "at": <hex>}`); with `delete` removes (→
   `ok {"deleted": <name>, "was": <hex>}`); with neither, lists (→
   `ok {"branches": [{"name", "head"}]}`). `refspec` is where to create
-  `name`, and is refused without it.
+  `name`, and is refused without it. `delete` does not ask whether another
+  branch or tag reaches the branch's commits, as `acetone branch --delete`
+  does without `--force`.
 - **`checkout`** `{branch}` → `ok {"checked_out"}`.
 - **`merge`** `{refspec, message?, author?}` or `{abort: true}` → `ok
   {"outcome": "merged"|"fast-forward"|"up-to-date"|"conflicts"}` plus,
@@ -417,9 +419,9 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 `dirty-workspace`, `no-such-branch`, `branch-exists`,
 `no-current-branch`, `no-commits` (a new branch or tag has no commit to
 start from), `ambiguous-ref` (a name that is both a tag and a
-branch; send the full ref path), `branch-held` (another worktree has it
-checked out), `branch-moved` (the workspace started from an older commit of
-its branch; retrying does not help), `nothing-to-commit`,
+branch, or a short hash of several commits; send the full ref path or hash),
+`branch-held` (another worktree has it checked out), `branch-moved` (the
+workspace started from an older commit of its branch; retrying does not help), `nothing-to-commit`,
 `merge-in-progress`, `concurrent-modification`, and `invalid-author` (a `params.author` git
 cannot store). A CLI command with `--json` gives the same kinds for an error of
 the graph library, and `other` for the rest. New kinds may be added; clients should treat

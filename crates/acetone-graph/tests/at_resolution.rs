@@ -13,7 +13,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_prolly::Hash;
-use acetone_store::{RefStore, StoreError};
+use acetone_store::{CommitStore, NewCommit, RefStore, StoreError};
 
 fn init_repo(dir: &Path) -> Repository {
     Repository::init(&dir.join("graph.git"), InitOptions::default()).expect("init")
@@ -472,4 +472,71 @@ fn an_existing_ref_with_a_refused_name_can_be_renamed() {
         repo.checkout_branch("main").expect("back");
         repo.delete_branch("renamed").expect("tidy");
     }
+}
+
+/// acetone-rrbj.7: what a short hash means comes after every other reading.
+#[test]
+fn a_short_hash_resolves_after_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let first = commit_one(&repo, "a");
+    let second = commit_one(&repo, "b");
+    let short = second.to_hex()[..12].to_owned();
+    assert_eq!(repo.resolve_commit(&short).expect("short"), second);
+    assert_eq!(
+        repo.resolve_commit(&format!("{short}~1")).expect("parent"),
+        first
+    );
+    // A branch of that name wins, and so does a tag.
+    repo.create_branch(&short, Some(&first.to_hex()))
+        .expect("branch");
+    assert_eq!(repo.resolve_commit(&short).expect("branch"), first);
+    repo.delete_branch(&short).expect("delete");
+    repo.create_tag(&short, Some(&first.to_hex()), None)
+        .expect("tag");
+    assert_eq!(repo.resolve_commit(&short).expect("tag"), first);
+}
+
+#[test]
+fn a_short_hash_of_two_commits_is_ambiguous() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let mut seen = std::collections::HashMap::new();
+    // Four digits are 65,536 values, so a few hundred commits hold a pair.
+    let (one, two) = (0..)
+        .find_map(|n: u32| {
+            let message = format!("commit {n}");
+            let commit = repo
+                .store()
+                .create_commit(&NewCommit::new(b"manifest", "", &message))
+                .expect("commit");
+            seen.insert(commit.to_hex()[..4].to_owned(), commit)
+                .map(|earlier| (earlier, commit))
+        })
+        .expect("a pair");
+    let prefix = &one.to_hex()[..4];
+    for refspec in [prefix.to_owned(), format!("{prefix}~0")] {
+        let error = repo.resolve_commit(&refspec).expect_err("ambiguous");
+        let GraphError::AmbiguousHash {
+            prefix: given,
+            commits,
+        } = &error
+        else {
+            panic!("{error:?}");
+        };
+        assert_eq!(given, prefix);
+        let mut both = [one, two];
+        both.sort();
+        assert_eq!(*commits, both);
+        let text = error.to_string();
+        assert!(
+            text.contains(&one.to_hex()) && text.contains(&two.to_hex()),
+            "{text}"
+        );
+    }
+    let longer = (5..)
+        .map(|digits| one.to_hex()[..digits].to_owned())
+        .find(|prefix| !two.to_hex().starts_with(prefix))
+        .expect("they differ");
+    assert_eq!(repo.resolve_commit(&longer).expect("one"), one);
 }

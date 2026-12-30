@@ -216,9 +216,9 @@ fn init_refusal_on_a_non_empty_directory_prints_the_cause_once() {
     assert!(!out.status.success());
     let text = stderr(&out);
     assert_eq!(
-        occurrences(&text, "Refusing to initialize"),
+        occurrences(&text, "not empty"),
         1,
-        "the git backend's refusal must appear exactly once: {text}"
+        "the refusal must appear exactly once: {text}"
     );
 }
 
