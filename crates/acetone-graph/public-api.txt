@@ -1087,6 +1087,7 @@ pub enum acetone_graph::import::ImportOutcome
 pub acetone_graph::import::ImportOutcome::Committed
 pub acetone_graph::import::ImportOutcome::Committed::commit: acetone_store::hash::Hash
 pub acetone_graph::import::ImportOutcome::Committed::edges: usize
+pub acetone_graph::import::ImportOutcome::Committed::minted: usize
 pub acetone_graph::import::ImportOutcome::Committed::nodes: usize
 pub acetone_graph::import::ImportOutcome::Committed::repeated: usize
 pub acetone_graph::import::ImportOutcome::NoChange
@@ -3121,6 +3122,7 @@ pub enum acetone_graph::ImportOutcome
 pub acetone_graph::ImportOutcome::Committed
 pub acetone_graph::ImportOutcome::Committed::commit: acetone_store::hash::Hash
 pub acetone_graph::ImportOutcome::Committed::edges: usize
+pub acetone_graph::ImportOutcome::Committed::minted: usize
 pub acetone_graph::ImportOutcome::Committed::nodes: usize
 pub acetone_graph::ImportOutcome::Committed::repeated: usize
 pub acetone_graph::ImportOutcome::NoChange

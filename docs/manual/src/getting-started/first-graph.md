@@ -37,7 +37,10 @@ auto-generated internal IDs to leak into your data: `("Host", ["web1"])` *is*
 the node's identity, in every version, on every branch. This is what makes
 history diffable and mergeable — the same real-world thing has the same
 identity everywhere, so two branches editing "the host called web1" are
-editing the same node.
+editing the same node. (For things with no natural key, such as notes, a label
+can ask for a [surrogate key](../working/schema-and-indexes.md#surrogate-keys):
+an `_id` that acetone makes up, but that you can see and use like any other
+key.)
 
 The consequence: before Cypher can persist a node, its label's key must be
 declared. Trying to create a node with an undeclared label fails cleanly:

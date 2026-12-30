@@ -35,6 +35,16 @@ fine.)
   A script that does not name the columns in `YIELD` sees one more.
   Library: `Snapshot::get_edge` and `ConflictBase::edge_property`.
 
+- **Import makes keys for a `KEY SURROGATE` label** (acetone-3r0z.5, ADR-0124).
+  A row whose `_id` is absent, an empty CSV cell or null was refused as
+  "missing key property"; it now makes a new node with a new ULID, as `CREATE`
+  does, and the summary says how many did. An `_id` that is given is kept, as
+  before. What to do: if you import the same source more than once, give it an
+  `_id` column, or each run makes its nodes again. The manual has a new section
+  on surrogate keys. Library: `ImportOutcome::Committed` gains `minted`, so a
+  pattern that lists every field needs it or `..`; the daemon's `import` reply
+  has it too.
+
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
   `SET (n).name = 'x'`.
 

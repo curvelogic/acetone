@@ -109,6 +109,38 @@ $ acetone query 'MATCH (h:Host {name: "edge2"}) RETURN h.region, h.os'
 This idempotence is what makes re-imports clean diffs — the
 [import chapter](importing.md) leans on it heavily.
 
+### Surrogate keys
+
+Some things have no natural key: a note, a sighting, a comment. For those, a
+label can be declared with a **surrogate key**, through
+[`schema apply`](../reference/cli.md#acetone-schema-apply-file---dry-run):
+
+```json
+{"labels": [{"name": "Note", "surrogate": true}]}
+```
+
+The key is then one property, `_id`, and acetone makes up its value, a
+[ULID](https://github.com/ulid/spec) such as `01KDQ4Y8V3Q5T0JZ6W2M9XN7RB`, when
+a node is created without one:
+
+- `CREATE (n:Note {text: "hi"}) RETURN n._id` makes a new `_id` and returns it.
+  `MERGE` makes one only when nothing matches.
+- `import --label Note` makes one for each row whose `_id` is absent, an empty
+  CSV cell or `null`, and says how many. A cell that holds `""` is
+  [the empty string](importing.md#an-empty-csv-cell), an `_id` like any other,
+  so a file that writes `""` for "nothing" makes all those rows one node.
+- An `_id` that you give is kept, whatever its text. In Cypher one that is null
+  is refused, since it is more likely an unset parameter.
+
+From then on it is an ordinary key: `SET` cannot change it, `export` writes it,
+and an import that has it finds the same node again. `put-node` and the
+endpoints of `import --edge` name a node by its key, so they need it too.
+
+What a made-up key cannot do is tell that two things are one. The same note
+created on two branches is two nodes after the merge, not a conflict, and a file
+without `_id`s that is imported twice makes its nodes twice. If your source
+has an identifier of its own, use that as the label's key instead.
+
 ## Composite keys and constraints
 
 Part I's labels all have single-property keys. `--key` repeats for a

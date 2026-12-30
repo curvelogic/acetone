@@ -1166,6 +1166,7 @@ fn the_import_verb_streams_a_source_and_commits() {
     assert_eq!(frame["ok"]["imported"], true, "imported: {frame}");
     assert_eq!(frame["ok"]["nodes"], 2, "two nodes: {frame}");
     assert_eq!(frame["ok"]["repeated"], 1, "one repeat: {frame}");
+    assert_eq!(frame["ok"]["minted"], 0, "each had its key: {frame}");
 
     // A fresh connection sees the committed import (the workspace advanced).
     let mut s2 = hello(&socket);
@@ -1179,6 +1180,53 @@ fn the_import_verb_streams_a_source_and_commits() {
     assert_eq!(
         row["row"]["values"][0], 2,
         "import is committed and visible: {row}"
+    );
+}
+
+/// The reply counts the rows that were given an `_id` (ADR-0124), apart from
+/// the nodes and the repeats.
+#[test]
+fn the_import_verb_says_how_many_ids_it_made() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    let schema = dir.path().join("schema.json");
+    std::fs::write(
+        &schema,
+        r#"{"labels": [{"name": "Note", "surrogate": true}]}"#,
+    )
+    .expect("write");
+    let init = Command::new(env!("CARGO_BIN_EXE_acetone"))
+        .args(["init", repo.to_str().unwrap()])
+        .output();
+    assert!(init.expect("init").status.success());
+    let schema = schema.to_str().unwrap();
+    assert!(
+        acetone(&repo, &["schema", "apply", schema])
+            .status
+            .success()
+    );
+    assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+
+    let mut s = hello(&socket);
+    let params = serde_json::json!({"format": "ndjson", "label": "Note"});
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "import", "params": params}),
+    );
+    let src = "{\"t\":1}\n{\"_id\":\"n1\"}\n{\"_id\":null}\n{\"_id\":\"n1\"}\n{\"t\":2}\n";
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": src}));
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
+    let mut frame = read_frame(&mut s);
+    while frame.get("ok").is_none() && frame.get("error").is_none() {
+        frame = read_frame(&mut s);
+    }
+    let ok = &frame["ok"];
+    assert_eq!(
+        [&ok["nodes"], &ok["repeated"], &ok["minted"]],
+        [4, 1, 3],
+        "{frame}"
     );
 }
 

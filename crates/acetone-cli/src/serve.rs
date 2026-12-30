@@ -2073,11 +2073,12 @@ fn run_import(
             nodes,
             edges,
             repeated,
+            minted,
         }) => write_frame(
             stream,
             &json!({"id": id, "ok": {
                 "imported": true, "nodes": nodes, "edges": edges, "repeated": repeated,
-                "commit": commit.to_hex(),
+                "minted": minted, "commit": commit.to_hex(),
             }}),
         ),
         // `{e:#}` renders anyhow's whole cause chain, not just the outer

@@ -692,11 +692,18 @@ pub fn run(
             nodes,
             edges,
             repeated,
+            minted,
         } => {
             outln!(
                 "imported {nodes} node(s) and {edges} edge(s) onto {target}; commit {}",
                 commit.to_hex()
             );
+            if minted > 0 {
+                outln!(
+                    "{minted} row(s) had no _id, so each made a new node; importing them \
+                     again makes new nodes again"
+                );
+            }
             repeated
         }
     };
