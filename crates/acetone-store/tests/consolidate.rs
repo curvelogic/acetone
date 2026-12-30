@@ -1040,12 +1040,12 @@ fn a_run_for_one_graph_keeps_the_hints_of_another() {
     assert_eq!(main.deltas, 18);
 }
 
-/// Another graph's commit, damaged so that it reads as a blob, stops the run.
-/// Taken for a file, it would hide what it leads to, which the run would then
-/// delete.
+/// Another graph's commit, or one of its trees, damaged so that it reads as a
+/// blob, stops the run. Taken for a file, it would hide what it leads to, which
+/// the run would then delete.
 #[test]
-fn a_commit_that_reads_as_a_blob_stops_the_run() {
-    /// How the commit comes to be named.
+fn a_commit_or_tree_that_reads_as_a_blob_stops_the_run() {
+    /// How the damaged object comes to be named.
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Named {
         ByRef,
@@ -1053,6 +1053,10 @@ fn a_commit_that_reads_as_a_blob_stops_the_run() {
         AsParent,
         /// By a ref, after a tree has listed it as a file.
         AsFileToo,
+        /// It is the commit's root tree.
+        ByCommit,
+        /// It is a directory in that tree.
+        AsDirectory,
     }
     use Named::*;
     for (packed, named) in [
@@ -1061,6 +1065,8 @@ fn a_commit_that_reads_as_a_blob_stops_the_run() {
         (false, ByTag),
         (false, AsParent),
         (false, AsFileToo),
+        (false, ByCommit),
+        (false, AsDirectory),
     ] {
         let case = format!("packed: {packed}, {named:?}");
         let (dir, store) = new_store();
@@ -1071,13 +1077,18 @@ fn a_commit_that_reads_as_a_blob_stops_the_run() {
             .read_ref("refs/heads/other")
             .expect("ref")
             .expect("commit");
-        let hex = commit.to_hex();
+        let hex = match named {
+            ByCommit => git(&repo, &["rev-parse", "other^{tree}"]),
+            AsDirectory => git(&repo, &["rev-parse", "other:.acetone"]),
+            _ => commit.to_hex(),
+        };
+        let hex = hex.trim().to_owned();
         let loose = |hex: &str| repo.join("objects").join(&hex[..2]).join(&hex[2..]);
         let sound = std::fs::read(loose(&hex)).expect("read");
 
         // The commit has to be sound while git makes something that names it.
         match named {
-            ByRef | AsFileToo => {}
+            ByRef | AsFileToo | ByCommit | AsDirectory => {}
             ByTag => {
                 git(&repo, &["tag", "-a", "-m", "t", "t", &hex]);
                 git(&repo, &["update-ref", "-d", "refs/heads/other"]);
