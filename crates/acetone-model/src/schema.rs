@@ -192,7 +192,7 @@ impl PropertyType {
     /// type (see the [`PropertyType::List`] docs), so neither does this.
     ///
     /// **`float` admits an integer**, the one widening allowed. It is
-    /// lossless, it matches what the import path already does (`import::coerce`
+    /// lossless, it matches what the import path already does ([`PropertyType::coerce`]
     /// turns an `Int` into a `Float` for a `float` declaration rather than
     /// failing), and without it `SET n.ratio = 1` would be refused on a
     /// `float` property while importing the same `1` succeeded — two
@@ -979,7 +979,7 @@ mod tests {
             for actual in ALL_TYPES {
                 let value = a_value_of(*actual);
                 // The one permitted widening: `float` admits an integer,
-                // losslessly and consistently with `import::coerce`.
+                // losslessly and consistently with `PropertyType::coerce`.
                 let widening = *declared == PropertyType::Float && *actual == PropertyType::Int;
                 let expected = declared == actual || widening;
                 assert_eq!(

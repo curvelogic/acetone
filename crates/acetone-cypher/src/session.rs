@@ -588,9 +588,9 @@ impl ProcedureProvider for RepoProcedures<'_> {
             }
             "acetone.blame" => {
                 let label = as_string(&args[0], "acetone.blame", "label")?;
-                // The key is a single-column value: a string (int-or-string
-                // heuristic, matching the CLI's put-node/get-node argument
-                // parsing) or an integer literal.
+                // The key is a single-column value: a string (read as an
+                // integer if it is one) or an integer literal. The CLI's key
+                // arguments follow the declared type instead (ADR-0101).
                 let key_value = match &args[1] {
                     Value::String(s) => parse_scalar(s),
                     Value::Int(n) => acetone_model::Value::Int(*n),
@@ -1022,8 +1022,8 @@ fn as_string(value: &Value, procedure: &str, arg: &str) -> Result<String, String
     }
 }
 
-/// The int-or-string heuristic the CLI applies to a single-column key argument:
-/// a bare integer parses as [`acetone_model::Value::Int`], anything else stays a
+/// How `acetone.blame` reads a key given as a string, whatever type the schema
+/// declares: a bare integer parses as [`acetone_model::Value::Int`], anything else stays a
 /// string.
 fn parse_scalar(raw: &str) -> acetone_model::Value {
     match raw.parse::<i64>() {
