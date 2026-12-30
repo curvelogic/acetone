@@ -70,7 +70,9 @@ fine.)
 
 - **One of the daemon's queries may hold 1 GiB** (ADR-0108), where the command
   line and the library allow 4 GiB, because the daemon runs several at once. A
-  `MATCH` that names a node meets it at some 400,000 matches. **What to do**
+  `MATCH` that names a small node meets it at some 400,000 matches, and at
+  fewer the more a node holds: about 100,000 for 9 KB of text. 0.7.0 had no
+  limit on memory, only one of 100,000 rows. **What to do**
   if a query is refused with `query exceeded the memory resource limit`: match
   less at a time, give no name to a node that is only counted, write in
   batches, or run it with `acetone query`.

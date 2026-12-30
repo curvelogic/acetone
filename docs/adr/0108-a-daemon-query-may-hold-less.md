@@ -14,7 +14,8 @@ one row can hold ten million items.
 ## Decision
 
 **The daemon gives each query a limit of 1 GiB.** At the default concurrency
-that is 4 GiB for all of them, what one query may hold from the command line.
+that is 4 GiB for all of them, what one query may hold from the command line,
+and what the consequences below say is not counted.
 It is a constant, not an option, as ADR-0090 has it for the daemon's other
 bounds, until someone needs another value. The library's default and the
 command line's limit stay at 4 GiB.
@@ -26,14 +27,19 @@ command line's limit stay at 4 GiB.
   changes nothing.
 - A row that holds one small node comes to about 2.5 KB, and a `MATCH` holds
   all its rows at once. So one that names a node is refused at some 400,000
-  matches. Up to 0.7.0 the daemon refused any `MATCH` of over 100,000 rows. A
-  condition in its `WHERE` counts only the rows that pass, and a node with no
+  matches, and at fewer the more a node holds: about 100,000 for 9 KB of text.
+  0.7.0 refused any `MATCH` of over 100,000 rows, but had no limit on memory,
+  so what is refused now and was not then is rows as large as that. A condition in its `WHERE` counts only the rows that pass, and a node with no
   name in the pattern, as in `MATCH (:N) RETURN count(*)`, holds nothing.
 - A write may save about a quarter of what it can from the command line. The
   `import` verb is not a query and keeps its own bounds.
 - The limit is an estimate, which real memory has been seen to pass by a
   quarter, and a single large value by up to twice (ADR-0087). What a scan
-  reads from the store is not in it, nor are the large frames of ADR-0090.
+  reads from the store is not in it, nor what each query keeps of its scans
+  and expansions to use again, up to 512 MiB, nor the large frames of ADR-0090.
+- Queries that acetone writes itself keep the library's limit. The daemon runs
+  one, which lists a merge's conflicts for the `merge` and `report` verbs, and
+  is as large as those conflicts.
 - A host that wants the total lower still lowers `--max-concurrent`.
 
 ## Correction to the Phase 7 record

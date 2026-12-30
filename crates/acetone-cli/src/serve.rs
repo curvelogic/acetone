@@ -8,8 +8,8 @@
 //! `params.autodeclare`), a read-only `status` verb, and the first
 //! payload verbs `schema-apply` and `import` (the document/source
 //! streams in as `chunk` frames — no path over the wire, ADR-0074 §4)
-//! — under exactly the CLI's per-query budgets, bounded by
-//! `--max-concurrent`. One writer
+//! — under the CLI's per-query budgets, but with fewer rows (ADR-0074 §6)
+//! and less memory (ADR-0108), bounded by `--max-concurrent`. One writer
 //! wins the single-writer lock; a concurrent write returns a typed
 //! `graph` (locked) error to retry, exactly as two concurrent CLI
 //! processes would. On a write that hits a lock left by a SIGKILLed
