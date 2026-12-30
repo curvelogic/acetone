@@ -481,6 +481,12 @@ fine.)
   Such a pattern now also takes each relationship only once, as `MATCH` does.
   A query with one may return fewer rows than before.
 
+- **A long pattern takes no more stack than a short one.** The steps of a
+  pattern are walked from a list and not by nested calls, in `MATCH` and in a
+  `WHERE`. In a debug build, the longest chain of operators the parser accepts
+  now fits the stack a thread has by default. Answers, their order and the
+  limits do not change.
+
 - **`fsck` names a node that contradicts its label's key** (ADR-0094,
   acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
   property a second time with another value, or have a key of another length

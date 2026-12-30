@@ -8,8 +8,8 @@ use std::ops::ControlFlow;
 
 use crate::ast::QuantifierKind;
 use crate::ast::{BinaryOp, Literal, UnaryOp};
-use crate::bind::bound::{BoundExpr, BoundPathPattern, VarId};
-use crate::exec::anchor::{Walk, node_at};
+use crate::bind::bound::{BoundExpr, BoundPathPattern, FunctionDef, VarId};
+use crate::exec::anchor::{Step, Walk, node_at};
 use crate::exec::run::{node_satisfies, properties_satisfy};
 use crate::exec::source::GraphSource;
 use crate::exec::value::{self, MAX_VALUE_DEPTH, NodeValue, Ternary, Value};
@@ -206,7 +206,7 @@ type ExpandKey = (
     Vec<String>,
 );
 /// One shared expansion result: (relationship, neighbour) pairs.
-type ExpandEntry = std::rc::Rc<Vec<(crate::exec::value::RelValue, NodeValue)>>;
+pub(crate) type ExpandEntry = std::rc::Rc<Vec<(crate::exec::value::RelValue, NodeValue)>>;
 
 /// Upper bound on the TOTAL (relationship, neighbour) tuples the expansion
 /// memo may retain per context. The memo is not bounded by the expansion
@@ -485,6 +485,12 @@ pub(crate) fn eval_held(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Va
     Ok(value)
 }
 
+/// Evaluate one node. Operators can be chained [`MAX_AST_DEPTH`] deep, and in
+/// a debug build a function's stack frame has room for every arm of its
+/// `match` at once. So each kind of node that has operands has a function of
+/// its own, and this one stays small.
+///
+/// [`MAX_AST_DEPTH`]: crate::parser::MAX_AST_DEPTH
 fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecError> {
     match expr {
         BoundExpr::Literal { value, span: _ } => Ok(match value {
@@ -504,49 +510,9 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
                 })
         }
         BoundExpr::Variable { id, .. } => Ok(row.get(*id)),
-        BoundExpr::Property { base, key, span } => {
-            // Reading one property of a variable need not copy the whole value.
-            if let BoundExpr::Variable { id, .. } = &**base {
-                return property_access(row.get_ref(*id), key, *span);
-            }
-            let base = eval_held(base, row, ctx)?;
-            property_access(&base, key, *span)
-        }
-        BoundExpr::Unary { op, operand, span } => {
-            // A read carrier decays to its string rendering the moment an
-            // operator consumes it (ADR-0038): from here on it is a string.
-            let value = eval_held(operand, row, ctx)?.decayed();
-            unary(*op, value, *span)
-        }
-        BoundExpr::Binary { op, lhs, rhs, span } => {
-            // AND/OR/XOR work on ternary truth values, and AND and OR stop
-            // at a left side that decides them; everything else evaluates
-            // strictly.
-            match op {
-                BinaryOp::And | BinaryOp::Or | BinaryOp::Xor => {
-                    let a = truth(&eval_held(lhs, row, ctx)?, *span)?;
-                    let decided = matches!(
-                        (op, a),
-                        (BinaryOp::And, Some(false)) | (BinaryOp::Or, Some(true))
-                    );
-                    // A right side that can never be a boolean is a mistake
-                    // in the query, so it is still reported.
-                    if decided && !is_never_boolean(rhs) {
-                        return Ok(ternary_to_value(a));
-                    }
-                    let b = truth(&eval_held(rhs, row, ctx)?, *span)?;
-                    Ok(ternary_to_value(logic(*op, a, b)))
-                }
-                _ => {
-                    // Both operands decay a read carrier to its string
-                    // rendering before any comparison, arithmetic, `+`, `IN`
-                    // or `STARTS WITH`/`CONTAINS` (ADR-0038).
-                    let a = eval_held(lhs, row, ctx)?.decayed();
-                    let b = eval_held(rhs, row, ctx)?.decayed();
-                    binary(*op, a, b, *span, ctx.governor)
-                }
-            }
-        }
+        BoundExpr::Property { base, key, span } => eval_property(base, key, *span, row, ctx),
+        BoundExpr::Unary { op, operand, span } => eval_unary(*op, operand, *span, row, ctx),
+        BoundExpr::Binary { op, lhs, rhs, span } => eval_binary(*op, lhs, rhs, *span, row, ctx),
         BoundExpr::IsNull {
             operand,
             negated,
@@ -559,33 +525,8 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             subject,
             labels,
             span,
-        } => match eval_held(subject, row, ctx)?.decayed() {
-            Value::Null => Ok(Value::Null),
-            Value::Node(node) => Ok(Value::Bool(
-                labels.iter().all(|label| node.labels.contains(label)),
-            )),
-            // A relationship's "labels" are its single type.
-            Value::Relationship(rel) => Ok(Value::Bool(
-                labels.iter().all(|label| *label == rel.rel_type),
-            )),
-            other => Err(ExecError::InvalidArgument {
-                message: format!(
-                    "the label predicate needs a node or relationship, got {}",
-                    other.type_name()
-                ),
-                span: *span,
-            }),
-        },
-        BoundExpr::Function { def, args, span } => {
-            let mut values = Vec::with_capacity(args.len());
-            for arg in args {
-                // A carrier passed to a function decays to its string rendering
-                // (ADR-0038), so `toUpper`/`substring`/`toString`/… see the same
-                // string the runtime saw before the carrier existed.
-                values.push(eval_held(arg, row, ctx)?.decayed());
-            }
-            crate::exec::functions::call(def.name, values, *span, ctx.graph, ctx.governor)
-        }
+        } => eval_has_labels(subject, labels, *span, row, ctx),
+        BoundExpr::Function { def, args, span } => eval_function(def, args, *span, row, ctx),
         BoundExpr::Aggregate { span, .. } => {
             let Some(slots) = &ctx.aggregates else {
                 return Err(ExecError::Unsupported {
@@ -605,115 +546,31 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             operand,
             whens,
             else_expr,
-            span: _,
-        } => {
-            match operand {
-                Some(operand) => {
-                    let subject = eval_held(operand, row, ctx)?;
-                    for (candidate, result) in whens {
-                        let candidate = eval_held(candidate, row, ctx)?;
-                        if subject.eq3(&candidate) == Some(true) {
-                            return eval_held(result, row, ctx);
-                        }
-                    }
-                }
-                None => {
-                    for (condition, result) in whens {
-                        let condition = eval_held(condition, row, ctx)?;
-                        if truth(&condition, result.span())? == Some(true) {
-                            return eval_held(result, row, ctx);
-                        }
-                    }
-                }
-            }
-            match else_expr {
-                Some(expr) => eval_held(expr, row, ctx),
-                None => Ok(Value::Null),
-            }
-        }
-        BoundExpr::ListLiteral { items, span } => {
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                let value = eval_held(item, row, ctx)?;
-                // The construction-time depth cap (acetone-19x): a list
-                // literal inside a reduce is exactly how a shallow AST builds
-                // an arbitrarily deep value.
-                ensure_nestable(&value, *span)?;
-                values.push(value);
-            }
-            Ok(Value::List(values))
-        }
+            ..
+        } => eval_case(operand.as_deref(), whens, else_expr.as_deref(), row, ctx),
+        BoundExpr::ListLiteral { items, span } => eval_list(items, *span, row, ctx),
         BoundExpr::ListComprehension {
             variable,
             list,
             where_clause,
             map,
             span,
-        } => {
-            let list = eval_held(list, row, ctx)?;
-            let items = match list {
-                Value::Null => return Ok(Value::Null),
-                Value::List(items) => items,
-                other => {
-                    return Err(ExecError::Type {
-                        message: format!("expected a list, got {}", other.type_name()),
-                        span: *span,
-                    });
-                }
-            };
-            let mut out = Vec::new();
-            // The copy of the row the body sees, and in it a copy of the item.
-            let mut inner = row.clone();
-            ctx.governor.hold(inner.held_bytes())?;
-            for item in items {
-                let item_bytes = item.held_bytes();
-                ctx.governor.hold(item_bytes)?;
-                inner.set(*variable, item.clone());
-                if let Some(predicate) = where_clause
-                    && truth(&eval(predicate, &inner, ctx)?, *span)? != Some(true)
-                {
-                    ctx.governor.release(item_bytes);
-                    continue;
-                }
-                // Charge each produced element (linear work) against the
-                // collection cap so a comprehension over a large source list is
-                // bounded without over-charging quadratically.
-                ctx.governor.collection_push(out.len())?;
-                let value = match map {
-                    Some(map) => {
-                        let value = eval_held(map, &inner, ctx)?;
-                        ctx.governor.release(item_bytes);
-                        value
-                    }
-                    // Kept, so it stays counted.
-                    None => item,
-                };
-                // Construction-time depth cap (acetone-19x).
-                ensure_nestable(&value, *span)?;
-                out.push(value);
-            }
-            Ok(Value::List(out))
-        }
+        } => eval_list_comprehension(
+            *variable,
+            list,
+            where_clause.as_deref(),
+            map.as_deref(),
+            *span,
+            row,
+            ctx,
+        ),
         BoundExpr::Quantifier {
             kind,
             variable,
             list,
             predicate,
             span,
-        } => {
-            let list = eval_held(list, row, ctx)?;
-            let items = match list {
-                Value::Null => return Ok(Value::Null),
-                Value::List(items) => items,
-                other => {
-                    return Err(ExecError::Type {
-                        message: format!("expected a list, got {}", other.type_name()),
-                        span: *span,
-                    });
-                }
-            };
-            quantify(*kind, *variable, &items, predicate, row, ctx, *span)
-        }
+        } => eval_quantifier(*kind, *variable, list, predicate, *span, row, ctx),
         BoundExpr::Reduce {
             accumulator,
             init,
@@ -721,72 +578,22 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             list,
             expr,
             span,
-        } => {
-            let list = eval_held(list, row, ctx)?;
-            let items = match list {
-                Value::Null => return Ok(Value::Null),
-                Value::List(items) => items,
-                other => {
-                    return Err(ExecError::Type {
-                        message: format!("reduce expects a list, got {}", other.type_name()),
-                        span: *span,
-                    });
-                }
-            };
-            let mut inner = row.clone();
-            ctx.governor.hold(inner.held_bytes())?;
-            // `mark` leaves out the accumulator, which each step replaces.
-            let mark = ctx.governor.held();
-            let mut acc = eval_held(init, row, ctx)?;
-            for (index, item) in items.into_iter().enumerate() {
-                // Charge each fold step so a reduce over a large list is
-                // CPU-accounted, not just bounded by the source list's size.
-                ctx.governor.collection_push(index)?;
-                inner.set(*accumulator, acc);
-                inner.set(*variable, item);
-                let before = ctx.governor.held();
-                acc = eval_held(expr, &inner, ctx)?;
-                ctx.governor.settle(mark, ctx.governor.held() - before)?;
-            }
-            Ok(acc)
-        }
-        BoundExpr::MapLiteral { entries, span } => {
-            let mut map = BTreeMap::new();
-            for (key, value) in entries {
-                let value = eval_held(value, row, ctx)?;
-                // Construction-time depth cap (acetone-19x).
-                ensure_nestable(&value, *span)?;
-                map.insert(key.clone(), value);
-            }
-            Ok(Value::Map(map))
-        }
-        BoundExpr::Index { base, index, span } => {
-            // Decay a carrier used as a container or a map/list key (ADR-0038);
-            // a carrier is a scalar, so as a base it errors exactly as its
-            // string rendering would, and as a key it matches by that string.
-            let base = eval_held(base, row, ctx)?.decayed();
-            let index = eval_held(index, row, ctx)?.decayed();
-            index_access(base, index, *span)
-        }
+        } => eval_reduce(
+            (*accumulator, init),
+            (*variable, list),
+            expr,
+            *span,
+            row,
+            ctx,
+        ),
+        BoundExpr::MapLiteral { entries, span } => eval_map(entries, *span, row, ctx),
+        BoundExpr::Index { base, index, span } => eval_index(base, index, *span, row, ctx),
         BoundExpr::Slice {
             base,
             from,
             to,
             span,
-        } => {
-            // A carrier decays before slicing (ADR-0038): as a scalar base it
-            // errors as its string rendering would; the bounds are integers.
-            let base = eval_held(base, row, ctx)?.decayed();
-            let from = match from {
-                Some(expr) => Some(eval_held(expr, row, ctx)?.decayed()),
-                None => None,
-            };
-            let to = match to {
-                Some(expr) => Some(eval_held(expr, row, ctx)?.decayed()),
-                None => None,
-            };
-            slice_access(base, from, to, *span)
-        }
+        } => eval_slice(base, from.as_deref(), to.as_deref(), *span, row, ctx),
         BoundExpr::PatternPredicate { pattern, span: _ } => {
             Ok(Value::Bool(pattern_exists(pattern, row, ctx)?))
         }
@@ -795,35 +602,373 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             where_clause,
             map,
             span,
-        } => {
-            // Enumerate matches with the full MATCH machinery (var-length,
-            // path variables, relationship uniqueness within the pattern),
-            // anchored on the current row's bindings.
-            let state = crate::exec::run::MatchState::new(row.clone());
-            ctx.governor.hold(state.held_bytes())?;
-            let mut items = Vec::new();
-            let filter = crate::exec::filter::Filter::at_the_end(where_clause.as_deref());
-            let _ = crate::exec::run::match_path(
-                pattern,
-                &filter,
-                state,
-                false,
-                ctx,
-                &mut |matched| {
-                    if filter.passes(&matched, ctx)? {
-                        let value = eval_held(map, &matched.row, ctx)?;
-                        ensure_nestable(&value, *span)?;
-                        // Charge each collected element like other
-                        // comprehensions.
-                        ctx.governor.collection_push(items.len())?;
-                        items.push(value);
-                    }
-                    Ok(std::ops::ControlFlow::Continue(()))
-                },
-            )?;
-            Ok(Value::List(items))
+        } => eval_pattern_comprehension(pattern, where_clause.as_deref(), map, *span, row, ctx),
+    }
+}
+
+fn eval_property(
+    base: &BoundExpr,
+    key: &str,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    // Reading one property of a variable need not copy the whole value.
+    if let BoundExpr::Variable { id, .. } = base {
+        return property_access(row.get_ref(*id), key, span);
+    }
+    let base = eval_held(base, row, ctx)?;
+    property_access(&base, key, span)
+}
+
+fn eval_unary(
+    op: UnaryOp,
+    operand: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    // A read carrier decays to its string rendering the moment an
+    // operator consumes it (ADR-0038): from here on it is a string.
+    let value = eval_decayed(operand, row, ctx)?;
+    unary(op, value, span)
+}
+
+fn eval_binary(
+    op: BinaryOp,
+    lhs: &BoundExpr,
+    rhs: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Xor) {
+        return eval_logic(op, lhs, rhs, span, row, ctx);
+    }
+    // Everything but AND, OR and XOR evaluates strictly. Both operands decay
+    // a read carrier to its string rendering before any comparison,
+    // arithmetic, `+`, `IN` or `STARTS WITH`/`CONTAINS` (ADR-0038).
+    let a = eval_decayed(lhs, row, ctx)?;
+    let b = eval_decayed(rhs, row, ctx)?;
+    binary(op, a, b, span, ctx.governor)
+}
+
+/// AND/OR/XOR work on ternary truth values, and AND and OR stop at a left side
+/// that decides them.
+fn eval_logic(
+    op: BinaryOp,
+    lhs: &BoundExpr,
+    rhs: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let a = truth(&eval_held(lhs, row, ctx)?, span)?;
+    let decided = matches!(
+        (op, a),
+        (BinaryOp::And, Some(false)) | (BinaryOp::Or, Some(true))
+    );
+    // A right side that can never be a boolean is a mistake
+    // in the query, so it is still reported.
+    if decided && !is_never_boolean(rhs) {
+        return Ok(ternary_to_value(a));
+    }
+    let b = truth(&eval_held(rhs, row, ctx)?, span)?;
+    Ok(ternary_to_value(logic(op, a, b)))
+}
+
+/// As [`eval_held`], with a read carrier decayed to its string rendering.
+fn eval_decayed(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecError> {
+    eval_held(expr, row, ctx).map(Value::decayed)
+}
+
+fn eval_has_labels(
+    subject: &BoundExpr,
+    labels: &[String],
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    match eval_decayed(subject, row, ctx)? {
+        Value::Null => Ok(Value::Null),
+        Value::Node(node) => Ok(Value::Bool(
+            labels.iter().all(|label| node.labels.contains(label)),
+        )),
+        // A relationship's "labels" are its single type.
+        Value::Relationship(rel) => Ok(Value::Bool(
+            labels.iter().all(|label| *label == rel.rel_type),
+        )),
+        other => Err(ExecError::InvalidArgument {
+            message: format!(
+                "the label predicate needs a node or relationship, got {}",
+                other.type_name()
+            ),
+            span,
+        }),
+    }
+}
+
+fn eval_function(
+    def: &FunctionDef,
+    args: &[BoundExpr],
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        // A carrier passed to a function decays to its string rendering
+        // (ADR-0038), so `toUpper`/`substring`/`toString`/… see the same
+        // string the runtime saw before the carrier existed.
+        values.push(eval_decayed(arg, row, ctx)?);
+    }
+    crate::exec::functions::call(def.name, values, span, ctx.graph, ctx.governor)
+}
+
+fn eval_case(
+    operand: Option<&BoundExpr>,
+    whens: &[(BoundExpr, BoundExpr)],
+    else_expr: Option<&BoundExpr>,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    match operand {
+        Some(operand) => {
+            let subject = eval_held(operand, row, ctx)?;
+            for (candidate, result) in whens {
+                let candidate = eval_held(candidate, row, ctx)?;
+                if subject.eq3(&candidate) == Some(true) {
+                    return eval_held(result, row, ctx);
+                }
+            }
+        }
+        None => {
+            for (condition, result) in whens {
+                let condition = eval_held(condition, row, ctx)?;
+                if truth(&condition, result.span())? == Some(true) {
+                    return eval_held(result, row, ctx);
+                }
+            }
         }
     }
+    match else_expr {
+        Some(expr) => eval_held(expr, row, ctx),
+        None => Ok(Value::Null),
+    }
+}
+
+fn eval_list(
+    items: &[BoundExpr],
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        let value = eval_held(item, row, ctx)?;
+        // The construction-time depth cap (acetone-19x): a list
+        // literal inside a reduce is exactly how a shallow AST builds
+        // an arbitrarily deep value.
+        ensure_nestable(&value, span)?;
+        values.push(value);
+    }
+    Ok(Value::List(values))
+}
+
+fn eval_list_comprehension(
+    variable: VarId,
+    list: &BoundExpr,
+    where_clause: Option<&BoundExpr>,
+    map: Option<&BoundExpr>,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let list = eval_held(list, row, ctx)?;
+    let items = match list {
+        Value::Null => return Ok(Value::Null),
+        Value::List(items) => items,
+        other => {
+            return Err(ExecError::Type {
+                message: format!("expected a list, got {}", other.type_name()),
+                span,
+            });
+        }
+    };
+    let mut out = Vec::new();
+    // The copy of the row the body sees, and in it a copy of the item.
+    let mut inner = row.clone();
+    ctx.governor.hold(inner.held_bytes())?;
+    for item in items {
+        let item_bytes = item.held_bytes();
+        ctx.governor.hold(item_bytes)?;
+        inner.set(variable, item.clone());
+        if let Some(predicate) = where_clause
+            && truth(&eval(predicate, &inner, ctx)?, span)? != Some(true)
+        {
+            ctx.governor.release(item_bytes);
+            continue;
+        }
+        // Charge each produced element (linear work) against the
+        // collection cap so a comprehension over a large source list is
+        // bounded without over-charging quadratically.
+        ctx.governor.collection_push(out.len())?;
+        let value = match map {
+            Some(map) => {
+                let value = eval_held(map, &inner, ctx)?;
+                ctx.governor.release(item_bytes);
+                value
+            }
+            // Kept, so it stays counted.
+            None => item,
+        };
+        // Construction-time depth cap (acetone-19x).
+        ensure_nestable(&value, span)?;
+        out.push(value);
+    }
+    Ok(Value::List(out))
+}
+
+fn eval_quantifier(
+    kind: QuantifierKind,
+    variable: VarId,
+    list: &BoundExpr,
+    predicate: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let list = eval_held(list, row, ctx)?;
+    let items = match list {
+        Value::Null => return Ok(Value::Null),
+        Value::List(items) => items,
+        other => {
+            return Err(ExecError::Type {
+                message: format!("expected a list, got {}", other.type_name()),
+                span,
+            });
+        }
+    };
+    quantify(kind, variable, &items, predicate, row, ctx, span)
+}
+
+fn eval_reduce(
+    (accumulator, init): (VarId, &BoundExpr),
+    (variable, list): (VarId, &BoundExpr),
+    expr: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let list = eval_held(list, row, ctx)?;
+    let items = match list {
+        Value::Null => return Ok(Value::Null),
+        Value::List(items) => items,
+        other => {
+            return Err(ExecError::Type {
+                message: format!("reduce expects a list, got {}", other.type_name()),
+                span,
+            });
+        }
+    };
+    let mut inner = row.clone();
+    ctx.governor.hold(inner.held_bytes())?;
+    // `mark` leaves out the accumulator, which each step replaces.
+    let mark = ctx.governor.held();
+    let mut acc = eval_held(init, row, ctx)?;
+    for (index, item) in items.into_iter().enumerate() {
+        // Charge each fold step so a reduce over a large list is
+        // CPU-accounted, not just bounded by the source list's size.
+        ctx.governor.collection_push(index)?;
+        inner.set(accumulator, acc);
+        inner.set(variable, item);
+        let before = ctx.governor.held();
+        acc = eval_held(expr, &inner, ctx)?;
+        ctx.governor.settle(mark, ctx.governor.held() - before)?;
+    }
+    Ok(acc)
+}
+
+fn eval_map(
+    entries: &[(String, BoundExpr)],
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let mut map = BTreeMap::new();
+    for (key, value) in entries {
+        let value = eval_held(value, row, ctx)?;
+        // Construction-time depth cap (acetone-19x).
+        ensure_nestable(&value, span)?;
+        map.insert(key.clone(), value);
+    }
+    Ok(Value::Map(map))
+}
+
+fn eval_index(
+    base: &BoundExpr,
+    index: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    // Decay a carrier used as a container or a map/list key (ADR-0038);
+    // a carrier is a scalar, so as a base it errors exactly as its
+    // string rendering would, and as a key it matches by that string.
+    let base = eval_decayed(base, row, ctx)?;
+    let index = eval_decayed(index, row, ctx)?;
+    index_access(base, index, span)
+}
+
+fn eval_slice(
+    base: &BoundExpr,
+    from: Option<&BoundExpr>,
+    to: Option<&BoundExpr>,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    // A carrier decays before slicing (ADR-0038): as a scalar base it
+    // errors as its string rendering would; the bounds are integers.
+    let base = eval_decayed(base, row, ctx)?;
+    let from = match from {
+        Some(expr) => Some(eval_decayed(expr, row, ctx)?),
+        None => None,
+    };
+    let to = match to {
+        Some(expr) => Some(eval_decayed(expr, row, ctx)?),
+        None => None,
+    };
+    slice_access(base, from, to, span)
+}
+
+fn eval_pattern_comprehension(
+    pattern: &BoundPathPattern,
+    where_clause: Option<&BoundExpr>,
+    map: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    // Enumerate matches with the full MATCH machinery (var-length,
+    // path variables, relationship uniqueness within the pattern),
+    // anchored on the current row's bindings.
+    let state = crate::exec::run::MatchState::new(row.clone());
+    ctx.governor.hold(state.held_bytes())?;
+    let mut items = Vec::new();
+    let filter = crate::exec::filter::Filter::at_the_end(where_clause);
+    let _ = crate::exec::run::match_path(pattern, &filter, state, false, ctx, &mut |matched| {
+        if filter.passes(&matched, ctx)? {
+            let value = eval_held(map, &matched.row, ctx)?;
+            ensure_nestable(&value, span)?;
+            // Charge each collected element like other
+            // comprehensions.
+            ctx.governor.collection_push(items.len())?;
+            items.push(value);
+        }
+        Ok(std::ops::ControlFlow::Continue(()))
+    })?;
+    Ok(Value::List(items))
 }
 
 /// Refuse to nest `value` under one more container level once its own
@@ -1278,49 +1423,53 @@ fn pattern_exists(pattern: &BoundPathPattern, row: &Row, ctx: &EvalCtx) -> Resul
     };
     let walk = Walk { pattern, anchor };
     for node in starts {
-        if node_satisfies(node, start, row, ctx)?
-            && probe_steps(walk, 0, node, node, &mut Vec::new(), row, ctx)?
-        {
+        if node_satisfies(node, start, row, ctx)? && probe(walk, node, row, ctx)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Whether the walk's steps from `at` on can be matched. `used` holds the
-/// relationships of the steps before, as a pattern takes each only once.
-fn probe_steps(
-    walk: Walk,
-    at: usize,
-    anchor: &NodeValue,
-    from: &NodeValue,
-    used: &mut Vec<crate::exec::value::EntityId>,
-    row: &Row,
-    ctx: &EvalCtx,
-) -> Result<bool, ExecError> {
-    let Some(step) = walk.step(at) else {
-        return Ok(true);
-    };
-    let from = if step.from_anchor { anchor } else { from };
-    let rel = step.rel;
-    if rel.var_length.is_some() {
-        return Err(ExecError::Unsupported {
-            feature: "var-length pattern predicates",
-            span: rel.span,
-        });
-    }
-    ctx.governor.poll_clock()?;
-    for (rel_value, neighbour) in ctx
-        .scans
-        .expand(
+/// Whether the walk's steps can be matched from `anchor`. The steps under way
+/// are kept in a list and not in nested calls, because a pattern may have as
+/// many as fit in a query's text.
+fn probe(walk: Walk, anchor: &NodeValue, row: &Row, ctx: &EvalCtx) -> Result<bool, ExecError> {
+    let start = |at: usize, from: &NodeValue| -> Result<Option<(Step, ExpandEntry)>, ExecError> {
+        let Some(step) = walk.step(at) else {
+            return Ok(None);
+        };
+        if step.rel.var_length.is_some() {
+            return Err(ExecError::Unsupported {
+                feature: "var-length pattern predicates",
+                span: step.rel.span,
+            });
+        }
+        ctx.governor.poll_clock()?;
+        let from = if step.from_anchor { anchor } else { from };
+        let edges = ctx.scans.expand(
             ctx.graph,
             &from.id,
             step.direction,
-            &rel.types,
+            &step.rel.types,
             ctx.governor,
-        )
-        .iter()
-    {
+        );
+        Ok(Some((step, edges)))
+    };
+    let Some((step, edges)) = start(0, anchor)? else {
+        return Ok(true);
+    };
+    // Each step under way, and which of its relationships is next.
+    let mut under_way = vec![(step, edges, 0)];
+    // The relationship each step but the last has taken, as a pattern takes
+    // each only once.
+    let mut used: Vec<crate::exec::value::EntityId> = Vec::new();
+    while let Some((step, edges, next)) = under_way.last_mut() {
+        let Some((rel_value, neighbour)) = edges.get(*next) else {
+            under_way.pop();
+            used.pop();
+            continue;
+        };
+        *next += 1;
         // Every edge considered is an expansion step, here as in
         // match_path (PR #219 review blocker 2). Charged on cache hits
         // too (ADR-0069).
@@ -1329,7 +1478,7 @@ fn probe_steps(
             continue;
         }
         // A bound relationship variable pins the exact relationship.
-        if let Some(var) = rel.var
+        if let Some(var) = step.rel.var
             && !matches!(row.get_ref(var), Value::Relationship(bound) if bound.id == rel_value.id)
         {
             continue;
@@ -1340,17 +1489,16 @@ fn probe_steps(
         {
             continue;
         }
-        if !properties_satisfy(&rel.properties, &rel_value.properties, row, ctx)?
+        if !properties_satisfy(&step.rel.properties, &rel_value.properties, row, ctx)?
             || !node_satisfies(neighbour, step.to, row, ctx)?
         {
             continue;
         }
         used.push(rel_value.id.clone());
-        let found = probe_steps(walk, at + 1, anchor, neighbour, used, row, ctx)?;
-        used.pop();
-        if found {
+        let Some((step, edges)) = start(used.len(), neighbour)? else {
             return Ok(true);
-        }
+        };
+        under_way.push((step, edges, 0));
     }
     Ok(false)
 }
