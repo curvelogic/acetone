@@ -791,7 +791,8 @@ fn import_export(
 struct ExportExtractor {
     format: Format,
     tables: std::vec::IntoIter<ListedTable>,
-    /// The table being read, and its name.
+    /// The table being read, and its name as it may be shown: the manifest can
+    /// come from anyone.
     current: Option<(String, FileExtractor)>,
 }
 
@@ -838,20 +839,19 @@ impl ExportExtractor {
         hex(&Sha256::digest(hashes))
     }
 
-    fn open(&self, table: ListedTable) -> Result<(String, FileExtractor)> {
+    fn open(&self, table: ListedTable) -> Result<FileExtractor> {
         let ListedTable {
-            name,
             path,
             mapping,
             hash,
+            ..
         } = table;
         let mut file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
         // The commit records the hash, so it must be of what is read here.
         if source_hash(&mut file, &path)? != hash {
             bail!("the file changed during the import");
         }
-        let extractor = FileExtractor::from_file(self.format, file, &path, mapping)?;
-        Ok((name, extractor))
+        FileExtractor::from_file(self.format, file, &path, mapping)
     }
 }
 
@@ -875,11 +875,11 @@ impl SourceExtractor for ExportExtractor {
             let Some(table) = self.tables.next() else {
                 return Ok(None);
             };
-            let name = table.name.clone();
+            let name = crate::value::sanitise_identifier(&table.name);
             let opened = self
                 .open(table)
                 .map_err(|e| ImportError::Extract(format!("{name}: {e:#}")))?;
-            self.current = Some(opened);
+            self.current = Some((name, opened));
         }
     }
 
@@ -956,6 +956,28 @@ mod tests {
             }
         }
         rows
+    }
+
+    #[test]
+    fn a_table_that_changes_during_the_import_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("t.json");
+        std::fs::write(&path, "[]").expect("write");
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
+        let tables = vec![("t.json".to_owned(), mapping)];
+        let new = || ExportExtractor::new(dir.path(), Format::Json, tables.clone());
+        let mut same = new().expect("found");
+        assert_eq!(same.next_record().expect("read"), None);
+        let mut changed = new().expect("found");
+        std::fs::write(&path, r#"[{"id": 1}]"#).expect("write");
+        let error = changed.next_record().expect_err("refused").to_string();
+        assert!(
+            error.contains("t.json: the file changed during the import"),
+            "{error}"
+        );
     }
 
     #[test]

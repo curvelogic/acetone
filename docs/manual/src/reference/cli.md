@@ -384,6 +384,8 @@ and the value.
   declared key selects which fields form the node key. `--labels <FIELD>`
   names the field with the list of a node's secondary labels, in a CSV the text
   of a JSON list. A node imported without it has none, even if it had some.
+  Check the spelling: a CSV whose header lacks FIELD is refused, but JSON and
+  NDJSON rows may leave it out, so there a wrong name imports no labels.
 - **Edge mode**: `--edge <RTYPE>` maps each row to a relationship; requires
   `--from LABEL=field[,field...]` and `--to LABEL=field[,field...]` (the
   fields carry each endpoint's key, in key order), with `--disc <FIELD>`

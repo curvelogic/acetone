@@ -325,6 +325,14 @@ fn an_error_names_the_table_and_the_row() {
         error.contains("nodes/Host.json: row 2: column \"cores\""),
         "{error}"
     );
+    // A name from the manifest reaches a terminal with nothing live in it.
+    let error = refusal(|doc, out| {
+        let name = "nodes/\u{1b}[31m.json";
+        fs::write(out.join(name), "[1]").expect("write");
+        doc["nodes"][0]["file"] = json!(name);
+    });
+    assert!(!error.contains('\u{1b}'), "{error:?}");
+    assert!(error.contains("[31m.json"), "{error:?}");
 }
 
 #[test]

@@ -25,7 +25,8 @@ labels, or with a property named `src`, `dst` or `disc`, stopped the export.
 3. **A composite key is a column for each part**, `src.<property>` and
    `dst.<property>`. **A type between several pairs of labels is a table for
    each pair**, `relationships/<type>/<from>/<to>.<ext>`. Each such table can be
-   imported on its own with the options there already were.
+   imported on its own with the options there already were, unless a key
+   property's name has a comma, at which `--from` and `--to` split.
 4. **A property keeps its name.** A column of the export's own that would share
    it takes `_` in front, and the manifest says so. `export --edge` has no
    manifest, so it still refuses such a table, and one of several pairs.
@@ -52,6 +53,9 @@ hashes in hex, one a line: the manifest's, then each table's in its order.
 - An import holds its data to the rules of any import. A graph that already
   breaks one, such as a `REQUIRE`, exports but does not import; the error names
   the table and the row, or the node.
+- A node whose label is not declared, or whose key does not have as many values
+  as its label declares, stops an export. It used to go out with key values
+  missing.
 - Two names that some filesystems take for one, and names no file can have,
   still stop a whole-graph export (ADR-0102).
 - `ImportRecord::Node` has `labels`, and `ImportOptions` has `schema`: a library

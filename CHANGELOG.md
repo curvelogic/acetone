@@ -308,6 +308,8 @@ fine.)
   NDJSON. An export now takes composite endpoint keys, types that connect
   several pairs of labels (a table for each pair, in
   `relationships/<type>/<from>/`), and properties named `src`, `dst` or `disc`.
+  It refuses a node whose label is not declared, or whose key has the wrong
+  number of values, which it wrote with key values missing.
   Secondary labels, which it left out in silence, are in a `labels` column, and
   `import --label` reads that with `--labels <FIELD>`. **What to do:** add
   `--labels labels` where you import such a node table on its own; without it
