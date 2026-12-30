@@ -97,7 +97,6 @@ fn a_declaration_the_records_contradict_is_refused_and_lists_them() {
         .chain([
             (node(100), record(&[], &[])),
             (node(101), record(&[], &[("p", Value::Int(101))])),
-            (node(102), record(&[], &[("p", Value::Null)])),
         ])
         .collect();
     save(&repo, &[], &nodes);
@@ -112,27 +111,17 @@ fn a_declaration_the_records_contradict_is_refused_and_lists_them() {
             total,
         } => {
             assert_eq!(label, "L");
-            assert_eq!(total, 26, "a repeated value is no contradiction, a null is");
+            assert_eq!(total, 25, "a repeated value is no contradiction");
             assert_eq!(nodes.len(), 20);
             assert_eq!(nodes[0], r#""L" [0] holds "p" = 1 beside it"#);
         }
         other => panic!("wrong refusal: {other:?}"),
     }
-    assert!(message.contains("… and 6 more"), "{message}");
+    assert!(message.contains("… and 5 more"), "{message}");
     assert_eq!(manifest(&repo), before, "a refused save changes nothing");
 
     // The way on that the message names.
     save(&repo, &[label(&["id"])], &[]);
-
-    // A null alone is enough: reads would take it over the key's value.
-    let (_dir, repo) = new_repo();
-    save(&repo, &[], &[(node(1), record(&[], &[("p", Value::Null)]))]);
-    match try_save(&repo, &[label(&["p"])], &[]) {
-        Err(GraphError::KeyDeclarationContradicted { nodes, .. }) => {
-            assert_eq!(nodes, [r#""L" [1] holds "p" = null beside it"#]);
-        }
-        other => panic!("a null for a key property must refuse: {other:?}"),
-    }
 
     // A key of another length is a contradiction too.
     let (_dir, repo) = new_repo();
@@ -239,7 +228,7 @@ fn a_rekey_drops_what_the_record_repeats_of_the_old_key() {
     assert_indexes_match_a_rebuild(&repo);
 }
 
-/// What a stored node holds for `p`: nothing, null, or a number.
+/// What a node is given for `p`: nothing, null, or a number.
 type Held = Option<Option<i64>>;
 
 fn held(value: Held) -> NodeRecord {
@@ -272,7 +261,11 @@ proptest! {
             &nodes,
         );
 
-        let mut end: BTreeMap<i64, Held> = stored;
+        // Written before the label is declared, a null is left out.
+        let mut end: BTreeMap<i64, Held> = stored
+            .into_iter()
+            .map(|(k, v)| (k, v.filter(Option::is_some)))
+            .collect();
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&label(&["p"])).expect("schema");
         for (k, edit) in &edits {

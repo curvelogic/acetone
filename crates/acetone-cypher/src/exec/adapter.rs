@@ -362,9 +362,12 @@ pub(crate) fn rel_value(
     }
 }
 
+/// The properties of a stored record. A null, which versions before ADR-0112
+/// could store, reads as absent.
 fn convert_map(properties: &BTreeMap<String, ModelValue>) -> BTreeMap<String, Value> {
     properties
         .iter()
+        .filter(|(_, value)| !matches!(value, ModelValue::Null))
         .map(|(key, value)| (key.clone(), convert_value(value)))
         .collect()
 }
@@ -1037,6 +1040,26 @@ mod tests {
             .expect("the edge must be reachable")
             .0
             .id
+    }
+
+    #[test]
+    fn a_stored_null_reads_as_absent_and_does_not_hide_the_key() {
+        use acetone_model::Value as Stored;
+        let stored = |names: &[&str]| -> BTreeMap<String, Stored> {
+            names
+                .iter()
+                .map(|n| ((*n).to_owned(), Stored::Null))
+                .collect()
+        };
+        let key = NodeKey::new("L", vec![Stored::Int(1)]).expect("key");
+        let names = HashMap::from([("L".to_owned(), vec!["id".to_owned()])]);
+        let record = NodeRecord::new([], stored(&["id", "a"]));
+        let node = node_value(&key, &record, &names);
+        assert_eq!(node.properties.len(), 1);
+        assert!(matches!(node.properties["id"], Value::Int(1)));
+        let edge = EdgeKey::new(key.clone(), "R", key, Stored::Null).expect("edge");
+        let rel = rel_value(&edge, &EdgeRecord::new(stored(&["a"])), &HashMap::new());
+        assert!(rel.properties.is_empty());
     }
 
     #[test]

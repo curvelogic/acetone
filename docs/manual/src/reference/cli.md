@@ -252,7 +252,9 @@ identity is `(primary label, key tuple)` — Invariant #3).
 one of `bool`, `int`, `float`, `string`, `bytes`, `date`, `time`, `datetime`,
 `duration`, `list`. Naming the same property twice is an error rather than
 last-wins. `--require` adds an existence constraint; `--unique` adds a
-uniqueness constraint on a non-key property. All three may be repeated.
+uniqueness constraint on a non-key property. Null is no value: it does not
+satisfy `--require`, and never collides under `--unique`. All three may be
+repeated.
 
 Declared types and constraints are enforced at write time; a property that is
 absent or null satisfies any declared type (presence is `--require`'s

@@ -709,7 +709,7 @@ impl<'a> UniqueChecker<'a> {
             return Ok(());
         };
         for property in def.exists() {
-            if !node.properties.contains_key(property) {
+            if node.properties.get(property).is_none_or(Value::is_null) {
                 return Err(PersistError::MissingRequired {
                     label: key.label().to_string(),
                     key: format_key_tuple(key.key()),
@@ -756,6 +756,7 @@ impl<'a> UniqueChecker<'a> {
             .filter_map(|property| {
                 node.properties
                     .get(property)
+                    .filter(|value| !value.is_null())
                     .map(|value| convert_value(value).map(|v| (property.as_str(), v)))
             })
             .collect::<Result<_, _>>()?;
@@ -922,25 +923,19 @@ fn created_edge_key(
     else {
         return Ok(base);
     };
-    let Some(value) = rel.properties.get(name) else {
+    // A null walks the same path as an absent property — the parameterised-ingest
+    // case ($disc unset) must hit the explicit refusal, not silently mint the
+    // ambiguous Null-keyed edge (PR #252 review major 3; NodeKey::new refuses
+    // Null likewise).
+    let Some(value) = rel.properties.get(name).filter(|value| !value.is_null()) else {
         return Err(PersistError::Identity(format!(
             "relationship type {rtype:?} declares discriminator property \
-             {name:?}: a created relationship must supply it",
+             {name:?}: a created relationship must supply it (null counts as absent: \
+             it must supply a non-null value)",
             rtype = base.rtype(),
         )));
     };
     let disc = convert_value(value)?;
-    // A null VALUE walks the same path as an absent property — the
-    // parameterised-ingest case ($disc unset) must hit the explicit
-    // refusal, not silently mint the ambiguous Null-keyed edge
-    // (PR #252 review major 3; NodeKey::new refuses Null likewise).
-    if matches!(disc, ModelValue::Null) {
-        return Err(PersistError::Identity(format!(
-            "relationship type {rtype:?} declares discriminator property \
-             {name:?}: a created relationship must supply a non-null value",
-            rtype = base.rtype(),
-        )));
-    }
     // The deferred types must not form identity, exactly as for node keys
     // (acetone-7vw; PR #252 review major 2): a Stored-carrier
     // discriminator would compare renderings while the key stays typed.

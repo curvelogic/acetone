@@ -7,7 +7,8 @@
 //! whole-node-set callers:
 //!
 //! - **existence**: a required property is present iff it is a key property
-//!   (always present, by identity) or appears in the node record;
+//!   (always present, by identity) or the node record holds a value for it.
+//!   Null is no value, here and for UNIQUE (ADR-0061, ADR-0112);
 //! - **declared types**: a property's value matches the type its label
 //!   declares (ADR-0066), reading a key property's value from the key tuple
 //!   and everything else from the record;
@@ -154,10 +155,25 @@ impl fmt::Display for ConstraintViolations {
 /// in deterministic (memcomparable) order.
 pub type NodeSet = BTreeMap<Vec<u8>, (NodeKey, NodeRecord)>;
 
+/// The value `properties` holds for `name`. A stored null is no value: only
+/// versions before ADR-0112 wrote them, and they read as absent.
+pub(crate) fn held<'a>(properties: &'a BTreeMap<String, Value>, name: &str) -> Option<&'a Value> {
+    properties
+        .get(name)
+        .filter(|value| !matches!(value, Value::Null))
+}
+
+/// `properties` without its nulls: writing null to a property removes it
+/// (ADR-0112).
+pub(crate) fn without_nulls(mut properties: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    properties.retain(|_, value| !matches!(value, Value::Null));
+    properties
+}
+
 /// How one node contradicts the key its label declares (ADR-0094), rendered
 /// for an error message, or `None` if it does not. The key holds the key
 /// properties, so a record may repeat one of them but not say otherwise. A null
-/// says otherwise: reads take what the record holds, so it would hide the key.
+/// says otherwise.
 pub(crate) fn key_contradiction(
     node: &NodeKey,
     record: &NodeRecord,
@@ -310,7 +326,7 @@ pub fn check_nodes(
         };
         for property in def.exists() {
             let present = def.key().iter().any(|k| k == property)
-                || record.properties().contains_key(property);
+                || held(record.properties(), property).is_some();
             if !present {
                 violations.push(ConstraintViolation::MissingRequired {
                     node: key.clone(),
@@ -338,7 +354,7 @@ pub fn check_nodes(
             continue;
         };
         for property in def.unique() {
-            if let Some(value) = record.properties().get(property) {
+            if let Some(value) = held(record.properties(), property) {
                 let value_enc = encode_value(value).map_err(RecordEncodeError::from)?;
                 groups
                     .entry((key.label().to_owned(), property.clone(), value_enc))
@@ -416,7 +432,7 @@ pub fn check_upsert(
     #[allow(clippy::type_complexity)]
     let mut wanted: BTreeMap<(String, Vec<u8>), Vec<(Vec<u8>, NodeKey, Value)>> = BTreeMap::new();
     for property in def.unique() {
-        if let Some(value) = record.properties().get(property) {
+        if let Some(value) = held(record.properties(), property) {
             let enc = encode_value(value).map_err(RecordEncodeError::from)?;
             wanted.insert((property.clone(), enc), Vec::new());
         }
@@ -481,8 +497,8 @@ fn node_violations(
     violations: &mut Vec<ConstraintViolation>,
 ) {
     for property in def.exists() {
-        let present =
-            def.key().iter().any(|k| k == property) || record.properties().contains_key(property);
+        let present = def.key().iter().any(|k| k == property)
+            || held(record.properties(), property).is_some();
         if !present {
             violations.push(ConstraintViolation::MissingRequired {
                 node: key.clone(),
@@ -538,7 +554,7 @@ pub fn check_label(
         let record = NodeRecord::decode(&vbytes)?;
         node_violations(&key, &record, def, &mut violations);
         for property in def.unique() {
-            if let Some(value) = record.properties().get(property) {
+            if let Some(value) = held(record.properties(), property) {
                 let enc = encode_value(value).map_err(RecordEncodeError::from)?;
                 groups
                     .entry((property.clone(), enc))

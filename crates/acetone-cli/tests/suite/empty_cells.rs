@@ -193,3 +193,36 @@ fn an_empty_cell_does_not_meet_a_key_or_a_required_property() {
     ok(&run("name,os\na,\"\"\n\"\",x\n", "Host"));
     ok(&run("src,dst,disc\na,\"\",\"\"\n", "SEEN"));
 }
+
+#[test]
+fn a_null_from_json_is_absent_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    declare(&repo);
+    let file = dir.path().join("h.json");
+    let run = |text: &str| {
+        fs::write(&file, text).expect("write");
+        acetone(&repo, &import("json", &file, "Host"))
+    };
+    ok(&run(r#"[{"name": "a"}, {"name": "b", "os": "x"}]"#));
+    let again = ok(&run(
+        r#"[{"name": "a", "os": null, "cores": null}, {"name": "b", "os": "x"}]"#,
+    ));
+    assert!(again.contains("no graph changes"), "{again}");
+    let node = ok(&acetone(&repo, &["get-node", "Host", "a", "--json"]));
+    assert!(node.contains(r#""properties": {}"#), "{node}");
+
+    let refusal = acetone(
+        &repo,
+        &["declare-label", "Host", "--key", "name", "--require", "os"],
+    );
+    assert!(refused(&refusal).contains("\"os\""));
+    ok(&run(r#"[{"name": "a", "os": "y"}]"#));
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Host", "--key", "name", "--require", "os"],
+    ));
+    ok(&acetone(&repo, &["commit", "-m", "require os"]));
+    let error = refused(&run(r#"[{"name": "c", "os": null}]"#));
+    assert!(error.contains("missing required property"), "{error}");
+}
