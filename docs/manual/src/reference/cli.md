@@ -285,7 +285,7 @@ one of `bool`, `int`, `float`, `string`, `bytes`, `date`, `time`, `datetime`,
 `duration`, `list`. Naming the same property twice is an error rather than
 last-wins. `--require` adds an existence constraint; `--unique` adds a
 uniqueness constraint on a non-key property. Null is no value: it does not
-satisfy `--require`, and never collides under `--unique`. All three may be
+satisfy `--require`, and never collides under `--unique`, where `1` and `1.0` are one value. All three may be
 repeated.
 
 Declared types and constraints are enforced at write time; a property that is
@@ -602,7 +602,8 @@ imply; and that the node, edge, reverse edge and index maps are stored in
 canonical form. All of those are errors. Declared-constraint breaches, nodes that
 contradict their label's key, and relationships
 [without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
-their type declares are advisories. A check that damage elsewhere
+their type declares are advisories, and so are
+[integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1
@@ -685,5 +686,7 @@ List nodes in key order, optionally restricted to one primary label. Takes
 
 Change a node's key. A key change is modelled as delete-plus-create in one
 commit (Invariant #3: `SET` can never change a key); incident edges are
-rewritten onto the new key. The commit holds the rekey alone, so it is refused
+rewritten onto the new key. The new key is read as the declared type, so
+`rekey Sensor 1 1` makes the key of a node that an earlier version stored under
+an integer the float `1.0`. The commit holds the rekey alone, so it is refused
 while the workspace has uncommitted changes or a merge is in progress.

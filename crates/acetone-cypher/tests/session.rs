@@ -552,16 +552,18 @@ fn stored_unique_collision_parity_with_and_without_index() {
             err.to_string().contains("ip"),
             "with_index={with_index}: {err}"
         );
-        // Type-exact uniqueness: Int(1) and Float(1.0) do not collide
-        // (mirrors the ModelValue equality the scan used).
-        session
-            .run("CREATE (:Service {name: 'c', ip: 1})")
-            .expect("int");
-        session
-            .run("CREATE (:Service {name: 'd', ip: 1.0})")
-            .unwrap_or_else(|e| {
-                panic!("cross-type is not a UNIQUE collision (with_index={with_index}): {e}")
-            });
+        // 1 and 1.0 are one value, in a list too (ADR-0116).
+        for (stored, given) in [("1", "1.0"), ("2.0", "2"), ("[3, 4]", "[3.0, 4]")] {
+            let create = |name: &str, ip| {
+                session.run(&format!("CREATE (:Service {{name: '{name}', ip: {ip}}})"))
+            };
+            create(&format!("has {given}"), stored).expect("the first");
+            let err = create("d", given).expect_err("the same value");
+            assert!(
+                err.to_string().contains("UNIQUE"),
+                "with_index={with_index}: {err}"
+            );
+        }
     }
 }
 

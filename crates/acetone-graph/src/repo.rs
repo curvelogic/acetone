@@ -66,7 +66,7 @@ use acetone_store::{
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::Path;
 
@@ -1353,21 +1353,40 @@ impl Repository {
             .schema_entries()?
             .into_iter()
             .find_map(|entry| match entry {
-                SchemaEntry::Label { name, def } if name == old.label() => Some(def.key().to_vec()),
+                SchemaEntry::Label { name, def } if name == old.label() => Some(def),
                 _ => None,
             });
-        if let Some(names) = &declared {
+        if let Some(names) = declared.as_ref().map(LabelDef::key) {
             for key in [old, new] {
                 if key.key().len() != names.len() {
                     return Err(GraphError::KeyLengthMismatch {
                         label: old.label().to_string(),
-                        key: names.clone(),
+                        key: names.to_vec(),
                         got: key.key().len(),
                     });
                 }
             }
         }
-        move_node(&mut txn, &snapshot, &declared.unwrap_or_default(), old, new)?;
+        let mut new = new.clone();
+        if let Some(def) = &declared {
+            new = crate::floats::new_node_key(&new, def)?;
+            if new == *old {
+                return Err(GraphError::RekeySameKey {
+                    label: new.label().to_string(),
+                    key: render_node_key(&new),
+                });
+            }
+            // The equal integer is the same key, unless it is the one leaving.
+            let taken = snapshot.stored_node_keys(&new, def)?;
+            if let Some(taken) = taken.iter().find(|key| *key != old && **key != new) {
+                return Err(GraphError::RekeyConflict {
+                    label: taken.label().to_string(),
+                    key: render_node_key(taken),
+                });
+            }
+        }
+        let names = declared.as_ref().map_or(&[][..], LabelDef::key);
+        move_node(&mut txn, &snapshot, names, old, &new)?;
         txn.commit(message, &[], None)
     }
 
@@ -1503,7 +1522,7 @@ impl Repository {
                 Some(existing) => merge_edge_records(old, new, edge, record, existing)?,
                 None => (*record).clone(),
             };
-            txn.put_edge(&renamed, &record)?;
+            txn.put_moved_edge(&renamed, &record)?;
         }
 
         // Move/merge the schema entry: delete the old rtype entry, and put
@@ -2215,6 +2234,7 @@ impl Repository {
             edges_rev: Vec::new(),
             named: Vec::new(),
             nulled: Vec::new(),
+            moved: HashSet::new(),
             takes_a_side: false,
         })
     }
@@ -2707,7 +2727,7 @@ fn move_node(
         let dst = if edge.dst() == old { new } else { edge.dst() };
         let moved = EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
         txn.delete_edge(&edge)?;
-        txn.put_edge(&moved, &record)?;
+        txn.put_moved_edge(&moved, &record)?;
     }
     // Delete the old node before creating the new one (ordering per map): a
     // same-label move shares neither key, so this is a plain move, but the
@@ -3648,6 +3668,9 @@ pub struct Transaction<'r> {
     /// The nulls that [`Transaction::put_node`] was given and left out, so that
     /// saving can refuse one for a key property.
     nulled: Vec<(NodeKey, NodeRecord)>,
+    /// The relationships that a rekey or a rename puts at a new key, whose
+    /// discriminators stay as they are stored.
+    moved: HashSet<Vec<u8>>,
     /// Whether this transaction takes one side of every conflict, which may
     /// leave a dangling edge for the merge's completion to refuse
     /// (ADR-0028, amended).
@@ -3664,6 +3687,10 @@ impl<'r> Transaction<'r> {
     ///
     /// A property that `record` gives as null is left out (ADR-0112), and named
     /// as `resolve_node` would name it.
+    ///
+    /// Saving stores an integer as a float where the label declares `float`,
+    /// in the key too (ADR-0116). If the node is already stored under the
+    /// number's other form, this replaces that node.
     pub fn put_node(&mut self, key: &NodeKey, record: &NodeRecord) -> Result<(), GraphError> {
         let Some((values, nulls)) = split_nulls(record.properties()) else {
             self.nodes
@@ -3678,6 +3705,12 @@ impl<'r> Transaction<'r> {
         self.resolve_node(key, NamedProperties::Only(nulls.keys().cloned().collect()))?;
         self.nulled.push((key.clone(), NodeRecord::new([], nulls)));
         Ok(())
+    }
+
+    /// Put a relationship that a rekey or a rename moves.
+    fn put_moved_edge(&mut self, key: &EdgeKey, record: &EdgeRecord) -> Result<(), GraphError> {
+        self.moved.insert(key.encode_fwd()?);
+        self.put_edge(key, record)
     }
 
     /// Delete a node if present. (Plumbing: does not touch edges — the
@@ -3890,6 +3923,76 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
+    /// Store floats where `schema` declares them: put every staged integer in a
+    /// float property or key column in its stored form (ADR-0116).
+    ///
+    /// Taking a side of a conflict is left alone: it restores what a branch
+    /// holds, under the keys that branch gave.
+    fn settle_floats(&mut self, schema: &MapRoot) -> Result<(), GraphError> {
+        if self.takes_a_side || (self.nodes.is_empty() && self.edges_fwd.is_empty()) {
+            return Ok(());
+        }
+        let store = &self.repo.store;
+        let params = self.manifest.chunk_params;
+        let mut entries = Vec::new();
+        for item in acetone_prolly::scan(store, &schema.to_root(params)?, ..)? {
+            let (key, value) = item?;
+            entries.push(SchemaEntry::decode(&key, &value)?);
+        }
+        let Some(declared) = crate::floats::Declared::of(entries) else {
+            return Ok(());
+        };
+        let nodes_root = self.manifest.nodes.to_root(params)?;
+        let edges_root = self.manifest.edges_fwd.to_root(params)?;
+        let node_stored = |key: &[u8]| Ok(acetone_prolly::get(store, &nodes_root, key)?.is_some());
+        let edge_stored = |key: &[u8]| Ok(acetone_prolly::get(store, &edges_root, key)?.is_some());
+
+        let nodes = crate::floats::settle_nodes(&declared, &node_stored, &mut self.nodes)?;
+        let after: HashMap<&[u8], bool> = self
+            .nodes
+            .iter()
+            .map(|op| (batch_op_key(op), matches!(op, BatchOp::Put(..))))
+            .collect();
+        let there = crate::floats::NodeThere {
+            after: &|key| match after.get(key) {
+                Some(there) => Ok(*there),
+                None => node_stored(key),
+            },
+            before: &|key| Ok(after.contains_key(key) || node_stored(key)?),
+        };
+        let edges = crate::floats::settle_edges(
+            &declared,
+            &edge_stored,
+            &there,
+            &self.moved,
+            &mut self.edges_fwd,
+        )?;
+        if !edges.is_empty() {
+            self.edges_rev = self
+                .edges_fwd
+                .iter()
+                .map(|op| {
+                    let rev = EdgeKey::decode_fwd(batch_op_key(op))?.encode_rev()?;
+                    Ok(match op {
+                        BatchOp::Put(..) => BatchOp::Put(rev, Vec::new()),
+                        BatchOp::Delete(_) => BatchOp::Delete(rev),
+                    })
+                })
+                .collect::<Result<_, GraphError>>()?;
+        }
+        for (map, key, _) in &mut self.named {
+            let renamed = match map {
+                ConflictMap::Nodes => &nodes,
+                ConflictMap::Edges => &edges,
+                ConflictMap::Schema => continue,
+            };
+            if let Some(settled) = renamed.get(key) {
+                *key = settled.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// Apply staged ops to one map, returning the new root and the
     /// `(new_chunk, predecessor)` base hints the splice discovered — recorded
     /// for a later `gc` so rewritten chunks delta against their predecessors
@@ -3951,6 +4054,14 @@ impl<'r> Transaction<'r> {
         }
         let store = &self.repo.store;
         let params = self.manifest.chunk_params;
+        // The schema map is applied first and on its own, so that what follows
+        // sees THIS transaction's schema changes (declaring a type and writing
+        // conforming values in one save must succeed).
+        let schema_changed = !self.schema.is_empty();
+        let schema_ops = std::mem::take(&mut self.schema);
+        let new_schema = Self::apply_map(store, params, &self.manifest.schema, schema_ops.clone())?;
+        // Before anything reads the staged keys: this may change them.
+        self.settle_floats(&new_schema)?;
         // Captured before the staged node ops are consumed below, for derived
         // index maintenance (spec §3.3): the pre-transaction `nodes` root, the
         // node keys written this save, the pre-transaction index roots, and
@@ -3968,7 +4079,6 @@ impl<'r> Transaction<'r> {
             .iter()
             .map(|op| batch_op_key(op).to_vec())
             .collect();
-        let schema_changed = !self.schema.is_empty();
         // By-write conflict resolution (spec §6, acetone-14c.4c): while a merge
         // is in progress, writing a conflicted property resolves it. Collect
         // what this save writes (before the ops are consumed) so the
@@ -3976,7 +4086,7 @@ impl<'r> Transaction<'r> {
         let named = std::mem::take(&mut self.named);
         let mut written = WrittenKeys::default();
         if self.manifest.conflicts.is_some() {
-            written.add_ops(ConflictMap::Schema, &self.schema)?;
+            written.add_ops(ConflictMap::Schema, &schema_ops)?;
             written.add_ops(ConflictMap::Nodes, &self.nodes)?;
             written.add_ops(ConflictMap::Edges, &self.edges_fwd)?;
             for (map, key, properties) in &named {
@@ -4018,15 +4128,6 @@ impl<'r> Transaction<'r> {
                 BatchOp::Put(..) => None,
             })
             .collect();
-        // The schema map is applied first and on its own, so the declared-type
-        // check below sees THIS transaction's schema changes (declaring a type
-        // and writing conforming values in one save must succeed).
-        let new_schema = Self::apply_map(
-            store,
-            params,
-            &self.manifest.schema,
-            std::mem::take(&mut self.schema),
-        )?;
         // Declared property types are enforced HERE — at the one chokepoint
         // every writer passes through — rather than only in the Cypher write
         // path (ADR-0066). `cypher/persist.rs` checks them too, earlier and
@@ -4977,6 +5078,25 @@ impl<'s> Snapshot<'s> {
             None => Ok(None),
             Some(bytes) => Ok(Some(EdgeRecord::decode(&bytes)?)),
         }
+    }
+
+    /// The keys under which the node that `key` names is stored: `key` itself,
+    /// and any that differ from it only in holding the equal integer or float
+    /// where `def`, its label's definition, declares a `float` key column. More
+    /// than one, or one other than `key` with its floats, dates from before
+    /// writes stored the float (ADR-0116).
+    pub fn stored_node_keys(
+        &self,
+        key: &NodeKey,
+        def: &LabelDef,
+    ) -> Result<Vec<NodeKey>, GraphError> {
+        let mut stored = Vec::new();
+        for spelling in crate::floats::node_spellings(key, def)? {
+            if self.get_node(&spelling)?.is_some() {
+                stored.push(spelling);
+            }
+        }
+        Ok(stored)
     }
 
     /// Stream the raw node-map entries in key order without decoding —

@@ -30,6 +30,7 @@ pub mod conflicts;
 pub mod constraints;
 pub mod diff;
 pub mod error;
+mod floats;
 pub mod fsck;
 pub mod import;
 pub mod index;

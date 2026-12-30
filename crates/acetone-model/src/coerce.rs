@@ -165,6 +165,39 @@ impl PropertyType {
     }
 }
 
+impl PropertyType {
+    /// `value` as it is stored under this declared type (ADR-0116): for
+    /// `float`, an integer becomes the float equal to it, or is refused if no
+    /// float is. Any other value is returned as it is, whether or not it
+    /// [`matches`](PropertyType::matches).
+    pub fn stored_form(self, value: Value) -> Result<Value, CoercionError> {
+        match (self, &value) {
+            (PropertyType::Float, Value::Int(i)) => {
+                equal_number(&value).ok_or_else(|| CoercionError::Inexact(i.to_string()))
+            }
+            _ => Ok(value),
+        }
+    }
+}
+
+/// The float equal to an integer, or the integer equal to a float: `1.0` for
+/// `1`, and `1` for `1.0`. `None` if there is none, or if `value` is no number.
+pub fn equal_number(value: &Value) -> Option<Value> {
+    /// The first float past the largest integer.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    match value {
+        Value::Int(i) => {
+            let float = *i as f64;
+            // `as` would give `i64::MAX` for the limit, which is not equal.
+            (float < LIMIT && float as i64 == *i).then_some(Value::Float(float))
+        }
+        Value::Float(f) if f.fract() == 0.0 && (-LIMIT..LIMIT).contains(f) => {
+            Some(Value::Int(*f as i64))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +220,45 @@ mod tests {
             let value = ty.coerce(text(example)).expect("the example is taken");
             assert!(ty.matches(&value), "{message}");
         }
+    }
+
+    #[test]
+    fn an_integer_is_stored_as_the_equal_float_or_refused() {
+        use PropertyType::*;
+        let past = (1i64 << 53) + 1;
+        assert_eq!(Float.stored_form(Value::Int(-3)), Ok(Value::Float(-3.0)));
+        for refused in [past, i64::MAX] {
+            assert_eq!(
+                Float.stored_form(Value::Int(refused)),
+                Err(CoercionError::Inexact(refused.to_string()))
+            );
+        }
+        // Nothing else changes, not even a value of the wrong type.
+        for (ty, value) in [
+            (Float, text("1")),
+            (Int, Value::Int(past)),
+            (Int, Value::Float(1.0)),
+        ] {
+            assert_eq!(ty.stored_form(value.clone()), Ok(value));
+        }
+    }
+
+    #[test]
+    fn a_number_has_at_most_one_equal_of_the_other_kind() {
+        for (int, float) in [(0, 0.0), (-7, -7.0), (i64::MIN, -(2f64.powi(63)))] {
+            assert_eq!(equal_number(&Value::Int(int)), Some(Value::Float(float)));
+            assert_eq!(equal_number(&Value::Float(float)), Some(Value::Int(int)));
+        }
+        for none in [
+            2f64.powi(63),
+            0.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(equal_number(&Value::Float(none)), None, "{none}");
+        }
+        assert_eq!(equal_number(&Value::Bool(true)), None);
     }
 
     #[test]
