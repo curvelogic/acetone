@@ -588,29 +588,30 @@ impl ProcedureProvider for RepoProcedures<'_> {
             }
             "acetone.blame" => {
                 let label = as_string(&args[0], "acetone.blame", "label")?;
-                // The key is a single-column value: a string (read as an
-                // integer if it is one) or an integer literal. The CLI's key
-                // arguments follow the declared type instead (ADR-0101).
-                let key_value = match &args[1] {
-                    Value::String(s) => parse_scalar(s),
-                    Value::Int(n) => acetone_model::Value::Int(*n),
-                    other => {
-                        return Err(format!(
-                            "acetone.blame key must be a string or integer, got {}",
-                            other.type_name()
-                        ));
+                // The key is of the type it is given as, so '7' and 7 name two
+                // nodes. A list gives one value for each key property.
+                let convert = |value| crate::persist::convert_value(value);
+                let (key, key_display) = match &args[1] {
+                    Value::List(items) => {
+                        let key: Vec<_> = items
+                            .iter()
+                            .map(convert)
+                            .collect::<Result<_, _>>()
+                            .map_err(|e| e.to_string())?;
+                        let shown = acetone_model::Value::List(key.clone());
+                        (key, acetone_model::display::format_value(&shown))
+                    }
+                    value => {
+                        let key = convert(value).map_err(|e| e.to_string())?;
+                        let shown = match &key {
+                            acetone_model::Value::String(s) => s.clone(),
+                            other => acetone_model::display::format_value(other),
+                        };
+                        (vec![key], shown)
                     }
                 };
-                // Echo the key column from the value actually looked up, not
-                // the raw argument: a string the heuristic reinterpreted
-                // ('007' -> Int(7)) must not echo a key that was never probed.
-                let key_display = match &key_value {
-                    acetone_model::Value::Int(n) => n.to_string(),
-                    acetone_model::Value::String(s) => s.clone(),
-                    other => acetone_model::display::format_value(other),
-                };
-                let node_key =
-                    NodeKey::new(label.as_str(), vec![key_value]).map_err(|e| e.to_string())?;
+                let node_key = NodeKey::new(label.as_str(), key)
+                    .map_err(|e| format!("acetone.blame argument key: {e}"))?;
                 let commits = self.repo.blame(&node_key).map_err(|e| e.to_string())?;
                 // Subjects come from the same first-parent walk blame
                 // performed (both are newest-first over the identical
@@ -1018,16 +1019,6 @@ fn as_string(value: &Value, procedure: &str, arg: &str) -> Result<String, String
             "{procedure} argument {arg} must be a string, got {}",
             other.type_name()
         )),
-    }
-}
-
-/// How `acetone.blame` reads a key given as a string, whatever type the schema
-/// declares: a bare integer parses as [`acetone_model::Value::Int`], anything else stays a
-/// string.
-fn parse_scalar(raw: &str) -> acetone_model::Value {
-    match raw.parse::<i64>() {
-        Ok(i) => acetone_model::Value::Int(i),
-        Err(_) => acetone_model::Value::String(raw.to_owned()),
     }
 }
 

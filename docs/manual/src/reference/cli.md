@@ -609,21 +609,31 @@ finishes moving that run's branches and tags first.)
 ## Plumbing commands
 
 Low-level single-entity tools, useful for scripting and repair. They
-deliberately cover less than Cypher does: `put-node`, `get-node` and `rekey`
-handle single-column keys only, and `put-edge` sets no properties
-but a discriminator.
+deliberately cover less than Cypher does: `put-edge` sets no properties but a
+discriminator.
 
-Keys and `--prop` values are read as the type the schema declares for the
-property, exactly as `import` reads a CSV cell (see
-[how a value gets its type](../working/importing.md#how-a-value-gets-its-type)).
-Where it declares none, a whole number is an integer, refused if it does not
-fit in 64 bits, and anything else is a string.
+Keys and `--prop` values are Cypher literals, the same as `--param`'s
+([cookbook](../working/query-cookbook.md#parameters)): `7`, `1.5`, `true`,
+`[1, 2]`, and text in quotes, `'"web1"'`. A bare word is an error, never text.
+`blame` reads its key in the same way.
+
+- **A key of several properties** is a list with a value for each, in the
+  declared order: `acetone get-node Port '["web1", 8080]'`. For a key of one
+  property the list may be left out.
+- **A declared type** then reads the value as `import` does (see
+  [how a value gets its type](../working/importing.md#how-a-value-gets-its-type)),
+  so a date is the text of its JSON form.
+- **A key names the node that has it exactly as written**, if there is one, and
+  otherwise the one that the declared types make of it. Under a `float` key,
+  `8` finds the node with the integer 8 that a query stored, or else 8.0.
+- **A negative number** looks like an option, so put `--` before the arguments
+  or the number in a list: `acetone get-node Reading '[-7]'`.
 
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 
 Insert or replace a node. `--prop` sets a non-key property and may be
-repeated. The label must be declared, as in Cypher, with a key of one
-property; `--prop` cannot give that property a second value. Declared
+repeated. A null property is left out, as in Cypher. The label must be declared, and
+`--prop` cannot give a key property a second value. Declared
 constraints (`--require`, `--unique`) are enforced as on the Cypher write
 path.
 
@@ -636,8 +646,8 @@ Look up a node by label and key. With `--json`, prints the node object — or
 
 Insert or replace an edge between two existing nodes. A relationship type that
 [declares a discriminator](../working/parallel-relationships.md) needs its value,
-with `--disc`; any other type refuses one. The value is read as a node's key is:
-as the declared type, or else by its shape.
+with `--disc`; any other type refuses one. The value is a literal, as a node's
+key is.
 
 ### `acetone list-nodes [-l <LABEL>]`
 

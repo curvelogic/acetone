@@ -22,7 +22,7 @@ fn zero_width_in_identifiers_is_escaped_but_values_keep_emoji() {
     );
     // A property *key* hiding a ZWSP, and a property *value* holding a
     // legitimate emoji ZWJ sequence (U+200D between the two emoji).
-    let hostile_key_prop = format!("na{}me=x", '\u{200b}');
+    let hostile_key_prop = format!("na{}me='x'", '\u{200b}');
     assert!(
         acetone(
             dir,
@@ -33,7 +33,7 @@ fn zero_width_in_identifiers_is_escaped_but_values_keep_emoji() {
                 "--prop",
                 &hostile_key_prop,
                 "--prop",
-                "family=👩‍👧",
+                "family='👩‍👧'",
             ],
         )
         .status
@@ -104,7 +104,7 @@ fn projected_identifier_columns_escape_zero_width_in_table_and_csv_not_json() {
     let dir = tmp.path();
     init(dir);
     let hostile_label = format!("Te{}am", '\u{200b}');
-    let hostile_prop = format!("na{}me=x", '\u{200b}');
+    let hostile_prop = format!("na{}me='x'", '\u{200b}');
     let hostile_rtype = format!("LI{}NKS", '\u{200b}');
     assert!(
         acetone(dir, &["declare-label", &hostile_label, "--key", "id"])

@@ -6,22 +6,35 @@
 //! that is a whole number is an integer and any other is a string.
 
 use acetone_core::model::Value;
-use acetone_core::model::coerce::parse_integer;
 use acetone_core::model::schema::PropertyType;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 
-/// Read one CLI argument as the value of a property declared as `declared`.
-pub fn parse_value(raw: &str, declared: Option<PropertyType>) -> Result<Value> {
-    if let Some(declared) = declared {
-        return Ok(declared.coerce(Value::String(raw.to_owned()))?);
-    }
-    match parse_integer(raw) {
-        Some(Ok(i)) => Ok(Value::Int(i)),
-        Some(Err(e)) => Err(anyhow!(
-            "{e} (declare the property a string to keep it as text)"
-        )),
-        None => Ok(Value::String(raw.to_owned())),
-    }
+/// Read one CLI argument as a Cypher literal, by the grammar of `--param`: a
+/// bare word is an error, never silently a string (ADR-0114). A property
+/// declared as `declared` then makes it a value of its type.
+pub fn read_literal(raw: &str, declared: Option<PropertyType>) -> Result<Value> {
+    let value = literal(acetone_core::cypher::parse_literal(raw)?)?;
+    Ok(match declared {
+        Some(ty) => ty.coerce(value)?,
+        None => value,
+    })
+}
+
+/// `value` as one that can be stored. The parser bounds the depth, so this may
+/// recurse.
+fn literal(value: acetone_core::cypher::exec::Value) -> Result<Value> {
+    use acetone_core::cypher::exec::Value as Literal;
+    Ok(match value {
+        Literal::Null => Value::Null,
+        Literal::Bool(b) => Value::Bool(b),
+        Literal::Int(n) => Value::Int(n),
+        // The grammar has no word for infinity, so this was a number.
+        Literal::Float(x) if x.is_infinite() => bail!("a number does not fit a 64-bit float"),
+        Literal::Float(x) => Value::Float(x),
+        Literal::String(s) => Value::String(s),
+        Literal::List(items) => Value::List(items.into_iter().map(literal).collect::<Result<_>>()?),
+        _ => bail!("a map cannot be stored as a property value"),
+    })
 }
 
 /// Split a `KEY=VALUE` argument on its first `=`, for `--prop`/`--trailer`.
@@ -144,44 +157,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_declared_type_decides_and_a_large_integer_is_refused() {
-        let max = i64::MAX.to_string();
-        let over = "9223372036854775808";
-        assert_eq!(parse_value(&max, None).unwrap(), Value::Int(i64::MAX));
-        assert!(parse_value(over, None).is_err());
-        assert!(parse_value(over, Some(PropertyType::Int)).is_err());
-        assert_eq!(
-            parse_value(over, Some(PropertyType::String)).unwrap(),
-            Value::String(over.into())
-        );
-        assert_eq!(
-            parse_value("1.5", Some(PropertyType::Float)).unwrap(),
-            Value::Float(1.5)
-        );
-    }
-
-    #[test]
-    fn int_like_strings_parse_as_int() {
-        assert_eq!(parse_value("42", None).unwrap(), Value::Int(42));
-        assert_eq!(parse_value("-7", None).unwrap(), Value::Int(-7));
-        assert_eq!(parse_value("0", None).unwrap(), Value::Int(0));
-    }
-
-    #[test]
-    fn everything_else_is_a_string() {
-        assert_eq!(
-            parse_value("bob", None).unwrap(),
-            Value::String("bob".into())
-        );
-        assert_eq!(
-            parse_value("3.14", None).unwrap(),
-            Value::String("3.14".into())
-        );
-        assert_eq!(parse_value("", None).unwrap(), Value::String("".into()));
-        assert_eq!(
-            parse_value("007x", None).unwrap(),
-            Value::String("007x".into())
-        );
+    fn an_argument_is_a_cypher_literal() {
+        for (raw, value) in [
+            ("42", Value::Int(42)),
+            ("-9223372036854775808", Value::Int(i64::MIN)),
+            ("9223372036854775807", Value::Int(i64::MAX)),
+            ("1.5", Value::Float(1.5)),
+            ("true", Value::Bool(true)),
+            ("null", Value::Null),
+            ("'007'", Value::String("007".into())),
+            ("\"it's\"", Value::String("it's".into())),
+            (
+                "[1, ['a']]",
+                Value::List(vec![
+                    Value::Int(1),
+                    Value::List(vec![Value::String("a".into())]),
+                ]),
+            ),
+        ] {
+            assert_eq!(read_literal(raw, None).expect(raw), value, "{raw}");
+        }
+        for raw in [
+            "bob",
+            "",
+            "007x",
+            "1 + 1",
+            "$p",
+            "9223372036854775808",
+            "1e999",
+            "{a: 1}",
+            "[{a: 1}]",
+        ] {
+            assert!(read_literal(raw, None).is_err(), "{raw}");
+        }
+        // As deep as the parser goes, in either way it can nest.
+        for deep in [100_000, 200] {
+            let _ = read_literal(&("[".repeat(deep) + &"]".repeat(deep)), None);
+        }
     }
 
     #[test]

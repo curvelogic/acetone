@@ -634,7 +634,11 @@ $ acetone query "CALL acetone.blame('Service', 'identity')"
 3 rows
 ```
 
-The CLI wraps this as `acetone blame Service identity` — the same trail
+The key is of the type it is written as: `'7'` and `7` name two nodes, and so
+do `8` and `8.0`. Give a key of several properties as a list, such as
+`['web1', 8080]`.
+
+The CLI wraps this as `acetone blame Service '"identity"'` — the same trail
 rendered as `log` renders it, hash and subject per line with any
 provenance trailers indented beneath. A change merged in through a
 two-parent merge is attributed to the merge commit (first-parent

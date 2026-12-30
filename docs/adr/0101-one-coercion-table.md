@@ -1,6 +1,6 @@
 # ADR-0101: One coercion table for values from outside
 
-*Status: accepted (Phase 14, `acetone-rrbj.1`) · Date: 2026-12-29 · Amends: ADR-0021, ADR-0066 · Amended by: ADR-0105 (text for the other types)*
+*Status: accepted (Phase 14, `acetone-rrbj.1`) · Date: 2026-12-29 · Amends: ADR-0021, ADR-0066 · Amended by: ADR-0105 (text for the other types), ADR-0114 (plumbing arguments are literals)*
 
 ## Context
 

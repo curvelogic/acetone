@@ -311,12 +311,12 @@ pub enum GraphError {
         merging: bool,
     },
     /// A node lookup supplied the wrong number of key values for the label's
-    /// declared key tuple (e.g. `CALL acetone.blame` on a composite-key label
-    /// with the CLI's single-column key plumbing). Without this guard the
+    /// declared key tuple (e.g. `CALL acetone.blame` with one value for a
+    /// composite key). Without this guard the
     /// lookup would silently find nothing (acetone-596).
     #[error(
         "label {label:?} declares a {expected}-column key {columns}, but {got} key value(s) \
-         were given — pass one value per key column"
+         were given — pass a list with one value per key column"
     )]
     KeyArityMismatch {
         /// The label whose key tuple was mismatched.

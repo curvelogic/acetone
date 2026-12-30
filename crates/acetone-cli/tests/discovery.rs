@@ -183,7 +183,7 @@ fn init_does_not_discover_enclosing_repository() {
     // Writing to the inner repository from its own path is independent of the
     // outer one. Put a node in inner and confirm outer never sees it.
     declare(&inner, "Marker");
-    let out = acetone(&inner, &["put-node", "Marker", "inner"]);
+    let out = acetone(&inner, &["put-node", "Marker", "'inner'"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(&inner, &["status"]);
     assert!(stdout(&out).contains("nodes: 1"), "{}", stdout(&out));

@@ -209,8 +209,8 @@ fn csv_json_and_put_node_give_the_same_values() {
     import(&json, "json", "T", rows).expect("json");
     let (_c, put) = repo();
     for (id, f, b, s) in [
-        ("-9223372036854775808", "f=-0", "b=true", "s=8"),
-        ("7", "f=1e23", "b=false", "s=007"),
+        ("-9223372036854775808", "f=-0", "b=true", "s='8'"),
+        ("7", "f=1e23", "b=false", "s='007'"),
     ] {
         ok(
             &put,
@@ -247,17 +247,16 @@ fn put_node_refuses_what_import_refuses() {
     }
     let message = refused(
         &repo,
-        &["put-node", "Plain", "1", "--prop", "n=9223372036854775808"],
+        &["put-node", "T", "1", "--prop", "f=9007199254740993"],
     );
     assert!(
-        message.contains("9223372036854775808 does not fit a 64-bit integer")
-            && message.contains("declare the property a string"),
+        message.contains("--prop \"f\" (declared float): 9007199254740993 cannot be held exactly"),
         "{message}"
     );
     assert!(ok(&repo, &["status"]).contains("nodes: 0"));
     ok(
         &repo,
-        &["put-node", "T", "1", "--prop", "s=9223372036854775808"],
+        &["put-node", "T", "1", "--prop", "s='9223372036854775808'"],
     );
 }
 
@@ -297,4 +296,158 @@ fn a_float_key_finds_a_node_a_query_stored_under_an_integer() {
     assert!(ok(&repo, &["blame", "F", "8"]).contains("no committed history"));
     ok(&repo, &["put-node", "F", "2.5"]);
     ok(&repo, &["get-node", "F", "2.5"]);
+}
+
+/// ADR-0114: an argument is a literal, as `--param` reads one, so a value's
+/// type is the one it is written with, and a bare word is never text.
+#[test]
+fn a_plumbing_argument_is_a_literal() {
+    let (_dir, repo) = repo();
+    let props = [
+        "b=true",
+        "f=1.5",
+        "i=7",
+        "s='7'",
+        "t=\"it's\"",
+        "xs=[1, 'a']",
+        "none=null",
+        "gone=1",
+        "gone=null",
+    ];
+    let mut args = vec!["put-node", "Plain", "'007'"];
+    args.extend(props.iter().flat_map(|prop| ["--prop", prop]));
+    ok(&repo, &args);
+    let node = ok(&repo, &["get-node", "Plain", "'007'", "--json"]);
+    let node: serde_json::Value = serde_json::from_str(&node).expect("json");
+    assert_eq!(node["key"], serde_json::json!(["007"]));
+    assert_eq!(
+        node["properties"],
+        serde_json::json!({
+            "b": true, "f": 1.5, "i": 7, "s": "7", "t": "it's", "xs": [1, "a"],
+        })
+    );
+    // Text and a number that look alike are two nodes, to `acetone.blame` too.
+    ok(&repo, &["commit", "-m", "text key"]);
+    ok(&repo, &["put-node", "Plain", "7"]);
+    ok(&repo, &["commit", "-m", "number"]);
+    ok(&repo, &["put-node", "Plain", "'7'"]);
+    ok(&repo, &["commit", "-m", "text seven"]);
+    for (key, subject) in [
+        ("7", "number"),
+        ("'7'", "text seven"),
+        ("'007'", "text key"),
+    ] {
+        assert!(
+            ok(&repo, &["blame", "Plain", key, "--oneline"]).ends_with(&format!("{subject}\n"))
+        );
+        for argument in [key.to_owned(), format!("[{key}]")] {
+            let call =
+                format!("CALL acetone.blame('Plain', {argument}) YIELD subject RETURN subject");
+            assert_eq!(
+                ok(&repo, &["query", "-f", "csv", &call]),
+                format!("subject\n{subject}\n")
+            );
+        }
+    }
+
+    for args in [
+        &["put-node", "Plain", "web1"][..],
+        &["put-node", "Plain", "1", "--prop", "os=linux"],
+        &["get-node", "Plain", "web1"],
+        &["blame", "Plain", "web1"],
+        &["rekey", "Plain", "7", "web1", "-m", "r"],
+        &["put-edge", "Plain", "7", "R", "Plain", "web1"],
+    ] {
+        let message = refused(&repo, args);
+        assert!(message.contains("quote strings: \""), "{args:?}: {message}");
+    }
+    for (args, expected) in [
+        (
+            ["put-node", "Plain", "null"],
+            "null is not permitted in a node key",
+        ),
+        (["put-node", "Plain", "{a: 1}"], "a map cannot be stored"),
+        (["put-node", "Plain", "[]"], "must be non-empty"),
+        (["put-node", "Plain", "[[1]]"], "node key tuple"),
+        (
+            ["put-node", "Plain", "[1, 2]"],
+            "which takes 1 value(s), not 2",
+        ),
+        (
+            ["put-node", "T", "'x'"],
+            "key property \"id\": \"x\" is not a valid int",
+        ),
+    ] {
+        let message = refused(&repo, &args);
+        assert!(message.contains(expected), "{args:?}: {message}");
+    }
+}
+
+#[test]
+fn a_key_of_several_properties_is_a_list() {
+    let (_dir, repo) = repo();
+    ok(
+        &repo,
+        &[
+            "declare-label",
+            "Port",
+            "--key",
+            "host",
+            "--key",
+            "no",
+            "--type",
+            "no:float",
+        ],
+    );
+    ok(&repo, &["declare-rel-type", "R"]);
+    ok(
+        &repo,
+        &["put-node", "Port", "['a', 1]", "--prop", "up=true"],
+    );
+    ok(&repo, &["put-node", "Port", "['a', '2']"]);
+    ok(
+        &repo,
+        &["put-edge", "Port", "['a', 1]", "R", "Port", "['a', 2.0]"],
+    );
+    ok(&repo, &["commit", "-m", "ports"]);
+    // The declared type reads each value; an integer a query stored is found
+    // as it is written, though a float beside it is equal to it.
+    ok(&repo, &["query", "CREATE (:Port {host: 'b', no: 3})"]);
+    ok(&repo, &["commit", "-m", "integer"]);
+    assert!(ok(&repo, &["get-node", "Port", "['a', 1]"]).contains("node: \"Port\" [\"a\", 1.0]"));
+    assert!(ok(&repo, &["get-node", "Port", "['b', 3]"]).contains("node: \"Port\" [\"b\", 3]"));
+    refused(&repo, &["get-node", "Port", "['b', 3.0]"]);
+    // Beside a float equal to it, each is found.
+    ok(&repo, &["put-node", "Port", "['b', 3.0]"]);
+    assert!(ok(&repo, &["get-node", "Port", "['b', 3]"]).contains("[\"b\", 3]"));
+    assert!(ok(&repo, &["get-node", "Port", "['b', 3.0]"]).contains("[\"b\", 3.0]"));
+    ok(&repo, &["commit", "-m", "float"]);
+    assert!(ok(&repo, &["blame", "Port", "['b', 3]"]).contains("integer"));
+    assert!(ok(&repo, &["blame", "Port", "['b', 3.0]"]).contains("float"));
+
+    ok(
+        &repo,
+        &["rekey", "Port", "['a', 1]", "['c', 1]", "-m", "moved"],
+    );
+    assert!(ok(&repo, &["get-node", "Port", "['c', 1]"]).contains("\"up\": true"));
+    assert!(ok(&repo, &["blame", "Port", "['a', 1]"]).contains("moved"));
+    let call = "CALL acetone.blame('Port', ['c', 1.0]) YIELD key, subject RETURN key, subject";
+    let rows = ok(&repo, &["query", "-f", "json", call]);
+    let rows: serde_json::Value = serde_json::from_str(&rows).expect("json");
+    assert_eq!(rows[0]["subject"], "moved", "{rows}");
+    assert_eq!(rows[0]["key"], "[\"c\", 1.0]", "{rows}");
+    ok(&repo, &["fsck"]);
+
+    for args in [
+        &["get-node", "Port", "'a'"][..],
+        &["put-node", "Port", "['a', 1, 2]"],
+        &["blame", "Port", "'a'"],
+    ] {
+        let message = refused(&repo, args);
+        assert!(
+            message.contains("has the key (\"host\", \"no\"), which takes 2 value(s)")
+                && message.contains("give them as a list"),
+            "{args:?}: {message}"
+        );
+    }
 }

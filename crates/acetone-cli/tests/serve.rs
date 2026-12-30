@@ -95,11 +95,18 @@ fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "Doc", "d1", "--prop", "title=\"one\""])
+        acetone(
+            &repo,
+            &["put-node", "Doc", "'d1'", "--prop", "title=\"one\""]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        acetone(&repo, &["put-node", "Doc", "'d2'"])
             .status
             .success()
     );
-    assert!(acetone(&repo, &["put-node", "Doc", "d2"]).status.success());
     repo
 }
 
@@ -1896,7 +1903,7 @@ fn the_report_verb_streams_the_cli_document() {
     assert!(
         acetone(
             &repo,
-            &["put-node", "Doc", "d3", "--prop", "title=\"three\""]
+            &["put-node", "Doc", "'d3'", "--prop", "title=\"three\""]
         )
         .status
         .success()
@@ -2103,7 +2110,11 @@ fn the_query_verb_accepts_params_at() {
             .expect("commit hash")
             .to_string()
     };
-    assert!(acetone(&repo, &["put-node", "Doc", "d3"]).status.success());
+    assert!(
+        acetone(&repo, &["put-node", "Doc", "'d3'"])
+            .status
+            .success()
+    );
     assert!(
         acetone(&repo, &["commit", "-m", "three docs"])
             .status
@@ -2357,7 +2368,11 @@ fn params_at_accepts_ancestry_and_survives_hostile_suffixes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "two"]).status.success());
-    assert!(acetone(&repo, &["put-node", "Doc", "d3"]).status.success());
+    assert!(
+        acetone(&repo, &["put-node", "Doc", "'d3'"])
+            .status
+            .success()
+    );
     assert!(acetone(&repo, &["commit", "-m", "three"]).status.success());
 
     let socket = dir.path().join("acetone.sock");
@@ -2901,10 +2916,10 @@ fn a_connections_reads_proceed_while_another_connections_merge_runs() {
         &["commit", "-m", "base"][..],
         &["branch", "feature"],
         &["checkout", "feature"],
-        &["put-node", "Doc", "d3"],
+        &["put-node", "Doc", "'d3'"],
         &["commit", "-m", "feature adds d3"],
         &["checkout", "main"],
-        &["put-node", "Doc", "d4"],
+        &["put-node", "Doc", "'d4'"],
         &["commit", "-m", "main adds d4"],
     ] {
         let out = acetone(&repo, args);

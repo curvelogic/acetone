@@ -72,7 +72,7 @@ fn scripted_session_exercises_every_command() {
             "Person",
             "1",
             "--prop",
-            "name=Alice",
+            "name='Alice'",
             "--prop",
             "age=30",
         ],
@@ -80,7 +80,7 @@ fn scripted_session_exercises_every_command() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&out).contains("put node \"Person\" [1]"));
 
-    let out = acetone(&repo, &["put-node", "Person", "2", "--prop", "name=Bob"]);
+    let out = acetone(&repo, &["put-node", "Person", "2", "--prop", "name='Bob'"]);
     assert!(out.status.success(), "{}", stderr(&out));
 
     // put-edge.
@@ -183,7 +183,7 @@ fn scripted_session_exercises_every_command() {
     assert!(text.contains("\"Person\" [2]"));
 
     declare(&repo, "Place");
-    let out = acetone(&repo, &["put-node", "Place", "1", "--prop", "name=Paris"]);
+    let out = acetone(&repo, &["put-node", "Place", "1", "--prop", "name='Paris'"]);
     assert!(out.status.success());
     let out = acetone(&repo, &["list-nodes", "--label", "Person"]);
     let text = stdout(&out);
@@ -252,7 +252,10 @@ fn fsck_reports_clean_and_detects_damage() {
 
     // Healthy repo, with some committed content: clean, exit 0.
     declare(&repo, "Host");
-    let out = acetone(&repo, &["put-node", "Host", "web1", "--prop", "os=linux"]);
+    let out = acetone(
+        &repo,
+        &["put-node", "Host", "'web1'", "--prop", "os='linux'"],
+    );
     assert!(out.status.success());
     let out = acetone(&repo, &["commit", "-m", "seed"]);
     assert!(out.status.success());
@@ -387,7 +390,7 @@ fn log_sanitises_hostile_commit_messages() {
     let out = init(&repo);
     assert!(out.status.success(), "init failed: {}", stderr(&out));
     declare(&repo, "Host");
-    let out = acetone(&repo, &["put-node", "Host", "web1"]);
+    let out = acetone(&repo, &["put-node", "Host", "'web1'"]);
     assert!(out.status.success());
     let out = acetone(&repo, &["commit", "-m", "seed"]);
     assert!(out.status.success());
@@ -477,7 +480,7 @@ fn get_node_escapes_hostile_secondary_labels() {
     tx.save().expect("save");
     drop(repository);
 
-    let out = acetone(&repo, &["get-node", "Host", "web1"]);
+    let out = acetone(&repo, &["get-node", "Host", "'web1'"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(
@@ -507,7 +510,10 @@ fn closed_stdout_pipe_is_a_clean_exit_not_a_panic() {
 
     // A commit so `log` has something to print.
     declare(&repo, "Host");
-    let out = acetone(&repo, &["put-node", "Host", "web1", "--prop", "os=debian"]);
+    let out = acetone(
+        &repo,
+        &["put-node", "Host", "'web1'", "--prop", "os='debian'"],
+    );
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(&repo, &["commit", "-m", "seed commit for pipe test"]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -664,7 +670,10 @@ fn undeclared_label_match_in_a_schema_free_repo_advises_on_stderr() {
     // A real, populated label whose WHERE filters the result to empty must NOT
     // advise: the label exists, so "check for a typo" would be misleading.
     declare(&repo, "Person");
-    let seed = acetone(&repo, &["put-node", "Person", "1", "--prop", "name=Alice"]);
+    let seed = acetone(
+        &repo,
+        &["put-node", "Person", "1", "--prop", "name='Alice'"],
+    );
     assert!(seed.status.success(), "{}", stderr(&seed));
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let filtered = acetone(
@@ -693,16 +702,18 @@ fn query_command_runs_cypher_over_the_graph() {
     let out = acetone(&repo, &["declare-rel-type", "RUNS"]);
     assert!(out.status.success(), "{}", stderr(&out));
     for (label, key, prop) in [
-        ("Host", "web-01", "os=debian"),
-        ("Host", "web-02", "os=ubuntu"),
-        ("Software", "nginx", "vendor=f5"),
+        ("Host", "'web-01'", "os='debian'"),
+        ("Host", "'web-02'", "os='ubuntu'"),
+        ("Software", "'nginx'", "vendor='f5'"),
     ] {
         let out = acetone(&repo, &["put-node", label, key, "--prop", prop]);
         assert!(out.status.success(), "{}", stderr(&out));
     }
     let out = acetone(
         &repo,
-        &["put-edge", "Host", "web-01", "RUNS", "Software", "nginx"],
+        &[
+            "put-edge", "Host", "'web-01'", "RUNS", "Software", "'nginx'",
+        ],
     );
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
@@ -754,7 +765,7 @@ fn query_at_ref_is_whole_query_time_travel() {
 
     declare(&repo, "Host");
     assert!(
-        acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
+        acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
             .success()
     );
@@ -775,7 +786,7 @@ fn query_at_ref_is_whole_query_time_travel() {
             .to_string()
     };
     assert!(
-        acetone(&repo, &["put-node", "Host", "b", "--prop", "x=2"])
+        acetone(&repo, &["put-node", "Host", "'b'", "--prop", "x=2"])
             .status
             .success()
     );
@@ -842,7 +853,7 @@ fn query_output_sanitises_hostile_strings() {
             // ESC (C0), DEL (0x7f) and a C1 control (0x9b, CSI) — all must
             // be neutralised in every output format.
             "--prop",
-            "note=ok\u{1b}[31mred\u{7f}\u{9b}m",
+            "note='ok\u{1b}[31mred\u{7f}\u{9b}m'",
         ],
     );
     assert!(out.status.success(), "{}", stderr(&out));
@@ -907,7 +918,7 @@ fn shell_log_sanitises_hostile_commit_subjects() {
     assert!(init(&repo).status.success());
     declare(&repo, "Host");
     assert!(
-        acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
+        acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
             .success()
     );
@@ -952,12 +963,12 @@ fn shell_runs_queries_and_meta_commands() {
     assert!(init(&repo).status.success());
     declare(&repo, "Host");
     assert!(
-        acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
+        acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "Host", "b", "--prop", "x=2"])
+        acetone(&repo, &["put-node", "Host", "'b'", "--prop", "x=2"])
             .status
             .success()
     );
@@ -1001,7 +1012,7 @@ fn query_clause_group_at_reads_a_past_version() {
 
     declare(&repo, "Host");
     assert!(
-        acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
+        acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
             .success()
     );
@@ -1022,7 +1033,7 @@ fn query_clause_group_at_reads_a_past_version() {
             .to_string()
     };
     assert!(
-        acetone(&repo, &["put-node", "Host", "b", "--prop", "x=2"])
+        acetone(&repo, &["put-node", "Host", "'b'", "--prop", "x=2"])
             .status
             .success()
     );
@@ -1075,7 +1086,7 @@ fn query_at_resolves_short_tag_names_and_peels_annotated_tags() {
 
     declare(&repo, "Host");
     assert!(
-        acetone(&repo, &["put-node", "Host", "a", "--prop", "x=1"])
+        acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
             .success()
     );
@@ -1100,7 +1111,7 @@ fn query_at_resolves_short_tag_names_and_peels_annotated_tags() {
     tag(&["tag", "-a", "audit-annot", "-m", "audited", &first]);
 
     assert!(
-        acetone(&repo, &["put-node", "Host", "b", "--prop", "x=2"])
+        acetone(&repo, &["put-node", "Host", "'b'", "--prop", "x=2"])
             .status
             .success()
     );
@@ -1508,7 +1519,7 @@ fn rekey_command_changes_a_nodes_identity() {
     // Rekey.
     let out = acetone(
         &repo,
-        &["rekey", "Host", "old-01", "web-01", "-m", "rename"],
+        &["rekey", "Host", "'old-01'", "'web-01'", "-m", "rename"],
     );
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&out).contains("rekeyed"));
@@ -1627,13 +1638,13 @@ fn call_diff_yields_a_queryable_virtual_graph() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=alice"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
             .status
             .success()
     );
     let c1 = commit_hex(&acetone(&repo, &["commit", "-m", "first"]));
     assert!(
-        acetone(&repo, &["put-node", "N", "2", "--prop", "name=bob"])
+        acetone(&repo, &["put-node", "N", "2", "--prop", "name='bob'"])
             .status
             .success()
     );
@@ -1667,7 +1678,7 @@ fn call_blame_attributes_node_changes_to_commits() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=alice"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
             .status
             .success()
     );
@@ -1675,7 +1686,7 @@ fn call_blame_attributes_node_changes_to_commits() {
     assert!(acetone(&repo, &["put-node", "N", "2"]).status.success());
     let _c2 = commit_hex(&acetone(&repo, &["commit", "-m", "add 2"]));
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=alice2"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice2'"])
             .status
             .success()
     );
@@ -1703,9 +1714,8 @@ fn call_blame_attributes_node_changes_to_commits() {
 
 #[test]
 fn call_blame_errors_on_composite_key_arity_mismatch() {
-    // acetone-596: the blame key argument is single-column plumbing; against
-    // a label with a composite key it must fail with an actionable error, not
-    // silently return an empty result.
+    // acetone-596: one value for a key of two must fail with an actionable
+    // error, not silently return an empty result.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
@@ -1748,21 +1758,21 @@ fn merge_conflict_resolve_and_complete() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=base"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
     assert!(acetone(&repo, &["branch", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=ours"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='ours'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
     assert!(acetone(&repo, &["checkout", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=theirs"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
             .status
             .success()
     );
@@ -1817,21 +1827,21 @@ fn call_conflicts_exposes_the_merge_conflicts() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=base"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
     assert!(acetone(&repo, &["branch", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=ours"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='ours'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
     assert!(acetone(&repo, &["checkout", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=theirs"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
             .status
             .success()
     );
@@ -1894,21 +1904,21 @@ fn call_conflicts_surfaces_base_ours_theirs_side_by_side() {
     // Distinct sentinels (not equal to the column names) so the positional
     // assertion is unambiguous and catches an ours/theirs transposition.
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=basev"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='basev'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
     assert!(acetone(&repo, &["branch", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=oursv"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='oursv'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
     assert!(acetone(&repo, &["checkout", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=theirsv"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirsv'"])
             .status
             .success()
     );
@@ -1955,11 +1965,11 @@ fn branches_that_merged_each_other_are_asked_again_about_what_they_disagree_on()
         run(&["commit", "-m", "edit"]);
     };
     run(&["declare-label", "N", "--key", "id"]);
-    run(&["put-node", "N", "1", "--prop", "name=old"]);
+    run(&["put-node", "N", "1", "--prop", "name='old'"]);
     run(&["commit", "-m", "base"]);
     run(&["branch", "side"]);
-    commit("main", &["name=m", "size=s"]);
-    commit("side", &["name=t"]);
+    commit("main", &["name='m'", "size='s'"]);
+    commit("side", &["name='t'"]);
     run(&["branch", "main-was", "main"]);
     for (branch, other) in [("main", "side"), ("side", "main-was")] {
         run(&["checkout", branch]);
@@ -1971,8 +1981,8 @@ fn branches_that_merged_each_other_are_asked_again_about_what_they_disagree_on()
         run(&["resolve", "--all-ours"]);
         run(&["commit", "-m", "x"]);
     }
-    commit("main", &["name=m", "size=m2"]);
-    commit("side", &["name=t", "size=t2"]);
+    commit("main", &["name='m'", "size='m2'"]);
+    commit("side", &["name='t'", "size='t2'"]);
 
     let merge = acetone(&repo, &["merge", "main", "-m", "again"]);
     assert!(!merge.status.success());
@@ -2010,7 +2020,7 @@ fn conflicts_node_falls_back_to_theirs_when_ours_deleted() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=base"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
             .status
             .success()
     );
@@ -2019,7 +2029,7 @@ fn conflicts_node_falls_back_to_theirs_when_ours_deleted() {
     // theirs modifies the node.
     assert!(acetone(&repo, &["checkout", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=theirs"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
             .status
             .success()
     );
@@ -2071,7 +2081,7 @@ fn resolution_left_violations_surface_through_resolve_conflicts_and_commit() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "v=base"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "v='base'"])
             .status
             .success()
     );
@@ -2085,7 +2095,7 @@ fn resolution_left_violations_surface_through_resolve_conflicts_and_commit() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "v=ours"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "v='ours'"])
             .status
             .success()
     );
@@ -2098,7 +2108,7 @@ fn resolution_left_violations_surface_through_resolve_conflicts_and_commit() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "v=theirs"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "v='theirs'"])
             .status
             .success()
     );
@@ -2183,21 +2193,21 @@ fn merge_conflict_resolved_by_ordinary_write() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=base"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
     assert!(acetone(&repo, &["branch", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=ours"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='ours'"])
             .status
             .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
     assert!(acetone(&repo, &["checkout", "other"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=theirs"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
             .status
             .success()
     );
@@ -2207,7 +2217,7 @@ fn merge_conflict_resolved_by_ordinary_write() {
 
     // Resolve by writing a hand-merged value.
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=merged"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='merged'"])
             .status
             .success()
     );
@@ -2414,7 +2424,10 @@ fn shell_persists_write_queries() {
     // A keyed label so a Cypher SET can identify the node (Invariant #3).
     let out = acetone(&repo, &["declare-label", "Host", "--key", "name"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    let out = acetone(&repo, &["put-node", "Host", "web1", "--prop", "os=debian"]);
+    let out = acetone(
+        &repo,
+        &["put-node", "Host", "'web1'", "--prop", "os='debian'"],
+    );
     assert!(out.status.success(), "{}", stderr(&out));
 
     // Drive the shell over stdin: a SET write, then EOF (stdin closed).
@@ -2628,9 +2641,12 @@ fn migrate_with_no_flags_preserves_history() {
     assert!(init(repo).status.success(), "init");
     declare(repo, "Host");
     assert!(
-        acetone(repo, &["put-node", "Host", "web-01", "--prop", "os=linux"])
-            .status
-            .success(),
+        acetone(
+            repo,
+            &["put-node", "Host", "'web-01'", "--prop", "os='linux'"]
+        )
+        .status
+        .success(),
         "put-node"
     );
     assert!(
@@ -2678,7 +2694,7 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
         assert!(out.status.success(), "{command}: {}", stderr(&out));
     };
     ok(&repo, &["declare-label", "Host", "--key", "name"]);
-    ok(&repo, &["put-node", "Host", "web-01"]);
+    ok(&repo, &["put-node", "Host", "'web-01'"]);
     ok(&repo, &["commit", "-m", "seed"]);
     ok(&repo, &["tag", "v1", "-m", "first"]);
     ok(&repo, &["branch", "side"]);
@@ -2686,7 +2702,7 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
 
     let other = dir.path().join("other");
     shell(&format!("git worktree add -q '{}' side", other.display()));
-    ok(&other, &["put-node", "Host", "web-02"]);
+    ok(&other, &["put-node", "Host", "'web-02'"]);
     let refused = acetone(&repo, &["migrate", "--mask-bits", "13"]);
     assert!(!refused.status.success());
     assert!(
@@ -2720,7 +2736,7 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
     shell(restore);
     ok(&repo, &["discard"]);
     assert_eq!(ok(&repo, &["log"]), old);
-    ok(&repo, &["put-node", "Host", "web-03"]);
+    ok(&repo, &["put-node", "Host", "'web-03'"]);
     ok(&repo, &["commit", "-m", "on the old history again"]);
     ok(&repo, &["fsck"]);
 
@@ -3051,7 +3067,7 @@ fn get_node_json_hit_returns_the_node_object() {
     let repo = dir.path().join("repo");
     seed_json_repo(&repo);
 
-    let out = acetone(&repo, &["get-node", "Host", "web1", "--json"]);
+    let out = acetone(&repo, &["get-node", "Host", "'web1'", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let v = json_stdout(&out);
     assert_eq!(v["label"], "Host");
@@ -3070,7 +3086,7 @@ fn get_node_json_miss_is_null_on_stdout_and_nonzero_exit() {
     let repo = dir.path().join("repo");
     seed_json_repo(&repo);
 
-    let out = acetone(&repo, &["get-node", "Host", "absent", "--json"]);
+    let out = acetone(&repo, &["get-node", "Host", "'absent'", "--json"]);
     // Non-zero exit so a script can still detect the miss by status code…
     assert!(!out.status.success(), "a miss must exit non-zero");
     // …while stdout parses as JSON `null`.
@@ -3087,7 +3103,7 @@ fn list_nodes_json_is_an_array_of_node_objects() {
     assert!(
         acetone(
             &repo,
-            &["put-node", "Place", "paris", "--prop", "country=fr"]
+            &["put-node", "Place", "'paris'", "--prop", "country='fr'"]
         )
         .status
         .success()
@@ -3183,7 +3199,7 @@ fn json_output_escapes_hostile_property_values() {
                 "Host",
                 "1",
                 "--prop",
-                "note=ok\u{1b}[31m\u{7f}\u{9b}m"
+                "note='ok\u{1b}[31m\u{7f}\u{9b}m'"
             ],
         )
         .status
@@ -3315,7 +3331,7 @@ fn put_node_enforces_declared_constraints() {
     assert!(out.status.success(), "{}", stderr(&out));
 
     // Missing the required property: refused, naming node and property.
-    let out = acetone(&repo, &["put-node", "Service", "bad"]);
+    let out = acetone(&repo, &["put-node", "Service", "'bad'"]);
     assert!(!out.status.success(), "must refuse: {}", stdout(&out));
     let err = stderr(&out);
     assert!(err.contains("\"Service\" [\"bad\"]"), "{err}");
@@ -3330,11 +3346,11 @@ fn put_node_enforces_declared_constraints() {
         &[
             "put-node",
             "Service",
-            "a",
+            "'a'",
             "--prop",
-            "tier=gold",
+            "tier='gold'",
             "--prop",
-            "ip=10.0.0.1",
+            "ip='10.0.0.1'",
         ],
     );
     assert!(out.status.success(), "valid put-node: {}", stderr(&out));
@@ -3345,11 +3361,11 @@ fn put_node_enforces_declared_constraints() {
         &[
             "put-node",
             "Service",
-            "b",
+            "'b'",
             "--prop",
-            "tier=gold",
+            "tier='gold'",
             "--prop",
-            "ip=10.0.0.1",
+            "ip='10.0.0.1'",
         ],
     );
     assert!(!out.status.success(), "must refuse: {}", stdout(&out));
@@ -3360,7 +3376,7 @@ fn put_node_enforces_declared_constraints() {
         "{err}"
     );
     // The refused node was not staged.
-    let out = acetone(&repo, &["get-node", "Service", "b"]);
+    let out = acetone(&repo, &["get-node", "Service", "'b'"]);
     assert!(!out.status.success(), "b must not exist: {}", stdout(&out));
 
     // Replacing a node with itself (same key, same unique value) is not a
@@ -3370,11 +3386,11 @@ fn put_node_enforces_declared_constraints() {
         &[
             "put-node",
             "Service",
-            "a",
+            "'a'",
             "--prop",
-            "tier=bronze",
+            "tier='bronze'",
             "--prop",
-            "ip=10.0.0.1",
+            "ip='10.0.0.1'",
         ],
     );
     assert!(out.status.success(), "self-replace: {}", stderr(&out));
@@ -3917,7 +3933,7 @@ fn blame_answers_why_is_this_fact_here() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=alice"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
             .status
             .success()
     );
@@ -3934,7 +3950,7 @@ fn blame_answers_why_is_this_fact_here() {
     assert!(acetone(&repo, &["put-node", "N", "2"]).status.success());
     let c2 = commit_hex(&acetone(&repo, &["commit", "-m", "add 2"]));
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=alice2"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice2'"])
             .status
             .success()
     );
@@ -4025,7 +4041,7 @@ fn report_shows_property_level_changes() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name=alice"])
+        acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
             .status
             .success()
     );
@@ -4036,7 +4052,7 @@ fn report_shows_property_level_changes() {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "N", "3", "--prop", "name=carol"])
+        acetone(&repo, &["put-node", "N", "3", "--prop", "name='carol'"])
             .status
             .success()
     );
@@ -4421,11 +4437,11 @@ fn report_conflict_items_cover_graph_violations_and_schema_keys() {
         &[
             &["declare-label", "P", "--key", "id"],
             &["declare-rel-type", "KNOWS"],
-            &["put-node", "P", "a"],
-            &["put-node", "P", "b"],
+            &["put-node", "P", "'a'"],
+            &["put-node", "P", "'b'"],
             &["commit", "-m", "base"],
             &["branch", "other"],
-            &["put-edge", "P", "a", "KNOWS", "P", "b"],
+            &["put-edge", "P", "'a'", "KNOWS", "P", "'b'"],
             &["commit", "-m", "relate"],
             &["checkout", "other"],
             &["query", "MATCH (n:P {id: 'b'}) DELETE n"],
@@ -4522,10 +4538,10 @@ fn log_and_blame_oneline_print_one_line_per_commit() {
     assert!(!text.contains("merge: "), "no merge-parents line: {text}");
     assert!(!text.contains("Acetone-Source"), "no trailers: {text}");
 
-    let out = acetone(&repo, &["blame", "Host", "web4", "--oneline"]);
+    let out = acetone(&repo, &["blame", "Host", "'web4'", "--oneline"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(stdout(&out), format!("{web4} add web4\n"));
-    let out = acetone(&repo, &["blame", "Host", "web4"]);
+    let out = acetone(&repo, &["blame", "Host", "'web4'"]);
     assert!(
         stdout(&out).contains("    Acetone-Source: inventory"),
         "default blame keeps trailers: {}",
@@ -4534,7 +4550,7 @@ fn log_and_blame_oneline_print_one_line_per_commit() {
 
     for args in [
         &["log", "--oneline", "--json"][..],
-        &["blame", "Host", "web4", "--oneline", "--json"][..],
+        &["blame", "Host", "'web4'", "--oneline", "--json"][..],
     ] {
         let out = acetone(&repo, args);
         assert!(!out.status.success(), "{args:?} must refuse");
@@ -4560,11 +4576,11 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
         stdout(&out)
     };
     ok(&["declare-label", "Doc", "--key", "id"]);
-    ok(&["put-node", "Doc", "d1", "--prop", "v=0"]);
+    ok(&["put-node", "Doc", "'d1'", "--prop", "v=0"]);
     ok(&["commit", "-m", "base"]);
 
     // Dirty -> discard -> clean, with the staged node gone.
-    ok(&["put-node", "Doc", "d2"]);
+    ok(&["put-node", "Doc", "'d2'"]);
     assert!(ok(&["status"]).contains("dirty"));
     assert!(ok(&["discard"]).contains("discarded uncommitted changes"));
     let status = ok(&["status", "--json"]);
@@ -4576,10 +4592,10 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
     // A conflicting merge in progress: discard is refused, nothing moves.
     ok(&["branch", "feature"]);
     ok(&["checkout", "feature"]);
-    ok(&["put-node", "Doc", "d1", "--prop", "v=2"]);
+    ok(&["put-node", "Doc", "'d1'", "--prop", "v=2"]);
     ok(&["commit", "-m", "feature edit"]);
     ok(&["checkout", "main"]);
-    ok(&["put-node", "Doc", "d1", "--prop", "v=1"]);
+    ok(&["put-node", "Doc", "'d1'", "--prop", "v=1"]);
     ok(&["commit", "-m", "main edit"]);
     let merged = acetone(&repo, &["merge", "feature"]);
     assert!(
@@ -5030,9 +5046,9 @@ fn gc_deletes_unreachable_objects_when_told_to() {
 }
 
 /// acetone-dxhx.6: both commands commit only their own rewrite, and a rekey
-/// under a key of several properties says that it cannot be done here.
+/// under a key of several properties needs a value for each.
 #[test]
-fn rekey_and_rename_rel_type_refuse_other_work_and_composite_keys() {
+fn rekey_and_rename_rel_type_refuse_other_work_and_part_of_a_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     assert!(init(&repo).status.success());
@@ -5057,16 +5073,17 @@ fn rekey_and_rename_rel_type_refuse_other_work_and_composite_keys() {
         "CREATE (:H {name: 'a'})-[:OLD]->(:H {name: 'b'}), (:P {x: 1, y: 2})",
     ]);
 
-    let rekey = ["rekey", "H", "a", "z", "-m", "r"];
+    let rekey = ["rekey", "H", "'a'", "'z'", "-m", "r"];
     let rename = ["rename-rel-type", "OLD", "NEW", "-m", "r"];
     refused(&rekey, "uncommitted changes");
     refused(&rename, "uncommitted changes");
     ok(&["commit", "-m", "seed"]);
-    refused(&["rekey", "H", "a", "a", "-m", "r"], "to the same key");
+    refused(&["rekey", "H", "'a'", "'a'", "-m", "r"], "to the same key");
     refused(
         &["rekey", "P", "1", "3", "-m", "r"],
-        "this command takes a key of one property, and the label's key is (\"x\", \"y\")",
+        "label \"P\" has the key (\"x\", \"y\"), which takes 2 value(s), not 1",
     );
+    ok(&["rekey", "P", "[1, 2]", "[1, 3]", "-m", "r"]);
     ok(&rekey);
     ok(&rename);
 }

@@ -16,14 +16,20 @@ fn declare_index_reindex_and_fsck() {
     );
     assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     assert!(
-        acetone(&repo, &["put-node", "Host", "web1", "--prop", "region=eu"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["put-node", "Host", "'web1'", "--prop", "region='eu'"]
+        )
+        .status
+        .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "Host", "db1", "--prop", "region=us"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["put-node", "Host", "'db1'", "--prop", "region='us'"]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "hosts"]).status.success());
 

@@ -62,7 +62,7 @@ change is modelled honestly as **delete-plus-create** — a new identity —
 recorded in one commit, with every incident edge rewritten onto the new key:
 
 ```console
-$ acetone rekey Team web webshop -m "team web renamed to webshop"
+$ acetone rekey Team '"web"' '"webshop"' -m "team web renamed to webshop"
 rekeyed "Team" ["web"] -> "Team" ["webshop"] in 19a5454a9271aec1c51f50535a6119b321881b96
 $ acetone query 'MATCH (t:Team {name: "webshop"})-[:OWNS]->(s:Service) RETURN s.name'
 ┌────────────┐
@@ -76,15 +76,16 @@ $ acetone query 'MATCH (t:Team {name: "webshop"})-[:OWNS]->(s:Service) RETURN s.
 Being just a commit, undoing it is the same operation the other way:
 
 ```console
-$ acetone rekey Team webshop web -m "revert: keep the team name web"
+$ acetone rekey Team '"webshop"' '"web"' -m "revert: keep the team name web"
 rekeyed "Team" ["webshop"] -> "Team" ["web"] in 1487065ec7ecaa45297ca5cb0cc333fc6e1ef672
 ```
 
 (One consequence worth understanding: to `diff`, `blame` and `merge`, the
 rekeyed node's history starts afresh — the old key's trail ends, the new
 key's begins. That is the honest reading of "identity changed". `rekey`
-handles keys of one property only. It makes a commit of its own, so commit or
-discard other changes, or finish a merge, first.)
+makes a commit of its own, so commit or discard other changes, or finish a
+merge, first. How to write a key, and one of several properties, is under
+[plumbing commands](../reference/cli.md#plumbing-commands).)
 
 ### Match-or-create: `MERGE`
 
@@ -319,13 +320,13 @@ fsck: 0 error(s), 1 advisory(ies)
 A null counts as another value, since it hides the key. So does a key with more
 or fewer values than the label declares.
 
-If the label's key is one property, and the node's key one value, `put-node`
-replaces the node and keeps its relationships. Give it every property the node
+If the node's key has as many values as the label's key has properties,
+`put-node` replaces the node and keeps its relationships. Give it every property the node
 should have, as it also drops those you leave out and the node's secondary
 labels:
 
 ```console
-$ acetone put-node Host db1 --prop os=linux
+$ acetone put-node Host '"db1"' --prop 'os="linux"'
 ```
 
 Otherwise delete the node in a query, then create it and its relationships

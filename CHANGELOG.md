@@ -174,15 +174,25 @@ fine.)
   float, so two records could become one node; it rounded a large integer in a
   `float` column, and made `1e999` infinity. Import errors now name the row,
   the column and the value. JSON's `-0` is now the integer 0. CSV, JSON and
-  the plumbing commands share one table of what each declared type takes, so
-  `put-node`, `put-edge`, `get-node`, `blame` and `rekey` read a value as its
-  property's declared type: `put-node T 007` on a `string` key is now the text
-  `007`, not the number 7. `export --format csv` writes a float with its
+  the plumbing commands share one table of what each declared type takes.
+  `export --format csv` writes a float with its
   fraction or exponent, `8.0` and not `8`. **What to do:** quote a large JSON
-  number to import it as text, or write it with an exponent to import a float;
-  declare a property a string to give `put-node` a long number as text.
+  number to import it as text, or write it with an exponent to import a float.
   Library: `PropertyType::coerce` is the table, and `SourceExtractor` has two
   new methods with defaults.
+
+- **Breaking: the plumbing commands take literals, and keys of several
+  properties** (ADR-0114). `put-node --prop b=true --prop f=1.5` stored two
+  strings. Keys and `--prop` values are now Cypher literals, as `--param`'s
+  are, in `put-node`, `get-node`, `put-edge` (`--disc` too), `rekey` and
+  `blame`. A list names a node with a key of several properties, which these
+  commands could not reach: `get-node Port '["web1", 8080]'`. `CALL acetone.blame` also takes a
+  list, and a key of any type, and uses the key's own type: `'7'` used to find
+  the node 7 and never the node '7'. **What to do:** put text in quotes,
+  `get-node Host '"web1"'` and not `get-node Host web1`, which is refused; pass
+  `acetone.blame` a number, not text, for a number key; and to store `true`,
+  `null` or a decimal number as text, quote it, since these now have their own
+  type.
 
 - **A match starts from its cheapest node, and lookups take values from
   earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as

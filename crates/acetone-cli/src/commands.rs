@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use crate::cli::Command;
 use crate::json::{emit_json, key_tuple_to_json, value_to_json};
 use crate::value::{
-    format_label, format_value, parse_kv, parse_value, sanitise_identifier, sanitise_line,
+    format_label, format_value, parse_kv, read_literal, sanitise_identifier, sanitise_line,
 };
 
 use crate::output::{errln, outln};
@@ -696,34 +696,32 @@ fn blame(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let mut node_key = single_key(&repo, label, key);
-    let mut commits = match &node_key {
-        Ok(node_key) => repo.blame(node_key)?,
-        Err(_) => Vec::new(),
-    };
-    // If the workspace has no such node, its history says which reading of
-    // the key names it.
     let snapshot = repo.workspace_snapshot()?;
-    let gone = match &node_key {
-        Ok(node_key) => snapshot.get_node(node_key)?.is_none(),
-        Err(_) => true,
-    };
-    if commits.is_empty()
-        && gone
-        && let (_, Some(integer)) = key_readings(&snapshot, label, key)?
-    {
-        commits = repo.blame(&integer)?;
-        if !commits.is_empty() {
-            node_key = Ok(integer);
+    let KeyReadings { written, declared } = key_readings(&snapshot, label, key)?;
+    let candidates: Vec<&NodeKey> = written.iter().chain(&declared).collect();
+    // The node in the workspace, or else the one that history has.
+    let mut found = None;
+    for &key in &candidates {
+        if found.is_none() && snapshot.get_node(key)?.is_some() {
+            found = Some((key, repo.blame(key)?));
         }
     }
-    let node_key = node_key?;
+    for &key in &candidates {
+        if found.is_none() {
+            let commits = repo.blame(key)?;
+            found = (!commits.is_empty()).then_some((key, commits));
+        }
+    }
+    let (node_key, commits) = match (found, &declared) {
+        (Some(found), _) => found,
+        (None, Ok(key)) => (key, Vec::new()),
+        (None, Err(_)) => return declared.map(|_| ()),
+    };
     if commits.is_empty() {
         // Distinguish "never existed" (the get-node precedent: not found,
         // nonzero) from "exists only uncommitted in the workspace" (a real
         // fact with no history yet — say so, exit 0).
-        let exists = repo.workspace_snapshot()?.get_node(&node_key)?.is_some();
-        if !exists {
+        if snapshot.get_node(node_key)?.is_none() {
             if json {
                 emit_json(&Json::Null);
             }
@@ -733,12 +731,11 @@ fn blame(
             emit_json(&Json::Array(Vec::new()));
         } else {
             // Echo the key actually probed, not the raw argument — a value
-            // read as an integer ('007' -> 7) must
-            // not echo a key that was never looked up (the get-node and
-            // acetone.blame conventions).
+            // read as another type must not echo a key that was never looked
+            // up (the get-node convention).
             outln!(
                 "no committed history: {} exists only in the uncommitted workspace",
-                sanitise_line(&format_node_key(&node_key))
+                sanitise_line(&format_node_key(node_key))
             );
         }
         return Ok(());
@@ -1126,50 +1123,81 @@ fn label_def(
         }))
 }
 
-/// The nodes that `key` may name for `label`, whose key is one property, the
-/// likeliest first.
+/// What a key argument can name.
+struct KeyReadings {
+    /// The key exactly as it is written, if `declared` is not the same.
+    written: Option<NodeKey>,
+    /// The key as the types that the label declares read it, or why they
+    /// cannot.
+    declared: Result<NodeKey>,
+}
+
+/// Read `text` as a key of `label`: a literal, or a list of literals with one
+/// for each property of the key (ADR-0114).
 ///
-/// `key` is read as the type the label declares. A `float` property also
-/// admits an integer, and a query stores one as it is, so `8` can name a node
-/// whose key is the integer too. It is then the only reading of an integer
-/// that no float holds. The error, for a key that no reading allows, is that
-/// of the declared type.
+/// The two readings differ where a property's type converts what is written. A
+/// `float` property also admits an integer, and a query stores one as it is,
+/// so `8` can name a node whose key is `8.0` or one whose key is `8`.
 fn key_readings(
     snapshot: &acetone_core::Snapshot<'_>,
     label: &str,
-    key: &str,
-) -> Result<(Result<NodeKey>, Option<NodeKey>)> {
-    let def = label_def(snapshot, label)?;
-    let declared = def.as_ref().and_then(|def| match def.key() {
-        [name] => def.types().get(name).copied(),
-        _ => None,
-    });
-    let read = |declared| {
-        let value = parse_value(key, declared)
-            .with_context(|| format!("reading the key of label {label:?}"))?;
-        NodeKey::new(label, vec![value])
-            .with_context(|| format!("building key for label {label:?}"))
+    text: &str,
+) -> Result<KeyReadings> {
+    let reading = || format!("reading the key of label {label:?}");
+    let values = match read_literal(text, None).with_context(reading)? {
+        Value::List(values) => values,
+        value => vec![value],
     };
-    let integer = (declared == Some(acetone_core::model::schema::PropertyType::Float))
-        .then(|| read(None).ok())
-        .flatten()
-        .filter(|node| matches!(node.key(), [Value::Int(_)]));
-    Ok((read(declared), integer))
+    let written = NodeKey::new(label, values.clone()).with_context(reading)?;
+    let Some(def) = label_def(snapshot, label)? else {
+        return Ok(KeyReadings {
+            written: None,
+            declared: Ok(written),
+        });
+    };
+    if values.len() != def.key().len() {
+        let names: Vec<String> = def.key().iter().map(|name| format_label(name)).collect();
+        bail!(
+            "label {} has the key ({}), which takes {} value(s), not {}{}",
+            format_label(label),
+            names.join(", "),
+            names.len(),
+            values.len(),
+            if names.len() > 1 {
+                "; give them as a list, such as '[\"a\", 1]'"
+            } else {
+                ""
+            }
+        );
+    }
+    let coerce = |(value, name): (Value, &String)| match def.types().get(name) {
+        Some(declared) => declared
+            .coerce(value)
+            .with_context(|| format!("key property {}", format_label(name))),
+        None => Ok(value),
+    };
+    let declared = values
+        .into_iter()
+        .zip(def.key())
+        .map(coerce)
+        .collect::<Result<Vec<_>>>()
+        .and_then(|values| Ok(NodeKey::new(label, values)?))
+        .with_context(reading);
+    let same = declared.as_ref().is_ok_and(|key| *key == written);
+    Ok(KeyReadings {
+        written: (!same).then_some(written),
+        declared,
+    })
 }
 
-/// The node that `key` names for `label`: one that is in the workspace, by
-/// any reading of the key, or else the key a new node would have.
-fn single_key(repo: &Repository, label: &str, key: &str) -> Result<NodeKey> {
+/// The node that `text` names for `label`: the one in the workspace with the
+/// key as it is written, or else the key as the declared types read it.
+fn read_key(repo: &Repository, label: &str, text: &str) -> Result<NodeKey> {
     let snapshot = repo.workspace_snapshot()?;
-    let (node, integer) = key_readings(&snapshot, label, key)?;
-    if let Ok(node) = &node
-        && snapshot.get_node(node)?.is_some()
-    {
-        return Ok(node.clone());
-    }
-    match integer {
-        Some(integer) if snapshot.get_node(&integer)?.is_some() => Ok(integer),
-        _ => node,
+    let KeyReadings { written, declared } = key_readings(&snapshot, label, text)?;
+    match written {
+        Some(written) if snapshot.get_node(&written)?.is_some() => Ok(written),
+        _ => declared,
     }
 }
 
@@ -2151,19 +2179,11 @@ fn rekey(
     message: &str,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let old = single_key(&repo, label, old_key)?;
-    let new = single_key(&repo, label, new_key)?;
-    let rekeyed = repo.rekey(&old, &new, message);
-    if let Err(acetone_core::graph::GraphError::KeyLengthMismatch { key, .. }) = &rekeyed {
-        let names: Vec<String> = key.iter().map(|name| format_label(name)).collect();
-        bail!(
-            "cannot rekey a {} node: this command takes a key of one property, and the label's \
-             key is ({})",
-            format_label(label),
-            names.join(", ")
-        );
-    }
-    let commit = rekeyed.with_context(|| format!("rekeying {}", format_node_key(&old)))?;
+    let old = read_key(&repo, label, old_key)?;
+    let new = read_key(&repo, label, new_key)?;
+    let commit = repo
+        .rekey(&old, &new, message)
+        .with_context(|| format!("rekeying {}", format_node_key(&old)))?;
     outln!(
         "rekeyed {} -> {} in {}",
         format_node_key(&old),
@@ -2208,16 +2228,21 @@ fn put_node(
     props: &[String],
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(&repo, label, key)?;
+    let node_key = read_key(&repo, label, key)?;
     let def = label_def(&repo.workspace_snapshot()?, label)?;
     let mut properties = BTreeMap::new();
     for raw in props {
         let (name, value) = parse_kv(raw, "--prop")?;
         let declared = def.as_ref().and_then(|def| def.types().get(name).copied());
-        let value = parse_value(value, declared).with_context(|| match declared {
+        let value = read_literal(value, declared).with_context(|| match declared {
             Some(ty) => format!("--prop {} (declared {})", format_label(name), ty.as_str()),
             None => format!("--prop {}", format_label(name)),
         })?;
+        // A null property is one that is not there, as in Cypher.
+        if value == Value::Null {
+            properties.remove(name);
+            continue;
+        }
         properties.insert(name.to_owned(), value);
     }
     let record = NodeRecord::new(std::iter::empty::<String>(), properties);
@@ -2381,7 +2406,7 @@ fn get_node(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(&repo, label, key)?;
+    let node_key = read_key(&repo, label, key)?;
     let snapshot = repo.workspace_snapshot()?;
     match snapshot.get_node(&node_key)? {
         // Absence is a non-zero exit so scripts can detect it. On the JSON
@@ -2399,10 +2424,7 @@ fn get_node(
                 emit_json(&node_to_json(&node_key, &record));
                 return Ok(());
             }
-            // Echo the canonical parsed key, not the raw argument: the two
-            // agree today (single-column keys only), but this stays
-            // correct if a richer key grammar ever changes how a raw
-            // argument maps to a value.
+            // Echo the key that was looked up, not the raw argument.
             outln!("node: {}", format_node_key(&node_key));
             // Secondary labels are repository-controlled and content-
             // unvalidated: escape each like every other label.
@@ -2453,8 +2475,8 @@ fn put_edge(
     let repo = open(repo_path, graph)?;
     // Everything below is read from the workspace this transaction locked.
     let mut txn = repo.begin_write()?;
-    let src = single_key(&repo, src_label, src_key)?;
-    let dst = single_key(&repo, dst_label, dst_key)?;
+    let src = read_key(&repo, src_label, src_key)?;
+    let dst = read_key(&repo, dst_label, dst_key)?;
     let disc = edge_discriminator(&repo, rtype, disc)?;
     let edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
@@ -2505,7 +2527,12 @@ fn edge_discriminator(repo: &Repository, rtype: &str, given: Option<&str>) -> Re
              boolean, integer, float or string"
         );
     }
-    parse_value(given, declared).with_context(|| format!("reading the discriminator {name:?}"))
+    let value = read_literal(given, declared)
+        .with_context(|| format!("reading the discriminator {name:?}"))?;
+    if value == Value::Null {
+        bail!("discriminator property {name:?} of relationship type {rtype:?} cannot be null");
+    }
+    Ok(value)
 }
 
 fn list_nodes(
