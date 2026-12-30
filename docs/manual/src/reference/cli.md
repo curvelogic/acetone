@@ -278,8 +278,9 @@ results, and declared types do not close the shape (ADR-0070).
 Redeclaring a relationship type **replaces its whole definition**, and the
 CLI cannot express a discriminator or existence constraint — so redeclaring a
 type that was given a discriminator through the library would drop it, and is
-therefore **refused while relationships of that type exist** (change it with
-an explicit `migrate`).
+therefore **refused while relationships of that type exist**. To change it,
+[delete them, change the declaration with `schema apply`, and create them
+again](../working/parallel-relationships.md#changing-the-discriminator-later).
 
 ### `acetone schema apply <FILE> [--dry-run]`
 
@@ -542,8 +543,10 @@ reachability and prolly-tree structure for every version reachable from
 workspaces, branches, tags and a detached `HEAD`; that every record decodes;
 that the reverse edge map and every index are exactly what the edges and nodes
 imply; and that the node, edge, reverse edge and index maps are stored in
-canonical form. All of those are errors. Declared-constraint breaches, and nodes
-that contradict their label's key, are advisories. A check that damage elsewhere
+canonical form. All of those are errors. Declared-constraint breaches, nodes that
+contradict their label's key, and relationships
+[without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
+their type declares are advisories. A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits non-zero when any error-severity finding exists,
@@ -588,8 +591,8 @@ finishes moving that run's branches and tags first.)
 
 Low-level single-entity tools, useful for scripting and repair. They
 deliberately cover less than Cypher does: `put-node`, `get-node` and `rekey`
-handle single-column keys only, and `put-edge` sets no properties and no
-discriminator.
+handle single-column keys only, and `put-edge` sets no properties
+but a discriminator.
 
 Keys and `--prop` values are read as the type the schema declares for the
 property, exactly as `import` reads a CSV cell (see
@@ -610,9 +613,12 @@ path.
 Look up a node by label and key. With `--json`, prints the node object — or
 `null` on a miss, with a non-zero exit.
 
-### `acetone put-edge <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY>`
+### `acetone put-edge <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY> [--disc VALUE]`
 
-Insert or replace an edge between two existing nodes.
+Insert or replace an edge between two existing nodes. A relationship type that
+[declares a discriminator](../working/parallel-relationships.md) needs its value,
+with `--disc`; any other type refuses one. The value is read as a node's key is:
+as the declared type, or else by its shape.
 
 ### `acetone list-nodes [-l <LABEL>]`
 

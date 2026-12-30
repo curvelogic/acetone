@@ -2835,8 +2835,8 @@ fn check_first_key_declarations(
 /// parallel edges are distinct — so a silent change (including the wipe
 /// `declare-rel-type` performs by construction, since the CLI cannot
 /// express a discriminator) would falsify declarations and violate spec
-/// §2's parallel-edge rule without any writer noticing. Such a change needs
-/// an explicit `migrate`.
+/// §2's parallel-edge rule without any writer noticing. Such a change
+/// needs the relationships deleted first and created again after it.
 ///
 /// The judgement is by provenance, as at merge time (ADR-0082): a type's
 /// discriminator *changes* when its effective declaration differs between

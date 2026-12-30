@@ -174,8 +174,14 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             rtype,
             dst_label,
             dst_key,
+            disc,
         } => put_edge(
-            repo_path, graph, &src_label, &src_key, &rtype, &dst_label, &dst_key,
+            repo_path,
+            graph,
+            (&src_label, &src_key),
+            &rtype,
+            (&dst_label, &dst_key),
+            disc.as_deref(),
         ),
         Command::ListNodes { label, json } => list_nodes(repo_path, graph, label.as_deref(), json),
         Command::Query {
@@ -2419,27 +2425,67 @@ fn node_to_json(key: &NodeKey, record: &NodeRecord) -> Json {
 fn put_edge(
     repo_path: &Path,
     graph: Option<&str>,
-    src_label: &str,
-    src_key: &str,
+    (src_label, src_key): (&str, &str),
     rtype: &str,
-    dst_label: &str,
-    dst_key: &str,
+    (dst_label, dst_key): (&str, &str),
+    disc: Option<&str>,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
+    // Everything below is read from the workspace this transaction locked.
+    let mut txn = repo.begin_write()?;
     let src = single_key(&repo, src_label, src_key)?;
     let dst = single_key(&repo, dst_label, dst_key)?;
-    let edge_key = EdgeKey::new(src, rtype, dst, Value::Null).context("building edge key")?;
+    let disc = edge_discriminator(&repo, rtype, disc)?;
+    let edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
-    let mut txn = repo.begin_write()?;
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
-    outln!(
-        "put edge {} -{}-> {}",
-        format_node_key(edge_key.src()),
-        format_label(edge_key.rtype()),
-        format_node_key(edge_key.dst()),
-    );
+    outln!("put edge {}", format_edge_key(&edge_key));
     Ok(())
+}
+
+/// The discriminator of a relationship of type `rtype`, by the rule Cypher and
+/// `import` follow (spec §2): a type that declares one needs a value, and no
+/// other type takes one.
+fn edge_discriminator(repo: &Repository, rtype: &str, given: Option<&str>) -> Result<Value> {
+    use acetone_core::model::schema::{PropertyType, SchemaEntry};
+    let def = repo
+        .workspace_snapshot()?
+        .schema_entries()?
+        .into_iter()
+        .find_map(|entry| match entry {
+            SchemaEntry::RelType { name, def } if name == rtype => Some(def),
+            _ => None,
+        });
+    let declared = def
+        .as_ref()
+        .and_then(|def| Some((def.discriminator()?, def)));
+    let ((name, def), given) = match (declared, given) {
+        (None, None) => return Ok(Value::Null),
+        (None, Some(_)) => bail!(
+            "relationship type {rtype:?} declares no discriminator, so its relationships \
+             cannot carry one: declare one with `schema apply`, or leave out --disc"
+        ),
+        (Some((name, _)), None) => bail!(
+            "relationship type {rtype:?} declares discriminator property {name:?}: give \
+             its value with --disc"
+        ),
+        (Some(declared), Some(given)) => (declared, given),
+    };
+    let declared = def.types().get(name).copied();
+    if !matches!(
+        declared,
+        None | Some(
+            PropertyType::Bool | PropertyType::Int | PropertyType::Float | PropertyType::String
+        )
+    ) {
+        bail!(
+            "discriminator property {name:?} of relationship type {rtype:?} is declared \
+             with a type that cannot form relationship identity: discriminators must be \
+             boolean, integer, float or string"
+        );
+    }
+    parse_value(given, declared).with_context(|| format!("reading the discriminator {name:?}"))
 }
 
 fn list_nodes(

@@ -208,3 +208,265 @@ fn edge_import_without_disc_into_a_discriminated_type_is_refused() {
     ));
     assert_eq!(rows, "r.source\nmanifest\nscanner\n");
 }
+
+/// A repository with nodes 1 and 2, and these relationship types: `CITES`,
+/// whose discriminator `run` is a string; `COPIES`, whose discriminator `n`
+/// has no declared type; `DATED`, whose discriminator is a date; and `PLAIN`,
+/// which has none.
+fn repo_for_put_edge() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    init(&repo);
+    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
+    for id in ["1", "2"] {
+        ok(&acetone(&repo, &["put-node", "Doc", id]));
+    }
+    let doc = dir.path().join("schema.json");
+    std::fs::write(
+        &doc,
+        r#"{"relationship_types": [
+            {"name": "CITES", "discriminator": "run", "types": {"run": "string"}},
+            {"name": "COPIES", "discriminator": "n"},
+            {"name": "DATED", "discriminator": "on", "types": {"on": "date"}},
+            {"name": "PLAIN"}
+        ]}"#,
+    )
+    .expect("write doc");
+    ok(&acetone(&repo, &["schema", "apply", doc.to_str().unwrap()]));
+    (dir, repo)
+}
+
+/// acetone-d5is.16: `put-edge` holds the rule that Cypher and `import` hold.
+#[test]
+fn put_edge_takes_the_discriminator_its_type_declares() {
+    let (_dir, repo) = repo_for_put_edge();
+    let put = |rtype: &str, disc: &[&str]| {
+        let mut args = vec!["put-edge", "Doc", "1", rtype, "Doc", "2"];
+        args.extend(disc);
+        acetone(&repo, &args)
+    };
+    let refused = |rtype: &str, disc: &[&str], why: &str| {
+        let out = put(rtype, disc);
+        assert!(!out.status.success(), "{rtype} {disc:?}: {}", stdout(&out));
+        assert!(stderr(&out).contains(why), "{}", stderr(&out));
+    };
+    refused("CITES", &[], "declares discriminator property \"run\"");
+    refused("PLAIN", &["--disc", "x"], "declares no discriminator");
+    refused("UNDECLARED", &["--disc", "x"], "declares no discriminator");
+    refused(
+        "DATED",
+        &["--disc", "2026-01-02"],
+        "cannot form relationship identity",
+    );
+
+    // Read as the declared type: a string, although it looks like a number.
+    let out = ok(&put("CITES", &["--disc", "7"]));
+    assert_eq!(
+        out,
+        "put edge \"Doc\" [1] -\"CITES\"-> \"Doc\" [2] [\"7\"]\n"
+    );
+    // Without one, by its shape, a negative number included.
+    let out = ok(&put("COPIES", &["--disc", "-7"]));
+    assert_eq!(out, "put edge \"Doc\" [1] -\"COPIES\"-> \"Doc\" [2] [-7]\n");
+    // Another value is another relationship; the same value is the same one.
+    ok(&put("CITES", &["--disc", "8"]));
+    ok(&put("CITES", &["--disc", "8"]));
+    let count = ok(&acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH ()-[r:CITES]->() RETURN count(r) AS c",
+            "--format",
+            "json",
+        ],
+    ));
+    assert!(count.contains('2'), "{count}");
+    let out = ok(&put("PLAIN", &[]));
+    assert_eq!(out, "put edge \"Doc\" [1] -\"PLAIN\"-> \"Doc\" [2]\n");
+    assert!(ok(&acetone(&repo, &["fsck"])).contains("clean"));
+}
+
+/// acetone-d5is.17: a relationship stored without its discriminator, as
+/// earlier versions let `put-edge` and `import` do, is named by `fsck`, and the
+/// manual's repair mends the workspace but not the commit.
+#[test]
+fn fsck_names_a_relationship_without_its_discriminator() {
+    use acetone_core::model::Value;
+    use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
+    use acetone_core::model::records::EdgeRecord;
+
+    let (_dir, repo) = repo_for_put_edge();
+    ok(&acetone(
+        &repo,
+        &[
+            "put-edge", "Doc", "2", "CITES", "Doc", "1", "--disc", "sound",
+        ],
+    ));
+    ok(&acetone(
+        &repo,
+        &["put-edge", "Doc", "1", "PLAIN", "Doc", "2"],
+    ));
+    assert!(ok(&acetone(&repo, &["fsck"])).contains("clean"));
+    {
+        let library = acetone_core::graph::repo::Repository::open(&repo).expect("open");
+        let doc = |id| NodeKey::new("Doc", vec![Value::Int(id)]).expect("key");
+        let mut txn = library.begin_write().expect("begin");
+        for rtype in ["CITES", "COPIES"] {
+            let key = EdgeKey::new(doc(1), rtype, doc(2), Value::Null).expect("edge");
+            let seen = [("seen".to_owned(), Value::String("May".into()))];
+            txn.put_edge(&key, &EdgeRecord::new(seen.into()))
+                .expect("put");
+        }
+        txn.save().expect("save");
+    }
+    let advisories = |out: &str| -> Vec<String> {
+        let lines = out.lines().filter(|l| l.starts_with("[advisory]"));
+        lines.map(str::to_owned).collect()
+    };
+    let out = ok(&acetone(&repo, &["fsck"]));
+    let found = advisories(&out);
+    assert_eq!(found.len(), 2, "{out}");
+    assert!(
+        found[0].starts_with("[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: "),
+        "{out}"
+    );
+    assert!(
+        found[0].contains(
+            "relationship \"Doc\" [1] -\"CITES\"-> \"Doc\" [2] has no value for \"run\", the \
+             discriminator its type declares; delete it and create it again with one"
+        ),
+        "{out}"
+    );
+    assert!(found[1].contains("has no value for \"n\""), "{out}");
+    ok(&acetone(&repo, &["commit", "-m", "without"]));
+
+    for (rtype, name) in [("CITES", "run"), ("COPIES", "n")] {
+        let repair = format!(
+            "MATCH (a:Doc {{id: 1}})-[r:{rtype}]->(b:Doc {{id: 2}}) WHERE r.{name} IS NULL \
+             CREATE (a)-[:{rtype} {{{name}: 'x', seen: r.seen}}]->(b) DELETE r"
+        );
+        let out = ok(&acetone(&repo, &["query", &repair]));
+        assert!(
+            out.contains("1 relationship created, 1 relationship deleted"),
+            "{out}"
+        );
+    }
+    let kept = ok(&acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH ()-[r]->() WHERE r.seen = 'May' RETURN type(r), r.run, r.n",
+        ],
+    ));
+    assert!(kept.contains("2 rows"), "{kept}");
+    let out = ok(&acetone(&repo, &["fsck"]));
+    let found = advisories(&out);
+    assert_eq!(found.len(), 2, "the commit keeps them: {out}");
+    for line in &found {
+        assert!(line.starts_with("[advisory] commit"), "{out}");
+        assert!(
+            line.contains("a commit cannot be corrected, only a later one"),
+            "{out}"
+        );
+    }
+}
+
+/// An import without `--disc` left the discriminator's value in the record,
+/// where a query shows the key's null instead. `fsck` gives the value, so that
+/// the repair can keep it.
+#[test]
+fn fsck_gives_a_discriminator_that_only_the_record_holds() {
+    use acetone_core::model::Value;
+    use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
+    use acetone_core::model::records::EdgeRecord;
+
+    let (_dir, repo) = repo_for_put_edge();
+    {
+        let library = acetone_core::graph::repo::Repository::open(&repo).expect("open");
+        let doc = |id| NodeKey::new("Doc", vec![Value::Int(id)]).expect("key");
+        let mut txn = library.begin_write().expect("begin");
+        for (src, dst, run) in [
+            (1, 2, Value::String("kept \u{202e}".into())),
+            (2, 1, Value::Null),
+        ] {
+            let key = EdgeKey::new(doc(src), "CITES", doc(dst), Value::Null).expect("edge");
+            let record = EdgeRecord::new([("run".to_owned(), run)].into());
+            txn.put_edge(&key, &record).expect("put");
+        }
+        txn.save().expect("save");
+    }
+    let shown = ok(&acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH ()-[r:CITES]->() WHERE r.run IS NULL RETURN count(r) AS nulls",
+        ],
+    ));
+    assert!(
+        shown.contains("2 "),
+        "a query cannot see the value: {shown}"
+    );
+    let with_value = "\"Doc\" [1] -\"CITES\"-> \"Doc\" [2] has no value for \"run\", the \
+                      discriminator its type declares (it holds \"kept \\u{202e}\" as a \
+                      property, which a query shows as null); ";
+    let without = "\"Doc\" [2] -\"CITES\"-> \"Doc\" [1] has no value for \"run\", the \
+                   discriminator its type declares; ";
+    let out = ok(&acetone(&repo, &["fsck"]));
+    let remedy = "delete it and create it again with";
+    assert!(
+        out.contains(&format!("{with_value}{remedy} that value\n")),
+        "{out}"
+    );
+    assert!(out.contains(&format!("{without}{remedy} one\n")), "{out}");
+
+    // Once committed, the commit is named with the value too.
+    ok(&acetone(&repo, &["commit", "-m", "hidden"]));
+    ok(&acetone(
+        &repo,
+        &["query", "MATCH ()-[r:CITES]->() DELETE r"],
+    ));
+    let out = ok(&acetone(&repo, &["fsck"]));
+    let remedy = "a commit cannot be corrected, only a later one";
+    assert!(out.contains(&format!("{with_value}{remedy}")), "{out}");
+    assert!(out.contains(&format!("{without}{remedy}")), "{out}");
+}
+
+/// acetone-d5is.14: the refusal to change a discriminator in use names a
+/// procedure that works. It used to say `migrate`, which cannot do it.
+#[test]
+fn the_refusal_to_change_a_discriminator_says_what_to_do() {
+    let (dir, repo) = repo_for_put_edge();
+    ok(&acetone(
+        &repo,
+        &["put-edge", "Doc", "1", "CITES", "Doc", "2", "--disc", "a"],
+    ));
+    let doc = dir.path().join("changed.json");
+    std::fs::write(
+        &doc,
+        r#"{"relationship_types": [{"name": "CITES", "discriminator": "page"}]}"#,
+    )
+    .expect("write doc");
+    let apply = ["schema", "apply", doc.to_str().unwrap()];
+    for args in [&apply[..], &["declare-rel-type", "CITES"]] {
+        let out = acetone(&repo, args);
+        assert!(!out.status.success(), "{}", stdout(&out));
+        let err = stderr(&out);
+        assert!(
+            err.contains(
+                "Delete the relationships, change the declaration with `schema apply`, and \
+                 create them again"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("migrate"), "{err}");
+    }
+    ok(&acetone(
+        &repo,
+        &["query", "MATCH ()-[r:CITES]->() DELETE r"],
+    ));
+    ok(&acetone(&repo, &apply));
+    ok(&acetone(
+        &repo,
+        &["put-edge", "Doc", "1", "CITES", "Doc", "2", "--disc", "3"],
+    ));
+}

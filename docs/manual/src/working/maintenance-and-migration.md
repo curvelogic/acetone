@@ -35,7 +35,9 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
 - **derived data** — the reverse edge map is exactly the one `edges_fwd`
   implies, and each index exactly the one the nodes map implies;
 - **schema constraints** — nodes breaching a declared `--require` or
-  `--unique` constraint are named, per version;
+  `--unique` constraint are named, per version, and so are relationships
+  [without the discriminator](parallel-relationships.md#a-relationship-without-its-discriminator)
+  their type declares;
 - **declared keys** — nodes that
   [contradict their label's key](schema-and-indexes.md#a-node-that-contradicts-its-key)
   are named, per version.

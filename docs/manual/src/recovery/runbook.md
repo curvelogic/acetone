@@ -83,7 +83,9 @@ So is a chunk that its version does not anchor (*incomplete anchor tree*): it is
 still there, but a `git gc` could delete it. Run `acetone reindex` for one in the
 workspace, `acetone migrate` for one in a commit.
 The advisory kinds are constraint breaches, nodes that contradict their label's
-key, and "nothing to verify" refs.
+key, relationships
+[without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
+their type declares, and "nothing to verify" refs.
 
 ## A stale writer lock
 

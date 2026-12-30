@@ -674,7 +674,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Insert or replace an edge (plumbing; no properties, no discriminator).
+    /// Insert or replace an edge (plumbing; no properties).
     PutEdge {
         /// Source node's primary label.
         src_label: String,
@@ -686,6 +686,11 @@ pub enum Command {
         dst_label: String,
         /// Destination node's key value.
         dst_key: String,
+        /// The value of the discriminator, for a relationship type that
+        /// declares one (same parsing rule as a key). Such a type needs it, and
+        /// any other type refuses it.
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
+        disc: Option<String>,
     },
     /// List nodes, in key order.
     ListNodes {
