@@ -26,7 +26,7 @@ A quick index:
 | `fsck` says an index or `edges_rev` disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
 | `fsck` reports a ref/commit error or advisory | [Damaged refs](#damaged-refs) |
 | `status` suddenly says `(no commits yet)` | [HEAD names a missing branch](#head-names-a-branch-that-does-not-exist) |
-| Dirty with changes you never made, after a crash | [Interrupted checkout](#an-interrupted-checkout) |
+| `status` says the workspace is at another commit | [Interrupted checkout or merge](#an-interrupted-checkout-or-merge) |
 | You committed (or wrote) something you regret | [Undoing changes](#undoing-changes-the-happy-side-of-the-runbook) |
 | `gc` refuses to run | [gc refuses while worktrees exist](#gc-refuses-while-linked-worktrees-exist) |
 | Preparing for all of the above | [Backup and restore](#backup-and-restore) |
@@ -465,6 +465,7 @@ $ acetone status
 On branch mian
 HEAD: (no commits yet)
 workspace: dirty
+  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. HEAD names a branch with no commits: check out the branch you meant
 nodes: 12, edges: 15, schema entries: 7
 ```
 
@@ -495,52 +496,30 @@ keeps them, because `main` is still at the commit they started from. If `main`
 has moved since, see
 [Several worktrees](../working/history-branch-merge.md#several-worktrees).
 
-## An interrupted checkout
+## An interrupted checkout or merge
 
-**Symptom.** A `checkout` was interrupted (crash, kill, power loss).
-`status` reports the *old* branch, dirty, with "uncommitted changes" you do
-not remember making — and checking out any *other* branch refuses:
+**Symptom.** A `checkout` or a `merge` was interrupted (crash, kill, power
+loss). `status` reports a dirty workspace, and says which commit it is really
+at:
 
 ```console
 $ acetone status
 On branch audit
 HEAD: 18ce05c10ca544fa65718ef15ada5d115fa538a6
 workspace: dirty
+  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. If a checkout or a merge was interrupted, run it again to finish it. `acetone discard` goes back to HEAD
 nodes: 12, edges: 15, schema entries: 7
-$ acetone checkout audit
-error: checking out branch "audit": workspace has uncommitted changes; commit them first
 ```
 
-**What happened.** `checkout` makes two ref updates: first it resets the
-workspace to the target branch's committed state, then it moves HEAD. An
-interruption between the two leaves the workspace holding the *target*
-branch's content while HEAD still names the *old* branch — which reads as
-"dirty on the old branch". (We constructed this state deliberately — a full
-`checkout main` from `audit`, then winding HEAD back — which is exactly the
-state a kill between the two updates leaves.)
+**What happened.** Both commands move the workspace first, and then HEAD (a
+checkout) or the branch (a merge). An interruption between the two leaves the
+workspace at the commit it was going to, while HEAD still says where it was.
+Here a `checkout main` stopped halfway. Nothing is lost, and there is no
+uncommitted work: if `status` does not have that extra line, you are not in
+this scenario, and the changes are real ones.
 
-**Diagnosis.** The fingerprint is that the "uncommitted changes" are
-precisely the checkout target's committed state. Here HEAD claims `audit`
-(whose commit set `edge1.audited`), but the workspace shows `main`'s
-content:
-
-```console
-$ acetone query 'MATCH (h:Host {name: "edge1"}) RETURN h.audited'
-┌───────────┐
-│ h.audited │
-├───────────┤
-│ NULL      │
-└───────────┘
-1 row
-```
-
-If instead the workspace holds real uncommitted work you recognise, you are
-not in this scenario — you are just dirty; commit and carry on.
-
-**Recovery.** Run the same checkout again. Because the workspace already
-holds exactly the target's committed content, nothing can be discarded — the
-dirty guard measures content, not the flag — so the re-run simply completes
-the interrupted move of HEAD:
+**Recovery.** Run the same command again. It sees that the workspace holds
+nothing that could be lost, and finishes:
 
 ```console
 $ acetone checkout main
@@ -554,11 +533,16 @@ $ acetone fsck
 fsck: clean
 ```
 
-Checking out any branch whose content differs still refuses, as the symptom
-showed — the guard narrows only when it can prove nothing is lost.
+For a merge, `acetone merge` of the same branch, with the message you want. To
+give the checkout or merge up instead, `acetone discard`.
 
-Nor can a `commit` do harm from the interrupted state: it refuses, because the
-workspace started from the target's commit and not from the old branch's.
+Any other `checkout` or `merge` is refused until you do one of these, and so is
+`commit`: the workspace did not start from the commit HEAD is at.
+
+If nothing was interrupted, something other than acetone moved the branch; see
+[Several worktrees](../working/history-branch-merge.md#several-worktrees). (A
+merge that stopped on conflicts was not interrupted: `status` shows a `merge:`
+line, and [A merge gone wrong](#a-merge-gone-wrong) applies.)
 
 ## Undoing changes: the happy side of the runbook
 
