@@ -51,8 +51,9 @@ All three rounded, or could: an integer above 2^53 in a `float` column, and
 A `float` property admits a stored integer (ADR-0066), and a query stores one
 as it is. A plumbing key for such a label therefore names the node with the
 integer key where that is the one that exists, or for `blame` existed. That
-holds too for an integer that no float holds, which only a query can have
-stored there; `put-node` refuses to add a node under one.
+holds too for an integer that no float holds, which a query or an earlier
+version's `put-node` can have stored there; `put-node` now refuses to add a
+node under one.
 
 `acetone.blame('S', '007')` still reads its key by the old rule until
 `acetone-rrbj.6`, so it differs from `acetone blame S 007` where the key is

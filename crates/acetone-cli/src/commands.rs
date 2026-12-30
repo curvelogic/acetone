@@ -662,15 +662,21 @@ fn blame(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    // The node may be gone from the workspace, so its history says which
-    // reading of the key names it.
     let mut node_key = single_key(&repo, label, key);
     let mut commits = match &node_key {
         Ok(node_key) => repo.blame(node_key)?,
         Err(_) => Vec::new(),
     };
+    // If the workspace has no such node, its history says which reading of
+    // the key names it.
+    let snapshot = repo.workspace_snapshot()?;
+    let gone = match &node_key {
+        Ok(node_key) => snapshot.get_node(node_key)?.is_none(),
+        Err(_) => true,
+    };
     if commits.is_empty()
-        && let (_, Some(integer)) = key_readings(&repo.workspace_snapshot()?, label, key)?
+        && gone
+        && let (_, Some(integer)) = key_readings(&snapshot, label, key)?
     {
         commits = repo.blame(&integer)?;
         if !commits.is_empty() {
