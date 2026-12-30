@@ -538,6 +538,33 @@ fn merge_of_identical_sides_is_that_side() {
     assert_eq!(out.root, base);
 }
 
+proptest! {
+    #![proptest_config(cases(64))]
+
+    /// A side that did not change leaves the other as the answer, whatever is
+    /// in it, and no tree is read to find that out.
+    #[test]
+    fn a_merge_with_an_unchanged_side_reads_nothing(
+        base in proptest::collection::btree_map(vec(any::<u8>(), 1..12), value(), 0..200),
+        other in proptest::collection::btree_map(vec(any::<u8>(), 1..12), value(), 0..200),
+    ) {
+        let store = MemStore::new();
+        let (base, other) = (build(&store, &base), build(&store, &other));
+        for (b, ours, theirs, expected) in [
+            (&base, &base, &other, &other),
+            (&base, &other, &base, &other),
+            (&base, &other, &other, &other),
+            (&base, &base, &base, &base),
+        ] {
+            store.reset_counters();
+            let outcome = merge(&store, b, ours, theirs).expect("merge");
+            prop_assert_eq!(&outcome.root, expected);
+            prop_assert!(outcome.conflicts.is_empty());
+            prop_assert_eq!((store.reads(), store.writes()), (0, 0));
+        }
+    }
+}
+
 #[test]
 fn params_mismatch_is_a_typed_error() {
     let store = MemStore::new();

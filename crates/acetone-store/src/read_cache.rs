@@ -6,7 +6,15 @@ use bytes::Bytes;
 
 use crate::hash::Hash;
 
-/// Recently read chunks, up to a number of bytes.
+/// What keeping a chunk takes beyond its bytes, roughly: a hash and a handle in
+/// each of the map's slots, over half of which may be empty, and the allocations'
+/// own records. It matters only where chunks are tiny, as a crafted repository
+/// can make them.
+const PER_CHUNK: usize = 256;
+
+/// Recently read chunks, up to a number of bytes, [`PER_CHUNK`] included.
+///
+/// A chunk is counted by its length, so it must hold no more memory than that.
 ///
 /// Two halves: a chunk is put in the new one, and when that is full the old
 /// one is dropped and the new one takes its place. A chunk found in the old
@@ -39,16 +47,17 @@ impl ReadCache {
     }
 
     pub(crate) fn insert(&mut self, hash: Hash, data: Bytes) {
-        if data.len() > self.half {
+        let size = data.len() + PER_CHUNK;
+        if size > self.half {
             return;
         }
-        if self.held + data.len() > self.half {
+        if self.held + size > self.half {
             self.old = std::mem::take(&mut self.new);
             self.held = 0;
         }
-        self.held += data.len();
+        self.held += size;
         if let Some(before) = self.new.insert(hash, data) {
-            self.held -= before.len();
+            self.held -= before.len() + PER_CHUNK;
         }
     }
 }
@@ -63,7 +72,7 @@ mod tests {
 
     #[test]
     fn it_keeps_what_is_used_and_stays_within_its_bound() {
-        let mut cache = ReadCache::new(100);
+        let mut cache = ReadCache::new(10 * (10 + PER_CHUNK));
         for n in 0..50 {
             cache.insert(hash(n), Bytes::from(vec![n; 10]));
             // In use throughout, so never dropped.
@@ -72,14 +81,14 @@ mod tests {
                 .new
                 .values()
                 .chain(cache.old.values())
-                .map(Bytes::len)
+                .map(|data| data.len() + PER_CHUNK)
                 .sum();
-            assert!(held <= 100, "{held}");
+            assert!(held <= 10 * (10 + PER_CHUNK), "{held}");
         }
         assert!(cache.get(&hash(49)).is_some());
         assert!(cache.get(&hash(1)).is_none());
         // More than a half can hold.
-        cache.insert(hash(60), Bytes::from(vec![0; 51]));
+        cache.insert(hash(60), Bytes::from(vec![0; 5 * (10 + PER_CHUNK)]));
         assert!(cache.get(&hash(60)).is_none());
     }
 }

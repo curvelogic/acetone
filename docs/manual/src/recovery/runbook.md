@@ -204,7 +204,7 @@ error:
 
 ```console
 $ acetone query 'MATCH (s:Service) RETURN s.name, s.version ORDER BY s.name'
-error: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+error: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 ```
 
 This is what disk-level damage looks like: a graph chunk is stored as a git
@@ -216,9 +216,9 @@ depends on it:
 
 ```console
 $ acetone fsck
-[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 [advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
-[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 [advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
