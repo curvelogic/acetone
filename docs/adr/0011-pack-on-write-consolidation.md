@@ -1,6 +1,6 @@
 # ADR-0011: Production pack-on-write via periodic gc consolidation
 
-*Status: accepted; decision 4 amended by ADR-0093 · Date: 2026-07-04 · Bead: acetone-63m.13*
+*Status: accepted; decision 3(c) amended by ADR-0125, decision 4 by ADR-0093 · Date: 2026-07-04 · Bead: acetone-63m.13*
 
 ## Context
 
@@ -67,7 +67,9 @@ bases**, which is acetone's own `gc` and lives in `acetone-store`.
    entry. This makes representation-only invariance robust to *any* bad base
    hint, not merely the ones we anticipated. (c) Delta chains are capped with
    a whole anchor every 32 links to bound point-read cost (the note's
-   depth-100 chains read fine but are the extreme).
+   depth-100 chains read fine but are the extreme). An object is also
+   stored whole where reading its chain back would take more memory than the
+   store allows (ADR-0125).
 
 4. **Pruning gated on the new pack.** After the pack is written, loose
    object files are deleted only for OIDs the new pack's index actually

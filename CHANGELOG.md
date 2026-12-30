@@ -761,6 +761,18 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **A value over 16 MiB can be read back** (acetone-yljb.17). A node or
+  relationship may take up to 64 MiB, but one over 16 MiB was saved and then
+  stopped every query, `fsck` and `gc` that read it ("the object exceeds the
+  configured allocation limit"); so did one over about 8 MiB that `gc` had
+  packed against an earlier version of itself. Both can be read now, in
+  repositories that already hold them too. The exception is a value of many
+  megabytes that an earlier `gc` packed as one of a long run of versions, each
+  mostly rewritten: where reading it would take over 512 MiB it is still refused
+  ("Entry too large to fit in memory"), and git can still read it. `gc` no longer
+  packs values so. Reading a large value can take up to 512 MiB of memory.
+  Format impact: none.
+
 - **A conflict on a relationship shows its three values** (acetone-6jxh).
   `base`, `ours` and `theirs` were null for a relationship's property in
   `acetone.conflicts`, `report` and the daemon's `merge` reply. They hold the
