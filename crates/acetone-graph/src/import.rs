@@ -40,15 +40,16 @@ pub enum ImportError {
     #[error("import mapping: {0}")]
     Mapping(String),
     /// The import was invoked in a way that cannot proceed (e.g. `--branch`
-    /// naming the current branch), or hit a hard limit of the import
+    /// naming the current branch, or a schema that differs from the
+    /// repository's), or hit a hard limit of the import
     /// machinery (id-space exhaustion). One variant for both because
     /// `ImportError` is public and not `#[non_exhaustive]` — a new variant
     /// would break downstream exhaustive matches (PR #253 review).
     #[error("import: {0}")]
     Config(String),
     /// The imported data violates declared schema constraints (existence or
-    /// UNIQUE, spec §2). The whole import is rejected before anything is
-    /// staged, so the workspace is untouched (acetone-9gw).
+    /// UNIQUE, spec §2). Nothing is committed, and the workspace goes back to
+    /// the checked-out commit (acetone-9gw, ADR-0110).
     #[error("import violates declared constraints — {0}")]
     Constraints(crate::constraints::ConstraintViolations),
 }
@@ -62,6 +63,10 @@ pub enum ImportRecord {
     Node {
         /// The node's primary label.
         label: String,
+        /// Its secondary labels, in any order. As anywhere else in the
+        /// library, they need not be declared (spec §2). Import is authoritative for
+        /// them too: a node that had others loses them.
+        labels: Vec<String>,
         /// All source fields, key and non-key alike.
         properties: BTreeMap<String, Value>,
     },
@@ -239,6 +244,11 @@ pub struct ImportOptions {
     /// (identical roots — Invariant #1); the knob exists for memory
     /// tuning and for the property tests that prove that independence.
     pub batch_size: Option<usize>,
+    /// Definitions that the source brings (ADR-0111). Those that the
+    /// repository lacks are declared in the import's own commit. One that
+    /// differs from the repository's is refused: an import adds to a schema
+    /// and never changes what it says.
+    pub schema: Vec<SchemaEntry>,
 }
 
 /// The result of an import run.
@@ -383,7 +393,9 @@ fn import_into_workspace(
     opts: &ImportOptions,
     trailers: &[(String, String)],
 ) -> Result<ImportOutcome, GraphError> {
-    let counts = match stream_batches(repo, extractor, opts) {
+    let counts = match declare_missing(repo, &opts.schema)
+        .and_then(|()| stream_batches(repo, extractor, opts))
+    {
         Ok(counts) => counts,
         Err(e) => {
             // Best-effort cleanup; the import error always wins over any
@@ -414,6 +426,44 @@ fn import_into_workspace(
         edges: counts.edges,
         repeated: counts.repeated,
     })
+}
+
+/// Save the definitions in `schema` that the workspace lacks, or refuse them
+/// all if it has one of them with another definition.
+fn declare_missing(repo: &Repository, schema: &[SchemaEntry]) -> Result<(), GraphError> {
+    if schema.is_empty() {
+        return Ok(());
+    }
+    let current: BTreeMap<Vec<u8>, SchemaEntry> = repo
+        .workspace_snapshot()?
+        .schema_entries()?
+        .into_iter()
+        .map(|entry| (entry.map_key(), entry))
+        .collect();
+    let mut txn = repo.begin_write()?;
+    for entry in schema {
+        match current.get(&entry.map_key()) {
+            None => txn.put_schema(entry)?,
+            Some(same) if same == entry => {}
+            Some(_) => {
+                let kind = match entry {
+                    SchemaEntry::Label { .. } => "label",
+                    SchemaEntry::RelType { .. } => "relationship type",
+                    SchemaEntry::Index { .. } => "index",
+                };
+                return Err(ImportError::Config(format!(
+                    "the source declares {kind} {:?} differently from this repository; \
+                     make the two agree first (`schema apply` changes a definition)",
+                    entry.name()
+                ))
+                .into());
+            }
+        }
+    }
+    if txn.is_dirty() {
+        txn.save()?;
+    }
+    Ok(())
 }
 
 /// What a source held: nodes and edges by distinct key, and the records whose
@@ -481,13 +531,19 @@ fn stream_batches(
                 extractor: &*extractor,
             };
             match record {
-                ImportRecord::Node { label, properties } => {
+                ImportRecord::Node {
+                    label,
+                    labels: secondary,
+                    properties,
+                } => {
                     let def = labels.get(&label).ok_or_else(|| {
                         ImportError::Mapping(format!(
                             "no schema for label {label:?}; declare it before importing"
                         ))
                     })?;
-                    node_puts.push(node_key_and_record(&label, def, properties, &at)?);
+                    node_puts.push(node_key_and_record(
+                        &label, secondary, def, properties, &at,
+                    )?);
                 }
                 ImportRecord::Edge {
                     rtype,
@@ -791,6 +847,7 @@ fn schema_maps(repo: &Repository) -> Result<SchemaMaps, GraphError> {
 /// properties are excluded from the record (Invariant #3).
 fn node_key_and_record(
     label: &str,
+    secondary: Vec<String>,
     def: &LabelDef,
     properties: BTreeMap<String, Value>,
     at: &Locator<'_>,
@@ -815,11 +872,12 @@ fn node_key_and_record(
         .into_iter()
         .filter(|(name, _)| !key_names.iter().any(|k| k == name))
         .collect();
-    // Import sets a single primary label; no secondary labels.
-    Ok((
-        node_key,
-        NodeRecord::new(std::iter::empty::<String>(), record_props),
-    ))
+    if secondary.iter().any(String::is_empty) {
+        return Err(at.record("a secondary label is the empty string"));
+    }
+    // As on the Cypher write path, the primary label is not a secondary one.
+    let secondary = secondary.into_iter().filter(|name| name != label);
+    Ok((node_key, NodeRecord::new(secondary, record_props)))
 }
 
 /// Build an endpoint's `NodeKey`, coercing its key values to the endpoint

@@ -1,6 +1,6 @@
 # ADR-0102: An export writes a whole set, and stdout holds data alone
 
-*Status: accepted (Phase 14, `acetone-rrbj.2`, `acetone-d5is.15`) · Date: 2026-12-29*
+*Status: accepted (Phase 14, `acetone-rrbj.2`, `acetone-d5is.15`) · Date: 2026-12-29 · Amended by: ADR-0111 (the manifest, and types between several pairs of labels)*
 
 ## Context
 

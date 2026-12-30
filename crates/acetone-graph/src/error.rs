@@ -553,6 +553,9 @@ pub enum GraphError {
     /// a canonical node/edge record (spec §7, ADR-0021).
     #[error(transparent)]
     Import(#[from] crate::import::ImportError),
+    /// The graph has no faithful projection into tables (spec §9).
+    #[error(transparent)]
+    Projection(#[from] crate::projection::ProjectionError),
     /// A linked worktree's git-dir basename (its worktree id) is not usable
     /// as a ref-name component, so its durability anchor (ADR-0044) cannot be
     /// written. Failing the save loudly is deliberate: silently skipping the

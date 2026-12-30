@@ -21,4 +21,5 @@ mod schema_apply;
 mod shell;
 mod surrogate_mint;
 mod trojan_source;
+mod whole_graph;
 mod zero_width;

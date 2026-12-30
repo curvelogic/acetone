@@ -38,6 +38,7 @@ pub mod merge;
 mod merge_base;
 pub mod migrate;
 mod names;
+pub mod projection;
 pub mod refns;
 pub mod repo;
 

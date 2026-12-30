@@ -301,6 +301,21 @@ fine.)
   row, and also holds the key of each node that lacks a required property until
   the source ends.
 
+- **Breaking: a whole-graph export describes itself** (ADR-0111,
+  acetone-6g5.9). `export --out <dir>` also writes `acetone-export.json`, with
+  the schema and the meaning of each table's columns, and `acetone import <dir>`
+  rebuilds the graph from it in one commit, to identical map roots from JSON or
+  NDJSON. An export now takes composite endpoint keys, types that connect
+  several pairs of labels (a table for each pair, in
+  `relationships/<type>/<from>/`), and properties named `src`, `dst` or `disc`.
+  Secondary labels, which it left out in silence, are in a `labels` column, and
+  `import --label` reads that with `--labels <FIELD>`. **What to do:** add
+  `--labels labels` where you import such a node table on its own; without it
+  the column becomes a property. Library: `ImportRecord::Node` has `labels` and
+  `ImportOptions` has `schema` (give both an empty list for what they did
+  before), and `acetone_graph::projection` builds the tables. Daemon: `import`
+  takes `labels`, and `table` frames say what `import` has to be told.
+
 - **Breaking: a value has one JSON form** (ADR-0105, acetone-rrbj.3), in
   `query --format json`, the daemon's rows, exports and the change report, and
   import reads it back. Bytes, dates, times, datetimes and durations are
