@@ -5,9 +5,10 @@
 - `src/` — the `acetone-tck` crate: Gherkin loading with outline
   expansion, the exact step-vocabulary matcher (unknown steps are hard
   errors), honest scenario classification, and the conformance report.
+- `passing.txt` — every scenario that passes. Generated.
 - `tests/` — the whole corpus must load and classify, the load-time
-  normalisation is pinned to its known sites, and the figures in
-  `docs/conformance.md` must be the ones this code gives.
+  normalisation is pinned to its known sites, and `passing.txt` and the
+  figures in `docs/conformance.md` must be the ones this code gives.
 
 Run it:
 
@@ -18,11 +19,11 @@ cargo run --release -p acetone-tck --bin tck_runner -- --report tck-report.json
 CI runs exactly that per commit and uploads `tck-report.{json,txt}` as the
 `tck-conformance-report` artefact.
 
-When a change moves the figures, `cargo test -p acetone-tck` fails until the
-published page is updated:
+When a change moves a scenario into or out of the passing ones, or moves a
+figure, `cargo test -p acetone-tck` fails until both files are updated:
 
 ```bash
-cargo run --release -p acetone-tck --bin tck_runner -- --bless-page docs/conformance.md
+scripts/bless-conformance.sh
 ```
 
 Say in the pull request which scenarios moved and why. What counts as passed,

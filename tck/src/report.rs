@@ -45,6 +45,13 @@ impl Counts {
     }
 }
 
+/// One scenario, named by its feature and its own name, on one line. The name
+/// has the TCK's number and, for a row of an outline, the row's.
+pub fn scenario_id(plan: &ScenarioPlan) -> String {
+    let feature = plan.feature_path.trim_end_matches(".feature");
+    format!("{feature} {}", plan.scenario_name)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Failure {
     pub feature: String,
@@ -66,6 +73,8 @@ pub struct Report {
     /// How many of the passes are queries correctly refused at compile time,
     /// and so never run.
     pub passed_by_refusal: usize,
+    /// Every passing scenario, in corpus order, as [`scenario_id`] names it.
+    pub passing: Vec<String>,
     /// Every Failed scenario, in corpus order — the actionable list.
     pub failures: Vec<Failure>,
     /// Parser acceptance over the corpus's queries-under-test.
@@ -85,6 +94,7 @@ impl Report {
             totals: Counts::default(),
             by_area: BTreeMap::new(),
             passed_by_refusal: 0,
+            passing: Vec::new(),
             failures: Vec::new(),
             parse: ParseStats::default(),
         }
@@ -99,6 +109,9 @@ impl Report {
             .unwrap_or("other")
             .to_string();
         self.by_area.entry(area).or_default().record(verdict);
+        if *verdict == Verdict::Passed {
+            self.passing.push(scenario_id(plan));
+        }
         if *verdict == Verdict::Passed
             && matches!(
                 plan.expectation,
@@ -125,6 +138,11 @@ impl Report {
                 reason: reason.clone(),
             });
         }
+    }
+
+    /// The passing scenarios as `tck/passing.txt` lists them, one to a line.
+    pub fn passing_list(&self) -> String {
+        self.passing.iter().map(|id| format!("{id}\n")).collect()
     }
 
     /// How many scenarios failed in one way.

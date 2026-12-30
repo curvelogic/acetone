@@ -118,9 +118,9 @@ jobs:
 
   tck:
     # openCypher TCK conformance (spec §5.1: the pass rate is published
-    # per commit). The job gates on the HARNESS completing — an unreadable
-    # corpus or unknown step vocabulary fails — never on the pass rate
-    # itself; Gate C sets the bar at the Phase 2 boundary.
+    # per commit). The job gates on the HARNESS completing: an unreadable
+    # corpus or unknown step vocabulary fails. What passes is gated by the
+    # acetone-tck tests in the build and test job, against tck/passing.txt.
     name: openCypher TCK conformance report
     runs-on: ubuntu-latest
     steps:
