@@ -2286,6 +2286,7 @@ pub fn acetone_graph::repo::Repository::resolve_commit(&self, &str) -> core::res
 pub fn acetone_graph::repo::Repository::snapshot(&self, &str) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::store(&self) -> &acetone_store::git::GitStore
 pub fn acetone_graph::repo::Repository::tags(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, acetone_store::hash::Hash)>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::workspace_commit(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_manifest(&self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_name(&self) -> &str
 pub fn acetone_graph::repo::Repository::workspace_snapshot(&self) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>
@@ -3565,6 +3566,7 @@ pub fn acetone_graph::repo::Repository::resolve_commit(&self, &str) -> core::res
 pub fn acetone_graph::repo::Repository::snapshot(&self, &str) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::store(&self) -> &acetone_store::git::GitStore
 pub fn acetone_graph::repo::Repository::tags(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, acetone_store::hash::Hash)>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::workspace_commit(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_manifest(&self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_name(&self) -> &str
 pub fn acetone_graph::repo::Repository::workspace_snapshot(&self) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>

@@ -554,6 +554,13 @@ fine.)
   spaces first, as git does.
 - **`serve --help` lists every verb.** It now names `schema`, `discard`
   and `report`.
+- **An interrupted merge can no longer be committed as ordinary work**
+  (ADR-0103). A clean merge killed halfway left the merged graph as
+  uncommitted changes, and the next `commit` recorded it without the other
+  side as a parent. That commit is now refused, and merging again finishes the
+  merge. `status` says when a checkout or merge was interrupted and what to do;
+  its JSON form, which the daemon shares, gains `workspace_commit`.
+  Library: new `Repository::workspace_commit`.
 - **An interrupted `merge --abort` can no longer turn the next commit
   into a spurious merge.** The abort cleared the merge head last, so a
   crash between its two steps left the branch tip under a live merge

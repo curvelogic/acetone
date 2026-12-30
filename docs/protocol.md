@@ -29,6 +29,7 @@ only by ADR. History of note within major 1:
   with the `invalid-author` error kind.
 - **0.8**: `busy` can also answer a request, and a peer that stays too
   slow is disconnected (ADR-0090; see "Keeping up").
+- **0.8**: `status` gains `workspace_commit` (additive).
 
 ## Transports and lifecycle
 
@@ -170,9 +171,12 @@ Streamed frame vocabulary (each carries the request's `id`):
   parameter 'name'`). Parameters compose with `at` and `autodeclare`,
   and count toward the request frame's cap.
 - **`status`** `{}` — terminal `ok` body is exactly the
-  `acetone status --json` document: `{branch, head, workspace, nodes,
-  edges, schema_entries, merge}` (`merge` is
-  `{in_progress, conflicts_remaining}` or null).
+  `acetone status --json` document: `{branch, head, workspace,
+  workspace_commit, nodes, edges, schema_entries, merge}` (`merge` is
+  `{in_progress, conflicts_remaining}` or null). `workspace_commit` is
+  null, or the commit whose graph the workspace holds unchanged when that
+  is not `head`: a checkout or merge was interrupted, or something moved
+  the branch (see "Concurrency and isolation").
 - **`schema`** `{at?}` — terminal `ok` body is exactly the
   `acetone schema --json` document (`labels`, `relationship_types`,
   `indexes`). With `schema-apply` this closes the read-modify-apply
@@ -417,14 +421,22 @@ keeps the order that is safe if the writer dies between the steps:
   them, reads and `head` show the completed merge, but `status` still
   shows a `merge` block with no conflicts remaining.
 
-Separately, every commit — an ordinary one, a merge completion, and a
-clean `merge` — saves the workspace before it advances the branch, so a
-reader between the two sees the new content as uncommitted work
-(`workspace: "dirty"`) on the old head. Each intermediate state lasts
-only until the writer's next step, and a writer that dies between the
-steps leaves a state the next operation repairs: `merge --abort`
-finishes an interrupted merge or abort, and the next `commit` clears a
-merge head left by an interrupted completion.
+Separately, every commit, an ordinary one or a merge completion, saves
+the workspace before it advances the branch, so a reader between the two
+sees the new content as uncommitted work (`workspace: "dirty"`) on the
+old head. `checkout`, a fast-forward and a clean `merge` also move the
+workspace first. Between their steps `status` shows `workspace: "dirty"`
+with `workspace_commit` naming the commit they are moving to.
+
+Each intermediate state lasts only until the writer's next step, and a
+writer that dies between the steps leaves a state that `commit` refuses
+or records correctly, and that has a way out:
+
+- a conflicted merge or an abort: `merge --abort` finishes it;
+- a checkout, a fast-forward or a clean merge: `commit` is refused as
+  `branch-moved`. Run the same `checkout` or `merge` again to finish it,
+  or `discard` to give it up;
+- a completion: the next `commit` clears the merge head it left.
 
 ## Measured: wire vs process-per-command
 

@@ -360,6 +360,9 @@ pub(crate) struct StatusFacts {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub dirty: bool,
+    /// The commit the workspace is at, unchanged, when it is not `head`: an
+    /// interrupted checkout or merge, or a branch moved by something else.
+    pub workspace_commit: Option<String>,
     /// While a merge is in progress: how many conflicts remain, and whether
     /// any is a graph-level violation (which resolves by editing the graph,
     /// not by picking a side).
@@ -379,6 +382,7 @@ impl StatusFacts {
         });
         let head = repo.head_commit()?.map(|h| h.to_hex());
         let dirty = repo.is_dirty()?;
+        let workspace_commit = repo.workspace_commit()?.map(|h| h.to_hex());
         // Graph violations are re-derived live (ADR-0058), so a violation
         // left by a resolution shows up here too.
         let merge = if repo.merge_head()?.is_some() {
@@ -400,6 +404,7 @@ impl StatusFacts {
             branch,
             head,
             dirty,
+            workspace_commit,
             merge,
             nodes: snapshot.node_count()?,
             edges: snapshot.edge_count()?,
@@ -418,6 +423,7 @@ impl StatusFacts {
             "branch": self.branch,
             "head": self.head,
             "workspace": if self.dirty { "dirty" } else { "clean" },
+            "workspace_commit": self.workspace_commit,
             "nodes": self.nodes,
             "edges": self.edges,
             "schema_entries": self.schema_entries,
@@ -462,6 +468,7 @@ pub(crate) fn status(repo_path: &Path, graph: Option<&str>, json: bool) -> Resul
         ref branch,
         ref head,
         dirty,
+        ref workspace_commit,
         merge,
         nodes,
         edges,
@@ -490,6 +497,20 @@ pub(crate) fn status(repo_path: &Path, graph: Option<&str>, json: bool) -> Resul
         None => outln!("HEAD: (no commits yet)"),
     }
     outln!("workspace: {}", if dirty { "dirty" } else { "clean" });
+    if let Some(at) = workspace_commit {
+        let way_out = match (branch, head) {
+            // There `discard` would leave the empty graph.
+            (Some(_), None) => {
+                "HEAD names a branch with no commits. If a merge into it was interrupted, \
+                 run it again to finish it; if not, check out the branch you meant"
+            }
+            _ => {
+                "If a checkout or a merge was interrupted, run it again to finish it. \
+                 `acetone discard` goes back to HEAD"
+            }
+        };
+        outln!("  the workspace is at commit {at}, with no changes of its own. {way_out}");
+    }
     // A merge in progress: show how many conflicts remain to resolve.
     if let Some(remaining) = merge_remaining {
         if remaining == 0 {

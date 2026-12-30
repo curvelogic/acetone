@@ -453,7 +453,7 @@ error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e
 ```
 
 Until then the workspace still shows the graph as it was, so `status` calls it
-dirty even if you changed nothing. If you have nothing to keep, `acetone
+dirty even if you changed nothing, and then names the commit it is at. If you have nothing to keep, `acetone
 discard` brings it up to the branch's current commit. To keep your changes, put
 them on a branch at the commit they started from and merge that. This is the
 one case where `checkout` takes uncommitted changes with it:
