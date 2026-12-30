@@ -215,3 +215,41 @@ it, so a `nodes` or `schema` map full of garbage was clean.
 - The declared property types of relationships are checked once per schema and
   `edges_fwd` pair. They were checked once per schema and `nodes` pair, which
   passed over a version where only the relationships had changed.
+
+## Update: no check passes unseen (2026-12-29, acetone-i0at.4)
+
+A check that could not run was passed over, on the belief that another finding
+said why. A damaged pack index was reported only as the objects it hides. One
+bad chunk in a long history gave a line for every commit.
+
+- **Not checked is a finding.** Each version with a damaged map has one
+  `Unverified` advisory that names the checks which need that map. The damage
+  is already an error, so counting its consequences as errors would overstate
+  it. A check that fails when nothing else is wrong is `Unverified` with
+  severity error, so `fsck` never exits zero on a check it did not make. Damage
+  above a map's leaves gives the version a second advisory, as its anchors
+  cannot be compared either.
+- **Pack files come first.** `GitStore::check_packs` compares each pack, index
+  and multi-pack index with the checksum at its end, and each index with its
+  pack, in this store and those it borrows. `PackFile` (error) names the file in
+  `Origin::File`. A pack with no index is an advisory: git ignores it, and a
+  killed `gc` or fetch leaves one. In a repository shared with code this reads
+  the code's packs too, since the graph's objects can be in any of them.
+- **One limit for all kinds.** The first 20 findings that share a kind, a
+  severity and a map are named. One more line counts the rest, with the first
+  version left out and how many there are. The cost is that with more than 20,
+  not every damaged version is named. There is no option to list them all.
+  Everything of kind `Unverified` that belongs to no map shares one limit, so
+  after 20 damaged versions a dangling symbolic ref is only counted.
+  Several graphs in one repository share the limits too, and a fault in a ref
+  they share is counted once.
+- **`fsck` writes nothing.** Comparisons hash the rebuilt map without storing
+  it. This has been so since acetone-i0at.3, and now has a test.
+- **What versions share is read once.** Each part of an anchor tree and the
+  child list of each internal node, the schema's included, is kept by its hash
+  for the run; each commit used to read them again. That alone made little
+  difference, since most of the time went on reading each `nodes` map several
+  times. So `fsck` also keeps up to 64 MiB of the chunks it has read and
+  checked (`GitStore::remembering_reads`). On 5,000 nodes and 1,000 commits that
+  change one node each, `fsck` went from 17 to 8 seconds, loose or packed, and
+  its peak memory from 26 to 48 MiB. With small records it gains only 11 to 15%.

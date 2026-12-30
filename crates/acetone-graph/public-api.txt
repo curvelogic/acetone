@@ -662,6 +662,7 @@ pub acetone_graph::fsck::FindingKind::IndexInconsistency
 pub acetone_graph::fsck::FindingKind::Manifest
 pub acetone_graph::fsck::FindingKind::MapRoot
 pub acetone_graph::fsck::FindingKind::MissingChunk
+pub acetone_graph::fsck::FindingKind::PackFile
 pub acetone_graph::fsck::FindingKind::UndecodableRecord
 pub acetone_graph::fsck::FindingKind::Unverified
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
@@ -765,6 +766,8 @@ pub enum acetone_graph::fsck::Origin
 pub acetone_graph::fsck::Origin::Commit
 pub acetone_graph::fsck::Origin::Commit::commit: acetone_store::hash::Hash
 pub acetone_graph::fsck::Origin::Commit::reference: alloc::string::String
+pub acetone_graph::fsck::Origin::File
+pub acetone_graph::fsck::Origin::File::path: std::path::PathBuf
 pub acetone_graph::fsck::Origin::Ref
 pub acetone_graph::fsck::Origin::Ref::reference: alloc::string::String
 pub acetone_graph::fsck::Origin::Workspace
@@ -870,6 +873,7 @@ pub acetone_graph::fsck::Finding::kind: acetone_graph::fsck::FindingKind
 pub acetone_graph::fsck::Finding::map: core::option::Option<acetone_graph::fsck::MapId>
 pub acetone_graph::fsck::Finding::origin: acetone_graph::fsck::Origin
 pub acetone_graph::fsck::Finding::severity: acetone_graph::fsck::Severity
+pub acetone_graph::fsck::Finding::stands_for: usize
 impl core::clone::Clone for acetone_graph::fsck::Finding
 pub fn acetone_graph::fsck::Finding::clone(&self) -> acetone_graph::fsck::Finding
 impl core::cmp::Eq for acetone_graph::fsck::Finding
@@ -921,6 +925,8 @@ pub struct acetone_graph::fsck::FsckReport
 pub acetone_graph::fsck::FsckReport::findings: alloc::vec::Vec<acetone_graph::fsck::Finding>
 impl acetone_graph::fsck::FsckReport
 pub fn acetone_graph::fsck::FsckReport::advisories(&self) -> impl core::iter::traits::iterator::Iterator<Item = &acetone_graph::fsck::Finding>
+pub fn acetone_graph::fsck::FsckReport::advisory_count(&self) -> usize
+pub fn acetone_graph::fsck::FsckReport::error_count(&self) -> usize
 pub fn acetone_graph::fsck::FsckReport::errors(&self) -> impl core::iter::traits::iterator::Iterator<Item = &acetone_graph::fsck::Finding>
 pub fn acetone_graph::fsck::FsckReport::has_errors(&self) -> bool
 pub fn acetone_graph::fsck::FsckReport::is_clean(&self) -> bool
@@ -2366,6 +2372,7 @@ pub acetone_graph::FindingKind::IndexInconsistency
 pub acetone_graph::FindingKind::Manifest
 pub acetone_graph::FindingKind::MapRoot
 pub acetone_graph::FindingKind::MissingChunk
+pub acetone_graph::FindingKind::PackFile
 pub acetone_graph::FindingKind::UndecodableRecord
 pub acetone_graph::FindingKind::Unverified
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
@@ -2817,6 +2824,8 @@ pub enum acetone_graph::Origin
 pub acetone_graph::Origin::Commit
 pub acetone_graph::Origin::Commit::commit: acetone_store::hash::Hash
 pub acetone_graph::Origin::Commit::reference: alloc::string::String
+pub acetone_graph::Origin::File
+pub acetone_graph::Origin::File::path: std::path::PathBuf
 pub acetone_graph::Origin::Ref
 pub acetone_graph::Origin::Ref::reference: alloc::string::String
 pub acetone_graph::Origin::Workspace
@@ -2963,6 +2972,7 @@ pub acetone_graph::Finding::kind: acetone_graph::fsck::FindingKind
 pub acetone_graph::Finding::map: core::option::Option<acetone_graph::fsck::MapId>
 pub acetone_graph::Finding::origin: acetone_graph::fsck::Origin
 pub acetone_graph::Finding::severity: acetone_graph::fsck::Severity
+pub acetone_graph::Finding::stands_for: usize
 impl core::clone::Clone for acetone_graph::fsck::Finding
 pub fn acetone_graph::fsck::Finding::clone(&self) -> acetone_graph::fsck::Finding
 impl core::cmp::Eq for acetone_graph::fsck::Finding
@@ -3014,6 +3024,8 @@ pub struct acetone_graph::FsckReport
 pub acetone_graph::FsckReport::findings: alloc::vec::Vec<acetone_graph::fsck::Finding>
 impl acetone_graph::fsck::FsckReport
 pub fn acetone_graph::fsck::FsckReport::advisories(&self) -> impl core::iter::traits::iterator::Iterator<Item = &acetone_graph::fsck::Finding>
+pub fn acetone_graph::fsck::FsckReport::advisory_count(&self) -> usize
+pub fn acetone_graph::fsck::FsckReport::error_count(&self) -> usize
 pub fn acetone_graph::fsck::FsckReport::errors(&self) -> impl core::iter::traits::iterator::Iterator<Item = &acetone_graph::fsck::Finding>
 pub fn acetone_graph::fsck::FsckReport::has_errors(&self) -> bool
 pub fn acetone_graph::fsck::FsckReport::is_clean(&self) -> bool
