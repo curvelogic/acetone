@@ -31,7 +31,8 @@ Four faults let a wrong write go too far, or said too little about it.
    `ON CREATE SET` and `ON MATCH SET` still take a null.
 4. **The query refuses a value that no property holds** (a map, a node, a
    relationship, a path, or a list with one in it) when it gives it to a
-   property. The save keeps its own check.
+   property. `SET` on a null entity still does nothing, whatever the value. The
+   save keeps its own check.
 
 ## Alternatives
 
@@ -44,8 +45,10 @@ Four faults let a wrong write go too far, or said too little about it.
 
 ## Consequences
 
-- A statement that ran before can now be refused: a `MERGE` with a null, and a
-  write to an element that only another version has. The CHANGELOG says what to
+- A statement that ran before can now be refused: a `MERGE` with a null; a
+  write to an element that only another version has; and a map given to a
+  property that the same statement then removed, or whose node it deleted, which
+  the save never saw. The CHANGELOG says what to
   do for each.
 - What was written where is kept until the save ends, and counts towards the
   memory limit (ADR-0087): about 160 bytes for each changed element and 40 and

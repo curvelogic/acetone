@@ -196,17 +196,18 @@ impl<E: Into<PersistError>> From<E> for SaveError {
     }
 }
 
-/// An error about one node or relationship, and which part of it.
+/// An error met with one node or relationship, and which part of it that is
+/// about. `None` if it is about the stored graph, not what the query wrote.
 #[derive(Debug)]
 struct Refusal {
     error: Box<PersistError>,
-    about: About,
+    about: Option<About>,
 }
 
 impl Refusal {
     /// The error, with the place that `find` gives for what it is about.
     fn placed(self, find: impl FnOnce(&About) -> Option<Span>) -> SaveError {
-        let span = find(&self.about);
+        let span = self.about.as_ref().and_then(find);
         SaveError {
             error: self.error,
             span,
@@ -218,7 +219,7 @@ impl<E: Into<PersistError>> From<E> for Refusal {
     fn from(error: E) -> Self {
         let error = error.into();
         let about = match &error {
-            PersistError::AmbiguousIdentity { .. } => About::Labels,
+            PersistError::AmbiguousIdentity { .. } => Some(About::Labels),
             PersistError::KeyDropped { property, .. }
             | PersistError::MissingRequired { property, .. }
             | PersistError::UniqueViolation { property, .. }
@@ -226,9 +227,16 @@ impl<E: Into<PersistError>> From<E> for Refusal {
             | PersistError::RelWrongType { property, .. }
             | PersistError::KeyValueType { property, .. }
             | PersistError::Graph(GraphError::InexactFloat { property, .. }) => {
-                About::Property(property.clone())
+                Some(About::Property(property.clone()))
             }
-            _ => About::Entity,
+            PersistError::Graph(
+                GraphError::Unindexable { .. }
+                | GraphError::RecordEncode(_)
+                | GraphError::ValueEncode(_),
+            ) => Some(About::Entity),
+            // The rest come of reading the stored graph.
+            PersistError::Graph(_) => None,
+            _ => Some(About::Entity),
         };
         Refusal {
             error: Box::new(error),
@@ -239,7 +247,7 @@ impl<E: Into<PersistError>> From<E> for Refusal {
 
 /// An error about the property `name`.
 fn about_property(name: &str) -> impl FnOnce(PersistError) -> Refusal {
-    let about = About::Property(name.to_owned());
+    let about = Some(About::Property(name.to_owned()));
     move |error| Refusal {
         error: Box::new(error),
         about,
@@ -338,7 +346,7 @@ pub(crate) fn persist_changes_within(
                             label: key.label().to_string(),
                         }),
                         // Its key properties are as they were (above).
-                        about: About::Labels,
+                        about: Some(About::Labels),
                     });
                 }
             }
@@ -761,7 +769,7 @@ fn node_key_and_record(
             .is_some_and(|def| !def.key().is_empty())
     });
     let primary = keyed.next().ok_or_else(|| Refusal {
-        about: About::Labels,
+        about: Some(About::Labels),
         error: Box::new(if node.labels.is_empty() {
             // A bare `(Topic {…})` parses `Topic` as a variable, not a label,
             // so the node reaches here with zero labels — almost always the

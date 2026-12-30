@@ -171,10 +171,11 @@ error: line 1, column 8: node "Interface" ["db1", "eth1"] is missing required pr
 
 Null is no value, so `mtu: null` is refused with the same words. Setting a
 property to null leaves it out, in `CREATE` and `SET` and in an import (a
-`MERGE` refuses to look for one), and nodes without a unique property never collide on it. Versions up to
-0.7.0 could store a null, and counted it as a value here. Such a null reads as
-absent; `declare-label --require` names the nodes that have one, and `fsck` those
-that lack what their label requires. Write a value to repair them.
+`MERGE` refuses to look for one), and nodes without a unique property never
+collide on it. Versions up to 0.7.0 could store a null, and counted it as a
+value here. Such a null reads as absent; `declare-label --require` names the
+nodes that have one, and `fsck` those that lack what their label requires.
+Write a value to repair them.
 
 A duplicated unique property:
 

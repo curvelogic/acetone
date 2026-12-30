@@ -823,7 +823,10 @@ fn apply_set_item(
             let value = if new_value.is_null() {
                 None
             } else {
-                check_storable(key, &new_value, *span)?;
+                // A null entity takes no value, so any will do (below).
+                if !row.get_ref(*target).is_null() {
+                    check_storable(key, &new_value, *span)?;
+                }
                 Some(new_value)
             };
             graph.writing(*span);
@@ -946,8 +949,10 @@ fn apply_set_map(
             }
         }
     };
-    for (name, value) in &map {
-        check_storable(name, value, span)?;
+    if !row.get_ref(target).is_null() {
+        for (name, value) in &map {
+            check_storable(name, value, span)?;
+        }
     }
     graph.writing(span);
     match live_target(row, target, graph, span)? {

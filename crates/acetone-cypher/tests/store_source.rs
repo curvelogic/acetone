@@ -271,6 +271,26 @@ fn a_failed_read_of_another_version_is_an_error() {
     session.run(&by_key).expect("leaves the others unread");
 }
 
+/// A stored graph that cannot be read is not blamed on a part of the query.
+#[test]
+fn a_save_that_cannot_read_the_graph_points_nowhere() {
+    let (_d, repo) = repo();
+    let mut txn = repo.begin_write().expect("begin");
+    txn.put_schema(&SchemaEntry::Label {
+        name: "A".into(),
+        def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+    })
+    .expect("schema");
+    txn.save().expect("save");
+    add_unreadable_nodes(&repo);
+    match Session::new(&repo).run("CREATE (:A {k: 1})") {
+        Err(acetone_cypher::session::QueryError::Persist(refused)) => {
+            assert!(refused.span.is_none(), "{refused:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A node that cannot be read is not reported as one that is gone.
 #[test]
 fn a_write_to_an_older_node_that_cannot_be_read_now_says_so() {

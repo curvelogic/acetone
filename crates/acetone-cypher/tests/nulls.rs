@@ -188,6 +188,17 @@ fn every_clause_refuses_a_value_no_property_holds() {
     assert_eq!(stored(&repo), before);
 }
 
+/// `SET` on a null entity does nothing, whatever it is given.
+#[test]
+fn a_null_entity_takes_any_value() {
+    let (_dir, repo) = repo();
+    for set in ["n.x = {a: 1}", "n += {x: {a: 1}}", "n = {x: {a: 1}}"] {
+        let query = format!("OPTIONAL MATCH (n:P {{id: 0}}) SET {set} RETURN n");
+        let rows = run(&repo, &query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(rows, [["null"]], "{query}");
+    }
+}
+
 /// A `MERGE` looks for what its pattern says, and nothing equals a null
 /// (ADR-0127).
 #[test]

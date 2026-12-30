@@ -682,11 +682,20 @@ fine.)
 - **An error found while a query is saved says where the query wrote it**
   (acetone-ujss.7, ADR-0127): `line 1, column 8: cannot persist: …`, as other
   query errors do. An integer that a `float` property cannot hold gets a
-  position too, and the daemon now gives its kind as `persist`, not `graph`. A
-  map in a property, or in a list there, is refused as a type error when the
-  query runs (acetone-ujss.12), not when it is saved, and its kind is `exec`.
+  position too, and the daemon now gives its kind as `persist`, not `graph`.
   **Breaking (library):** `QueryError::Persist` holds the new `SaveError`, with
-  the `PersistError` in its `error` and the place in its `span`.
+  the `PersistError` in its `error` and the place in its `span`. A
+  `PersistError` no longer turns into a `QueryError` by itself: after
+  `persist_changes`, write `.map_err(SaveError::from)?`.
+
+- **Breaking: a map is refused as soon as a property is given one**
+  (acetone-ujss.12, ADR-0127), and so is a list that holds one, or a node, a
+  relationship or a path. It was refused when the query was saved, so a query
+  passed if it had removed the property or deleted the node by then, as in
+  `SET n.x = {a: 1} SET n.x = null`. The error is now a type error, and the
+  daemon gives its kind as `exec`, not `persist`. **What to do:** keep such a
+  value in a variable, with `WITH`, and give the property only what it can hold.
+  Format impact: none.
 
 - **`MATCH … AT` reads only what it needs** (acetone-75o, ADR-0128). It loaded
   the whole version for each clause that named one. Finding one node by its key
