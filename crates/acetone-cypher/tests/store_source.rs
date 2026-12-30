@@ -508,11 +508,16 @@ fn composite_seek_edges_bail_or_empty_per_component() {
     let src = source_over(&snap);
     let props: Vec<String> = vec!["region".into(), "port".into()];
     let region = RtValue::String("eu".into());
-    // An integral float >= 2^53 in a NON-FIRST component bails the whole
-    // seek (non-unique i64 preimage — under-selection hazard).
+    // An integral float past 2^53 equals one integer, so it is served; a list
+    // in a NON-FIRST component bails the whole seek.
     let edge = RtValue::Float(9_007_199_254_740_992.0);
+    let got = src
+        .nodes_by_index("host_region_port", &props, &[&region, &edge])
+        .expect("served");
+    assert!(got.is_empty());
+    let list = RtValue::List(vec![RtValue::Int(80)]);
     assert!(
-        src.nodes_by_index("host_region_port", &props, &[&region, &edge])
+        src.nodes_by_index("host_region_port", &props, &[&region, &list])
             .is_none()
     );
     // A null component selects nothing, definitively (null-blind index).
