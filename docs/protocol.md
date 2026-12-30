@@ -29,6 +29,7 @@ only by ADR. History of note within major 1:
   with the `invalid-author` error kind.
 - **0.8**: `busy` can also answer a request, and a peer that stays too
   slow is disconnected (ADR-0090; see "Keeping up").
+- **0.8**: `status` gains `workspace_commit` (additive).
 
 ## Transports and lifecycle
 

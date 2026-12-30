@@ -498,13 +498,16 @@ pub(crate) fn status(repo_path: &Path, graph: Option<&str>, json: bool) -> Resul
     }
     outln!("workspace: {}", if dirty { "dirty" } else { "clean" });
     if let Some(at) = workspace_commit {
-        let way_out = match head {
-            Some(_) => {
+        let way_out = match (branch, head) {
+            // There `discard` would leave the empty graph.
+            (Some(_), None) => {
+                "HEAD names a branch with no commits. If a merge into it was interrupted, \
+                 run it again to finish it; if not, check out the branch you meant"
+            }
+            _ => {
                 "If a checkout or a merge was interrupted, run it again to finish it. \
                  `acetone discard` goes back to HEAD"
             }
-            // There `discard` would leave the empty graph.
-            None => "HEAD names a branch with no commits: check out the branch you meant",
         };
         outln!("  the workspace is at commit {at}, with no changes of its own. {way_out}");
     }

@@ -1235,8 +1235,9 @@ impl Repository {
     /// moved by something other than acetone looks the same. Either way
     /// [`Self::is_dirty`] says there are changes and `commit` refuses them
     /// ([`GraphError::BranchMoved`]), and since there are none
-    /// [`Self::discard_workspace`] loses nothing. `None` during a merge with
-    /// conflicts to settle.
+    /// [`Self::discard_workspace`] loses nothing. `None` whenever a merge head
+    /// is recorded, or the workspace holds a conflicts map: the state is then a
+    /// merge's.
     pub fn workspace_commit(&self) -> Result<Option<Hash>, GraphError> {
         if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
             return Ok(None);
@@ -1675,12 +1676,13 @@ impl Repository {
                 // `ours` would be committed with one parent (ADR-0103).
                 let commit =
                     self.write_merge_commit(&manifest, &[ours, theirs], message, author)?;
-                self.fast_forward(&branch, Some(&ours), &commit, between)?;
                 // A clean merge consumes no MERGE_HEAD, but clear any stale one
                 // (e.g. a prior completion whose delete failed, acetone-mws) so
                 // a later ordinary commit is not turned into a spurious merge
-                // commit.
+                // commit. Before the workspace moves, or a crash in between
+                // would read as the old merge and not as this one.
                 self.delete_merge_head()?;
+                self.fast_forward(&branch, Some(&ours), &commit, between)?;
                 Ok(MergeOutcome::Merged(commit))
             }
         }
@@ -5335,6 +5337,45 @@ mod tests {
             repo.merge("other", "m").expect("again"),
             MergeOutcome::FastForward(at) if at == theirs
         ));
+        assert_eq!(repo.head_commit().expect("head"), Some(theirs));
+        assert!(!repo.is_dirty().expect("dirty"));
+    }
+
+    /// A merge head that a finished merge left behind does not hide the state.
+    #[test]
+    fn an_interrupted_clean_merge_after_a_stale_merge_head_is_still_finished() {
+        let (_dir, repo, ours, theirs) = two_branches(true);
+        let base = repo.merge_base(&ours, &theirs).expect("base").expect("one");
+        repo.store
+            .write_ref(repo.namespace.merge_head_ref(), None, &base)
+            .expect("a stale merge head");
+        repo.merge_with("other", "m", None, crash)
+            .expect_err("crashed");
+        let at = repo.workspace_commit().expect("at").expect("a commit");
+        assert_interrupted(&repo, ours, at);
+        assert!(matches!(
+            repo.merge("other", "m").expect("again"),
+            MergeOutcome::Merged(_)
+        ));
+    }
+
+    #[test]
+    fn an_interrupted_merge_into_a_branch_with_no_commits_is_finished_by_merging_again() {
+        let (_dir, repo, _, theirs) = two_branches(false);
+        repo.store
+            .set_head("HEAD", "refs/heads/new")
+            .expect("unborn");
+        repo.discard_workspace().expect("the empty graph");
+        repo.merge_with("other", "m", None, crash)
+            .expect_err("crashed");
+        assert_eq!(repo.head_commit().expect("head"), None);
+        assert_eq!(repo.workspace_commit().expect("at"), Some(theirs));
+        let tx = repo.begin_write().expect("begin");
+        assert!(matches!(
+            tx.commit("after a crash", &[], None),
+            Err(GraphError::BranchMoved { .. })
+        ));
+        repo.merge("other", "m").expect("again");
         assert_eq!(repo.head_commit().expect("head"), Some(theirs));
         assert!(!repo.is_dirty().expect("dirty"));
     }

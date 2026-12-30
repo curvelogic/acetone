@@ -465,7 +465,7 @@ $ acetone status
 On branch mian
 HEAD: (no commits yet)
 workspace: dirty
-  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. HEAD names a branch with no commits: check out the branch you meant
+  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. HEAD names a branch with no commits. If a merge into it was interrupted, run it again to finish it; if not, check out the branch you meant
 nodes: 12, edges: 15, schema entries: 7
 ```
 

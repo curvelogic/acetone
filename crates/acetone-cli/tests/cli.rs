@@ -4818,6 +4818,17 @@ fn status_names_an_interrupted_checkout_and_the_way_out() {
         "{status}"
     );
     assert!(!status.contains("discard"), "{status}");
+    assert!(status.contains("merge into it was interrupted"), "{status}");
     run(&["checkout", "main"]);
     assert_eq!(at()["workspace"], "clean");
+
+    // A detached HEAD names no branch, and has a commit to go back to.
+    std::fs::write(repo.join("HEAD"), format!("{tip}\n")).expect("detach");
+    let status = run(&["status"]);
+    assert!(status.contains("Not on any branch"), "{status}");
+    assert!(status.contains("no changes of its own"), "{status}");
+    assert!(!status.contains("HEAD names a branch"), "{status}");
+    run(&["discard"]);
+    assert_eq!(at()["workspace"], "clean");
+    assert_eq!(at()["nodes"], 1);
 }
