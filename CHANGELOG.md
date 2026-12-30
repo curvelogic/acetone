@@ -499,6 +499,18 @@ fine.)
   write, was refused with `DanglingEdge` if it also deleted one of the ends,
   though its result was sound. Format impact: none.
 
+- **A detached worktree shows its commit** (acetone-dxhx.10). `status` said
+  "no commits yet", `log` and `blame` found nothing, and `HEAD` did not
+  resolve. `branch` and `tag` now also start from the detached commit. A
+  repository that holds code and no graph is no longer called corrupt:
+  every command, `fsck` included, says there is no graph and how to start one.
+  `fsck` used to call an empty repository clean, or one without the graph that
+  `--graph` names, and now refuses both. It also checks the commit of a
+  detached `HEAD`, and reports a `HEAD` that cannot be read.
+  In the library, `Repository::head_commit` gives a detached commit where it
+  gave `None`; ask `current_branch` whether a branch is checked out.
+  New: `Repository::merge_ours`.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.

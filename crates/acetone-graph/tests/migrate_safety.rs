@@ -615,3 +615,20 @@ fn a_linked_worktrees_anchor_follows_its_workspace() {
     git(&path, &["gc", "-q", "--prune=now"]);
     assert_sound(&Repository::open(&linked_at).expect("reopen"));
 }
+
+/// A detached `HEAD` stays at its commit through a migration, and so does the
+/// workspace, which would otherwise read as changed against it.
+#[test]
+fn a_detached_head_and_its_workspace_stay_together() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, path) = repository(dir.path());
+    let old = repo.head_commit().expect("head").expect("a commit");
+    std::fs::write(path.join("HEAD"), format!("{old}\n")).expect("detach");
+
+    rewrite_history(&repo, &small_chunks()).expect("migrate");
+    assert_eq!(repo.head_commit().expect("head"), Some(old));
+    assert!(!repo.is_dirty().expect("dirty"));
+    repo.checkout_branch("main").expect("checkout");
+    assert_ne!(repo.head_commit().expect("head"), Some(old));
+    assert_sound(&repo);
+}
