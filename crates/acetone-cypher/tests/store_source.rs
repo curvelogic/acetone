@@ -238,6 +238,46 @@ fn a_write_whose_read_failed_saves_nothing() {
     }
 }
 
+/// `[1, 2]` is above `[1.0, 2)`, though its encoding is not: whether the graph
+/// has been loaded or not, and in a node the statement has changed or not, a
+/// range over lists scans.
+#[test]
+fn a_range_over_lists_is_scanned_for() {
+    let find = "MATCH (n:L) WHERE n.v >= [1.0, 2] SET n.hit = true";
+    for (before, hits) in [
+        ("", 1),
+        (
+            "MATCH (a) WITH count(a) AS c CREATE (:L {k: 9}) WITH 1 AS o ",
+            1,
+        ),
+        (
+            "MATCH (a) WITH count(a) AS c CREATE (:L {k: 9, v: [1, 3]}) WITH 1 AS o ",
+            2,
+        ),
+        ("CREATE (:L {k: 9, v: [1, 2]}) WITH 1 AS o ", 2),
+    ] {
+        let (_d, repo) = repo();
+        let mut txn = repo.begin_write().expect("begin");
+        txn.put_schema(&SchemaEntry::Label {
+            name: "L".into(),
+            def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+        })
+        .expect("schema");
+        txn.put_schema(&SchemaEntry::Index {
+            name: "v".into(),
+            def: IndexDef::new("L", vec!["v".into()]).expect("index"),
+        })
+        .expect("schema");
+        txn.save().expect("save");
+        let session = Session::new(&repo);
+        session.run("CREATE (:L {k: 1, v: [1, 2]})").expect("seed");
+        let Ok(Outcome::Write(result)) = session.run(&format!("{before}{find}")) else {
+            panic!("{before}: a write");
+        };
+        assert_eq!(result.stats.properties_set, hits, "{before}");
+    }
+}
+
 /// Each row of a statement finds its key by a lookup, though the rows before it
 /// have changed nodes: scans would pass the limit here (ADR-0123).
 #[test]
@@ -593,11 +633,16 @@ fn composite_seek_edges_bail_or_empty_per_component() {
     let src = source_over(&snap);
     let props: Vec<String> = vec!["region".into(), "port".into()];
     let region = RtValue::String("eu".into());
-    // An integral float >= 2^53 in a NON-FIRST component bails the whole
-    // seek (non-unique i64 preimage — under-selection hazard).
+    // An integral float past 2^53 equals one integer, so it is served; a list
+    // in a NON-FIRST component bails the whole seek.
     let edge = RtValue::Float(9_007_199_254_740_992.0);
+    let got = src
+        .nodes_by_index("host_region_port", &props, &[&region, &edge])
+        .expect("served");
+    assert!(got.is_empty());
+    let list = RtValue::List(vec![RtValue::Int(80)]);
     assert!(
-        src.nodes_by_index("host_region_port", &props, &[&region, &edge])
+        src.nodes_by_index("host_region_port", &props, &[&region, &list])
             .is_none()
     );
     // A null component selects nothing, definitively (null-blind index).

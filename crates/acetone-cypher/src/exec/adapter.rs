@@ -608,9 +608,9 @@ impl GraphSource for GraphSnapshot {
         }
         let map = self.by_index.get(index_name)?;
         // Cartesian per-component probes, exactly as `nodes_by_key`: any
-        // component with a possibly-incomplete probe set (list pin;
-        // integral float >= 2^53) bails to a scan — a candidate superset
-        // is safe, under-selection never is.
+        // component with a possibly-incomplete probe set (a list pin)
+        // bails to a scan — a candidate superset is safe,
+        // under-selection never is.
         let probes = cartesian_probes(values)?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
@@ -676,7 +676,8 @@ pub(crate) fn in_value_range<'m, T>(
 /// is null-blind and matches nothing, so an empty candidate set is the
 /// correct, cheap answer.
 pub(crate) fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
-    if values.iter().any(|value| probe_set_incomplete(value)) {
+    // No exact byte key serves a list, whose elements each match either type.
+    if values.iter().any(|value| matches!(value, Value::List(_))) {
         return None;
     }
     let per_component: Vec<Vec<Vec<u8>>> = values
@@ -714,52 +715,28 @@ pub(crate) fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
     Some(probes)
 }
 
-/// Whether `index_lookup_keys`' probe set for `value` may be INCOMPLETE
-/// under openCypher equality — a float pin that is an integer at or
-/// beyond 2^53 has a non-unique i64 preimage (many integers round to the
-/// same f64 under `eq3`'s lossy comparison), so probing the single
-/// `f as i64` would under-select. Every seek caller must bail to a scan
-/// on this condition; sharing it here keeps the callers from diverging
-/// (PR #206 review NEW-1). Also true for list pins, whose element-wise
-/// cross-typing an exact-byte bucket cannot serve.
-fn probe_set_incomplete(value: &Value) -> bool {
-    match value {
-        Value::List(_) => true,
-        Value::Float(f) => f.fract() == 0.0 && f.abs() >= F64_EXACT_INT_LIMIT,
-        _ => false,
-    }
+/// The stored numbers that equal `value`: itself, and the equal number of the
+/// other type if there is one (`3 = 3.0`; ADR-0122). `None` if `value` is no
+/// number; empty for NaN, which equals nothing. Every seek probes these.
+pub(crate) fn equal_numbers(value: &Value) -> Option<Vec<ModelValue>> {
+    let own = match value {
+        Value::Int(n) => ModelValue::Int(*n),
+        Value::Float(f) if f.is_nan() => return Some(Vec::new()),
+        Value::Float(f) => ModelValue::Float(*f),
+        _ => return None,
+    };
+    let other = acetone_model::coerce::equal_number(&own);
+    Some([Some(own), other].into_iter().flatten().collect())
 }
 
 /// The index byte keys whose stored value could equal a seek `value` under
 /// openCypher equality. A number matches its own type *and* the other numeric
-/// type (`3 = 3.0`); everything else matches only its own encoding. Null, NaN
-/// and non-storable kinds yield no keys (select nothing — null/NaN-blind).
+/// type; everything else matches only its own encoding. Null, NaN and
+/// non-storable kinds yield no keys (select nothing — null/NaN-blind).
 fn index_lookup_keys(value: &Value) -> Vec<Vec<u8>> {
-    match value {
-        Value::Int(n) => [
-            encode_model_value(&ModelValue::Int(*n)),
-            encode_model_value(&ModelValue::Float(*n as f64)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        Value::Float(f) => {
-            let mut keys: Vec<Vec<u8>> = Vec::with_capacity(2);
-            if let Some(k) = encode_model_value(&ModelValue::Float(*f)) {
-                keys.push(k);
-            }
-            // An integer-valued float also equals the same integer.
-            if f.is_finite()
-                && f.fract() == 0.0
-                && *f >= i64::MIN as f64
-                && *f <= i64::MAX as f64
-                && let Some(k) = encode_model_value(&ModelValue::Int(*f as i64))
-            {
-                keys.push(k);
-            }
-            keys
-        }
-        other => encode_index_value(other).into_iter().collect(),
+    match equal_numbers(value) {
+        Some(numbers) => numbers.iter().filter_map(encode_model_value).collect(),
+        None => encode_index_value(value).into_iter().collect(),
     }
 }
 
@@ -786,6 +763,11 @@ pub(crate) fn range_families(
     };
     if degenerate(&lower) || degenerate(&upper) {
         return Some(Vec::new());
+    }
+    // Lists compare item by item, where 1 equals 1.0. Their encodings do not.
+    let list = |b: &Option<(&Value, bool)>| matches!(b, Some((Value::List(_), _)));
+    if list(&lower) || list(&upper) {
+        return None;
     }
     let fully_open = lower.is_none() && upper.is_none();
     if fully_open {
@@ -840,8 +822,8 @@ pub(crate) fn range_families(
     Some(vec![(start, end)])
 }
 
-/// Integers exactly representable as f64 end here; beyond it the
-/// Int↔Float bound conversions lose precision, so range pruning bails.
+/// Up to here every integer is a float exactly. Beyond it an integer bound may
+/// fall between two floats, so range pruning bails and the scan compares.
 const F64_EXACT_INT_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// The Int-family (tag 0x04) byte range for numeric bounds, or `None` on
@@ -1688,11 +1670,11 @@ mod tests {
         }
     }
 
-    /// The precision edge (PR #206 review NEW-1): an integral float pin
-    /// at/beyond 2^53 has a non-unique i64 preimage, so the key seek must
-    /// bail to a scan — and end-to-end results must match the scan.
+    /// The precision edge: an integral float pin past 2^53 equals one integer,
+    /// though others round to it (ADR-0122). End to end the seek gives what a
+    /// scan does.
     #[test]
-    fn key_seek_bails_at_the_float_precision_edge() {
+    fn key_seek_is_exact_at_the_float_precision_edge() {
         use crate::exec::source::GraphSource;
         use acetone_model::schema::{LabelDef, SchemaEntry};
         const EDGE: i64 = 9_007_199_254_740_992; // 2^53
@@ -1711,13 +1693,10 @@ mod tests {
             def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).unwrap(),
         }];
         let snapshot = GraphSnapshot::from_records_with_schema(&nodes, &[], &schema);
-        // The float pin cannot be served: both stored Int keys are
-        // lossy-equal to it. Bail (scan), never a partial candidate set.
-        assert!(
-            snapshot
-                .nodes_by_key("Item", &[Value::Float(EDGE as f64)])
-                .is_none()
-        );
+        let found = snapshot
+            .nodes_by_key("Item", &[Value::Float(EDGE as f64)])
+            .expect("served");
+        assert_eq!(found.len(), 1);
         // End to end, hinted equals scanned.
         let with_schema = Catalogue::from_entries(schema);
         let query = "MATCH (i:Item {id: 9007199254740992.0}) RETURN i.id ORDER BY i.id";
@@ -1738,7 +1717,7 @@ mod tests {
             .unwrap();
             execute(&bound, &snapshot, &BTreeMap::new()).unwrap()
         };
-        assert_eq!(hinted.rows.len(), 2, "both lossy-equal keys match");
+        assert_eq!(hinted.rows.len(), 1, "only the equal key matches");
         assert_eq!(format!("{:?}", hinted.rows), format!("{:?}", scanned.rows));
     }
 

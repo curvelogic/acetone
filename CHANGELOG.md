@@ -89,6 +89,15 @@ fine.)
   `keys::equality_key`, `Snapshot::stored_node_keys` and
   `GraphError::InexactFloat`. Format impact: none.
 
+- **Breaking: an integer and a float compare exactly** (acetone-7qw.18, ADR-0122).
+  `9007199254740993 = 9007199254740992.0` was true, because the integer was
+  rounded first; it is now false, and `<`, `IN`, `ORDER BY`, `min` and `max`
+  follow, as `DISTINCT` already did. Numbers up to 2^53 compare as before. A
+  key or index lookup of a float past 2^53 no longer scans the label. **What to
+  do:** in a query or a parameter, write an integer past 2^53 as an integer, not
+  as a float such as `9007199254740992.0`, or it finds only the integer that is
+  exactly that. Format impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that
@@ -329,16 +338,17 @@ fine.)
   has; new `GraphSource::has_key`, with a default.
 
 - **A write no longer loads the whole graph** (ADR-0123, acetone-yljb.8,
-  acetone-yljb.9, acetone-yljb.10). On 200,000 nodes and as many
-  relationships, setting a property on one node took 1.7 s and now takes
-  0.01 s. Lookups also see what the statement itself has changed, where they
-  used to scan: merging 10,000 new keys into 50,000 nodes met the scan limit
-  and now takes 0.6 s. A statement that touches most of a graph loads it once
-  that is cheaper, and can take up to two fifths longer than before. A write
-  that finds a node by its key no longer sees a second node that bears the
-  label only as a secondary one, just as a read does not. Library: new
-  `GraphSource::key_names`, with a default, `Snapshot::estimate_edges` and
-  `Snapshot::stored_edge_keys`.
+  acetone-yljb.9, acetone-yljb.10). On 200,000 nodes and as many relationships,
+  setting a property on one node took 1.7 s and now takes 0.01 s. Lookups also
+  see what the statement itself has changed, where they used to scan: merging
+  10,000 new keys into 50,000 nodes met the scan limit and now takes 0.6 s. A
+  statement that touches most of a graph loads it once that is cheaper: setting
+  a property on all 200,000 nodes takes about three fifths longer than before,
+  and no statement should take over twice as long. A write that finds a node by
+  its key no longer sees a second node that bears the label only as a secondary
+  one, just as a read does not; `import --labels` can write such a node.
+  Library: new `GraphSource::key_names`, with a default,
+  `Snapshot::estimate_edges` and `Snapshot::stored_edge_keys`.
 
 - **`AT` no longer misses rows where a label's key has since changed**
   (ADR-0120). It looked up values of today's key property among the older

@@ -313,10 +313,18 @@ impl Value {
         }
     }
 
-    fn as_f64(&self) -> Option<f64> {
-        match self {
-            Value::Int(n) => Some(*n as f64),
-            Value::Float(x) => Some(*x),
+    /// How two numbers compare, by their exact values (ADR-0122). `None` if
+    /// either is NaN, or is no number. Equality, ordering and [`equivalent`]
+    /// all come here, and [`distinct_key`] and the seek probes agree with it.
+    ///
+    /// [`equivalent`]: Value::equivalent
+    /// [`distinct_key`]: Value::distinct_key
+    fn cmp_numbers(&self, other: &Value) -> Option<Ordering> {
+        match (self, other) {
+            (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+            (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
+            (Value::Int(n), Value::Float(x)) => cmp_int_float(*n, *x),
+            (Value::Float(x), Value::Int(n)) => cmp_int_float(*n, *x).map(Ordering::reverse),
             _ => None,
         }
     }
@@ -332,10 +340,9 @@ impl Value {
             (_, Stored(mv)) => self.eq3(&String(render_stored(mv))),
             (Null, _) | (_, Null) => None,
             (Bool(a), Bool(b)) => Some(a == b),
-            (Int(a), Int(b)) => Some(a == b),
-            (Int(_), Float(_)) | (Float(_), Int(_)) | (Float(_), Float(_)) => {
-                let (a, b) = (self.as_f64().unwrap(), other.as_f64().unwrap());
-                Some(a == b) // NaN = anything is false
+            // NaN = anything is false.
+            (Int(_) | Float(_), Int(_) | Float(_)) => {
+                Some(self.cmp_numbers(other) == Some(Ordering::Equal))
             }
             (String(a), String(b)) => Some(a == b),
             (List(a), List(b)) => {
@@ -388,11 +395,8 @@ impl Value {
             (Stored(mv), _) => String(render_stored(mv)).cmp3(other),
             (_, Stored(mv)) => self.cmp3(&String(render_stored(mv))),
             (Null, _) | (_, Null) => None,
-            (Int(a), Int(b)) => Some(a.cmp(b)),
-            (Int(_), Float(_)) | (Float(_), Int(_)) | (Float(_), Float(_)) => {
-                let (a, b) = (self.as_f64().unwrap(), other.as_f64().unwrap());
-                a.partial_cmp(&b) // NaN: incomparable -> None
-            }
+            // NaN: incomparable -> None.
+            (Int(_) | Float(_), Int(_) | Float(_)) => self.cmp_numbers(other),
             (String(a), String(b)) => Some(a.cmp(b)),
             (Bool(a), Bool(b)) => Some(a.cmp(b)),
             (List(a), List(b)) => {
@@ -436,15 +440,11 @@ impl Value {
             (Stored(mv), _) => String(render_stored(mv)).global_cmp(other),
             (_, Stored(mv)) => self.global_cmp(&String(render_stored(mv))),
             (Null, Null) => Ordering::Equal,
-            (Int(a), Int(b)) => a.cmp(b),
-            (Int(_), Float(_)) | (Float(_), Int(_)) | (Float(_), Float(_)) => {
-                let (a, b) = (self.as_f64().unwrap(), other.as_f64().unwrap());
-                match (a.is_nan(), b.is_nan()) {
-                    (true, true) => Ordering::Equal,
-                    (true, false) => Ordering::Greater, // NaN after numbers
-                    (false, true) => Ordering::Less,
-                    (false, false) => a.partial_cmp(&b).expect("not NaN"),
-                }
+            (Int(_) | Float(_), Int(_) | Float(_)) => {
+                let is_nan = |v: &Value| matches!(v, Float(x) if x.is_nan());
+                // NaN after numbers, and equal to itself.
+                self.cmp_numbers(other)
+                    .unwrap_or_else(|| is_nan(self).cmp(&is_nan(other)))
             }
             (String(a), String(b)) => a.cmp(b),
             // false < true.
@@ -501,15 +501,6 @@ impl Value {
     /// governor bounding a `DISTINCT` and a query running away with the CPU
     /// (acetone-8ln). Every variable-length field is length-prefixed, so keys
     /// never collide across shapes.
-    ///
-    /// The one place key-equality is *finer* than `equivalent`: two numbers
-    /// whose `f64` images coincide only because a large integer is not exactly
-    /// representable (e.g. `2^60` vs `2^60 + 1`) get distinct keys, where
-    /// `equivalent` — comparing through `f64` — calls them equal. `equivalent`
-    /// is not transitive there (it is a lossy numeric comparison, not a true
-    /// equivalence relation), so no hash key can match it in that corner;
-    /// treating genuinely-distinct integers as distinct is the safer reading
-    /// and never affects a realistic `DISTINCT`.
     pub fn distinct_key(&self) -> Vec<u8> {
         let mut out = Vec::new();
         self.push_distinct_key(&mut out);
@@ -610,11 +601,33 @@ impl Value {
     }
 }
 
+/// How the integer `n` compares with the float `x`, by their exact values: no
+/// rounding of `n`, which past 2^53 can make two integers equal one float.
+/// `None` if `x` is NaN.
+fn cmp_int_float(n: i64, x: f64) -> Option<Ordering> {
+    /// The first float past the largest integer; its negative is the smallest.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if x.is_nan() {
+        return None;
+    }
+    if x >= LIMIT {
+        return Some(Ordering::Less);
+    }
+    if x < -LIMIT {
+        return Some(Ordering::Greater);
+    }
+    // In range, so the whole part is an integer exactly.
+    let whole = x.trunc();
+    match n.cmp(&(whole as i64)) {
+        Ordering::Equal => whole.partial_cmp(&x),
+        unequal => Some(unequal),
+    }
+}
+
 /// Key the numeric sub-domain the way `global_cmp` compares numbers: `NaN` is
 /// one bucket; a value equal to an exact `i64` (an `Int`, or an integral
 /// `Float` in range) keys by that `i64` so `Int(1) ≡ Float(1.0)`; any other
-/// finite/infinite float keys by its bits. See [`Value::distinct_key`] for the
-/// one lossy-comparison corner this does not (and cannot) reproduce.
+/// finite/infinite float keys by its bits.
 fn push_number_key(value: &Value, out: &mut Vec<u8>) {
     match value {
         Value::Int(n) => {
@@ -637,6 +650,7 @@ fn push_number_key(value: &Value, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn int(n: i64) -> Value {
         Value::Int(n)
@@ -723,8 +737,7 @@ mod tests {
             Value::List(vec![Value::Int(1)]),
             Value::Map(BTreeMap::from([("k".to_string(), Value::Int(1))])),
         ];
-        // The key partitions values exactly as `equivalent` does (over this set,
-        // which avoids the documented lossy-numeric corner): equal keys iff
+        // The key partitions values exactly as `equivalent` does: equal keys iff
         // equivalent, and — critically — NaN≡NaN, Int(1)≡Float(1.0),
         // Stored(0xab)≡String("ab").
         for a in &values {
@@ -883,6 +896,9 @@ mod tests {
         assert_eq!(nan.eq3(&nan), Some(false));
         assert_eq!(nan.eq3(&Value::Float(1.0)), Some(false));
         assert_eq!(nan.cmp3(&Value::Float(1.0)), None);
+        // A seek for it looks for nothing.
+        let probes = crate::exec::adapter::equal_numbers(&nan);
+        assert_eq!(probes, Some(Vec::new()));
     }
 
     #[test]
@@ -936,6 +952,98 @@ mod tests {
         assert!(!rendered.contains('\x1b'));
         assert!(!rendered.contains('\n'));
         assert_eq!(rendered, "\"a\\u{1b}[31mb\\nc\"");
+    }
+
+    /// Numbers next to one another at `edge`, where rounding an integer to a
+    /// float can lie.
+    fn near(edge: i64) -> impl Strategy<Value = Value> {
+        let int = move || (-3i64..4).prop_map(move |by| edge.saturating_add(by));
+        prop_oneof![
+            int().prop_map(Value::Int),
+            int().prop_map(|n| Value::Float(n as f64)),
+            int().prop_map(|n| Value::Float((n as f64).next_up())),
+            int().prop_map(|n| Value::Float(n as f64 + 0.5)),
+        ]
+    }
+
+    fn edge() -> impl Strategy<Value = i64> {
+        proptest::sample::select(vec![0, 1 << 53, -(1 << 53), i64::MAX, i64::MIN])
+    }
+
+    fn number() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            edge().prop_flat_map(near),
+            any::<i64>().prop_map(Value::Int),
+            any::<f64>().prop_map(Value::Float),
+            Just(Value::Float(f64::INFINITY)),
+            Just(Value::Float(f64::NEG_INFINITY)),
+            Just(Value::Float(f64::NAN)),
+        ]
+    }
+
+    /// Two numbers, mostly close to one another.
+    fn two_numbers() -> impl Strategy<Value = (Value, Value)> {
+        prop_oneof![
+            3 => edge().prop_flat_map(|at| (near(at), near(at))),
+            1 => (number(), number()),
+        ]
+    }
+
+    /// The order of two numbers, worked out in whole numbers wide enough for
+    /// both. `None` if either is NaN.
+    fn exact_order(a: &Value, b: &Value) -> Option<Ordering> {
+        // The whole part rounded down, and whether anything is left over.
+        // Floats past the range of integers keep their order as `f64`s.
+        fn parts(value: &Value) -> Option<(f64, i128, bool)> {
+            const PAST: f64 = 1e30;
+            match value {
+                Value::Int(n) => Some((0.0, *n as i128, false)),
+                Value::Float(x) if x.is_nan() => None,
+                Value::Float(x) if x.abs() > PAST => Some((*x, 0, false)),
+                Value::Float(x) => Some((0.0, x.floor() as i128, x.fract() != 0.0)),
+                _ => unreachable!("a number"),
+            }
+        }
+        let (a_parts, b_parts) = (parts(a)?, parts(b)?);
+        if a_parts.2
+            && b_parts.2
+            && let (Value::Float(x), Value::Float(y)) = (a, b)
+        {
+            return x.partial_cmp(y);
+        }
+        a_parts.partial_cmp(&b_parts)
+    }
+
+    proptest! {
+        /// Equality, ordering, sorting, DISTINCT and the numbers that a seek
+        /// probes all follow the exact values (ADR-0122).
+        #[test]
+        fn numbers_compare_exactly_everywhere((a, b) in two_numbers()) {
+            let exact = exact_order(&a, &b);
+            let equal = exact == Some(Ordering::Equal);
+            prop_assert_eq!(a.cmp3(&b), exact);
+            prop_assert_eq!(a.eq3(&b), Some(equal));
+            if let Some(exact) = exact {
+                prop_assert_eq!(a.global_cmp(&b), exact);
+                prop_assert_eq!(a.equivalent(&b), equal);
+            }
+            prop_assert_eq!(a.distinct_key() == b.distinct_key(), a.equivalent(&b));
+
+            let probes = crate::exec::adapter::equal_numbers(&a).expect("a number");
+            let stored = crate::exec::adapter::model_value_of(&b).expect("a number");
+            prop_assert_eq!(probes.contains(&stored), equal);
+        }
+
+        /// The order that sorting uses is transitive.
+        #[test]
+        fn sorted_numbers_are_in_order_throughout(mut values in proptest::collection::vec(number(), 3..8)) {
+            values.sort_by(|a, b| a.global_cmp(b));
+            for (at, low) in values.iter().enumerate() {
+                for high in &values[at..] {
+                    prop_assert_ne!(low.global_cmp(high), Ordering::Greater);
+                }
+            }
+        }
     }
 
     #[test]

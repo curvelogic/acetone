@@ -21,9 +21,10 @@ the change: merging 10,000 new keys met the scan limit after 23 s.
    only by its present state, whatever the store's indexes say of it. The
    changed nodes are filed by the values of a property list when a lookup first
    asks for it, and kept filed from then on. If either half cannot answer, the
-   label is scanned. A scan too takes changed nodes from memory alone.
-   Lookups after a change give nodes in key order, then the created ones, which
-   is a scan's order.
+   label is scanned, as it now is for a range between lists, which the in-memory
+   indexes put in the wrong order. A scan too takes changed nodes from memory alone.
+   One lookup gives its nodes in key order, then the created ones, as a scan
+   does; several, as `IN` makes, give theirs one after another.
 3. **The graph is loaded after all once that is cheaper.** Reading a node by
    itself takes about 25 times as long as loading it with the rest, so a
    statement that touches most of a graph would have become five times slower.
@@ -64,8 +65,8 @@ Merging 10,000 new keys into 50,000 nodes takes 0.6 s.
 
 ## Consequences
 
-- A statement over most of a graph takes up to about two fifths longer, as
-  measured above. A merge of a key that no node has still makes ADR-0120's one
+- A statement over most of a graph takes longer: setting a property on all
+  200,000 nodes about three fifths, over repeated runs. A merge of a key that no node has still makes ADR-0120's one
   light pass over the nodes.
 - **A write now finds by key what a read does.** Where a node has the key, one
   that bears the label only as a secondary one is no longer found beside it

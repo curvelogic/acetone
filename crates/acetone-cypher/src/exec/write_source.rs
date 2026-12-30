@@ -304,10 +304,10 @@ mod tests {
             })
             .expect("schema");
             for k in 0..6 {
-                let v = if k == 4 {
-                    MV::Float((k % 3) as f64)
-                } else {
-                    MV::Int(k % 3)
+                let v = match k {
+                    4 => MV::Float(1.0),
+                    5 => MV::List(vec![MV::Int(1), MV::Int(2)]),
+                    _ => MV::Int(k % 3),
                 };
                 let record = NodeRecord::new([], BTreeMap::from([("v".to_owned(), v)]));
                 tx.put_node(&key(label, k), &record).expect("node");
@@ -381,16 +381,19 @@ mod tests {
         let label = || prop_oneof![3 => Just("L"), 1 => Just("M"), 1 => Just("U")];
         // Some equal a stored value of the other number type, some none.
         let value = || prop_oneof![3 => (0..8i64).prop_map(|n| n.to_string()), 1 => (0..8i64).prop_map(|n| format!("{n}.0"))];
-        let found = (label(), value(), value(), 0..4).prop_map(|(l, a, b, kind)| match kind {
+        // A list compares with a list item by item, across number types.
+        let list = || prop_oneof![Just("[1, 2]"), Just("[1.0, 2]"), Just("[1, 2.5]")];
+        let any = || prop_oneof![4 => value(), 1 => list().prop_map(str::to_owned)];
+        let found = (label(), value(), any(), 0..4).prop_map(|(l, a, b, kind)| match kind {
             0 => format!("MATCH (x:{l} {{k: {a}}})"),
-            1 => format!("MATCH (x:{l} {{v: {a}}})"),
-            2 => format!("MATCH (x:{l}) WHERE x.v > {a}"),
+            1 => format!("MATCH (x:{l} {{v: {b}}})"),
+            2 => format!("MATCH (x:{l}) WHERE x.v >= {b}"),
             _ => format!("MATCH (x:{l}) WHERE x.v IN [{a}, {b}]"),
         });
         prop_oneof![
-            2 => (label(), value(), value())
+            2 => (label(), value(), any())
                 .prop_map(|(l, k, v)| format!("CREATE (x:{l} {{k: {k}, v: {v}}})")),
-            3 => (label(), value(), value())
+            3 => (label(), value(), any())
                 .prop_map(|(l, k, v)| format!("MERGE (x:{l} {{k: {k}}}) SET x.v = {v}")),
             2 => (label(), value(), label(), value()).prop_map(|(l, a, m, b)| format!(
                 "MATCH (x:{l} {{k: {a}}}) MERGE (x)-[:R]->(y:{m} {{k: {b}}})"
@@ -398,7 +401,7 @@ mod tests {
             1 => (label(), value(), label(), value()).prop_map(|(l, a, m, b)| format!(
                 "MATCH (x:{l} {{k: {a}}}), (y:{m} {{v: {b}}}) MERGE (x)-[:R]-(y)"
             )),
-            6 => (found, value(), label(), 0..7).prop_map(|(found, v, l, kind)| match kind {
+            6 => (found, any(), label(), 0..7).prop_map(|(found, v, l, kind)| match kind {
                 0 => format!("{found} SET x.v = {v}"),
                 1 => format!("{found} REMOVE x.v"),
                 2 => format!("{found} SET x:{l}"),
