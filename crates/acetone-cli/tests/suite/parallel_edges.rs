@@ -371,6 +371,66 @@ fn fsck_names_a_relationship_without_its_discriminator() {
     }
 }
 
+/// An import without `--disc` left the discriminator's value in the record,
+/// where a query shows the key's null instead. `fsck` gives the value, so that
+/// the repair can keep it.
+#[test]
+fn fsck_gives_a_discriminator_that_only_the_record_holds() {
+    use acetone_core::model::Value;
+    use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
+    use acetone_core::model::records::EdgeRecord;
+
+    let (_dir, repo) = repo_for_put_edge();
+    {
+        let library = acetone_core::graph::repo::Repository::open(&repo).expect("open");
+        let doc = |id| NodeKey::new("Doc", vec![Value::Int(id)]).expect("key");
+        let mut txn = library.begin_write().expect("begin");
+        for (src, dst, run) in [
+            (1, 2, Value::String("kept \u{202e}".into())),
+            (2, 1, Value::Null),
+        ] {
+            let key = EdgeKey::new(doc(src), "CITES", doc(dst), Value::Null).expect("edge");
+            let record = EdgeRecord::new([("run".to_owned(), run)].into());
+            txn.put_edge(&key, &record).expect("put");
+        }
+        txn.save().expect("save");
+    }
+    let shown = ok(&acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH ()-[r:CITES]->() WHERE r.run IS NULL RETURN count(r) AS nulls",
+        ],
+    ));
+    assert!(
+        shown.contains("2 "),
+        "a query cannot see the value: {shown}"
+    );
+    let with_value = "\"Doc\" [1] -\"CITES\"-> \"Doc\" [2] has no value for \"run\", the \
+                      discriminator its type declares (it holds \"kept \\u{202e}\" as a \
+                      property, which a query shows as null); ";
+    let without = "\"Doc\" [2] -\"CITES\"-> \"Doc\" [1] has no value for \"run\", the \
+                   discriminator its type declares; ";
+    let out = ok(&acetone(&repo, &["fsck"]));
+    let remedy = "delete it and create it again with";
+    assert!(
+        out.contains(&format!("{with_value}{remedy} that value\n")),
+        "{out}"
+    );
+    assert!(out.contains(&format!("{without}{remedy} one\n")), "{out}");
+
+    // Once committed, the commit is named with the value too.
+    ok(&acetone(&repo, &["commit", "-m", "hidden"]));
+    ok(&acetone(
+        &repo,
+        &["query", "MATCH ()-[r:CITES]->() DELETE r"],
+    ));
+    let out = ok(&acetone(&repo, &["fsck"]));
+    let remedy = "a commit cannot be corrected, only a later one";
+    assert!(out.contains(&format!("{with_value}{remedy}")), "{out}");
+    assert!(out.contains(&format!("{without}{remedy}")), "{out}");
+}
+
 /// acetone-d5is.14: the refusal to change a discriminator in use names a
 /// procedure that works. It used to say `migrate`, which cannot do it.
 #[test]

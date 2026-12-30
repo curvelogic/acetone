@@ -2134,16 +2134,14 @@ fn check_relationship_types(
     if judged.is_empty() {
         return;
     }
-    let remedy = match origin {
-        Origin::Commit { .. } => "a commit cannot be corrected, only a later one",
-        _ => "delete it and create it again with one",
-    };
+    let committed = matches!(origin, Origin::Commit { .. });
     for (key, record) in edge_list {
         let Some(def) = judged.get(key.rtype()) else {
             continue;
         };
-        // Written before `import` and `put-edge` asked for one. Two of them
-        // between the same nodes would be one relationship.
+        // Written before `import` and `put-edge` asked for one. An import may
+        // have left the value in the record. A read shows the key's null in its
+        // place, so say what it is: a repair by query would lose it.
         if let Some(name) = def.discriminator()
             && matches!(key.disc(), Value::Null)
         {
@@ -2154,9 +2152,21 @@ fn check_relationship_types(
                 Some(MapId::EdgesFwd),
                 None,
                 || {
+                    let held = match record.properties().get(name) {
+                        None | Some(Value::Null) => String::new(),
+                        Some(value) => format!(
+                            " (it holds {} as a property, which a query shows as null)",
+                            acetone_model::display::format_value(value)
+                        ),
+                    };
+                    let remedy = match (committed, held.is_empty()) {
+                        (true, _) => "a commit cannot be corrected, only a later one",
+                        (false, true) => "delete it and create it again with one",
+                        (false, false) => "delete it and create it again with that value",
+                    };
                     format!(
                         "relationship {} has no value for {name:?}, the discriminator its \
-                         type declares; {remedy}",
+                         type declares{held}; {remedy}",
                         acetone_model::display::format_edge_key(key),
                     )
                 },

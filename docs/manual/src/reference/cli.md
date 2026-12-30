@@ -543,8 +543,10 @@ reachability and prolly-tree structure for every version reachable from
 workspaces, branches, tags and a detached `HEAD`; that every record decodes;
 that the reverse edge map and every index are exactly what the edges and nodes
 imply; and that the node, edge, reverse edge and index maps are stored in
-canonical form. All of those are errors. Declared-constraint breaches, and nodes
-that contradict their label's key, are advisories. A check that damage elsewhere
+canonical form. All of those are errors. Declared-constraint breaches, nodes that
+contradict their label's key, and relationships
+[without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
+their type declares are advisories. A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits non-zero when any error-severity finding exists,

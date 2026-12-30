@@ -258,9 +258,9 @@ $ acetone fsck
 fsck: 0 error(s), 1 advisory(ies)
 ```
 
-There can be only one like it between two nodes, so a later one replaced it.
-Give it a value by making a new relationship and deleting the old one, in one
-query. Copy each property that it has:
+Between two nodes there is at most one like it: if several were written, only the
+last is left. Give it a value by making a new relationship and deleting the old
+one, in one query. Copy each property that it has:
 
 ```console
 $ acetone query "MATCH (a:Service {name: 'web'})-[r:DEPENDS_ON]->(b:Service {name: 'db'})
@@ -268,6 +268,17 @@ $ acetone query "MATCH (a:Service {name: 'web'})-[r:DEPENDS_ON]->(b:Service {nam
                  CREATE (a)-[:DEPENDS_ON {source: 'manifest', seen: r.seen}]->(b)
                  DELETE r"
 1 relationship created, 1 relationship deleted
+```
+
+An `import` without `--disc` stored the discriminator's column, if the file had
+one, as an ordinary property. A query shows null in its place, so take the value
+from `fsck` before you delete anything. For many, `export -f json --edge
+DEPENDS_ON` gives it too, as `source`; a sound relationship has it as `disc`:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: relationship "Service" ["web"] -"DEPENDS_ON"-> "Service" ["db"] has no value for "source", the discriminator its type declares (it holds "manifest" as a property, which a query shows as null); delete it and create it again with that value
+fsck: 0 error(s), 1 advisory(ies)
 ```
 
 Then `commit`. A commit that already holds the relationship keeps it, and `fsck`
