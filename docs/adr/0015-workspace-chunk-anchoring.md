@@ -42,7 +42,7 @@ legacy fallback) is the manifest directly. So the graph layer reads any
 workspace uniformly across the migration; a pre-huo workspace is rewritten
 as a tree on its next content-changing `save`/`checkout`.
 
-**Anchoring is recomputed per save (naive), for now.** Each `save` builds
+**Anchoring is recomputed per save (naive), until ADR-0099.** Each `save` builds
 the workspace tree from the manifest's *complete* reachable chunk set
 (`manifest_chunk_set`, the same routine `commit` uses). This is correct and
 simple; the cost is O(total chunks) per save, which the anchor tree's shard
@@ -82,4 +82,4 @@ latency optimization over a correct base, flagged for the phase report.
   workspace remain as they were; huo only guarantees the chunks are
   *reachable*, which is what protects them.
 - Per-save anchoring latency on large graphs with frequent interactive
-  saves is the known cost until the incremental path lands.
+  saves was the known cost until the incremental path landed: ADR-0099.

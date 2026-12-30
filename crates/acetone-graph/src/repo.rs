@@ -59,9 +59,9 @@ use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use acetone_prolly::{BatchOp, ChunkParams, Root, collect_reachable_chunks};
+use acetone_prolly::{BatchOp, ChunkParams, Root, chunk_set_change, collect_reachable_chunks};
 use acetone_store::{
-    ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats, GitStore,
+    AnchorTree, ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats, GitStore,
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
@@ -690,10 +690,11 @@ impl Repository {
         start: Option<&WorkspaceStart>,
     ) -> Result<Hash, GraphError> {
         let manifest = read_manifest_chunk(&self.store, manifest_hash)?;
-        let anchors = manifest_chunk_set(&self.store, &manifest)?;
+        let base = start_commit(start);
+        let anchors = anchor_tree_for(&self.store, manifest_hash, &manifest, base)?;
         Ok(self
             .store
-            .write_workspace_tree_from(&manifest.encode(), &anchors, start)?)
+            .write_workspace_tree_over(&manifest.encode(), anchors, start)?)
     }
 
     /// The workspace's manifest blob and what it started from (ADR-0089).
@@ -2523,11 +2524,11 @@ impl Repository {
         author: Signature,
     ) -> Result<Hash, GraphError> {
         let manifest_bytes = manifest.encode();
-        let anchors = manifest_chunk_set(&self.store, manifest)?;
-        let summary = summarise(&self.store, manifest)?;
-        let mut new_commit = NewCommit::new(&manifest_bytes, &summary, message);
+        let manifest_hash = self.store.put(&manifest_bytes)?;
+        let anchors = anchor_tree_for(&self.store, &manifest_hash, manifest, parents.first())?;
+        let mut new_commit = NewCommit::new(&manifest_bytes, COMMIT_README, message);
         new_commit.parents = parents;
-        new_commit.anchors = &anchors;
+        new_commit.anchor_tree = anchors;
         new_commit.author = author;
         Ok(self.store.create_commit(&new_commit)?)
     }
@@ -4226,9 +4227,13 @@ impl<'r> Transaction<'r> {
         // manifest is unchanged *and* the ref already exists as a tree
         // (i.e. not a pending pre-huo/migration write).
         if new_manifest_hash != self.base_hash || self.base_ref_value.is_none() {
-            let anchors = manifest_chunk_set(store, &manifest)?;
+            let base = self
+                .base_ref_value
+                .as_ref()
+                .or(start_commit(self.start.as_ref()));
+            let anchors = anchor_tree_for(store, &new_manifest_hash, &manifest, base)?;
             let tree =
-                store.write_workspace_tree_from(&manifest_bytes, &anchors, self.start.as_ref())?;
+                store.write_workspace_tree_over(&manifest_bytes, anchors, self.start.as_ref())?;
             self.repo
                 .cas_workspace(self.base_ref_value.as_ref(), &tree)?;
             self.base_ref_value = Some(tree);
@@ -4243,6 +4248,8 @@ impl<'r> Transaction<'r> {
     /// (spec §3.3, Invariant #5: `reindex` reproduces identical roots). A
     /// no-op — same manifest hash — when they are already right.
     ///
+    /// Also anchors the workspace's chunks afresh (ADR-0099).
+    ///
     /// Refuses with [`GraphError::MergeInProgress`] while a merge is in
     /// progress.
     pub fn reindex(mut self) -> Result<(), GraphError> {
@@ -4250,7 +4257,26 @@ impl<'r> Transaction<'r> {
             return Err(GraphError::MergeInProgress);
         }
         let manifest = crate::index::rebuild_derived(&self.repo.store, self.manifest.clone())?;
-        self.persist_manifest(manifest)
+        self.persist_manifest(manifest)?;
+        self.rebuild_anchors()
+    }
+
+    /// Anchor the workspace's chunks afresh. A save changes the anchors it
+    /// finds, so one that began with an incomplete set would keep it.
+    fn rebuild_anchors(&mut self) -> Result<(), GraphError> {
+        let store = &self.repo.store;
+        let anchors = store.write_anchor_tree(&manifest_chunk_set(store, &self.manifest)?)?;
+        let tree = store.write_workspace_tree_over(
+            &self.manifest.encode(),
+            anchors,
+            self.start.as_ref(),
+        )?;
+        if self.base_ref_value != Some(tree) {
+            self.repo
+                .cas_workspace(self.base_ref_value.as_ref(), &tree)?;
+            self.base_ref_value = Some(tree);
+        }
+        Ok(())
     }
 
     /// Save any staged mutations, then turn the workspace manifest into a
@@ -4466,18 +4492,20 @@ impl<'r> Transaction<'r> {
         }
 
         let manifest_bytes = self.manifest.encode();
-        let anchors = manifest_chunk_set(&repo.store, &self.manifest)?;
-        let summary = summarise(&repo.store, &self.manifest)?;
+        // The workspace anchors this very manifest, unless there is none yet
+        // and the workspace is the branch tip.
+        let base = self.base_ref_value.as_ref().or(parent.as_ref());
+        let anchors = anchor_tree_for(&repo.store, &self.base_hash, &self.manifest, base)?;
         // `ours` (the branch tip) first; a completing merge adds `theirs`.
         let mut parents: Vec<Hash> = parent.into_iter().collect();
         if let Some(theirs) = merge_head {
             parents.push(theirs);
         }
 
-        let mut new_commit = NewCommit::new(&manifest_bytes, &summary, message);
+        let mut new_commit = NewCommit::new(&manifest_bytes, COMMIT_README, message);
         new_commit.trailers = trailers;
         new_commit.parents = &parents;
-        new_commit.anchors = &anchors;
+        new_commit.anchor_tree = anchors;
         if let Some(author) = author {
             new_commit.author = author;
         }
@@ -4721,26 +4749,78 @@ pub(crate) fn manifest_chunk_set(
     Ok(set.into_iter().collect())
 }
 
-/// The human-readable summary stored as `README.md` in the commit tree.
-pub(crate) fn summarise(store: &GitStore, manifest: &Manifest) -> Result<String, GraphError> {
-    let snapshot = Snapshot {
-        store,
-        manifest: manifest.clone(),
-        // `summarise` never calls `merge_in_progress`; these are unused
-        // placeholders here.
-        merge_head_ref: WORKTREE_MERGE_HEAD_REF.to_owned(),
-        legacy_merge_head_ref: None,
-    };
-    let nodes = snapshot.count(&manifest.nodes)?;
-    let edges = snapshot.count(&manifest.edges_fwd)?;
-    let labels = snapshot.schema_entries()?.len();
-    Ok(format!(
-        "# acetone graph\n\nThis commit is an [acetone](https://github.com/curvelogic/acetone) \
-         graph version: {nodes} node(s), {edges} relationship(s), {labels} schema entr(y/ies). \
-         The `manifest` file is the machine-readable version record; `chunks/` anchors the \
-         version's data.\n"
-    ))
+/// The anchor tree for `manifest`, whose blob is `manifest_hash`: the tree that
+/// anchors its complete chunk set.
+///
+/// `base` is a commit or workspace tree with most of the same chunks. Its
+/// anchors are changed by what differs between the two manifests, so the cost
+/// follows the size of the change and not that of the graph (ADR-0099). Without
+/// a base, or with one that turns out to be damaged or to anchor something
+/// other than its manifest's chunks, the whole graph is walked.
+fn anchor_tree_for(
+    store: &GitStore,
+    manifest_hash: &Hash,
+    manifest: &Manifest,
+    base: Option<&Hash>,
+) -> Result<Option<AnchorTree>, GraphError> {
+    if let Some(base) = base
+        && let Ok(Some(tree)) = anchor_tree_from(store, manifest_hash, manifest, base)
+    {
+        return Ok(Some(tree));
+    }
+    let anchors = manifest_chunk_set(store, manifest)?;
+    Ok(store.write_anchor_tree(&anchors)?)
 }
+
+/// [`anchor_tree_for`] from the anchors of `base`; `None` if they are not what
+/// they should be.
+fn anchor_tree_from(
+    store: &GitStore,
+    manifest_hash: &Hash,
+    manifest: &Manifest,
+    base: &Hash,
+) -> Result<Option<AnchorTree>, GraphError> {
+    let Some((old_hash, tree)) = store.version_anchors(base)? else {
+        return Ok(None);
+    };
+    if old_hash == *manifest_hash {
+        return Ok(Some(tree));
+    }
+    let old = read_manifest_chunk(store, &old_hash)?;
+    let pair = |a: Option<&MapRoot>, b: Option<&MapRoot>| -> Result<_, GraphError> {
+        let old_root = a.map(|a| a.to_root(old.chunk_params)).transpose()?;
+        let new_root = b.map(|b| b.to_root(manifest.chunk_params)).transpose()?;
+        Ok((old_root, new_root))
+    };
+    let mut maps = vec![
+        pair(Some(&old.schema), Some(&manifest.schema))?,
+        pair(Some(&old.nodes), Some(&manifest.nodes))?,
+        pair(Some(&old.edges_fwd), Some(&manifest.edges_fwd))?,
+        pair(Some(&old.edges_rev), Some(&manifest.edges_rev))?,
+        pair(old.conflicts.as_ref(), manifest.conflicts.as_ref())?,
+    ];
+    let names: BTreeSet<_> = old.indexes.keys().chain(manifest.indexes.keys()).collect();
+    for name in names {
+        maps.push(pair(old.indexes.get(name), manifest.indexes.get(name))?);
+    }
+    let change = chunk_set_change(store, &maps)?;
+    Ok(store.change_anchor_tree(tree, &change.removed, &change.added)?)
+}
+
+fn start_commit(start: Option<&WorkspaceStart>) -> Option<&Hash> {
+    match start {
+        Some(WorkspaceStart::Commit(commit)) => Some(commit),
+        _ => None,
+    }
+}
+
+/// The `README.md` at the root of every commit tree, for whoever browses the
+/// repository with a git tool. It says nothing about this one version: counting
+/// nodes would read the whole graph on every commit (ADR-0099).
+pub(crate) const COMMIT_README: &str = "# acetone graph\n\n\
+    This commit is a version of an [acetone](https://github.com/curvelogic/acetone) graph. \
+    `.acetone/manifest` is its machine-readable record, and `.acetone/chunks/` anchors its \
+    data. Read it with acetone, not by hand: `acetone log`, `acetone query`.\n";
 
 /// A read-only view of one graph version, pinned to its manifest.
 /// Snapshots never observe later writes (MVCC, spec §4).
@@ -4757,7 +4837,7 @@ pub struct Snapshot<'s> {
     /// soundness contract in `exec::store_source`, PR #228 blocker 1). So
     /// the merge-head read is load-bearing, and it must fall back exactly
     /// as [`Repository::merge_head`] does. The repo-less constructors that
-    /// never call `merge_in_progress` (`summarise`, fsck's `new`) pass the
+    /// never call `merge_in_progress` (fsck's `new`) pass the
     /// standalone global name and `None`.
     merge_head_ref: String,
     legacy_merge_head_ref: Option<String>,
