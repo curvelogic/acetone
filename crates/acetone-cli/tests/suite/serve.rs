@@ -4,91 +4,18 @@
 //! `query` (with autodeclare coinage), and the `status` verb — plus the
 //! shipped Python example as a genuine non-Rust client.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
-fn acetone(repo: &Path, args: &[&str]) -> std::process::Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn write_frame(s: &mut impl Write, v: &serde_json::Value) {
-    let b = serde_json::to_vec(v).expect("encode");
-    s.write_all(&(b.len() as u32).to_be_bytes()).expect("len");
-    s.write_all(&b).expect("body");
-}
-
-fn read_frame(s: &mut impl Read) -> serde_json::Value {
-    let mut len = [0u8; 4];
-    s.read_exact(&mut len).expect("len");
-    let mut buf = vec![0u8; u32::from_be_bytes(len) as usize];
-    s.read_exact(&mut buf).expect("body");
-    serde_json::from_slice(&buf).expect("json")
-}
-
-struct Daemon {
-    child: Child,
-}
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn start_daemon(repo: &Path, socket: &Path) -> Daemon {
-    start_daemon_args(repo, socket, &[])
-}
-
-fn start_daemon_args(repo: &Path, socket: &Path, extra: &[&str]) -> Daemon {
-    start_daemon_env(repo, socket, extra, &[])
-}
-
-fn start_daemon_env(repo: &Path, socket: &Path, extra: &[&str], env: &[(&str, &str)]) -> Daemon {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut args = vec![
-        "--repo",
-        repo.to_str().unwrap(),
-        "serve",
-        "--socket",
-        socket.to_str().unwrap(),
-    ];
-    args.extend_from_slice(extra);
-    let mut cmd = Command::new(bin);
-    cmd.args(&args);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn daemon");
-    // Wait for the readiness line (ADR-0074 §7).
-    let stdout = child.stdout.take().expect("stdout");
-    let mut lines = BufReader::new(stdout).lines();
-    let ready = lines.next().expect("readiness line").expect("read");
-    let ready: serde_json::Value = serde_json::from_str(&ready).expect("readiness json");
-    assert_eq!(ready["ready"], true, "{ready}");
-    assert_eq!(ready["protocol"], 1);
-    Daemon { child }
-}
+use crate::common::{
+    Daemon, acetone, command, diverge, hello, init, read_frame, verb, write_frame,
+};
 
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    assert!(
-        Command::new(bin)
-            .args(["init", repo.to_str().unwrap()])
-            .output()
-            .expect("init")
-            .status
-            .success()
-    );
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "Doc", "--key", "id"])
             .status
@@ -110,20 +37,12 @@ fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     repo
 }
 
-fn hello(socket: &Path) -> UnixStream {
-    let mut s = UnixStream::connect(socket).expect("connect");
-    let server_hello = read_frame(&mut s);
-    assert_eq!(server_hello["acetone"]["protocol"], 1, "{server_hello}");
-    write_frame(&mut s, &serde_json::json!({"acetone": {"protocol": 1}}));
-    s
-}
-
 #[test]
 fn hello_then_streamed_read_query() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     // The socket is 0600 (the kernel ACL IS the auth — ADR-0074 §1).
     use std::os::unix::fs::PermissionsExt;
@@ -159,7 +78,7 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     // A write is served (no longer refused) — a second connection then
     // sees it, proving the workspace advanced.
@@ -223,7 +142,7 @@ fn a_branch_in_a_repository_with_no_commit_is_refused_as_no_commits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     let frame = verb(
         &mut s,
@@ -237,7 +156,7 @@ fn typed_errors_carry_kind_and_span() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     // A syntax error is kind "parse" with a rendered span, distinct from
@@ -267,7 +186,7 @@ fn an_over_cap_result_frame_terminates_typed_not_with_a_bare_eof() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     // A single row far over the 16 MiB frame cap.
     write_frame(
@@ -289,7 +208,7 @@ fn the_row_cap_counts_what_a_query_returns() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     let mut last_frame = |cypher: &str| {
         write_frame(
@@ -319,7 +238,7 @@ fn a_query_may_hold_less_than_from_the_command_line() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     let mut last_frame = |cypher: &str| {
         write_frame(
@@ -350,12 +269,12 @@ fn a_stale_socket_from_a_dead_daemon_is_reclaimed() {
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
     {
-        let _daemon = start_daemon(&repo, &socket);
+        let _daemon = Daemon::start(&repo, &socket, &[], &[]);
         // daemon killed on drop here, leaving the socket file behind
     }
     assert!(socket.exists(), "the killed daemon left its socket");
     // A fresh daemon reclaims it rather than refusing.
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     write_frame(
         &mut s,
@@ -370,7 +289,7 @@ fn a_truncated_frame_does_not_wedge_the_daemon() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     // One connection declares a body it never sends: the read timeout
     // ends it rather than parking a thread forever. We don't wait the
@@ -402,7 +321,7 @@ fn a_slow_reader_does_not_starve_the_query_permits() {
     // reader held it indefinitely, the second client could never run.
     // A 2s IO timeout (not the 30s production default) so the release is
     // provable fast; one query permit makes the starvation deterministic.
-    let _daemon = start_daemon_env(
+    let _daemon = Daemon::start(
         &repo,
         &socket,
         &["--max-concurrent", "1"],
@@ -444,7 +363,7 @@ fn a_write_query_advances_the_workspace_and_reports_its_summary() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     // A write over the socket: create a node, RETURN nothing.
     let mut s = hello(&socket);
@@ -478,7 +397,7 @@ fn a_write_that_returns_rows_streams_them_then_the_write_summary() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     write_frame(
         &mut s,
@@ -506,7 +425,7 @@ fn concurrent_writes_do_not_deadlock() {
     let socket = dir.path().join("acetone.sock");
     // Two permits so both handlers run at once and genuinely contend the
     // lock (with one permit they'd serialise at the permit instead).
-    let _daemon = start_daemon_args(&repo, &socket, &["--max-concurrent", "2"]);
+    let _daemon = Daemon::start(&repo, &socket, &["--max-concurrent", "2"], &[]);
 
     let (tx, rx) = mpsc::channel();
     let mut handles = Vec::new();
@@ -559,7 +478,7 @@ fn a_live_writer_lock_is_a_typed_error_not_a_hang() {
     // lock must still surface a typed error without wedging the daemon.)
     let lock = repo.join("acetone-writer.lock");
     std::fs::write(&lock, format!("pid={} unix-time=1\n", std::process::id())).expect("plant lock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -604,15 +523,7 @@ fn a_non_rust_python_client_drives_a_full_session() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    assert!(
-        Command::new(bin)
-            .args(["init", repo.to_str().unwrap()])
-            .output()
-            .expect("init")
-            .status
-            .success()
-    );
+    init(&repo);
     // The example imports/writes `Demo {id}` nodes; import needs a clean
     // workspace, so declare the label and commit before serving.
     assert!(
@@ -622,7 +533,7 @@ fn a_non_rust_python_client_drives_a_full_session() {
     );
     assert!(acetone(&repo, &["commit", "-m", "setup"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -699,7 +610,7 @@ fn the_status_verb_reports_workspace_state() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir); // 2 Doc nodes committed
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(&mut s, &serde_json::json!({"id": 1, "verb": "status"}));
@@ -745,68 +656,24 @@ fn the_status_verb_reports_workspace_state() {
 fn the_status_frame_reports_merge_in_progress() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    assert!(
-        Command::new(bin)
-            .args(["init", repo.to_str().unwrap()])
-            .output()
-            .expect("init")
-            .status
-            .success()
+    init(&repo);
+    // A conflicting edit on each side of a branch.
+    diverge(
+        &repo,
+        &[
+            &["declare-label", "Doc", "--key", "id"],
+            &["query", "CREATE (:Doc {id: 'a1', v: 0})"],
+        ],
+        &[&["query", "MATCH (d:Doc {id:'a1'}) SET d.v = 1"]],
+        &[&["query", "MATCH (d:Doc {id:'a1'}) SET d.v = 2"]],
     );
-    assert!(
-        acetone(&repo, &["declare-label", "Doc", "--key", "id"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
-    // Base commit on main, a conflicting edit on each side of a branch.
-    verb(
-        &mut s,
-        serde_json::json!({"id": 1, "verb": "query",
-        "params": {"cypher": "CREATE (:Doc {id: 'a1', v: 0})"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 2, "verb": "commit", "params": {"message": "base"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 3, "verb": "branch", "params": {"name": "feature"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 4, "verb": "checkout", "params": {"branch": "feature"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 5, "verb": "query",
-        "params": {"cypher": "MATCH (d:Doc {id:'a1'}) SET d.v = 2"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 6, "verb": "commit", "params": {"message": "feature edit"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 7, "verb": "checkout", "params": {"branch": "main"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 8, "verb": "query",
-        "params": {"cypher": "MATCH (d:Doc {id:'a1'}) SET d.v = 1"}}),
-    );
-    verb(
-        &mut s,
-        serde_json::json!({"id": 9, "verb": "commit", "params": {"message": "main edit"}}),
-    );
     let m = verb(
         &mut s,
-        serde_json::json!({"id": 10, "verb": "merge", "params": {"refspec": "feature"}}),
+        serde_json::json!({"id": 10, "verb": "merge", "params": {"refspec": "other"}}),
     );
     assert_eq!(m["ok"]["outcome"], "conflicts", "a conflicting merge: {m}");
 
@@ -843,7 +710,7 @@ fn the_status_frame_matches_the_cli_json_document() {
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(&mut s, &serde_json::json!({"id": 1, "verb": "status"}));
@@ -865,7 +732,7 @@ fn a_write_coins_a_rel_type_only_with_autodeclare() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     // Without autodeclare, a CREATE naming an undeclared rel-type is refused.
     let mut s = hello(&socket);
@@ -906,7 +773,7 @@ fn the_schema_apply_verb_applies_a_streamed_document() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     // Request, then stream the document as two chunk frames + chunk_end —
@@ -947,7 +814,7 @@ fn the_schema_apply_verb_refuses_a_required_property_on_a_relationship() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -971,7 +838,7 @@ fn schema_apply_dry_run_streams_the_plan_without_applying() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1004,7 +871,7 @@ fn an_over_cap_schema_apply_payload_is_refused_and_closes() {
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
     // A tiny payload cap so a small doc trips it.
-    let _daemon = start_daemon_env(
+    let _daemon = Daemon::start(
         &repo,
         &socket,
         &[],
@@ -1035,7 +902,7 @@ fn schema_apply_rejects_a_malformed_chunk_frame_and_closes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1068,7 +935,7 @@ fn a_request_the_daemon_cannot_honour_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     for (id, params) in [
         serde_json::json!({"dry_run": "true"}),
@@ -1103,7 +970,7 @@ fn a_bad_schema_document_is_typed_and_the_connection_survives() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     // A well-formed chunk stream (so the payload is synced) carrying a
@@ -1137,15 +1004,7 @@ fn a_bad_schema_document_is_typed_and_the_connection_survives() {
 fn the_import_verb_streams_a_source_and_commits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    assert!(
-        Command::new(bin)
-            .args(["init", repo.to_str().unwrap()])
-            .output()
-            .expect("init")
-            .status
-            .success()
-    );
+    init(&repo);
     // A declared + committed label, so the workspace is clean before import.
     assert!(
         acetone(&repo, &["declare-label", "Host", "--key", "name"])
@@ -1154,7 +1013,7 @@ fn the_import_verb_streams_a_source_and_commits() {
     );
     assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1202,10 +1061,7 @@ fn the_import_verb_says_how_many_ids_it_made() {
         r#"{"labels": [{"name": "Note", "surrogate": true}]}"#,
     )
     .expect("write");
-    let init = Command::new(env!("CARGO_BIN_EXE_acetone"))
-        .args(["init", repo.to_str().unwrap()])
-        .output();
-    assert!(init.expect("init").status.success());
+    init(&repo);
     let schema = schema.to_str().unwrap();
     assert!(
         acetone(&repo, &["schema", "apply", schema])
@@ -1214,7 +1070,7 @@ fn the_import_verb_says_how_many_ids_it_made() {
     );
     assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     let params = serde_json::json!({"format": "ndjson", "label": "Note"});
@@ -1250,7 +1106,7 @@ fn the_import_verb_declares_a_type_only_when_asked() {
     let label = nodes[0]["label"].as_str().expect("label").to_owned();
     let key = nodes[0]["key"][0].clone();
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     let mut import = |autodeclare: bool| {
         let end = |field: &str| format!("{label}={field}");
@@ -1291,7 +1147,7 @@ fn an_over_cap_import_payload_is_refused_and_closes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon_env(
+    let _daemon = Daemon::start(
         &repo,
         &socket,
         &[],
@@ -1325,7 +1181,7 @@ fn an_import_error_surfaces_its_cause_not_a_bare_importing() {
     // not the bare outer "importing" context.
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1357,7 +1213,7 @@ fn the_daemon_recovers_a_stale_writer_lock_but_not_a_live_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let lock = repo.join("acetone-writer.lock");
 
     // A dead pid: spawn a child and reap it, so its pid names no process.
@@ -1438,7 +1294,7 @@ fn sigterm_on_an_idle_daemon_exits_cleanly_and_unlinks_the_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let mut daemon = start_daemon(&repo, &socket);
+    let mut daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     sigterm(&daemon);
     let status = wait_exit(&mut daemon, 10);
@@ -1482,7 +1338,7 @@ fn sigterm_does_not_wait_for_idle_connections() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let mut daemon = start_daemon(&repo, &socket);
+    let mut daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut used = hello(&socket);
     write_frame(&mut used, &serde_json::json!({"id": 1, "verb": "status"}));
     assert!(read_frame(&mut used)["ok"].is_object());
@@ -1514,7 +1370,7 @@ fn sigterm_drains_a_live_connection_after_its_request() {
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let mut daemon = start_daemon(&repo, &socket);
+    let mut daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     begin_an_import(&mut s);
@@ -1550,7 +1406,7 @@ fn sigterm_straight_after_readiness_always_drains() {
                 assert!(init.status.success(), "{init:?}");
                 let socket = dir.path().join("acetone.sock");
                 for _ in 0..4 {
-                    let mut daemon = start_daemon(&repo, &socket);
+                    let mut daemon = Daemon::start(&repo, &socket, &[], &[]);
                     sigterm(&daemon);
                     let status = wait_exit(&mut daemon, 30);
                     assert!(status.success(), "daemon {i} drained: {status:?}");
@@ -1572,7 +1428,7 @@ fn a_second_sigterm_during_the_drain_exits_immediately() {
     let socket = dir.path().join("acetone.sock");
     // Both timeouts far above the test's own deadline: without the second
     // SIGTERM the unfinished request below would hold the drain for minutes.
-    let mut daemon = start_daemon_env(
+    let mut daemon = Daemon::start(
         &repo,
         &socket,
         &[],
@@ -1619,7 +1475,7 @@ fn the_export_verb_streams_a_table_matching_the_cli() {
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1657,7 +1513,7 @@ fn the_export_verb_streams_the_whole_graph_as_announced_tables() {
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1697,7 +1553,7 @@ fn a_whole_graph_export_refuses_a_hostile_label_like_the_cli() {
     );
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1739,7 +1595,7 @@ fn a_whole_graph_export_refuses_labels_that_differ_only_in_case() {
     assert!(out.status.success(), "{out:?}");
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1759,7 +1615,7 @@ fn the_export_verb_refuses_bad_params() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -1786,7 +1642,7 @@ fn the_fsck_verb_reports_a_clean_repository() {
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(&mut s, &serde_json::json!({"id": 1, "verb": "fsck"}));
@@ -1799,29 +1655,11 @@ fn the_fsck_verb_reports_a_clean_repository() {
     );
 }
 
-/// A helper: drive a verb request and drain to the terminal ok/error frame.
-fn verb(s: &mut UnixStream, req: serde_json::Value) -> serde_json::Value {
-    write_frame(s, &req);
-    let mut frame = read_frame(s);
-    while frame.get("ok").is_none() && frame.get("error").is_none() {
-        frame = read_frame(s);
-    }
-    frame
-}
-
 #[test]
 fn the_ref_advancing_verbs_drive_a_full_branch_and_merge_cycle() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    assert!(
-        Command::new(bin)
-            .args(["init", repo.to_str().unwrap()])
-            .output()
-            .expect("init")
-            .status
-            .success()
-    );
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "Doc", "--key", "id"])
             .status
@@ -1829,7 +1667,7 @@ fn the_ref_advancing_verbs_drive_a_full_branch_and_merge_cycle() {
     );
     assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     // Base: create a1, commit on main.
@@ -1930,7 +1768,7 @@ fn a_ref_verb_recovers_a_stale_writer_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let lock = repo.join("acetone-writer.lock");
     let dead_pid = {
         let mut child = Command::new("true").spawn().expect("spawn");
@@ -1960,7 +1798,7 @@ fn ref_verbs_reject_bad_input_typed_not_panicking() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     // An adversarial branch name is rejected (not injected, not a panic).
@@ -2006,12 +1844,9 @@ fn ref_verbs_reject_bad_input_typed_not_panicking() {
 fn stdio_transport_serves_the_same_protocol() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "serve", "--stdio"])
+    let mut child = command(&repo, &["serve", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn stdio daemon");
     let mut stdin = child.stdin.take().expect("stdin");
@@ -2095,7 +1930,7 @@ fn serve_opens_the_graph_it_is_told_to() {
 
     let socket = dir.path().join("acetone.sock");
     for graph in ["alpha", "beta"] {
-        let _daemon = start_daemon_args(&repo, &socket, &["--graph", graph]);
+        let _daemon = Daemon::start(&repo, &socket, &["--graph", graph], &[]);
         let mut s = hello(&socket);
         write_frame(&mut s, &query);
         let row = read_frame(&mut s);
@@ -2103,9 +1938,7 @@ fn serve_opens_the_graph_it_is_told_to() {
         assert_eq!(row["row"]["values"], expected, "{row}");
     }
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_acetone"))
-        .args(["--repo", repo.to_str().unwrap(), "--graph", "beta"])
-        .args(["serve", "--stdio"])
+    let mut child = command(&repo, &["--graph", "beta", "serve", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -2130,7 +1963,7 @@ fn serve_opens_the_graph_it_is_told_to() {
     let blob = git(&["hash-object", "-w", "junk"]);
     std::fs::write(repo.join(".git").join(head), blob).expect("damage");
     for (graph, clean) in [("alpha", true), ("beta", false)] {
-        let _daemon = start_daemon_args(&repo, &socket, &["--graph", graph]);
+        let _daemon = Daemon::start(&repo, &socket, &["--graph", graph], &[]);
         let mut s = hello(&socket);
         let reply = verb(&mut s, serde_json::json!({"id": 1, "verb": "fsck"}));
         assert_eq!(reply["ok"]["clean"], clean, "{graph}: {reply}");
@@ -2179,7 +2012,7 @@ fn blame_subject_reaches_the_socket() {
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
     let mut s = hello(&socket);
     write_frame(
@@ -2225,7 +2058,7 @@ fn the_report_verb_streams_the_cli_document() {
     assert!(acetone(&repo, &["commit", "-m", "add d3"]).status.success());
 
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     write_frame(
         &mut s,
@@ -2271,7 +2104,7 @@ fn a_second_daemon_on_one_worktree_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket1 = dir.path().join("one.sock");
-    let _daemon = start_daemon(&repo, &socket1);
+    let _daemon = Daemon::start(&repo, &socket1, &[], &[]);
 
     let socket2 = dir.path().join("two.sock");
     let out = acetone(&repo, &["serve", "--socket", socket2.to_str().unwrap()]);
@@ -2289,12 +2122,9 @@ fn a_second_daemon_on_one_worktree_is_refused() {
 fn a_stdio_child_excludes_a_socket_daemon_and_releases_on_exit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "serve", "--stdio"])
+    let mut child = command(&repo, &["serve", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn stdio daemon");
     let mut stdout = child.stdout.take().expect("stdout");
@@ -2316,7 +2146,7 @@ fn a_stdio_child_excludes_a_socket_daemon_and_releases_on_exit() {
         assert!(std::time::Instant::now() < deadline, "child must exit");
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    let daemon = start_daemon(&repo, &socket);
+    let daemon = Daemon::start(&repo, &socket, &[], &[]);
     drop(daemon);
 }
 
@@ -2328,12 +2158,12 @@ fn the_exclusivity_lock_dies_with_its_daemon() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket1 = dir.path().join("one.sock");
-    let mut daemon = start_daemon(&repo, &socket1);
+    let mut daemon = Daemon::start(&repo, &socket1, &[], &[]);
     daemon.child.kill().expect("SIGKILL");
     daemon.child.wait().expect("reap");
 
     let socket2 = dir.path().join("two.sock");
-    let successor = start_daemon(&repo, &socket2);
+    let successor = Daemon::start(&repo, &socket2, &[], &[]);
     drop(successor);
 }
 
@@ -2344,7 +2174,7 @@ fn the_schema_apply_verb_recovers_a_stale_writer_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let lock = repo.join("acetone-writer.lock");
     let dead_pid = {
         let mut child = Command::new("true").spawn().expect("spawn");
@@ -2379,7 +2209,7 @@ fn the_import_verb_recovers_a_stale_writer_lock() {
     // Import requires a clean workspace; commit the seed first.
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let lock = repo.join("acetone-writer.lock");
     let dead_pid = {
         let mut child = Command::new("true").spawn().expect("spawn");
@@ -2436,7 +2266,7 @@ fn the_query_verb_accepts_params_at() {
     );
 
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     // At the old version: two docs. The workspace: three.
@@ -2602,7 +2432,7 @@ fn the_schema_verb_matches_the_cli_document_and_round_trips() {
     );
 
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     // Seed a DISCRIMINATED rel type through the read-modify-apply loop
@@ -2700,7 +2530,7 @@ fn params_at_accepts_ancestry_and_survives_hostile_suffixes() {
     assert!(acetone(&repo, &["commit", "-m", "three"]).status.success());
 
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     write_frame(
@@ -2799,7 +2629,7 @@ fn socket_parameters_match_the_cli_param_on_every_shared_type() {
     ];
     let cypher = "RETURN $p AS p";
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     for (literal, value) in cases {
         let binding = format!("p={literal}");
@@ -2851,7 +2681,7 @@ fn socket_parameters_bind_injection_shaped_input_literally_in_writes() {
     }
     // ...and the socket the same under `sock-`.
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     for (i, h) in hostile.iter().enumerate() {
         let (_, terminal) = param_query(
@@ -2898,7 +2728,7 @@ fn ill_typed_and_unbound_socket_parameters_are_typed_errors() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     // An unbound $name: the same kind and message as the CLI's.
@@ -2974,12 +2804,9 @@ fn socket_parameters_compose_with_at_and_work_over_stdio() {
         .status
         .success()
     );
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "serve", "--stdio"])
+    let mut child = command(&repo, &["serve", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn stdio daemon");
     let mut stdin = child.stdin.take().expect("stdin");
@@ -3013,46 +2840,33 @@ fn socket_parameters_compose_with_at_and_work_over_stdio() {
 fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    assert!(
-        Command::new(bin)
-            .args(["init", repo.to_str().unwrap()])
-            .output()
-            .expect("init")
-            .status
-            .success()
+    init(&repo);
+    diverge(
+        &repo,
+        &[
+            &["declare-label", "Person", "--key", "org", "--key", "n"],
+            &["declare-rel-type", "KNOWS"],
+            &[
+                "query",
+                "CREATE (p:Person {org: 'acme', n: 7, team: 'core'})-[:KNOWS {since: 1}]->(p)",
+            ],
+        ],
+        &[&[
+            "query",
+            "MATCH (p:Person)-[r]->() SET p.team = 'infra', r.since = 2",
+        ]],
+        &[&[
+            "query",
+            "MATCH (p:Person)-[r]->() SET p.team = 'platform', r.since = 3",
+        ]],
     );
-    let run = |args: &[&str]| {
-        let out = acetone(&repo, args);
-        assert!(out.status.success(), "{args:?}: {out:?}");
-    };
-    run(&["declare-label", "Person", "--key", "org", "--key", "n"]);
-    run(&["declare-rel-type", "KNOWS"]);
-    run(&[
-        "query",
-        "CREATE (p:Person {org: 'acme', n: 7, team: 'core'})-[:KNOWS {since: 1}]->(p)",
-    ]);
-    run(&["commit", "-m", "base"]);
-    run(&["branch", "reorg"]);
-    run(&[
-        "query",
-        "MATCH (p:Person)-[r]->() SET p.team = 'infra', r.since = 2",
-    ]);
-    run(&["commit", "-m", "ours"]);
-    run(&["checkout", "reorg"]);
-    run(&[
-        "query",
-        "MATCH (p:Person)-[r]->() SET p.team = 'platform', r.since = 3",
-    ]);
-    run(&["commit", "-m", "theirs"]);
-    run(&["checkout", "main"]);
 
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     let merged = verb(
         &mut s,
-        serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "reorg"}}),
+        serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "other"}}),
     );
     assert_eq!(merged["ok"]["outcome"], "conflicts", "{merged}");
     assert_eq!(merged["ok"]["count"], 2, "{merged}");
@@ -3072,7 +2886,7 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
     write_frame(
         &mut s,
         &serde_json::json!({"id": 2, "verb": "report",
-            "params": {"from": "main", "to": "reorg", "json": true}}),
+            "params": {"from": "main", "to": "other", "json": true}}),
     );
     let (streamed, terminal) = collect_stream(&mut s);
     assert_eq!(terminal["ok"]["conflicts"], 2, "{terminal}");
@@ -3080,7 +2894,7 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
         .iter()
         .map(|f| f["chunk"].as_str().expect("chunk"))
         .collect();
-    let cli = acetone(&repo, &["report", "main", "reorg", "--json"]);
+    let cli = acetone(&repo, &["report", "main", "other", "--json"]);
     assert!(cli.status.success(), "{cli:?}");
     assert_eq!(
         text.as_bytes(),
@@ -3103,36 +2917,25 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
 fn a_merged_key_change_over_the_other_branchs_nodes_is_a_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    assert!(
-        Command::new(bin)
-            .args(["init", repo.to_str().unwrap()])
-            .output()
-            .expect("init")
-            .status
-            .success()
-    );
+    init(&repo);
     let run = |args: &[&str]| {
         let out = acetone(&repo, args);
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8(out.stdout).expect("utf-8")
     };
-    run(&["declare-label", "S", "--key", "id"]);
-    run(&["commit", "-m", "base"]);
-    run(&["branch", "work"]);
-    run(&["declare-label", "S", "--key", "name"]);
-    run(&["commit", "-m", "redeclare"]);
-    run(&["checkout", "work"]);
-    run(&["query", "CREATE (:S {id: 7, name: 'x'})"]);
-    run(&["commit", "-m", "work"]);
-    run(&["checkout", "main"]);
+    diverge(
+        &repo,
+        &[&["declare-label", "S", "--key", "id"]],
+        &[&["declare-label", "S", "--key", "name"]],
+        &[&["query", "CREATE (:S {id: 7, name: 'x'})"]],
+    );
 
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
     let merged = verb(
         &mut s,
-        serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "work"}}),
+        serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "other"}}),
     );
     assert_eq!(merged["ok"]["outcome"], "conflicts", "{merged}");
     let expected = serde_json::json!([{
@@ -3146,7 +2949,7 @@ fn a_merged_key_change_over_the_other_branchs_nodes_is_a_conflict() {
     }]);
     assert_eq!(merged["ok"]["conflicts"], expected, "{merged}");
     let report: serde_json::Value =
-        serde_json::from_str(&run(&["report", "main", "work", "--json"])).expect("json");
+        serde_json::from_str(&run(&["report", "main", "other", "--json"])).expect("json");
     assert_eq!(report["conflicts"]["items"], expected, "{report}");
     let rows = run(&[
         "query",
@@ -3213,7 +3016,7 @@ fn reads_proceed_while_another_writer_holds_the_lock() {
     let lock = repo.join("acetone-writer.lock");
     std::fs::write(&lock, format!("pid={} unix-time=1\n", std::process::id())).expect("plant lock");
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
     let cypher = "MATCH (d:Doc) RETURN d.id ORDER BY d.id";
@@ -3264,7 +3067,7 @@ fn a_connections_reads_proceed_while_another_connections_merge_runs() {
         assert!(out.status.success(), "{args:?}: {out:?}");
     }
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon_args(&repo, &socket, &["--max-concurrent", "2"]);
+    let _daemon = Daemon::start(&repo, &socket, &["--max-concurrent", "2"], &[]);
 
     let cypher = "MATCH (d:Doc) RETURN d.id ORDER BY d.id";
     let pre = ["d1", "d2", "d4"];
@@ -3342,7 +3145,7 @@ fn the_discard_verb_resets_the_shared_workspace_and_is_refused_mid_merge() {
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon(&repo, &socket);
+    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut a = hello(&socket);
     let mut b = hello(&socket);
 
@@ -3414,7 +3217,7 @@ fn a_client_that_is_still_sending_holds_no_one_up() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = start_daemon_args(&repo, &socket, &["--max-concurrent", "1"]);
+    let _daemon = Daemon::start(&repo, &socket, &["--max-concurrent", "1"], &[]);
     let mut sending: Vec<UnixStream> = Vec::new();
     for (verb, params) in [
         ("schema-apply", serde_json::json!({})),
@@ -3471,7 +3274,7 @@ fn a_streamed_import_is_staged_in_the_repository() {
     std::fs::write(left(&repo).join("0"), "old").expect("write");
     let socket = dir.path().join("acetone.sock");
     let nowhere = dir.path().join("nowhere");
-    let _daemon = start_daemon_env(
+    let _daemon = Daemon::start(
         &repo,
         &socket,
         &[],

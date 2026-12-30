@@ -6,35 +6,17 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// Run `acetone --repo <repo> <args...>` with the process cwd unchanged.
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full_args = vec!["--repo", repo.to_str().unwrap()];
-    full_args.extend_from_slice(args);
-    Command::new(bin)
-        .args(&full_args)
-        .output()
-        .expect("failed to run acetone binary")
-}
+use crate::common::{BIN, acetone, init, stderr, stdout};
 
 /// Run `acetone <args...>` with a given process cwd and environment, no
 /// `--repo` (so it defaults to `.`). `envs` are extra environment variables.
 fn acetone_in(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(BIN);
     cmd.current_dir(cwd).args(args);
     for (k, v) in envs {
         cmd.env(k, v);
     }
     cmd.output().expect("failed to run acetone binary")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
 }
 
 /// Declare `label` with key `id`: `put-node` refuses an undeclared label.
@@ -43,21 +25,13 @@ fn declare(repo: &Path, label: &str) {
     assert!(out.status.success(), "declare-label: {}", stderr(&out));
 }
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).expect("stdout is not UTF-8")
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).expect("stderr is not UTF-8")
-}
-
 /// `--repo <subdir>` of an initialised repository discovers the enclosing
 /// root (the acetone repo is bare, so a subdirectory lives inside it).
 #[test]
 fn repo_flag_subdirectory_discovers_root() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo.git");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let sub = repo.join("some/deep/dir");
     std::fs::create_dir_all(&sub).expect("mkdir subdir");
@@ -78,7 +52,7 @@ fn repo_flag_subdirectory_discovers_root() {
 fn symlinked_subdirectory_discovers_the_root_behind_the_link() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo.git");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let sub = repo.join("some/deep/dir");
     std::fs::create_dir_all(&sub).expect("mkdir subdir");
     let elsewhere = dir.path().join("elsewhere");
@@ -100,7 +74,7 @@ fn symlinked_subdirectory_discovers_the_root_behind_the_link() {
 fn cwd_subdirectory_with_default_repo_discovers_root() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo.git");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let sub = repo.join("nested/work");
     std::fs::create_dir_all(&sub).expect("mkdir subdir");
@@ -121,7 +95,7 @@ fn cwd_subdirectory_with_default_repo_discovers_root() {
 fn explicit_repo_root_opens_immediately() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo.git");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let out = acetone(&repo, &["status"]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -159,19 +133,14 @@ fn no_repository_ancestor_fails_clearly() {
 fn init_does_not_discover_enclosing_repository() {
     let dir = tempfile::tempdir().expect("tempdir");
     let outer = dir.path().join("outer.git");
-    assert!(init(&outer).status.success());
+    init(&outer);
 
     // A nested path inside the outer repository's directory tree. (git/gix
     // init creates the repo dir itself but not missing parents.)
     std::fs::create_dir_all(outer.join("nested")).expect("mkdir nested");
     let inner = outer.join("nested/inner.git");
-    let out = init(&inner);
-    assert!(
-        out.status.success(),
-        "init inside an existing repo should still create at the exact path: {}",
-        stderr(&out)
-    );
-    assert!(stdout(&out).contains("Initialized empty acetone repository"));
+    let text = init(&inner);
+    assert!(text.contains("Initialized empty acetone repository"));
 
     // The inner repository is a real, distinct repository: git recognises it
     // as a git dir in its own right.
@@ -203,7 +172,7 @@ fn init_does_not_discover_enclosing_repository() {
 fn ceiling_directories_bounds_the_walk() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo.git");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let sub = repo.join("a/b");
     std::fs::create_dir_all(&sub).expect("mkdir subdir");

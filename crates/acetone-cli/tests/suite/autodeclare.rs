@@ -3,7 +3,7 @@
 //! predicate on demand, the coined type round-trips through `schema`, and
 //! the default path still refuses — the criterion-3 CLI round-trip.
 
-use crate::common::{acetone, init, ok, refused, shell, stderr, stdout};
+use crate::common::{acetone, conflicted_merge, init, ok, refused, shell, stderr, stdout};
 
 /// A repository with an `Entity` label and two nodes, built through the CLI.
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -179,15 +179,13 @@ fn put_edge_refuses_an_undeclared_type_unless_asked_to_declare_it() {
 fn put_edge_declares_nothing_during_a_merge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
-    let run = |args: &[&str]| ok(&acetone(&repo, args));
-    run(&["commit", "-m", "base"]);
-    run(&["branch", "other"]);
-    run(&["declare-rel-type", "R", "--type", "w:int"]);
-    run(&["commit", "-m", "ours"]);
-    run(&["checkout", "other"]);
-    run(&["declare-rel-type", "R", "--type", "w:string"]);
-    run(&["commit", "-m", "theirs"]);
-    refused(&acetone(&repo, &["merge", "main"]));
+    ok(&acetone(&repo, &["commit", "-m", "base"]));
+    conflicted_merge(
+        &repo,
+        &[],
+        &[&["declare-rel-type", "R", "--type", "w:int"]],
+        &[&["declare-rel-type", "R", "--type", "w:string"]],
+    );
     for more in [&[][..], &["--autodeclare"]] {
         let edge = ["put-edge", "Entity", "1", "R", "Entity", "2"];
         let error = refused(&acetone(&repo, &[&edge[..], more].concat()));

@@ -6,7 +6,9 @@ use std::process::{Command, Output};
 
 use serde_json::{Value as Json, json};
 
-use crate::common::{Daemon, acetone, command, hello, init, ok, shell, stderr, stdout, verb};
+use crate::common::{
+    Daemon, acetone, command, diverge, hello, init, ok, shell, stderr, stdout, verb,
+};
 
 #[track_caller]
 fn code(out: &Output) -> i32 {
@@ -52,21 +54,18 @@ fn git(repo: &Path, args: &[&str]) -> String {
 /// is on `main` only.
 fn diverged(repo: &Path) {
     init(repo);
-    for args in [
-        &["declare-label", "N", "--key", "id"][..],
-        &["put-node", "N", "1", "--prop", "v=0"],
-        &["commit", "-m", "base"],
-        &["branch", "other"],
-        &["checkout", "other"],
-        &["put-node", "N", "1", "--prop", "v=1"],
-        &["commit", "-m", "theirs"],
-        &["checkout", "main"],
-        &["put-node", "N", "1", "--prop", "v=2"],
-        &["put-node", "N", "2"],
-        &["commit", "-m", "ours"],
-    ] {
-        ok(&acetone(repo, args));
-    }
+    diverge(
+        repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["put-node", "N", "1", "--prop", "v=0"],
+        ],
+        &[
+            &["put-node", "N", "1", "--prop", "v=2"],
+            &["put-node", "N", "2"],
+        ],
+        &[&["put-node", "N", "1", "--prop", "v=1"]],
+    );
 }
 
 /// Hold the writer lock as a live process does: this one.

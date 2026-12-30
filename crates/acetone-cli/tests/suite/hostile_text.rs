@@ -6,7 +6,8 @@
 //! the list below.
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+
+use crate::common::{acetone, command, refused, stderr};
 
 const LABEL: &str = "Ho\u{200b}\u{202e}`st";
 const RTYPE: &str = "RU\u{200b}\u{202e}`NS";
@@ -14,29 +15,11 @@ const PROP: &str = "na\u{200b}\u{202e}`me";
 const VALUE: &str = "=1+1\u{202e}";
 const BRANCH: &str = "to\u{200b}\u{202e}pic";
 
-fn run(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> Output {
-    use std::io::Write;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_acetone"))
-        .arg("--repo")
-        .arg(repo)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run acetone");
-    let mut pipe = child.stdin.take().unwrap();
-    // The command may stop reading before the end.
-    let _ = pipe.write_all(stdin.unwrap_or_default());
-    drop(pipe);
-    child.wait_with_output().unwrap()
-}
-
+/// Everything a command that must succeed prints, on either stream.
+#[track_caller]
 fn ok(repo: &Path, args: &[&str]) -> String {
-    let out = run(repo, args, None);
-    let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
-    assert!(out.status.success(), "{args:?}: {text}");
-    text
+    let out = acetone(repo, args);
+    crate::common::ok(&out) + &stderr(&out)
 }
 
 /// Two commits: the graph, then a change to it; a branch beside them.
@@ -183,12 +166,8 @@ fn csv_for_a_spreadsheet_holds_no_formula() {
         "{exact}"
     );
 
-    let refused = run(
-        dir,
-        &["export", "-f", "json", "--label", "Cell", "--spreadsheet"],
-        None,
-    );
-    assert!(!refused.status.success());
+    let args = ["export", "-f", "json", "--label", "Cell", "--spreadsheet"];
+    refused(&acetone(dir, &args));
 }
 
 /// Provenance trailers come from an import or `--trailer`, never from the
@@ -200,9 +179,7 @@ fn a_message_cannot_set_provenance() {
     ok(dir, &["init"]);
     ok(dir, &["declare-label", "A", "--key", "id"]);
     let message = "subject\n\nAcetone-Source: elsewhere";
-    let refused = run(dir, &["commit", "-m", message], None);
-    assert!(!refused.status.success());
-    let error = String::from_utf8(refused.stderr).unwrap();
+    let error = refused(&acetone(dir, &["commit", "-m", message]));
     assert!(error.contains("--trailer"), "{error}");
     ok(dir, &["commit", "-m", "subject\n\nSigned-off-by: A"]);
     assert!(ok(dir, &["log"]).contains("Signed-off-by: A"));
@@ -217,10 +194,14 @@ fn a_schema_document_has_a_size_limit() {
     let long = vec![b' '; 16 * 1024 * 1024 + 1];
     let file = dir.join("schema.json");
     std::fs::write(&file, &long).unwrap();
-    for (source, stdin) in [(file.to_str().unwrap(), None), ("-", Some(&long[..]))] {
-        let refused = run(dir, &["schema", "apply", source], stdin);
-        assert!(!refused.status.success());
-        let error = String::from_utf8(refused.stderr).unwrap();
+    for source in [file.to_str().unwrap(), "-"] {
+        // The command stops reading at its limit, so its input is a file here:
+        // writing the rest to a pipe would fail.
+        let out = command(dir, &["schema", "apply", source])
+            .stdin(std::fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        let error = refused(&out);
         assert!(error.contains("over the 16 MiB limit"), "{error}");
     }
 }

@@ -50,15 +50,58 @@ pub fn shell(repo: &Path, input: &str) -> Output {
     acetone_with_stdin(repo, &["shell"], input)
 }
 
-/// Create a repository at `repo`, which must succeed.
+/// Create a repository at `repo`, which must succeed, and return what it said.
 #[track_caller]
-pub fn init(repo: &Path) {
+pub fn init(repo: &Path) -> String {
     let out = Command::new(BIN)
         .arg("init")
         .arg(repo)
         .output()
         .expect("run acetone init");
-    ok(&out);
+    ok(&out)
+}
+
+/// Commit what `base` does on `main`, then what `ours` does on `main` and
+/// `theirs` does on a new branch, `other`. `main` is left checked out. With an
+/// empty `base`, the branches part from the commit that is there.
+#[track_caller]
+pub fn diverge(repo: &Path, base: &[&[&str]], ours: &[&[&str]], theirs: &[&[&str]]) {
+    #[track_caller]
+    fn commit(repo: &Path, commands: &[&[&str]], message: &str) {
+        for args in commands {
+            ok(&acetone(repo, args));
+        }
+        ok(&acetone(repo, &["commit", "-m", message]));
+    }
+    if !base.is_empty() {
+        commit(repo, base, "base");
+    }
+    ok(&acetone(repo, &["branch", "other"]));
+    commit(repo, ours, "ours");
+    ok(&acetone(repo, &["checkout", "other"]));
+    commit(repo, theirs, "theirs");
+    ok(&acetone(repo, &["checkout", "main"]));
+}
+
+/// [`diverge`], then merge `other` into `main`, which must stop on conflicts.
+/// Returns what the merge printed.
+#[track_caller]
+pub fn conflicted_merge(
+    repo: &Path,
+    base: &[&[&str]],
+    ours: &[&[&str]],
+    theirs: &[&[&str]],
+) -> String {
+    diverge(repo, base, ours, theirs);
+    let out = acetone(repo, &["merge", "other"]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "the merge must stop on conflicts: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout(&out)
 }
 
 pub fn stdout(out: &Output) -> String {
