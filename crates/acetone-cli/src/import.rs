@@ -314,7 +314,7 @@ impl FileExtractor {
             Format::Csv => {
                 let again = file
                     .try_clone()
-                    .with_context(|| format!("opening import source {}", source.display()))?;
+                    .with_context(|| format!("opening import source {}", shown(source)))?;
                 let text = std::rc::Rc::new(std::cell::RefCell::new(RowText::default()));
                 let tap = RowTap {
                     inner: file,
@@ -359,7 +359,7 @@ impl FileExtractor {
                 let mut reader = BufReader::new(file);
                 reader
                     .read_to_end(&mut bytes)
-                    .with_context(|| format!("reading import source {}", source.display()))?;
+                    .with_context(|| format!("reading import source {}", shown(source)))?;
                 ExtractorState::Json {
                     rows: parse_json(&bytes)
                         .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -592,6 +592,16 @@ fn endpoint(row: &Row, spec: &EndpointSpec) -> Result<EndpointRef, ImportError> 
     })
 }
 
+/// `source` as a message may show it: the last part of a table's path comes
+/// from an export's manifest, which can come from anyone.
+fn shown(source: &Path) -> String {
+    crate::value::sanitise_identifier(&source.display().to_string())
+}
+
+fn open_source(source: &Path) -> Result<File> {
+    File::open(source).with_context(|| format!("opening import source {}", shown(source)))
+}
+
 /// SHA-256 of the raw source bytes, lower-case hex — a git-object-format
 /// independent provenance hash (ADR-0021). Streamed in 64 KiB chunks so
 /// hashing a source larger than memory stays O(1) resident (ADR-0062);
@@ -603,14 +613,14 @@ fn source_hash(file: &mut File, source: &Path) -> Result<String> {
     loop {
         let n = file
             .read(&mut buffer)
-            .with_context(|| format!("reading import source {}", source.display()))?;
+            .with_context(|| format!("reading import source {}", shown(source)))?;
         if n == 0 {
             break;
         }
         hasher.update(&buffer[..n]);
     }
     file.seek(std::io::SeekFrom::Start(0))
-        .with_context(|| format!("rewinding import source {}", source.display()))?;
+        .with_context(|| format!("rewinding import source {}", shown(source)))?;
     Ok(hex(&hasher.finalize()))
 }
 
@@ -726,8 +736,7 @@ pub fn import_core(
     let format = Format::parse(format)?;
     let mapping = build_mapping(label, edge, from, to, disc, labels)?;
 
-    let mut file = File::open(source)
-        .with_context(|| format!("opening import source {}", source.display()))?;
+    let mut file = open_source(source)?;
     let hash = source_hash(&mut file, source)?;
     let mut extractor = FileExtractor::from_file(format, file, source, mapping)?;
 
@@ -810,8 +819,7 @@ impl ExportExtractor {
     fn new(dir: &Path, format: Format, tables: Vec<(String, Mapping)>) -> Result<Self> {
         let table = |(name, mapping): (String, Mapping)| {
             let path = manifest::table_path(dir, &name)?;
-            let mut file =
-                File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+            let mut file = open_source(&path)?;
             let hash = source_hash(&mut file, &path)?;
             Ok(ListedTable {
                 name,
@@ -846,7 +854,7 @@ impl ExportExtractor {
             hash,
             ..
         } = table;
-        let mut file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let mut file = open_source(&path)?;
         // The commit records the hash, so it must be of what is read here.
         if source_hash(&mut file, &path)? != hash {
             bail!("the file changed during the import");
@@ -978,6 +986,28 @@ mod tests {
             error.contains("t.json: the file changed during the import"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_without_its_control_characters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("\u{1b}[31mX.json");
+        let escaped = |error: anyhow::Error| {
+            let error = format!("{error:#}");
+            assert!(!error.contains('\u{1b}'), "{error:?}");
+            assert!(error.contains("\\u{1b}[31mX.json"), "{error}");
+        };
+        escaped(open_source(&path).expect_err("not there"));
+        // A directory opens and then cannot be read.
+        std::fs::create_dir(&path).expect("directory");
+        let mut file = File::open(&path).expect("opens");
+        escaped(source_hash(&mut file, &path).expect_err("not a file"));
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
+        let read = FileExtractor::from_file(Format::Json, file, &path, mapping);
+        escaped(read.err().expect("not a file"));
     }
 
     #[test]
