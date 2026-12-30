@@ -239,15 +239,21 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             stdio,
             max_concurrent,
             timeout,
-        } => match (socket, stdio) {
-            (Some(socket), false) => {
-                crate::serve::serve(repo_path, &socket, max_concurrent, timeout)
+        } => {
+            let target = crate::serve::Target {
+                repo_path: repo_path.to_path_buf(),
+                graph: graph.map(str::to_owned),
+            };
+            match (socket, stdio) {
+                (Some(socket), false) => {
+                    crate::serve::serve(target, &socket, max_concurrent, timeout)
+                }
+                (None, true) => crate::serve::serve_stdio(&target, max_concurrent, timeout),
+                // `--socket` + `--stdio` is refused by clap (conflicts_with).
+                (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
+                (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
             }
-            (None, true) => crate::serve::serve_stdio(repo_path, max_concurrent, timeout),
-            // `--socket` + `--stdio` is refused by clap (conflicts_with).
-            (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
-            (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
-        },
+        }
         Command::Shell { timeout } => crate::query::shell(repo_path, graph, timeout),
         Command::Fsck { json } => fsck(repo_path, graph, json),
         Command::Gc {
