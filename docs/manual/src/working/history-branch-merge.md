@@ -487,7 +487,10 @@ merge commit 0309d830ecd12edee6928c6ea96e3d9524fc591f
 ```
 
 If a merge was in progress when its branch moved, `acetone merge --abort` and
-merge again.
+merge again. In a graph that shares its repository with other files, first see
+whether another worktree has checked out another branch: these worktrees share
+one `HEAD`, so that moves yours too. If so, check out there the branch that the
+merge began on, and commit; aborting would lose the merge.
 
 Do this before a `git gc`. Nothing but your workspace remembers the commit it
 started from, so if the branch was moved *back* and `git gc` has since deleted

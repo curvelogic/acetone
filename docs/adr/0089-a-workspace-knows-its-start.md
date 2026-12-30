@@ -22,7 +22,10 @@ cannot help at all.
    the commit its content was taken from, or `unborn`. It is in the tree, not a
    ref of its own, so it changes in the same swing as the content. A worktree
    not written in yet takes both from one read of the tip. A workspace equal to
-   the checked-out commit starts from that commit, whatever it recorded.
+   the checked-out commit starts from that commit, whatever it recorded, unless
+   a merge is unfinished there (amended by `acetone-dxhx.17`): settled for
+   `theirs`, a merge can equal the merged branch, which another worktree of a
+   co-tenant graph may have checked out. `ours` is always the recorded start.
 2. **`commit` refuses when the branch tip is not that start**
    (`GraphError::BranchMoved`), before applying staged writes. This is the
    guard; the rest makes the error arrive early.
