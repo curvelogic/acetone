@@ -327,6 +327,10 @@ fn fsck_names_a_relationship_without_its_discriminator() {
     let found = advisories(&out);
     assert_eq!(found.len(), 2, "{out}");
     assert!(
+        found[0].starts_with("[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: "),
+        "{out}"
+    );
+    assert!(
         found[0].contains(
             "relationship \"Doc\" [1] -\"CITES\"-> \"Doc\" [2] has no value for \"run\", the \
              discriminator its type declares; delete it and create it again with one"
@@ -365,4 +369,44 @@ fn fsck_names_a_relationship_without_its_discriminator() {
             "{out}"
         );
     }
+}
+
+/// acetone-d5is.14: the refusal to change a discriminator in use names a
+/// procedure that works. It used to say `migrate`, which cannot do it.
+#[test]
+fn the_refusal_to_change_a_discriminator_says_what_to_do() {
+    let (dir, repo) = repo_for_put_edge();
+    ok(&acetone(
+        &repo,
+        &["put-edge", "Doc", "1", "CITES", "Doc", "2", "--disc", "a"],
+    ));
+    let doc = dir.path().join("changed.json");
+    std::fs::write(
+        &doc,
+        r#"{"relationship_types": [{"name": "CITES", "discriminator": "page"}]}"#,
+    )
+    .expect("write doc");
+    let apply = ["schema", "apply", doc.to_str().unwrap()];
+    for args in [&apply[..], &["declare-rel-type", "CITES"]] {
+        let out = acetone(&repo, args);
+        assert!(!out.status.success(), "{}", stdout(&out));
+        let err = stderr(&out);
+        assert!(
+            err.contains(
+                "Delete the relationships, change the declaration with `schema apply`, and \
+                 create them again"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("migrate"), "{err}");
+    }
+    ok(&acetone(
+        &repo,
+        &["query", "MATCH ()-[r:CITES]->() DELETE r"],
+    ));
+    ok(&acetone(&repo, &apply));
+    ok(&acetone(
+        &repo,
+        &["put-edge", "Doc", "1", "CITES", "Doc", "2", "--disc", "3"],
+    ));
 }
