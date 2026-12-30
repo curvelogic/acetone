@@ -32,6 +32,10 @@ only by ADR. History of note within major 1:
 - **0.8**: `busy` can also answer a request, and a peer that stays too
   slow is disconnected (ADR-0090; see "Keeping up").
 - **0.8**: `status` gains `workspace_commit` (additive).
+- **0.8**: a relationship's conflict item carries `base`, `ours` and
+  `theirs`, which were always null, and `CALL acetone.diff` yields a fifth
+  column, `entity`, which names a changed node or relationship as
+  `acetone.conflicts` does (additive).
 - **0.8**: a request is held to what its verb takes (breaking; ADR-0113).
   An unknown name, a wrong type or parameters that contradict each other are
   `bad-request`, where they used to be ignored; see "What a request may say".
@@ -396,7 +400,8 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 ["Keeping up"](#keeping-up) is reached; retry on a new connection),
 `internal`, and the ref-verb refusals mapped from typed graph errors:
 `dirty-workspace`, `no-such-branch`, `branch-exists`,
-`no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
+`no-current-branch`, `no-commits` (a new branch or tag has no commit to
+start from), `ambiguous-ref` (a name that is both a tag and a
 branch; send the full ref path), `branch-held` (another worktree has it
 checked out), `branch-moved` (the workspace started from an older commit of
 its branch; retrying does not help), `nothing-to-commit`,

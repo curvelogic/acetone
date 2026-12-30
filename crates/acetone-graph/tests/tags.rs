@@ -134,12 +134,12 @@ fn duplicate_tag_creation_is_refused() {
 }
 
 #[test]
-fn create_tag_on_an_unborn_head_reports_no_current_branch() {
+fn create_tag_on_an_unborn_head_reports_no_commits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init_repo(dir.path());
     assert!(matches!(
         repo.create_tag("v1", None, None),
-        Err(GraphError::NoCurrentBranch)
+        Err(GraphError::NoCommits)
     ));
 }
 

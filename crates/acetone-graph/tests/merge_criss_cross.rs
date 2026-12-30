@@ -335,14 +335,16 @@ fn a_dangling_edge_repaired_differently_is_a_conflict() {
             put(1, &[])(tx);
             put(2, &[])(tx);
         },
-        &|tx| {
-            tx.put_edge(&edge(1, 2), &EdgeRecord::default())
-                .expect("put");
-        },
+        &put_edge(&[("v", 7)]),
         &|tx| tx.delete_node(&node(2)).expect("delete"),
         &|tx| tx.delete_edge(&edge(1, 2)).expect("delete"),
         &put(2, &[]),
     );
+    // The merged ancestors hold 7, but it was never agreed.
+    let tip = |branch: &str| made.repo.resolve_commit(branch).expect("tip");
+    let base = made.repo.conflict_base(&tip("main"), &tip("side"));
+    let base = base.expect("base").expect("one");
+    assert_eq!(base.edge_property(&edge(1, 2), "v").expect("read"), None);
     let conflicts = made.merge("main", "side");
     let maps: Vec<_> = conflicts
         .iter()
@@ -539,6 +541,45 @@ fn a_ladder_past_the_limit_still_reports_what_is_disputed() {
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
     assert_eq!(conflicts[0].ours, encoded(20));
     assert_eq!(conflicts[0].theirs, encoded(30));
+}
+
+/// An edge from 1 to 2 with these properties.
+fn put_edge(properties: &'static [(&'static str, i64)]) -> impl Fn(&mut Transaction<'_>) {
+    move |tx| {
+        let properties = properties
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), Value::Int(*value)))
+            .collect();
+        tx.put_edge(&edge(1, 2), &EdgeRecord::new(properties))
+            .expect("put");
+    }
+}
+
+/// The same for a relationship's properties.
+#[test]
+fn the_base_shown_for_a_relationship_is_the_merged_ancestors() {
+    let made = criss_cross(
+        &|tx| {
+            put(1, &[])(tx);
+            put(2, &[])(tx);
+            put_edge(&[("v", 10), ("w", 1)])(tx);
+        },
+        &put_edge(&[("v", 20), ("w", 2)]),
+        &put_edge(&[("v", 30), ("w", 1)]),
+        &nothing,
+        &nothing,
+    );
+    let tip = |branch: &str| made.repo.resolve_commit(branch).expect("tip");
+    let base = made
+        .repo
+        .conflict_base(&tip("main"), &tip("side"))
+        .expect("base")
+        .expect("one");
+    let of = |edge: &EdgeKey, property| base.edge_property(edge, property).expect("read");
+    assert_eq!(of(&edge(1, 2), "v"), None, "the ancestors disagree");
+    assert_eq!(of(&edge(1, 2), "w"), Some(Value::Int(2)), "only A changed");
+    assert_eq!(of(&edge(1, 2), "x"), None, "no such property");
+    assert_eq!(of(&edge(2, 1), "w"), None, "no such relationship");
 }
 
 /// `conflict_base` gives what the merged ancestors hold, `None` where they

@@ -481,7 +481,7 @@ verify behind it, and the sin fsck avoids is silence:
 
 ```console
 $ acetone fsck
-[advisory] ref refs/heads/spare: symbolic ref (-> refs/heads/decommissioned) resolves to no object (dangling or unborn), so there is nothing to verify
+[advisory] ref refs/heads/spare: symbolic ref (-> "refs/heads/decommissioned") resolves to no object (dangling or unborn), so there is nothing to verify
 fsck: 0 error(s), 1 advisory(ies)
 ```
 

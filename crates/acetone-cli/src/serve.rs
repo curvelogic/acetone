@@ -354,7 +354,7 @@ pub fn serve(
     // the honest model anyway: concurrent connections behave exactly
     // like concurrent CLI processes (unlimited MVCC readers, one writer
     // via the existing lock).
-    let probe = Repository::open(repo_path).context("opening repository")?;
+    let probe = crate::commands::open(repo_path, None)?;
     // The daemon-exclusivity lock (ADR-0077, acetone-pz0k.7): one daemon
     // per worktree, enforced by a kernel flock held for this process's
     // lifetime — the premise LOCK_RECOVERY's one-recoverer argument needs,
@@ -577,7 +577,7 @@ pub fn serve_stdio(repo_path: &Path, max_concurrent: usize, timeout_secs: u64) -
     if max_concurrent == 0 {
         bail!("--max-concurrent must be at least 1");
     }
-    let repo = Repository::open(repo_path).context("opening repository")?;
+    let repo = crate::commands::open(repo_path, None)?;
     // A stdio child is a daemon instance: the same exclusivity lock
     // applies to it identically (ADR-0077; PR #278 review).
     let _daemon_lock =
@@ -2054,6 +2054,7 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
         GraphError::NoSuchBranch { .. } => "no-such-branch",
         GraphError::BranchExists { .. } => "branch-exists",
         GraphError::NoCurrentBranch => "no-current-branch",
+        GraphError::NoCommits => "no-commits",
         GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
         GraphError::NothingToCommit => "nothing-to-commit",
         GraphError::BranchHeld { .. } => "branch-held",

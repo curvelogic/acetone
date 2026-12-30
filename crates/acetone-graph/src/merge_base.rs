@@ -18,9 +18,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use acetone_model::Value;
-use acetone_model::graph_keys::NodeKey;
-use acetone_model::manifest::Manifest;
-use acetone_model::records::NodeRecord;
+use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_prolly::{diff, get};
 use acetone_store::{Bytes, ChunkHasher, ChunkStore, CommitStore, GitStore, Hash, StoreError};
 
@@ -314,20 +314,49 @@ impl<'r> ConflictBase<'r> {
         node: &NodeKey,
         property: &str,
     ) -> Result<Option<Value>, GraphError> {
-        let key = node.encode()?;
-        let dispute = self.base.disputes.get(ConflictMap::Nodes, &key);
+        let nodes = &self.base.manifest.nodes;
+        let record = self.record(ConflictMap::Nodes, nodes, &node.encode()?, property)?;
+        Ok(match record {
+            None => None,
+            Some(bytes) => NodeRecord::decode(&bytes)?
+                .properties()
+                .get(property)
+                .cloned(),
+        })
+    }
+
+    /// The same for a relationship's `property`.
+    pub fn edge_property(
+        &self,
+        edge: &EdgeKey,
+        property: &str,
+    ) -> Result<Option<Value>, GraphError> {
+        let edges = &self.base.manifest.edges_fwd;
+        let record = self.record(ConflictMap::Edges, edges, &edge.encode_fwd()?, property)?;
+        Ok(match record {
+            None => None,
+            Some(bytes) => EdgeRecord::decode(&bytes)?
+                .properties()
+                .get(property)
+                .cloned(),
+        })
+    }
+
+    /// The record the base holds under `key`, unless the common ancestors
+    /// disagree on its `property`.
+    fn record(
+        &self,
+        map: ConflictMap,
+        root: &MapRoot,
+        key: &[u8],
+        property: &str,
+    ) -> Result<Option<Bytes>, GraphError> {
+        let dispute = self.base.disputes.get(map, key);
         if dispute.is_some_and(|dispute| dispute.covers(property)) {
             return Ok(None);
         }
-        let manifest = &self.base.manifest;
-        let nodes = manifest.nodes.to_root(manifest.chunk_params)?;
-        let Some(bytes) = get(&self.store, &nodes, &key)? else {
-            return Ok(None);
-        };
-        Ok(NodeRecord::decode(&bytes)?
-            .properties()
-            .get(property)
-            .cloned())
+        let root = root.to_root(self.base.manifest.chunk_params)?;
+        Ok(get(&self.store, &root, key)?)
     }
 }
 

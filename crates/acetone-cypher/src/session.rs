@@ -577,6 +577,7 @@ impl ProcedureProvider for RepoProcedures<'_> {
                         Value::String(change.key.label().to_string()),
                         Value::String(acetone_model::display::format_node_key(&change.key)),
                         node,
+                        node_entity(&change.key),
                     ]);
                 }
                 for change in &diff.edges {
@@ -584,8 +585,9 @@ impl ProcedureProvider for RepoProcedures<'_> {
                         Value::String(change_kind(change.kind).to_string()),
                         Value::String(change.key.rtype().to_string()),
                         Value::String(format_edge_key(&change.key)),
-                        // Virtual relationships for edge changes are a follow-up.
+                        // `node` holds nodes only; `entity` names this.
                         Value::Null,
+                        edge_entity(&change.key),
                     ]);
                 }
                 Ok(rows)
@@ -679,28 +681,34 @@ impl ProcedureProvider for RepoProcedures<'_> {
                     .repo
                     .conflict_base(&ours, &theirs)
                     .map_err(|e| e.to_string())?;
+                let or_null = |value: Option<&acetone_model::Value>| {
+                    value.map_or(Value::Null, crate::exec::adapter::convert_value)
+                };
                 let base_prop = |key: &NodeKey, property: &str| {
-                    let Some(base) = &base else {
-                        return Ok::<Value, String>(Value::Null);
+                    let value = match &base {
+                        Some(base) => base.node_property(key, property),
+                        None => Ok(None),
                     };
-                    Ok(base
-                        .node_property(key, property)
-                        .map_err(|e| e.to_string())?
-                        .as_ref()
-                        .map(crate::exec::adapter::convert_value)
-                        .unwrap_or(Value::Null))
+                    Ok::<Value, String>(or_null(value.map_err(|e| e.to_string())?.as_ref()))
+                };
+                let base_edge_prop = |key: &EdgeKey, property: &str| {
+                    let value = match &base {
+                        Some(base) => base.edge_property(key, property),
+                        None => Ok(None),
+                    };
+                    Ok::<Value, String>(or_null(value.map_err(|e| e.to_string())?.as_ref()))
                 };
                 // A node's value for `property` on one side, as an exec value
                 // (null when the node or the property is absent there).
                 let node_prop = |snap: &Snapshot<'_>, key: &NodeKey, property: &str| {
-                    Ok::<Value, String>(
-                        snap.get_node(key)
-                            .map_err(|e| e.to_string())?
-                            .as_ref()
-                            .and_then(|r| r.properties().get(property))
-                            .map(crate::exec::adapter::convert_value)
-                            .unwrap_or(Value::Null),
-                    )
+                    let record = snap.get_node(key).map_err(|e| e.to_string())?;
+                    let value = record.as_ref().and_then(|r| r.properties().get(property));
+                    Ok::<Value, String>(or_null(value))
+                };
+                let edge_prop = |snap: &Snapshot<'_>, key: &EdgeKey, property: &str| {
+                    let record = snap.get_edge(key).map_err(|e| e.to_string())?;
+                    let value = record.as_ref().and_then(|r| r.properties().get(property));
+                    Ok::<Value, String>(or_null(value))
                 };
 
                 // Graph-level violations name entities of the *workspace*
@@ -979,16 +987,22 @@ impl ProcedureProvider for RepoProcedures<'_> {
                         }
                         ConflictMap::Edges => {
                             let edge_key = EdgeKey::decode_fwd(&key).map_err(|e| e.to_string())?;
-                            // Edge per-property three-way values need a snapshot
-                            // edge-record accessor (follow-up); null for now.
+                            let (base_v, ours_v, theirs_v) = match &property {
+                                Some(p) => (
+                                    base_edge_prop(&edge_key, p)?,
+                                    edge_prop(&ours_snap, &edge_key, p)?,
+                                    edge_prop(&theirs_snap, &edge_key, p)?,
+                                ),
+                                None => (Value::Null, Value::Null, Value::Null),
+                            };
                             vec![
                                 Value::String("cell".into()),
                                 Value::String(edge_key.rtype().to_string()),
                                 Value::String(format_edge_key(&edge_key)),
                                 property_col,
-                                Value::Null,
-                                Value::Null,
-                                Value::Null,
+                                base_v,
+                                ours_v,
+                                theirs_v,
                                 Value::Null,
                                 edge_entity(&edge_key),
                             ]

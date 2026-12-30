@@ -649,9 +649,9 @@ pub const PROCEDURES: &[ProcedureDef] = &[
         // `node` is the diff virtual graph (acetone-14c.1): a changed *node*
         // as a virtual value labelled `_Added`/`_Removed`/`_Modified`, so
         // `YIELD node WHERE node:_Added` queries the diff as a graph. It is
-        // null for a relationship change (virtual relationships are a
-        // follow-up).
-        yields: &["kind", "label", "key", "node"],
+        // null for a relationship change. `entity` names the changed node or
+        // relationship as typed data, in the shape `acetone.conflicts` gives.
+        yields: &["kind", "label", "key", "node", "entity"],
         identifier_yields: &["label"],
     },
     ProcedureDef {
@@ -694,8 +694,7 @@ pub const PROCEDURES: &[ProcedureDef] = &[
         // relationship is absent (`src`/`dst`). `base`/`ours`/`theirs` are a
         // cell conflict's property value on each side of the merge
         // (acetone-s7d), so the three-way is visible in one call; null for a
-        // whole-record conflict, a relationship (edge three-way values are a
-        // follow-up), a schema key, or a graph violation. `node` is the
+        // whole-record conflict, a schema key, or a graph violation. `node` is the
         // `_Conflict` virtual subgraph (acetone-14c.4b): the conflicting node
         // as a value labelled `_Conflict`, so `YIELD node WHERE '_Conflict' IN
         // labels(node)` queries the merge's conflicts as a graph. Null for a

@@ -532,6 +532,7 @@ pub acetone_graph::error::GraphError::NameConflict::kind: &'static str
 pub acetone_graph::error::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::error::GraphError::NoAttachableGraph
 pub acetone_graph::error::GraphError::NoAttachableGraph::reason: alloc::string::String
+pub acetone_graph::error::GraphError::NoCommits
 pub acetone_graph::error::GraphError::NoCurrentBranch
 pub acetone_graph::error::GraphError::NoMergeBase
 pub acetone_graph::error::GraphError::NoMergeBase::ours: alloc::string::String
@@ -2568,6 +2569,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::diff(&self, &acetone_graph::repo::Snap
 pub fn acetone_graph::repo::Snapshot<'s>::edge_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::edges(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::estimate_nodes(&self) -> core::option::Option<usize>
+pub fn acetone_graph::repo::Snapshot<'s>::get_edge(&self, &acetone_model::graph_keys::EdgeKey) -> core::result::Result<core::option::Option<acetone_model::records::EdgeRecord>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::get_node(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<core::option::Option<acetone_model::records::NodeRecord>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::in_edges(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::index_entries(&self, &str) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::IndexEntry>, acetone_graph::error::GraphError>
@@ -2816,6 +2818,7 @@ pub acetone_graph::GraphError::NameConflict::kind: &'static str
 pub acetone_graph::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::GraphError::NoAttachableGraph
 pub acetone_graph::GraphError::NoAttachableGraph::reason: alloc::string::String
+pub acetone_graph::GraphError::NoCommits
 pub acetone_graph::GraphError::NoCurrentBranch
 pub acetone_graph::GraphError::NoMergeBase
 pub acetone_graph::GraphError::NoMergeBase::ours: alloc::string::String
@@ -3285,6 +3288,7 @@ impl<T> typenum::type_operators::Same for acetone_graph::import::SourceField<'a>
 pub type acetone_graph::import::SourceField<'a>::Output = T
 pub struct acetone_graph::ConflictBase<'r>
 impl<'r> acetone_graph::ConflictBase<'r>
+pub fn acetone_graph::ConflictBase<'r>::edge_property(&self, &acetone_model::graph_keys::EdgeKey, &str) -> core::result::Result<core::option::Option<acetone_model::Value>, acetone_graph::error::GraphError>
 pub fn acetone_graph::ConflictBase<'r>::node_property(&self, &acetone_model::graph_keys::NodeKey, &str) -> core::result::Result<core::option::Option<acetone_model::Value>, acetone_graph::error::GraphError>
 impl<'r> !core::marker::Freeze for acetone_graph::ConflictBase<'r>
 impl<'r> !core::marker::Send for acetone_graph::ConflictBase<'r>
@@ -3889,6 +3893,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::diff(&self, &acetone_graph::repo::Snap
 pub fn acetone_graph::repo::Snapshot<'s>::edge_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::edges(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::estimate_nodes(&self) -> core::option::Option<usize>
+pub fn acetone_graph::repo::Snapshot<'s>::get_edge(&self, &acetone_model::graph_keys::EdgeKey) -> core::result::Result<core::option::Option<acetone_model::records::EdgeRecord>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::get_node(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<core::option::Option<acetone_model::records::NodeRecord>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::in_edges(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::index_entries(&self, &str) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::IndexEntry>, acetone_graph::error::GraphError>

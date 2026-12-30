@@ -136,6 +136,162 @@ fn a_merged_discriminator_over_the_other_branchs_edges_is_a_conflict() {
     assert!(ok(&acetone(&repo, &["fsck"])).contains("clean"));
 }
 
+/// A conflict on a relationship carries the value on each side, and names that
+/// one of the parallel relationships (acetone-6jxh). `acetone.conflicts` and
+/// the report agree, with the forms that a node's values have.
+#[test]
+fn a_relationship_conflict_carries_its_three_values() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    init(&repo);
+    let query = |cypher: &str| ok(&acetone(&repo, &["query", cypher]));
+    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
+    let schema = dir.path().join("schema.json");
+    std::fs::write(
+        &schema,
+        r#"{"relationship_types": [{"name": "CITES", "discriminator": "run"}]}"#,
+    )
+    .expect("write");
+    ok(&acetone(
+        &repo,
+        &["schema", "apply", schema.to_str().unwrap()],
+    ));
+    query(
+        "CREATE (a:Doc {id: 1}), (b:Doc {id: 2}), \
+         (a)-[:CITES {run: 'r1', rate: 2.0, page: 1}]->(b), \
+         (a)-[:CITES {run: 'r2', rate: 7.0}]->(b), \
+         (a)-[:CITES {run: 'r3', page: 1}]->(b)",
+    );
+    ok(&acetone(&repo, &["commit", "-m", "base"]));
+    ok(&acetone(&repo, &["branch", "side"]));
+    let set = |run: &str, what: &str| {
+        let cypher = format!("MATCH ()-[r:CITES {{run: '{run}'}}]->() {what}");
+        query(&cypher)
+    };
+    set("r1", "SET r.rate = 1.0 / 0.0, r.page = 5, r.note = 'here'");
+    set("r3", "DELETE r");
+    ok(&acetone(&repo, &["commit", "-m", "ours"]));
+    ok(&acetone(&repo, &["checkout", "side"]));
+    set("r1", "SET r.rate = 3.0, r.note = 'there' REMOVE r.page");
+    set("r3", "SET r.page = 3");
+    ok(&acetone(&repo, &["commit", "-m", "theirs"]));
+    ok(&acetone(&repo, &["checkout", "main"]));
+    assert!(!acetone(&repo, &["merge", "side"]).status.success());
+
+    let out = ok(&acetone(&repo, &["report", "main", "side", "--json"]));
+    let report: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let null = serde_json::Value::Null;
+    let infinity = serde_json::json!({"$type": "float", "value": "Infinity"});
+    let expected = [
+        (
+            "r1",
+            serde_json::json!("note"),
+            [null.clone(), "here".into(), "there".into()],
+        ),
+        (
+            "r1",
+            serde_json::json!("page"),
+            [1.into(), 5.into(), null.clone()],
+        ),
+        (
+            "r1",
+            serde_json::json!("rate"),
+            [2.0.into(), infinity, 3.0.into()],
+        ),
+        // Deleted on one side and changed on the other: no one property.
+        (
+            "r3",
+            null.clone(),
+            [null.clone(), null.clone(), null.clone()],
+        ),
+    ];
+    let items = report["conflicts"]["items"].as_array().expect("items");
+    let found: Vec<_> = items
+        .iter()
+        .map(|item| {
+            assert_eq!(item["kind"], "cell", "{item}");
+            assert_eq!(item["rel_type"], "CITES", "{item}");
+            let sides = ["base", "ours", "theirs"].map(|side| item[side].clone());
+            (
+                item["disc"].as_str().expect("disc"),
+                item["property"].clone(),
+                sides,
+            )
+        })
+        .collect();
+    assert_eq!(found, expected, "{report}");
+
+    let rows = ok(&acetone(
+        &repo,
+        &[
+            "query",
+            "CALL acetone.conflicts() YIELD entity, property, base, ours, theirs \
+             WHERE property = 'rate' \
+             RETURN entity.disc AS run, base, ours, theirs",
+            "--format",
+            "csv",
+        ],
+    ));
+    assert_eq!(rows.lines().nth(1), Some("r1,2.0,Infinity,3.0"), "{rows}");
+    let markdown = ok(&acetone(&repo, &["report", "main", "side"]));
+    let conflicts = markdown.split("onflicts").last().expect("a section");
+    for value in ["2.0", "Infinity", "3.0"] {
+        assert!(conflicts.contains(value), "{value}: {markdown}");
+    }
+}
+
+/// `acetone.diff` names a changed relationship, and a changed node, in the
+/// shape that `acetone.conflicts` and the report have (acetone-6jxh).
+#[test]
+fn a_diff_names_what_changed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    init(&repo);
+    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
+    let schema = dir.path().join("schema.json");
+    std::fs::write(
+        &schema,
+        r#"{"relationship_types": [{"name": "CITES", "discriminator": "run"}]}"#,
+    )
+    .expect("write");
+    ok(&acetone(
+        &repo,
+        &["schema", "apply", schema.to_str().unwrap()],
+    ));
+    ok(&acetone(&repo, &["query", "CREATE (:Doc {id: 1})"]));
+    ok(&acetone(&repo, &["commit", "-m", "one"]));
+    ok(&acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH (a:Doc {id: 1}) CREATE (a)-[:CITES {run: 'r1'}]->(:Doc {id: 2})",
+        ],
+    ));
+    ok(&acetone(&repo, &["commit", "-m", "two"]));
+    let rows = ok(&acetone(
+        &repo,
+        &[
+            "query",
+            "CALL acetone.diff('main~1', 'main') YIELD kind, node, entity \
+             RETURN kind, node IS NULL AS no_node, entity",
+            "--format",
+            "json",
+        ],
+    ));
+    let found: Vec<serde_json::Value> = serde_json::from_str(&rows).expect("json");
+    let doc = |id: i64| serde_json::json!({"label": "Doc", "key": [id]});
+    let cites = serde_json::json!(
+        {"rel_type": "CITES", "src": doc(1), "dst": doc(2), "disc": "r1"}
+    );
+    assert_eq!(
+        found,
+        [
+            serde_json::json!({"kind": "added", "no_node": false, "entity": doc(2)}),
+            serde_json::json!({"kind": "added", "no_node": true, "entity": cites}),
+        ]
+    );
+}
+
 /// acetone-d5is.13: `import --edge` into a discriminated type without
 /// `--disc` is refused before touching the graph, instead of collapsing
 /// the rows onto one relationship with the default discriminator; with

@@ -210,6 +210,21 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
     );
 }
 
+/// acetone-6g5.8: nothing is wrong with the branch that is checked out.
+#[test]
+fn a_branch_in_a_repository_with_no_commit_is_refused_as_no_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let frame = verb(
+        &mut s,
+        serde_json::json!({"id": 1, "verb": "branch", "params": {"name": "side"}}),
+    );
+    assert_eq!(frame["error"]["kind"], "no-commits", "{frame}");
+}
+
 #[test]
 fn typed_errors_carry_kind_and_span() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2739,16 +2754,23 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
         assert!(out.status.success(), "{args:?}: {out:?}");
     };
     run(&["declare-label", "Person", "--key", "org", "--key", "n"]);
+    run(&["declare-rel-type", "KNOWS"]);
     run(&[
         "query",
-        "CREATE (:Person {org: 'acme', n: 7, team: 'core'})",
+        "CREATE (p:Person {org: 'acme', n: 7, team: 'core'})-[:KNOWS {since: 1}]->(p)",
     ]);
     run(&["commit", "-m", "base"]);
     run(&["branch", "reorg"]);
-    run(&["query", "MATCH (p:Person) SET p.team = 'infra'"]);
+    run(&[
+        "query",
+        "MATCH (p:Person)-[r]->() SET p.team = 'infra', r.since = 2",
+    ]);
     run(&["commit", "-m", "ours"]);
     run(&["checkout", "reorg"]);
-    run(&["query", "MATCH (p:Person) SET p.team = 'platform'"]);
+    run(&[
+        "query",
+        "MATCH (p:Person)-[r]->() SET p.team = 'platform', r.since = 3",
+    ]);
     run(&["commit", "-m", "theirs"]);
     run(&["checkout", "main"]);
 
@@ -2760,12 +2782,19 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
         serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "reorg"}}),
     );
     assert_eq!(merged["ok"]["outcome"], "conflicts", "{merged}");
-    assert_eq!(merged["ok"]["count"], 1, "{merged}");
+    assert_eq!(merged["ok"]["count"], 2, "{merged}");
     let item = &merged["ok"]["conflicts"][0];
     assert_eq!(item["kind"], "cell", "{merged}");
     assert_eq!(item["label"], "Person");
     assert_eq!(item["key"], serde_json::json!(["acme", 7]));
     assert_eq!(item["property"], "team");
+    let knows = &merged["ok"]["conflicts"][1];
+    assert_eq!(knows["rel_type"], "KNOWS", "{merged}");
+    let sides = ["property", "base", "ours", "theirs"].map(|name| knows[name].clone());
+    assert_eq!(
+        serde_json::json!(sides),
+        serde_json::json!(["since", 1, 2, 3])
+    );
 
     write_frame(
         &mut s,
@@ -2773,7 +2802,7 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
             "params": {"from": "main", "to": "reorg", "json": true}}),
     );
     let (streamed, terminal) = collect_stream(&mut s);
-    assert_eq!(terminal["ok"]["conflicts"], 1, "{terminal}");
+    assert_eq!(terminal["ok"]["conflicts"], 2, "{terminal}");
     let text: String = streamed
         .iter()
         .map(|f| f["chunk"].as_str().expect("chunk"))

@@ -12,6 +12,7 @@ mod export;
 mod import;
 mod index;
 mod json_values;
+mod messages;
 mod parallel_edges;
 mod params;
 mod property_types;

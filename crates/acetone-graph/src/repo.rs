@@ -996,7 +996,7 @@ impl Repository {
     pub fn create_branch(&self, name: &str, refspec: Option<&str>) -> Result<Hash, GraphError> {
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
-            None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
+            None => self.head_commit()?.ok_or(GraphError::NoCommits)?,
         };
         let full = self.namespace.branch_ref(name);
         // Existence first: a caller may treat "already there" as success,
@@ -1117,7 +1117,7 @@ impl Repository {
         check_new_ref_name("tag", name, taken.iter().map(|(n, _)| n.as_str()))?;
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
-            None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
+            None => self.head_commit()?.ok_or(GraphError::NoCommits)?,
         };
         let message = message.unwrap_or(name);
         if message.trim().is_empty() {
@@ -4967,6 +4967,15 @@ impl<'s> Snapshot<'s> {
         match acetone_prolly::get(self.store, &root, &key.encode()?)? {
             None => Ok(None),
             Some(bytes) => Ok(Some(NodeRecord::decode(&bytes)?)),
+        }
+    }
+
+    /// Point lookup of a relationship.
+    pub fn get_edge(&self, key: &EdgeKey) -> Result<Option<EdgeRecord>, GraphError> {
+        let root = self.root(&self.manifest.edges_fwd)?;
+        match acetone_prolly::get(self.store, &root, &key.encode_fwd()?)? {
+            None => Ok(None),
+            Some(bytes) => Ok(Some(EdgeRecord::decode(&bytes)?)),
         }
     }
 

@@ -29,6 +29,12 @@ fine.)
   `MERGE (a)-[:R]-(b)` matches one either way round, and creates one from left
   to right if there is none, as openCypher defines.
 
+- **`CALL acetone.diff` names what changed** (acetone-6jxh). A new last column,
+  `entity`, holds the changed node or relationship as typed fields, as in
+  `acetone.conflicts`, where a relationship had only its display text in `key`.
+  A script that does not name the columns in `YIELD` sees one more.
+  Library: `Snapshot::get_edge` and `ConflictBase::edge_property`.
+
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
   `SET (n).name = 'x'`.
 
@@ -253,6 +259,10 @@ fine.)
 
 - **Creating many nodes in one statement takes time in proportion to their
   number**, where it grew with the square of it (acetone-yljb.1).
+
+- **Checking a long query with many pattern comprehensions no longer copies
+  every name in scope for each** (acetone-yljb.13). A 789 KB query took 16 s
+  before any limit applied.
 
 - **A match on a label no longer decodes every other label's nodes**
   (ADR-0115, acetone-yljb.2). On 200,000 nodes, counting another label's 4
@@ -594,6 +604,11 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **A conflict on a relationship shows its three values** (acetone-6jxh).
+  `base`, `ours` and `theirs` were null for a relationship's property in
+  `acetone.conflicts`, `report` and the daemon's `merge` reply. They hold the
+  value on each side now, as they do for a node.
+
 - **`put-edge` and `fsck` know about discriminators** (acetone-d5is.16,
   acetone-d5is.17). `put-edge` stored a relationship without the discriminator
   its type declares; it now refuses, and takes the value with the new `--disc`.
@@ -654,6 +669,16 @@ fine.)
   In the library, `Repository::head_commit` gives a detached commit where it
   gave `None`; ask `current_branch` whether a branch is checked out.
   New: `Repository::merge_ours`.
+
+- **Clearer messages** (acetone-6g5.8, acetone-7bn.20, acetone-becn).
+  `branch`, `tag` and `import --branch` in a repository with no commit now say
+  that nothing is committed yet, not that a branch is missing; the library
+  returns `GraphError::NoCommits` and the daemon the kind `no-commits`, where
+  both had `NoCurrentBranch` for this: a program that matches on that one, or on
+  `no-current-branch`, should match the new one too. A path that cannot be opened is named
+  once. `fsck` escapes an invisible character in the name of a ref or an index.
+  A mistyped name is no longer compared with names of a very different length,
+  so a schema with an enormous name cannot slow down the error.
 
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,

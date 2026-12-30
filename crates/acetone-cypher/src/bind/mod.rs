@@ -225,6 +225,51 @@ mod tests {
         }
     }
 
+    /// Binding a pattern comprehension does not depend on how many names are
+    /// in scope (acetone-yljb.13). Copying them all for each of these took
+    /// tens of seconds in this build.
+    #[test]
+    fn pattern_comprehensions_do_not_copy_the_scope() {
+        let names: Vec<String> = (0..16_000).map(|i| format!("{i} AS a{i}")).collect();
+        let lists = vec!["[(n)-->() | 1]"; 16_000];
+        let query = format!(
+            "MATCH (n) WITH n, {} RETURN [{}] AS x",
+            names.join(", "),
+            lists.join(", ")
+        );
+        let started = std::time::Instant::now();
+        bind_lenient(&query).expect("valid");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "bind took {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// What a pattern comprehension introduces is gone after it, and what was
+    /// in scope before it is there still, whatever hid it inside.
+    #[test]
+    fn a_pattern_comprehension_leaves_the_scope_as_it_was() {
+        for (list, introduced) in [
+            ("[p = (n)-[r]->(b) | b.x]", &["p", "r", "b"][..]),
+            ("[(n)-[r]->(b) WHERE r.x > 1 | [b IN [1] | b]]", &["r", "b"]),
+            ("[(n)-->(b) | [(b)-->(c) | c.x + m]]", &["b", "c"]),
+            ("[(n)-->(b {x: [m IN [1] | m]}) | m]", &["b"]),
+        ] {
+            let query = |rest: &str| format!("MATCH (n) WITH n, 1 AS m RETURN {list} AS l, {rest}");
+            // The same names again, and the outer ones.
+            let bound = bind_lenient(&query(&format!("{list} AS l2, m AS o, n AS q")));
+            bound.unwrap_or_else(|e| panic!("{list}: {e}"));
+            for name in introduced {
+                let err = bind_lenient(&query(name)).expect_err(name);
+                assert!(
+                    matches!(err, BindError::UndefinedVariable { .. }),
+                    "{list}: {err}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn order_by_and_aggregation_scoping_families() {
         // acetone-1qj: the four TCK-pinned compile-time error families.
