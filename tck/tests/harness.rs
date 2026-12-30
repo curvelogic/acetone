@@ -92,20 +92,23 @@ fn the_passing_scenarios_are_the_listed_ones() {
         "two passing scenarios share a name, so losing one would not show"
     );
     let names = |set: BTreeSet<&&str>| {
+        if set.is_empty() {
+            return "\n  (none)".to_owned();
+        }
         set.into_iter()
             .map(|s| format!("\n  {s}"))
             .collect::<String>()
     };
-    let lost = names(listed.difference(&passing).collect());
-    let new = names(passing.difference(&listed).collect());
+    // One message for both, as a change may lose one scenario and gain another.
     assert!(
-        lost.is_empty(),
-        "these scenarios no longer pass:{lost}\n\
-         If that is intended, run scripts/bless-conformance.sh and say why in the pull request."
-    );
-    assert!(
-        new.is_empty(),
-        "these scenarios now pass:{new}\nRun scripts/bless-conformance.sh to list them."
+        listed == passing,
+        "the passing scenarios are not the ones in tck/passing.txt.\n\
+         These no longer pass:{}\n\
+         These now pass:{}\n\
+         If that is intended, run scripts/bless-conformance.sh, and say in the pull request \
+         why any was lost.",
+        names(listed.difference(&passing).collect()),
+        names(passing.difference(&listed).collect()),
     );
 }
 
