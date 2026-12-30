@@ -227,8 +227,10 @@ nested past 128 levels arrived as `null`.
 - **`import`** `{format, label?|edge?, from?, to?, disc?, branch?,
   message?, author?, batch_size?}` + inbound chunks — the source streams to a
   daemon-private file the peer never names; terminal `ok` carries
-  `{"imported": true, "commit", "nodes", "edges"}` or
-  `{"imported": false}` for a no-change import. A bad `author` is
+  `{"imported": true, "commit", "nodes", "edges", "repeated"}` or
+  `{"imported": false, "repeated"}` for a no-change import. `nodes` and
+  `edges` count each key once; `repeated` is how many rows had the key of an
+  earlier row, the last of which was used. A bad `author` is
   refused after the chunks are drained, so the connection stays in
   sync.
 - **`commit`** `{message, trailer?, allow_empty?, author?}` → `ok {"commit":

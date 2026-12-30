@@ -289,8 +289,9 @@ impl<'a> Tagged<'a> {
     }
 }
 
-/// The members of a JSON object, in order, a repeated name repeated.
-fn members(text: &str) -> Result<Vec<(String, &RawValue)>, JsonValueError> {
+/// The members of a JSON object, in order, a repeated name repeated, so that
+/// the caller can refuse it.
+pub fn members(text: &str) -> Result<Vec<(String, &RawValue)>, JsonValueError> {
     struct Members;
     impl<'de> Visitor<'de> for Members {
         type Value = Vec<(String, &'de RawValue)>;
@@ -307,9 +308,10 @@ fn members(text: &str) -> Result<Vec<(String, &RawValue)>, JsonValueError> {
             Ok(members)
         }
     }
-    serde_json::Deserializer::from_str(text)
-        .deserialize_map(Members)
-        .map_err(syntax)
+    let mut json = serde_json::Deserializer::from_str(text);
+    let members = json.deserialize_map(Members).map_err(syntax)?;
+    json.end().map_err(syntax)?;
+    Ok(members)
 }
 
 /// `bytes` in lower-case hex.

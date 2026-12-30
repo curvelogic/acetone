@@ -245,15 +245,21 @@ pub struct ImportOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportOutcome {
     /// The source produced no change to the graph — no commit was written.
-    NoChange,
+    NoChange {
+        /// Records whose key an earlier record of the source had.
+        repeated: usize,
+    },
     /// A commit was written.
     Committed {
         /// The new commit's address.
         commit: Hash,
-        /// Nodes upserted.
+        /// Nodes upserted, each counted once.
         nodes: usize,
-        /// Edges upserted.
+        /// Edges upserted, each counted once.
         edges: usize,
+        /// Records whose key an earlier record of the source had. The last
+        /// record for a key is the one that counts.
+        repeated: usize,
     },
 }
 
@@ -377,7 +383,7 @@ fn import_into_workspace(
     opts: &ImportOptions,
     trailers: &[(String, String)],
 ) -> Result<ImportOutcome, GraphError> {
-    let (nodes, edges) = match stream_batches(repo, extractor, opts) {
+    let counts = match stream_batches(repo, extractor, opts) {
         Ok(counts) => counts,
         Err(e) => {
             // Best-effort cleanup; the import error always wins over any
@@ -390,26 +396,62 @@ fn import_into_workspace(
     };
 
     if !repo.is_dirty()? {
-        return Ok(ImportOutcome::NoChange);
+        return Ok(ImportOutcome::NoChange {
+            repeated: counts.repeated,
+        });
     }
 
     let message = opts
         .message
         .clone()
-        .unwrap_or_else(|| default_message(&opts.provenance, nodes, edges));
+        .unwrap_or_else(|| default_message(&opts.provenance, counts.nodes, counts.edges));
 
     let txn = repo.begin_write()?;
     let commit = txn.commit(&message, trailers, opts.author.clone())?;
     Ok(ImportOutcome::Committed {
         commit,
-        nodes,
-        edges,
+        nodes: counts.nodes,
+        edges: counts.edges,
+        repeated: counts.repeated,
     })
 }
 
-/// Pull records, canonicalise, constraint-check and stage them in
-/// batches of `opts.batch_size` (ADR-0062). Returns `(nodes, edges)`
-/// counts of records staged. Referential integrity (dangling edges) is
+/// What a source held: nodes and edges by distinct key, and the records whose
+/// key an earlier one had.
+struct Counts {
+    nodes: usize,
+    edges: usize,
+    repeated: usize,
+}
+
+/// Counts distinct keys, in 16 bytes a record.
+///
+/// It keeps two 64-bit hashes of each key, seeded at random, so a source
+/// cannot be written to make two keys look like one.
+#[derive(Default)]
+struct KeyCounter {
+    seeds: [std::hash::RandomState; 2],
+    seen: Vec<[u64; 2]>,
+}
+
+impl KeyCounter {
+    fn add(&mut self, key: &[u8]) {
+        use std::hash::BuildHasher;
+        self.seen.push([0, 1].map(|i| self.seeds[i].hash_one(key)));
+    }
+
+    /// How many distinct keys were added.
+    fn distinct(mut self) -> usize {
+        self.seen.sort_unstable();
+        self.seen.dedup();
+        self.seen.len()
+    }
+}
+
+/// Pull records, canonicalise and stage them in batches of
+/// `opts.batch_size` (ADR-0062), then check the constraints on the state the
+/// whole source leaves (ADR-0107), so that the size of a batch cannot change
+/// the answer. Referential integrity (dangling edges) is
 /// enforced by each batch's transaction on save (ADR-0028), which is
 /// where the extractor contract — nodes before the edges that reference
 /// them — is enforced.
@@ -417,12 +459,13 @@ fn stream_batches(
     repo: &Repository,
     extractor: &mut dyn SourceExtractor,
     opts: &ImportOptions,
-) -> Result<(usize, usize), GraphError> {
+) -> Result<Counts, GraphError> {
     let (labels, rtypes) = schema_maps(repo)?;
     let batch_size = opts.batch_size.unwrap_or(DEFAULT_IMPORT_BATCH).max(1);
-    let mut tracker = UniqueTracker::seed(repo, &labels)?;
-    let mut nodes = 0usize;
-    let mut edges = 0usize;
+    let mut tracker = ConstraintTracker::seed(repo, &labels)?;
+    let mut records = 0usize;
+    let mut node_keys = KeyCounter::default();
+    let mut edge_keys = KeyCounter::default();
     let mut done = false;
     while !done {
         // Canonicalise one batch — mapping failures surface before this
@@ -472,36 +515,38 @@ fn stream_batches(
             continue;
         }
 
-        // Constraints (existence, UNIQUE — spec §2), per batch: the
-        // tracker sees the workspace plus every batch so far, with
-        // last-record-wins unclaiming, so the checks match the one-shot
-        // final-state semantics — except that a transient UNIQUE
-        // collision a *later* batch would have resolved is an error
-        // under streaming (recorded in ADR-0062).
-        let violations = tracker.apply_batch(&labels, &node_puts)?;
-        if !violations.is_empty() {
-            return Err(
-                ImportError::Constraints(crate::constraints::ConstraintViolations(violations))
-                    .into(),
-            );
-        }
-
         let mut txn = repo.begin_write()?;
         for (key, record) in &node_puts {
+            tracker.record(&labels, key, record)?;
+            node_keys.add(&key.encode()?);
             txn.put_node(key, record)?;
         }
         for (key, record) in &edge_puts {
+            edge_keys.add(&key.encode_fwd()?);
             txn.put_edge(key, record)?;
         }
         txn.save()?;
-        nodes += node_puts.len();
-        edges += edge_puts.len();
+        records += node_puts.len() + edge_puts.len();
     }
-    Ok((nodes, edges))
+    let violations = tracker.violations()?;
+    if !violations.is_empty() {
+        return Err(
+            ImportError::Constraints(crate::constraints::ConstraintViolations(violations)).into(),
+        );
+    }
+    let (nodes, edges) = (node_keys.distinct(), edge_keys.distinct());
+    Ok(Counts {
+        nodes,
+        edges,
+        repeated: records - nodes - edges,
+    })
 }
 
-/// Streaming constraint enforcement (ADR-0062). Existence (`REQUIRE`) is
-/// per record. UNIQUE claims are tracked compactly: `(label, property)`
+/// Streaming constraint enforcement (ADR-0062). Every record updates the
+/// tracker and nothing is judged until the source ends (ADR-0107), because a
+/// later record can put right what an earlier one broke. For existence
+/// (`REQUIRE`) it holds the nodes that lack a property. UNIQUE claims are
+/// tracked compactly: `(label, property)`
 /// pairs are interned to a small id, each distinct claimed value's
 /// canonical encoding is interned under a claim id (with the inverse
 /// table `claim_keys` holding a second copy for O(1) violation
@@ -514,8 +559,8 @@ fn stream_batches(
 /// unique-constrained label is met. Memory is O(nodes of
 /// unique-constrained labels), inherent without a persistent index
 /// (index-backed UNIQUE is acetone-ryg); with no UNIQUE constraints
-/// declared the tracker holds nothing.
-struct UniqueTracker {
+/// declared it holds no claims.
+struct ConstraintTracker {
     /// Interned `(label, property)` pairs; ids index this list.
     pairs: Vec<(String, String)>,
     pair_ids: BTreeMap<(String, String), u16>,
@@ -532,21 +577,24 @@ struct UniqueTracker {
     owners: Vec<BTreeMap<Vec<u8>, bool>>,
     /// Owner key encoding -> the claim ids it currently holds.
     by_key: BTreeMap<Vec<u8>, Vec<u32>>,
+    /// Imported nodes that lack required properties, by key encoding.
+    missing: BTreeMap<Vec<u8>, Vec<String>>,
     active: bool,
 }
 
-impl UniqueTracker {
+impl ConstraintTracker {
     fn seed(
         repo: &Repository,
         labels: &BTreeMap<String, LabelDef>,
-    ) -> Result<UniqueTracker, GraphError> {
-        let mut tracker = UniqueTracker {
+    ) -> Result<ConstraintTracker, GraphError> {
+        let mut tracker = ConstraintTracker {
             pairs: Vec::new(),
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
+            missing: BTreeMap::new(),
             active: labels.values().any(|def| !def.unique().is_empty()),
         };
         if !tracker.active {
@@ -595,7 +643,7 @@ impl UniqueTracker {
             return Ok(*id);
         }
         // Three-way growth in lockstep: the id is minted from `owners.len()`
-        // but later indexes `claim_keys` (apply_batch), so desync would be
+        // but later indexes `claim_keys` (violations), so desync would be
         // a wrong report or an index panic, not a type error.
         debug_assert_eq!(self.claim_keys.len(), self.owners.len());
         // Practically unreachable (memory exhausts first) — but the same
@@ -612,28 +660,23 @@ impl UniqueTracker {
     }
 
     /// Register `(key, record)`'s unique-property claims, unclaiming
-    /// whatever the key held before (replace semantics). Returns the
-    /// claim ids this call touched.
+    /// whatever the key held before (replace semantics).
     fn claim(
         &mut self,
         labels: &BTreeMap<String, LabelDef>,
         key: &NodeKey,
         record: &NodeRecord,
         imported: bool,
-    ) -> Result<Vec<u32>, GraphError> {
+    ) -> Result<(), GraphError> {
         let Some(def) = labels.get(key.label()) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         if def.unique().is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let encoded = key.encode()?;
-        let mut touched = Vec::new();
-        if let Some(previous) = self.by_key.remove(&encoded) {
-            for claim in previous {
-                self.owners[claim as usize].remove(&encoded);
-                touched.push(claim);
-            }
+        for claim in self.by_key.remove(&encoded).unwrap_or_default() {
+            self.owners[claim as usize].remove(&encoded);
         }
         let mut held = Vec::new();
         for property in def.unique() {
@@ -643,73 +686,72 @@ impl UniqueTracker {
                 let pair = self.pair_id(key.label(), property)?;
                 let claim = self.claim_id(pair, value_enc)?;
                 self.owners[claim as usize].insert(encoded.clone(), imported);
-                touched.push(claim);
                 held.push(claim);
             }
         }
         self.by_key.insert(encoded, held);
-        Ok(touched)
+        Ok(())
     }
 
-    /// Apply one batch's node puts and report the violations they cause:
-    /// missing required properties, and UNIQUE claims that end the batch
-    /// with two or more owners *at least one of which is imported* — an
-    /// unclaim that merely shrinks a pre-existing breach reports
-    /// nothing. The last record for a key wins *before* the checks
-    /// (`put_node` replace semantics), and checks run in encoded-key
-    /// order so violation reports are deterministic — both matching the
-    /// former whole-source final-state check. (Across batches the
-    /// supersede window has passed: a violating record only corrected in
-    /// a later batch errors under streaming — ADR-0062.)
-    fn apply_batch(
+    /// Take account of one imported node. It replaces whatever the key held.
+    fn record(
         &mut self,
         labels: &BTreeMap<String, LabelDef>,
-        node_puts: &[(NodeKey, NodeRecord)],
-    ) -> Result<Vec<crate::constraints::ConstraintViolation>, GraphError> {
-        let mut surviving: BTreeMap<Vec<u8>, &(NodeKey, NodeRecord)> = BTreeMap::new();
-        for put in node_puts {
-            surviving.insert(put.0.encode()?, put);
+        key: &NodeKey,
+        record: &NodeRecord,
+    ) -> Result<(), GraphError> {
+        // A required property must be a key property or present in the record.
+        if let Some(def) = labels.get(key.label())
+            && !def.exists().is_empty()
+        {
+            let lacks = |property: &&String| {
+                !def.key().contains(property) && !record.properties().contains_key(*property)
+            };
+            let missing: Vec<String> = def.exists().iter().filter(lacks).cloned().collect();
+            if missing.is_empty() {
+                self.missing.remove(&key.encode()?);
+            } else {
+                self.missing.insert(key.encode()?, missing);
+            }
         }
+        if self.active {
+            self.claim(labels, key, record, true)?;
+        }
+        Ok(())
+    }
+
+    /// The violations that the whole source leaves: required properties that
+    /// imported nodes lack, in key order, then UNIQUE values with two or more
+    /// owners *at least one of which is imported*, by label, property and
+    /// value. A breach that was there before and that the source does not
+    /// touch, or only shrinks, is not reported.
+    fn violations(&self) -> Result<Vec<crate::constraints::ConstraintViolation>, GraphError> {
         let mut violations = Vec::new();
-        let mut touched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
-        for (key, record) in surviving.values() {
-            // Existence: a required property must be a key property or
-            // present in the record.
-            if let Some(def) = labels.get(key.label()) {
-                for property in def.exists() {
-                    let present = def.key().iter().any(|k| k == property)
-                        || record.properties().contains_key(property);
-                    if !present {
-                        violations.push(crate::constraints::ConstraintViolation::MissingRequired {
-                            node: key.clone(),
-                            property: property.clone(),
-                        });
-                    }
-                }
-            }
-            if self.active {
-                touched.extend(self.claim(labels, key, record, true)?);
+        for (encoded, properties) in &self.missing {
+            let node = NodeKey::decode(encoded)?;
+            for property in properties {
+                violations.push(crate::constraints::ConstraintViolation::MissingRequired {
+                    node: node.clone(),
+                    property: property.clone(),
+                });
             }
         }
-        for claim in touched {
-            let owners = &self.owners[claim as usize];
-            if owners.len() < 2 || !owners.values().any(|imported| *imported) {
-                continue;
-            }
-            // Reconstruct the report from the interned claim: the pair
-            // names, the value (decoded from its canonical encoding), and
-            // the owner keys (decoded from their encodings). O(1) via the
-            // inverse table — the former linear scan over `claim_ids` made
-            // this loop quadratic in workspace unique values
-            // (acetone-7qw.2).
-            let (pair, value_enc) = &self.claim_keys[claim as usize];
-            let (label, property) = &self.pairs[*pair as usize];
+        // Claim ids follow the order of the source, so sort by what they mean.
+        let mut breached: Vec<_> = self
+            .claim_keys
+            .iter()
+            .zip(&self.owners)
+            .filter(|(_, owners)| owners.len() > 1 && owners.values().any(|imported| *imported))
+            .map(|((pair, value), owners)| (&self.pairs[*pair as usize], &value[..], owners))
+            .collect();
+        breached.sort_unstable_by_key(|(pair, value, _)| (*pair, *value));
+        for ((label, property), value_enc, owners) in breached {
             let value = acetone_model::values::decode_value(value_enc)
                 .map_err(|e| GraphError::Import(ImportError::Mapping(e.to_string())))?;
-            let mut nodes = Vec::new();
-            for encoded in owners.keys() {
-                nodes.push(NodeKey::decode(encoded)?);
-            }
+            let nodes = owners
+                .keys()
+                .map(|encoded| NodeKey::decode(encoded))
+                .collect::<Result<_, _>>()?;
             violations.push(crate::constraints::ConstraintViolation::Unique {
                 label: label.clone(),
                 property: property.clone(),
@@ -925,13 +967,14 @@ mod tests {
         // acetone-7qw.3 (Phase 9 security review finding 4): a hostile or
         // corrupted schema exceeding the u16 pair-id space must refuse,
         // never panic a library consumer's process.
-        let mut tracker = UniqueTracker {
+        let mut tracker = ConstraintTracker {
             pairs: Vec::new(),
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
+            missing: BTreeMap::new(),
             active: true,
         };
         for i in 0..65536u32 {
@@ -952,13 +995,14 @@ mod tests {
         // `claim_keys` by claim id; this pins the two structures growing in
         // lockstep at their single growth site, across re-interning of
         // existing claims and interleaved pairs.
-        let mut tracker = UniqueTracker {
+        let mut tracker = ConstraintTracker {
             pairs: Vec::new(),
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
+            missing: BTreeMap::new(),
             active: true,
         };
         let pair_a = tracker.pair_id("Host", "serial").expect("pair");

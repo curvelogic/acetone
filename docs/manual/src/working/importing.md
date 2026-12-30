@@ -69,7 +69,11 @@ A few rules shape everything below:
   key, like `put_node`: the source file is the source of truth for the
   records it carries. Properties the file does not carry are dropped from
   re-imported records — the consequences of that are the subject of the
-  [curation section](#import-as-curation-the-mirror-branch) below.
+  [curation section](#import-as-curation-the-mirror-branch) below. If two rows
+  have one key, the last is used, and the summary says how many rows repeated
+  a key.
+- **A column has one name.** A CSV header that repeats a name, even an empty
+  one, is refused, and so is a JSON object that repeats a key.
 - **Every import that changes the graph is one commit**, stamped with
   provenance trailers. An import that changes nothing writes no commit.
 
@@ -161,8 +165,8 @@ e5e2b918a7ef20cab50df2df5d3b29f06c5578b7 Import 7 node(s) and 0 edge(s) from ../
 `Acetone-Source-Hash` is the SHA-256 of the raw source bytes — months later
 you can prove exactly which file produced which commit.
 
-Note the count: **7 nodes imported**, because the file has seven rows and
-import processes them all. But five of those rows carried exactly the values
+Note the count: **7 nodes imported**, because the file holds seven nodes and
+import writes them all. But five of those rows carried exactly the values
 the graph already had, so replacing those records changed nothing. `diff`
 tells the truth about what actually changed:
 
@@ -172,7 +176,7 @@ $ acetone diff 8297c9d970393c59de9f005c92b915d369ff03a2 main
 + node "Host" ["db3"]
 ```
 
-The imported count is rows processed; the diff is the graph-level change.
+The imported count is the nodes in the file; the diff is the graph-level change.
 And the graph now has all seven hosts:
 
 ```console
@@ -216,7 +220,8 @@ nothing changed; commits appear exactly when the data moved.
 Edge mode maps each row to one relationship. You name the relationship type
 with `--edge`, and tell import which columns identify the two endpoints with
 `--from` and `--to`, each as `LABEL=field` (comma-separate several fields
-when the endpoint label has a composite key, in key order):
+when the endpoint label has a composite key, in key order). One column may
+name both endpoints:
 
 ```console
 $ acetone import --format csv ../runs_on.csv --edge RUNS_ON --from Service=service --to Host=host -m "placement: the new hosts take billing and postgres"
@@ -371,7 +376,8 @@ error: importing: import violates declared constraints — 1 constraint violatio
 ```
 
 `--unique` constraints are enforced the same way, both against data already
-in the graph and between rows of the same file. Every violation is listed
+in the graph and between rows of the same file. What counts is the state that
+the whole file leaves, so rows may swap two unique values. Every violation is listed
 (the first twenty, plus a count of the rest), so one failed run names
 everything to fix in the source. Fix the source and re-run — import is
 all-or-nothing, so there is never a half-landed file to clean up.

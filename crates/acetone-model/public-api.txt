@@ -340,6 +340,7 @@ pub type acetone_model::json::JsonValueError::Output = T
 pub const acetone_model::json::TYPE_MEMBER: &str
 pub fn acetone_model::json::float_to_json(f64) -> serde_json::value::Value
 pub fn acetone_model::json::from_json(&str) -> core::result::Result<acetone_model::Value, acetone_model::json::JsonValueError>
+pub fn acetone_model::json::members(&str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, &serde_json::raw::RawValue)>, acetone_model::json::JsonValueError>
 pub fn acetone_model::json::to_json(&acetone_model::Value) -> serde_json::value::Value
 pub mod acetone_model::keys
 pub enum acetone_model::keys::KeyDecodeError

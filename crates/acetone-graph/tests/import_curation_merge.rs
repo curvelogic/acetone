@@ -90,7 +90,7 @@ fn host(name: &str, props: &[(&str, &str)]) -> ImportRecord {
 fn run_import(repo: &Repository, records: Vec<ImportRecord>, branch: Option<&str>) {
     let mut mock = Mock { records };
     match import(repo, &mut mock, import_opts(branch)).expect("import") {
-        ImportOutcome::Committed { .. } | ImportOutcome::NoChange => {}
+        ImportOutcome::Committed { .. } | ImportOutcome::NoChange { .. } => {}
     }
 }
 

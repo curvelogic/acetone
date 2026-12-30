@@ -1026,7 +1026,7 @@ fn the_import_verb_streams_a_source_and_commits() {
         &serde_json::json!({"id": 1, "verb": "import", "params": {"format": "ndjson", "label": "Host"}}),
     );
     // Stream the source as chunk frames — no path crosses the wire.
-    let src = "{\"name\":\"web1\"}\n{\"name\":\"db1\"}\n";
+    let src = "{\"name\":\"web1\"}\n{\"name\":\"db1\"}\n{\"name\":\"web1\"}\n";
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": src}));
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
 
@@ -1036,6 +1036,7 @@ fn the_import_verb_streams_a_source_and_commits() {
     }
     assert_eq!(frame["ok"]["imported"], true, "imported: {frame}");
     assert_eq!(frame["ok"]["nodes"], 2, "two nodes: {frame}");
+    assert_eq!(frame["ok"]["repeated"], 1, "one repeat: {frame}");
 
     // A fresh connection sees the committed import (the workspace advanced).
     let mut s2 = hello(&socket);
