@@ -558,6 +558,7 @@ pub fn acetone_store::GitStore::any_worktree_has_ref(&self, &[&str]) -> core::re
 pub fn acetone_store::GitStore::change_anchor_tree(&self, acetone_store::AnchorTree, &[acetone_store::Hash], &[acetone_store::Hash]) -> core::result::Result<core::option::Option<acetone_store::AnchorTree>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::commit_anchors(&self, &acetone_store::Hash, &mut acetone_store::AnchorCache) -> core::result::Result<core::option::Option<acetone_store::AnchorSet>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::commit_manifest_id(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::commit_summary(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<alloc::string::String>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::common_dir(&self) -> &std::path::Path
 pub fn acetone_store::GitStore::contains_object(&self, &acetone_store::Hash) -> core::result::Result<bool, acetone_store::StoreError>
 pub fn acetone_store::GitStore::create(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>

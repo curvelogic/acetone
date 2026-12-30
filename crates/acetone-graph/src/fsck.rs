@@ -1450,7 +1450,8 @@ fn check_anchor_completeness(
         ),
         (AnchorSource::Commit(_), _) => format!(
             "{} of {} reachable chunk(s) are not anchored in the commit's chunks/ tree and \
-             would not survive a foreign git gc (e.g. {})",
+             would not survive a foreign git gc (e.g. {}) — `acetone migrate` anchors them, \
+             in a new commit",
             missing.len(),
             chunks.len(),
             sample.join(", "),

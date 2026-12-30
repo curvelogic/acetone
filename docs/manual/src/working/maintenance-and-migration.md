@@ -302,9 +302,10 @@ engine). Run with no flags it re-chunks under the repository's *current*
 parameters — and here the history-independence invariant makes a quietly
 spectacular guarantee: rebuilding every tree from scratch reproduces
 byte-identical roots, so every commit hash comes out **unchanged**. (The
-exceptions are what the repair is for, and `fsck` reports both as errors: a map
+exceptions are what the repair is for, and `fsck` reports each as an error: a map
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
-and [a wrong index or reverse edge map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map).)
+[a wrong index or reverse edge map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
+and a commit that does not anchor all its chunks.)
 A no-flag migrate is therefore a safe
 repair pass:
 

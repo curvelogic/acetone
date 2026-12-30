@@ -631,7 +631,8 @@ pub enum Command {
     /// flag defaults to the repo's current value, so a no-flag `migrate`
     /// re-chunks under the same parameters (a repair: hashes come out
     /// unchanged by history-independence, except where a map was not stored
-    /// in canonical form, or an index or reverse edge map was wrong);
+    /// in canonical form, an index or reverse edge map was wrong, or a commit
+    /// did not anchor all its chunks);
     /// override a subset to re-chunk.
     Migrate {
         /// Target minimum chunk size in bytes (default: the repo's current value).

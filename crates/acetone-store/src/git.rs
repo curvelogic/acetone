@@ -1836,6 +1836,37 @@ impl GitStore {
         self.write_git_object(&gix::objs::Tree { entries }, "writing commit tree")
     }
 
+    /// The `README.md` of a commit, for a rewrite to carry over. `None` if its
+    /// tree has none, or one that is not a file of UTF-8 text, which acetone
+    /// never writes.
+    pub fn commit_summary(&self, id: &Hash) -> Result<Option<String>, StoreError> {
+        const WHAT: &str = "commit summary";
+        let read = |hash: &Hash, kind| -> Result<Vec<u8>, StoreError> {
+            let header = self
+                .find_header(hash)?
+                .ok_or_else(|| StoreError::corrupt(WHAT, format!("{hash} is missing")))?;
+            self.read_object_checked(hash, &header, kind, WHAT)
+        };
+        let data = read(id, gix::object::Kind::Commit)?;
+        let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
+            .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
+        let data = read(&Hash::from_oid(commit.tree()), gix::object::Kind::Tree)?;
+        let tree = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
+            .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
+        let entry = tree
+            .entries
+            .iter()
+            .find(|entry| entry.filename == SUMMARY_ENTRY && entry.mode.is_blob());
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let text = read(
+            &Hash::from_oid(entry.oid.to_owned()),
+            gix::object::Kind::Blob,
+        )?;
+        Ok(String::from_utf8(text).ok())
+    }
+
     /// Rewrite one commit for a history migration (`acetone migrate`),
     /// preserving its message, author and committer (identity **and**
     /// timestamp) verbatim while taking a transformed manifest and

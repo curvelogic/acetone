@@ -545,12 +545,13 @@ Rewrite all history under new chunk parameters, producing new hashes
 (ADR-0025). A version-preserving re-chunk — `format_version` is unchanged —
 that re-encodes every version, rebuilding its indexes and reverse edge map
 from the nodes and edges, and rebuilds the commit graph, preserving each
-commit's message, author and committer. Each flag defaults to the
+commit's message, `README.md`, author and committer. Each flag defaults to the
 repository's current value, so a no-flag `migrate` re-chunks under the same
 parameters (a repair: hashes come out unchanged, by history-independence,
 except where a map was
-[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
-or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
+[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
+[an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
+or a commit did not anchor all its chunks).
 Requires a clean, non-merging workspace, which it resets to the rewritten
 head, and refuses while another worktree has a workspace. It keeps each branch
 and tag it moves under `refs/acetone/migrate-backups/<n>/`

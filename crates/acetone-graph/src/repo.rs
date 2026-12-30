@@ -4742,7 +4742,7 @@ pub struct Snapshot<'s> {
     /// soundness contract in `exec::store_source`, PR #228 blocker 1). So
     /// the merge-head read is load-bearing, and it must fall back exactly
     /// as [`Repository::merge_head`] does. The repo-less constructors that
-    /// never call `merge_in_progress` (`summarise`, fsck's `new`) pass the
+    /// never call `merge_in_progress` (fsck's `new`) pass the
     /// standalone global name and `None`.
     merge_head_ref: String,
     legacy_merge_head_ref: Option<String>,
