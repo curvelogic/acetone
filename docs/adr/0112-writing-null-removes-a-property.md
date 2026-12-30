@@ -16,6 +16,7 @@ than the same graph without the property.
    relationships, whichever path writes it. `Transaction::put_node` and
    `put_edge` see to it for every caller. In a merge, a null given to them
    decides on the property, as removing it does, so it resolves the conflict.
+   In Cypher the rest of the statement sees the property as absent too.
 2. **A null for a key property or a declared discriminator is refused**, as
    leaving it out is.
 3. **A stored null reads as absent**: in queries, exports, `REQUIRE`,
