@@ -16,9 +16,9 @@
 //! is exactly what exercises the engine end to end. A real cross-version
 //! transform slots into the same engine at the first 0.2 format change.
 //!
-//! **Fidelity.** Each commit is rebuilt with its message, author and committer
-//! — identity *and* timestamp — preserved verbatim ([`GitStore::rewrite_commit`]),
-//! parents remapped to the rewritten commits, and a fresh anchor set for the
+//! **Fidelity.** Each commit is rebuilt with its message, `README.md`, author and
+//! committer — identity *and* timestamp — preserved verbatim
+//! ([`GitStore::rewrite_commit`]), parents remapped to the rewritten commits, and a fresh anchor set for the
 //! transformed manifest. `git fsck` stays clean.
 //!
 //! **Annotated tags.** A ref whose target is an annotated-tag object (or a
@@ -114,7 +114,7 @@ use crate::error::GraphError;
 use crate::lock::WriteLock;
 use crate::refns::GraphRefNamespace;
 use crate::repo::{
-    Repository, WORKTREE_WORKSPACE_REF, manifest_chunk_set, read_manifest_chunk, summarise,
+    COMMIT_README, Repository, WORKTREE_WORKSPACE_REF, manifest_chunk_set, read_manifest_chunk,
 };
 
 /// A transform applied to every graph version during a migration: it maps one
@@ -645,7 +645,6 @@ fn rewrite_locked(
                 store.get(chunk)?;
             }
         }
-        let summary = summarise(store, &new_manifest)?;
         let new_parents: Vec<Hash> = commit
             .parents
             .iter()
@@ -655,9 +654,12 @@ fn rewrite_locked(
                 })
             })
             .collect::<Result<_, _>>()?;
+        // The commit's own text, not today's: releases differ in what they
+        // write, and a commit with nothing to repair must keep its hash.
+        let summary = store.commit_summary(old_id)?;
         let mut spec = RewriteCommit::new(
             &manifest_bytes,
-            &summary,
+            summary.as_deref().unwrap_or(COMMIT_README),
             &commit.message,
             &commit.author,
             &commit.committer,

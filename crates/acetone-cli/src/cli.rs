@@ -404,8 +404,10 @@ pub enum Command {
     /// every declared index from the nodes, and the reverse edge map from the
     /// forward one. A no-op when they are already right. Repairs an index or
     /// reverse edge map that `fsck` reports in the workspace; commit the
-    /// result. For one in a committed version, run `migrate`, which rebuilds
-    /// them throughout history. Refused during a merge.
+    /// result. Also anchors the workspace's chunks afresh, for one that `fsck`
+    /// reports as not anchored. For any of these in a committed version, run
+    /// `migrate`, which repairs them throughout history. Refused during a
+    /// merge.
     Reindex,
     /// Show the declared schema — labels and keys, relationship types and indexes.
     ///
@@ -632,7 +634,8 @@ pub enum Command {
     /// flag defaults to the repo's current value, so a no-flag `migrate`
     /// re-chunks under the same parameters (a repair: hashes come out
     /// unchanged by history-independence, except where a map was not stored
-    /// in canonical form, or an index or reverse edge map was wrong);
+    /// in canonical form, an index or reverse edge map was wrong, or a commit
+    /// did not anchor all its chunks);
     /// override a subset to re-chunk.
     Migrate {
         /// Target minimum chunk size in bytes (default: the repo's current value).

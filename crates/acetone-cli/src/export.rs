@@ -13,8 +13,8 @@
 //! same schema reproduces identical map roots (Invariant #1). `csv` is a
 //! **lossy** export: a cell is text, so a value comes back as its own type
 //! only if the schema declares one (`declare-label --type`), and an empty cell
-//! cannot distinguish an absent property from a null or empty-string one. Use
-//! `json`/`ndjson` when a faithful round-trip matters.
+//! stands for a null as well as an absent property (the empty string is `""`,
+//! ADR-0106). Use `json`/`ndjson` when a faithful round-trip matters.
 //!
 //! Whole-graph export is not yet self-describing: reimport needs the caller to
 //! supply each relationship type's endpoint labels (`--from`/`--to`) and

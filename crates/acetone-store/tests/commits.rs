@@ -732,6 +732,52 @@ fn workspace_tree_without_chunks_entry_is_tree_unanchored() {
     ));
 }
 
+/// Changing an anchor tree gives the tree that building it afresh gives, and
+/// refuses to work on one that does not hold what is to go.
+#[test]
+fn a_changed_anchor_tree_equals_one_built_afresh() {
+    let (_dir, store) = new_store();
+    let chunks: Vec<Hash> = (0..600u32)
+        .map(|n| store.put(&n.to_be_bytes()).expect("put"))
+        .collect();
+    let build = |chunks: &[Hash]| store.write_anchor_tree(chunks).expect("build");
+    let base = build(&chunks[..400]).expect("anchors");
+
+    let change = |removed: &[Hash], added: &[Hash]| {
+        store
+            .change_anchor_tree(base, removed, added)
+            .expect("change")
+    };
+    assert_eq!(change(&[], &[]), Some(base));
+    assert_eq!(change(&[], &chunks[400..]), build(&chunks));
+    assert_eq!(change(&chunks[..399], &[]), build(&chunks[399..400]));
+    assert_eq!(
+        change(&chunks[..100], &chunks[300..500]),
+        build(&chunks[100..500])
+    );
+    // Nothing left, or something to remove that is not there.
+    assert_eq!(change(&chunks[..400], &[]), None);
+    assert_eq!(change(&chunks[399..401], &[]), None);
+
+    // What is added must be a chunk in the store.
+    let absent = Hash::from_hex(&"ab".repeat(20)).expect("hash");
+    let tree = store.write_workspace_tree(b"m", &chunks).expect("tree");
+    for bad in [absent, tree] {
+        assert!(matches!(
+            store.change_anchor_tree(base, &[], &[bad]),
+            Err(StoreError::InvalidAnchor { .. })
+        ));
+    }
+
+    // And back from a version.
+    let (_, found) = store
+        .version_anchors(&tree)
+        .expect("read")
+        .expect("anchors");
+    assert_eq!(Some(found), build(&chunks));
+    assert_eq!(store.version_anchors(&chunks[0]).expect("read"), None);
+}
+
 /// A walk over history passes one cache, so a part of the anchor tree that two
 /// commits share is read once. Removing it in between shows that.
 #[test]
