@@ -14,7 +14,9 @@
 //! `NodeRecord`). Records are applied with `put_node`/`put_edge`, which
 //! *replace* the record for a key — import is **authoritative**: the source is
 //! the source of truth for the records it carries. That is exactly the
-//! semantic under which "unchanged source ⇒ no-op" holds.
+//! semantic under which "unchanged source ⇒ no-op" holds. The exception is a
+//! node of a `KEY SURROGATE` label without an `_id`: it is a new node each time
+//! (ADR-0124).
 
 use std::collections::BTreeMap;
 
@@ -22,7 +24,9 @@ use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::keys::equality_key;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{
+    LabelDef, PropertyType, RelTypeDef, SURROGATE_KEY_PROPERTY, SchemaEntry, mint_surrogate_id,
+};
 use acetone_store::{Hash, Signature};
 
 use crate::error::GraphError;
@@ -242,7 +246,7 @@ pub struct ImportOptions {
     pub author: Option<Signature>,
     /// Records staged per transaction batch; `None` means
     /// [`DEFAULT_IMPORT_BATCH`]. The final graph is batch-size independent
-    /// (identical roots — Invariant #1); the knob exists for memory
+    /// (identical roots — Invariant #1), new `_id`s apart; the knob exists for memory
     /// tuning and for the property tests that prove that independence.
     pub batch_size: Option<usize>,
     /// Definitions that the source brings (ADR-0111). Those that the
@@ -271,6 +275,10 @@ pub enum ImportOutcome {
         /// Records whose key an earlier record of the source had. The last
         /// record for a key is the one that counts.
         repeated: usize,
+        /// Nodes of a `KEY SURROGATE` label that the source gave no `_id`, so
+        /// that each got a new one (ADR-0124). Importing the source again adds
+        /// them again.
+        minted: usize,
     },
 }
 
@@ -427,6 +435,7 @@ fn import_into_workspace(
         nodes: counts.nodes,
         edges: counts.edges,
         repeated: counts.repeated,
+        minted: counts.minted,
     })
 }
 
@@ -469,11 +478,12 @@ fn declare_missing(repo: &Repository, schema: &[SchemaEntry]) -> Result<(), Grap
 }
 
 /// What a source held: nodes and edges by distinct key, and the records whose
-/// key an earlier one had.
+/// key an earlier one had; and the nodes given a new `_id`.
 struct Counts {
     nodes: usize,
     edges: usize,
     repeated: usize,
+    minted: usize,
 }
 
 /// Counts distinct keys, in 16 bytes a record.
@@ -516,6 +526,7 @@ fn stream_batches(
     let batch_size = opts.batch_size.unwrap_or(DEFAULT_IMPORT_BATCH).max(1);
     let mut tracker = ConstraintTracker::seed(repo, &labels)?;
     let mut records = 0usize;
+    let mut minted = 0usize;
     let mut node_keys = KeyCounter::default();
     let mut edge_keys = KeyCounter::default();
     let mut done = false;
@@ -536,13 +547,14 @@ fn stream_batches(
                 ImportRecord::Node {
                     label,
                     labels: secondary,
-                    properties,
+                    mut properties,
                 } => {
                     let def = labels.get(&label).ok_or_else(|| {
                         ImportError::Mapping(format!(
                             "no schema for label {label:?}; declare it before importing"
                         ))
                     })?;
+                    minted += usize::from(mint_missing_id(def, &mut properties));
                     node_puts.push(node_key_and_record(
                         &label, secondary, def, properties, &at,
                     )?);
@@ -607,6 +619,7 @@ fn stream_batches(
         nodes,
         edges,
         repeated: records - nodes - edges,
+        minted,
     })
 }
 
@@ -858,6 +871,22 @@ fn schema_maps(repo: &Repository) -> Result<SchemaMaps, GraphError> {
         }
     }
     Ok((labels, rtypes))
+}
+
+/// Give a node of a `KEY SURROGATE` label an `_id` if its source gave none
+/// (spec §2, ADR-0124), and say whether it did. A null is none (ADR-0112).
+fn mint_missing_id(def: &LabelDef, properties: &mut BTreeMap<String, Value>) -> bool {
+    let supplied = properties
+        .get(SURROGATE_KEY_PROPERTY)
+        .is_some_and(|id| !matches!(id, Value::Null));
+    if !def.is_surrogate() || supplied {
+        return false;
+    }
+    properties.insert(
+        SURROGATE_KEY_PROPERTY.to_owned(),
+        Value::String(mint_surrogate_id()),
+    );
+    true
 }
 
 /// Split a node's property bag into `(NodeKey, NodeRecord)` using the label's

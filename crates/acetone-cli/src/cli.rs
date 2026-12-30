@@ -348,7 +348,7 @@ pub enum Command {
     /// or constraint breach) are repaired by editing the graph, and `commit`
     /// re-validates before completing.
     Resolve {
-        /// Take the current branch's value for every conflict.
+        /// For every conflict, take the value on the branch the merge began on.
         #[arg(long = "all-ours")]
         all_ours: bool,
         /// Take the merged-in version's value for every conflict.

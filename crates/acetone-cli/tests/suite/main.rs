@@ -22,6 +22,7 @@ mod repeats;
 mod scheduled_import;
 mod schema_apply;
 mod shell;
+mod surrogate_import;
 mod surrogate_mint;
 mod trojan_source;
 mod whole_graph;

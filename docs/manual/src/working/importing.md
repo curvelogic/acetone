@@ -87,8 +87,9 @@ JSON object is rejected, unless it is one of the
 
 A cell with nothing in it means that the row has no such property. A cell that
 holds `""` is the empty string. `export` writes them that way, so a sparse
-table reads back as it was. A row whose key cell is empty is refused, and so is
-one that leaves a required property empty. In JSON, `null`
+table reads back as it was. A row whose key cell is empty is refused (unless
+the label has a [surrogate key](schema-and-indexes.md#surrogate-keys), when the
+row makes a new node), and so is one that leaves a required property empty. In JSON, `null`
 means the same: the property is left out.
 
 Many programs write `""` and nothing alike, as nothing. If your source means
@@ -214,6 +215,11 @@ is on the *graph*, not the file: import applies all the rows and then notices
 the workspace still matches HEAD, so there is nothing to commit. A scheduled
 nightly import therefore leaves no trail of empty commits on the nights when
 nothing changed; commits appear exactly when the data moved.
+
+Rows of a label with a [surrogate key](schema-and-indexes.md#surrogate-keys)
+that have no `_id` are the exception. Nothing says which node such a row is, so
+each run makes new ones, and the summary says how many. To import such a source
+again and again, give it an `_id` column.
 
 ## Relationships from CSV
 

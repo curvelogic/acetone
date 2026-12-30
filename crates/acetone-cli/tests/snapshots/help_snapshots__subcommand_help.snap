@@ -456,7 +456,7 @@ Usage: acetone resolve [OPTIONS]
 
 Options:
       --all-ours
-          Take the current branch's value for every conflict
+          For every conflict, take the value on the branch the merge began on
 
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument

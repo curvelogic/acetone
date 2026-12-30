@@ -31,8 +31,8 @@ and `git log`, `git push`, `git clone` all work on it.
 
 ## Declare a schema
 
-Node identity is `(primary label, key tuple)` — natural keys are mandatory and
-declared before Cypher can persist nodes of a label (Invariant #3):
+Node identity is `(primary label, key tuple)` — every label has a key,
+declared before Cypher can persist its nodes (Invariant #3):
 
 ```sh
 acetone declare-label Host --key name

@@ -349,9 +349,11 @@ surface for surrogate declaration. Creating a node of a surrogate label
 through Cypher mints its `_id` — a ULID (spec §2): time-ordered to
 millisecond granularity, 26 characters — visible to the creating
 query's own `RETURN`; an explicit
-`_id` in the property map is respected. Minting is non-deterministic by
+`_id` in the property map is respected. `import` does the same for a row
+with no `_id`. Minting is non-deterministic by
 design (like a commit timestamp), so concurrent creation on two
-branches merges as distinct nodes.
+branches merges as distinct nodes. See
+[surrogate keys](../working/schema-and-indexes.md#surrogate-keys).
 
 **Within an entry the document is desired state**: an entry named in
 the document *wholly replaces* the repository's definition, so omitting

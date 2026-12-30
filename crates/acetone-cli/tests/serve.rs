@@ -1166,6 +1166,7 @@ fn the_import_verb_streams_a_source_and_commits() {
     assert_eq!(frame["ok"]["imported"], true, "imported: {frame}");
     assert_eq!(frame["ok"]["nodes"], 2, "two nodes: {frame}");
     assert_eq!(frame["ok"]["repeated"], 1, "one repeat: {frame}");
+    assert_eq!(frame["ok"]["minted"], 0, "each had its key: {frame}");
 
     // A fresh connection sees the committed import (the workspace advanced).
     let mut s2 = hello(&socket);
