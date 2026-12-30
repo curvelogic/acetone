@@ -153,6 +153,21 @@ fn a_second_node_or_relationship_under_the_other_number_is_refused() {
     }
 }
 
+/// The other number is looked for between the same two nodes, the same way
+/// round.
+#[test]
+fn a_relationship_under_the_other_number_is_told_from_its_reverse() {
+    let (_dir, repo) = repo(false, false);
+    run(&repo, "CREATE (:P {id: 1})-[:BY {by: 8}]->(:P {id: 2})").expect("create");
+    declare(&repo, true, false);
+    let create = |from: i64, to: i64, by: &str| {
+        let ends = format!("MATCH (a:P {{id: {from}}}), (b:P {{id: {to}}})");
+        run(&repo, &format!("{ends} CREATE (a)-[:BY {{by: {by}}}]->(b)"))
+    };
+    create(1, 2, "8").expect_err("the same relationship");
+    create(2, 1, "8").expect("the reverse is another");
+}
+
 #[test]
 fn a_change_keeps_the_key_an_earlier_version_stored() {
     let (_dir, repo) = old_repo(false);

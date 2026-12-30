@@ -854,7 +854,10 @@ fn branch_moved_message(
     // `checkout` refuse; with no branch, `merge --abort` refuses and `discard`
     // would leave the empty graph.
     let way_out = match (merging, tip) {
-        (true, Some(_)) => "run `acetone merge --abort`, then merge again".to_owned(),
+        (true, Some(_)) => "if another worktree checked this branch out, check out there the \
+                            one the merge began on, then commit; otherwise run `acetone merge \
+                            --abort`, then merge again"
+            .to_owned(),
         (true, None) => "a merge is in progress: point HEAD back at the branch it began on, or \
                          restore that branch, then commit"
             .to_owned(),
