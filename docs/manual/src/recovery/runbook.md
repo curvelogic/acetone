@@ -20,6 +20,7 @@ A quick index:
 |---|---|
 | Writes fail with a lock error; reads fine | [Stale writer lock](#a-stale-writer-lock) |
 | A query fails with an object-store error | [Corrupt object](#a-corrupt-object) |
+| `fsck` names a file under `objects/pack` | [Damaged pack file](#a-damaged-pack-file) |
 | `fsck` says a chunk is absent from the store | [Missing object](#a-missing-object) |
 | `fsck` says a map is not the canonical tree | [Map not in canonical form](#a-map-not-in-canonical-form) |
 | `fsck` says an index or `edges_rev` disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
@@ -58,9 +59,18 @@ severities:
   or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
   or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
+A check that needs a damaged map does not run, and an advisory names it. Once
+the damage is repaired, run `fsck` again: there may be more to find. A check
+that fails to run for any other reason is an error.
+
+`fsck` lists the first 20 findings of a kind in a map and counts the rest in one
+line, which names the first version it leaves out. The totals at the end include
+those it counted.
+
 Error findings you may meet, and where this chapter handles them: a manifest
 that is missing or does not decode, a ref whose target is not a readable
-acetone commit ([damaged refs](#damaged-refs)), a chunk that is absent
+acetone commit ([damaged refs](#damaged-refs)), a
+[damaged pack file](#a-damaged-pack-file), a chunk that is absent
 ([missing object](#a-missing-object)) or unreadable
 ([corrupt object](#a-corrupt-object)), a map whose stored tree is not the
 canonical tree for its contents
@@ -154,8 +164,10 @@ depends on it:
 ```console
 $ acetone fsck
 [error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 [error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: Could not read loose object header, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
-fsck: 2 error(s), 0 advisory(ies)
+[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
+fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
 
@@ -209,6 +221,31 @@ the disk.
 cheap on repositories of this scale and turns silent damage into a named,
 dated finding.
 
+## A damaged pack file
+
+**Symptom.** `fsck` starts with an error about a file:
+
+```text
+[error] file /srv/registry/objects/pack/pack-….idx: the file does not match its checksum: it was cut short or changed; objects in this pack may be reported missing or corrupt below
+```
+
+`acetone gc` and git keep many objects in one pack, and find them through the
+`.idx` file beside it. When either is damaged, objects that may be sound look
+missing or corrupt one by one. Deal with the file first.
+
+**Recovery.** Copy the repository, then:
+
+- **The `.idx` is damaged, and nothing is said about its `.pack`:** delete the
+  `.idx` and make it again from the pack with
+  `git index-pack objects/pack/pack-….pack`.
+- **`multi-pack-index` is damaged:** delete it. It only speeds git up.
+- **The `.pack` is damaged or absent:** what it held is lost here. Re-clone from
+  the backup as in the [next section](#a-missing-object).
+
+An advisory that a pack has no index is usually the remains of a `gc` or fetch
+that was killed, and harmless. If chunks are missing too, `git index-pack` on it
+may bring them back.
+
 ## A missing object
 
 **Symptom / diagnosis.** As above, but the object file is gone entirely
@@ -217,8 +254,10 @@ rather than unreadable — `fsck` distinguishes the two:
 ```console
 $ acetone fsck
 [error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 [error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
-fsck: 2 error(s), 0 advisory(ies)
+[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
+fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
 
