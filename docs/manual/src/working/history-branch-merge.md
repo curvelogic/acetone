@@ -194,7 +194,7 @@ resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each co
 error: merge conflicts remain
 ```
 
-The command exits non-zero, but nothing has been damaged and nothing needs
+The command exits 3, but nothing has been damaged and nothing needs
 un-doing. **Conflicts are data, not errors** (spec §6): the workspace has
 entered a *merge-in-progress* state in which the non-conflicting 95% of the
 merge is already applied, and the conflicts sit in a queryable `conflicts`

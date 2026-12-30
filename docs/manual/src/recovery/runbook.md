@@ -53,7 +53,7 @@ valid, and the repository's consistency properties hold. Findings come in two
 severities:
 
 - **`[error]`** — the version is damaged: some data cannot be read back
-  faithfully. `fsck` exits non-zero.
+  faithfully. `fsck` exits 4.
 - **`[advisory]`** — a consistency property is violated but the data is
   structurally intact (for example, a node breaching a declared constraint
   or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
