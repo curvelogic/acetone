@@ -29,6 +29,12 @@ fine.)
   `MERGE (a)-[:R]-(b)` matches one either way round, and creates one from left
   to right if there is none, as openCypher defines.
 
+- **`CALL acetone.diff` names what changed** (acetone-6jxh). A new last column,
+  `entity`, holds the changed node or relationship as typed fields, as in
+  `acetone.conflicts`, where a relationship had only its display text in `key`.
+  A script that does not name the columns in `YIELD` sees one more.
+  Library: `Snapshot::get_edge` and `ConflictBase::edge_property`.
+
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
   `SET (n).name = 'x'`.
 
@@ -581,6 +587,11 @@ fine.)
   and `fsck` now share one check that a chunk lies where the tree says, so a
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
+
+- **A conflict on a relationship shows its three values** (acetone-6jxh).
+  `base`, `ours` and `theirs` were null for a relationship's property in
+  `acetone.conflicts`, `report` and the daemon's `merge` reply. They hold the
+  value on each side now, as they do for a node.
 
 - **`put-edge` and `fsck` know about discriminators** (acetone-d5is.16,
   acetone-d5is.17). `put-edge` stored a relationship without the discriminator

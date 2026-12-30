@@ -32,6 +32,10 @@ only by ADR. History of note within major 1:
 - **0.8**: `busy` can also answer a request, and a peer that stays too
   slow is disconnected (ADR-0090; see "Keeping up").
 - **0.8**: `status` gains `workspace_commit` (additive).
+- **0.8**: a relationship's conflict item carries `base`, `ours` and
+  `theirs`, which were always null, and `CALL acetone.diff` yields a fifth
+  column, `entity`, which names a changed node or relationship as
+  `acetone.conflicts` does (additive).
 - **0.8**: a request is held to what its verb takes (breaking; ADR-0113).
   An unknown name, a wrong type or parameters that contradict each other are
   `bad-request`, where they used to be ignored; see "What a request may say".

@@ -4970,6 +4970,15 @@ impl<'s> Snapshot<'s> {
         }
     }
 
+    /// Point lookup of a relationship.
+    pub fn get_edge(&self, key: &EdgeKey) -> Result<Option<EdgeRecord>, GraphError> {
+        let root = self.root(&self.manifest.edges_fwd)?;
+        match acetone_prolly::get(self.store, &root, &key.encode_fwd()?)? {
+            None => Ok(None),
+            Some(bytes) => Ok(Some(EdgeRecord::decode(&bytes)?)),
+        }
+    }
+
     /// Stream the raw node-map entries in key order without decoding —
     /// callers decode lazily (e.g. the streaming UNIQUE seed skips
     /// non-unique labels before touching record bytes, ADR-0062).
