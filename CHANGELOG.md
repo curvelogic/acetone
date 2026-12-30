@@ -500,12 +500,25 @@ fine.)
   though its result was sound. Format impact: none.
 
 - **A merge between branches that merged each other no longer depends on when
-  their commits were made** (ADR-0105, acetone-dxhx.11). Such branches have two
+  their commits were made** (ADR-0106, acetone-dxhx.11). Such branches have two
   common ancestors. The one with the smaller commit hash was taken as the base,
   and where each branch had settled a conflict its own way, that chose whose
-  value was kept. The choice now depends on the graphs alone, so the same
-  history gives the same result everywhere. It is still made without reporting
-  a conflict; the manual says what to look for. Format impact: none.
+  value was kept. The choice now depends on what is stored, not on the clock:
+  the same history gives the same result in every repository with the same
+  object format and chunk parameters. It may still be made without reporting a
+  conflict; the manual says what to look for. Format impact: none.
+
+- **A detached worktree shows its commit** (acetone-dxhx.10). `status` said
+  "no commits yet", `log` and `blame` found nothing, and `HEAD` did not
+  resolve. `branch` and `tag` now also start from the detached commit. A
+  repository that holds code and no graph is no longer called corrupt:
+  every command, `fsck` included, says there is no graph and how to start one.
+  `fsck` used to call an empty repository clean, or one without the graph that
+  `--graph` names, and now refuses both. It also checks the commit of a
+  detached `HEAD`, and reports a `HEAD` that cannot be read.
+  In the library, `Repository::head_commit` gives a detached commit where it
+  gave `None`; ask `current_branch` whether a branch is checked out.
+  New: `Repository::merge_ours`.
 
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
@@ -513,6 +526,14 @@ fine.)
   `migrate` now compares every object it reads with its hash, names one that
   does not match and stops before it moves any branch or tag. If it does, see
   "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
+- **`acetone gc` needs far less memory** (acetone-627). It writes the new pack
+  to disk as it goes, where it used to build it in memory, and reads each
+  object once: a first run over 300,000 nodes peaks at 20 MiB, down from 95.
+  It also cuts down its record of which chunk replaced which
+  (`acetone-pack-bases`), which used to grow with every write. In a repository
+  shared with code, `gc` no longer compares the project's own files with their
+  hashes, which git does. Format impact: none.
 
 - **`acetone gc` deletes unreachable objects after a grace period**
   (acetone-i0at.6, ADR-0095). Every save leaves the previous workspace
@@ -571,7 +592,7 @@ fine.)
   (acetone-i0at.1). An object left well formed but wrong by bit rot or a disk
   fault used to pass `fsck`, and `gc` packed it and deleted the original.
   `fsck` now reports it as an error, and `gc` names it and stops before
-  it writes a pack or deletes any object. Both take roughly a quarter longer.
+  it installs a pack or deletes any object. Both take roughly a quarter longer.
   Queries still do not check. Format impact: none. Library: new
   `GitStore::verifying_reads` and `StoreError::HashMismatch`.
 

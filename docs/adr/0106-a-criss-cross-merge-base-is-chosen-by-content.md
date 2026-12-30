@@ -1,4 +1,4 @@
-# ADR-0105: A criss-cross merge base is chosen by content
+# ADR-0106: A criss-cross merge base is chosen by content
 
 *Status: accepted (Phase 14, `acetone-dxhx.11`) · Date: 2026-12-30 · Deviates from: nothing in the spec, which did not say*
 
@@ -17,15 +17,16 @@ is clean and gives 20. The clock decided which value survived.
 ## Decision
 
 Among several lowest common ancestors, take the one whose manifest has the
-smallest address, then the smallest commit hash. A manifest's address depends
-only on the graph's content and the repository's object format. Two bases with
-the same manifest give the same merge, so the second step never changes a
-result.
+smallest address, then the smallest commit hash. A manifest's address depends on
+the graph's content, its chunk parameters and the repository's object format,
+and on nothing else. Two bases with the same manifest give the same merge, so
+the second step never changes a result.
 
 ## Consequences
 
-- The same history of content merges to the same graph, whenever and wherever
-  its commits were made. A test builds the case above with commit hashes in
+- The same history merges to the same graph, whenever and wherever its commits
+  were made, given the same chunk parameters and object format. After
+  `acetone migrate` changes the parameters, the other base may be taken. A test builds the case above with commit hashes in
   both orders and compares the results.
 - A criss-cross merge may take another base than 0.7.0 did. One already in
   progress when acetone is upgraded has its base worked out again, so `base` in

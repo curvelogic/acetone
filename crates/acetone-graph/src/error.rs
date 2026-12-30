@@ -132,9 +132,15 @@ pub enum GraphError {
         /// Branch name.
         name: String,
     },
-    /// The named workspace does not exist (repository not initialised
-    /// with acetone, or wrong directory).
-    #[error("no acetone workspace {name:?} in this repository — run acetone init?")]
+    /// The repository has no graph checked out: no workspace, and either no
+    /// commit yet or one that holds no graph (a repository acetone never
+    /// initialised, or the wrong directory).
+    #[error(
+        "no acetone graph is checked out in this repository — `acetone init \
+         --co-tenant <name>` adds one to it, `acetone attach` finds one that \
+         came with a clone, and `acetone init <directory>` starts a new \
+         repository"
+    )]
     NoWorkspace {
         /// Workspace name.
         name: String,

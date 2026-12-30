@@ -646,14 +646,10 @@ impl ProcedureProvider for RepoProcedures<'_> {
                     return Ok(Vec::new());
                 };
                 let conflicts = self.repo.conflicts().map_err(|e| e.to_string())?;
-                // `ours` is the branch tip during a merge; `theirs` is
-                // MERGE_HEAD. The `_Conflict` node shows the ours-side value,
-                // falling back to theirs' only when ours deleted the node.
-                let ours = self
-                    .repo
-                    .head_commit()
-                    .map_err(|e| e.to_string())?
-                    .ok_or("merge in progress but the branch is unborn")?;
+                // `theirs` is MERGE_HEAD. The `_Conflict` node shows the
+                // ours-side value, falling back to theirs' only when ours
+                // deleted the node.
+                let ours = self.repo.merge_ours().map_err(|e| e.to_string())?;
                 let ours_snap = self
                     .repo
                     .snapshot(&ours.to_hex())

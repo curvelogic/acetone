@@ -258,12 +258,19 @@ impl GitStore {
     /// get: an object that is missing or damaged is kept and leads nowhere,
     /// since most of what it visits is garbage already.
     fn add_reachable(&self, roots: Vec<ObjectId>, seen: &mut HashSet<ObjectId>) {
-        let mut stack = roots;
-        while let Some(oid) = stack.pop() {
+        let mut stack: Vec<Named> = roots.into_iter().map(Named::object).collect();
+        while let Some(Named { oid, .. }) = stack.pop() {
             if !seen.insert(oid) {
                 continue;
             }
-            if let Ok(Some((kind, data))) = self.read_any_capped(&Hash::from_oid(oid)) {
+            let hash = Hash::from_oid(oid);
+            // A blob leads nowhere, so its body is not read. A damaged object
+            // that reads as one would lead nowhere here either way.
+            let header = self.find_header(&hash);
+            if matches!(header, Ok(Some(header)) if header.kind() == Kind::Blob) {
+                continue;
+            }
+            if let Ok(Some((kind, data))) = self.read_any_capped(&hash) {
                 let _ = push_children(oid, kind, &data, &mut stack);
             }
         }
@@ -597,15 +604,15 @@ impl GitStore {
             })
             .collect();
         lines.sort_unstable();
-        self.replace_side_file(UNREACHABLE_FILE, &lines.concat())
+        self.replace_side_file(UNREACHABLE_FILE, lines.concat().as_bytes())
     }
 
     /// Replace a side file in the common directory through a temporary one, so
     /// that a crash leaves the old contents or the new.
-    pub(crate) fn replace_side_file(&self, name: &str, body: &str) -> Result<(), StoreError> {
+    pub(crate) fn replace_side_file(&self, name: &str, body: &[u8]) -> Result<(), StoreError> {
         let dir = self.repo().common_dir();
         let temp = dir.join(format!("{name}.tmp"));
-        write_synced(&temp, body.as_bytes(), "writing a gc side file")?;
+        write_synced(&temp, body, "writing a gc side file")?;
         std::fs::rename(&temp, dir.join(name))
             .map_err(|e| StoreError::backend("replacing a gc side file", e))?;
         fsync_dir(dir)
@@ -622,19 +629,34 @@ impl GitStore {
     }
 }
 
+/// An object to visit in a walk.
+pub(crate) struct Named {
+    pub(crate) oid: ObjectId,
+    /// Whether it was named by a tree entry for a file (or a symbolic link),
+    /// which can only be a blob.
+    pub(crate) file: bool,
+}
+
+impl Named {
+    /// One named by a ref, a commit, a tag or a tree entry for a directory.
+    pub(crate) fn object(oid: ObjectId) -> Self {
+        Named { oid, file: false }
+    }
+}
+
 /// Push the objects that `oid`, whose contents are `data`, refers to.
 pub(crate) fn push_children(
     oid: ObjectId,
     kind: Kind,
     data: &[u8],
-    stack: &mut Vec<ObjectId>,
+    stack: &mut Vec<Named>,
 ) -> Result<(), StoreError> {
     match kind {
         Kind::Commit => {
             let commit = gix::objs::CommitRef::from_bytes(data, oid.kind())
                 .map_err(|e| StoreError::corrupt("commit for consolidation", reason(&e)))?;
-            stack.push(commit.tree());
-            stack.extend(commit.parents());
+            stack.push(Named::object(commit.tree()));
+            stack.extend(commit.parents().map(Named::object));
         }
         Kind::Tree => {
             let tree = gix::objs::TreeRef::from_bytes(data, oid.kind())
@@ -642,14 +664,17 @@ pub(crate) fn push_children(
             for entry in tree.entries {
                 // A submodule's commit lives in another repository.
                 if !entry.mode.is_commit() {
-                    stack.push(entry.oid.to_owned());
+                    stack.push(Named {
+                        oid: entry.oid.to_owned(),
+                        file: entry.mode.is_blob_or_symlink(),
+                    });
                 }
             }
         }
         Kind::Tag => {
             let tag = gix::objs::TagRef::from_bytes(data, oid.kind())
                 .map_err(|e| StoreError::corrupt("tag for consolidation", reason(&e)))?;
-            stack.push(tag.target());
+            stack.push(Named::object(tag.target()));
         }
         Kind::Blob => {}
     }

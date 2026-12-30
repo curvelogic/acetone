@@ -1,0 +1,3184 @@
+fmt 0
+   Compiling libc v0.2.192
+    Checking cfg-if v1.0.4
+    Checking memchr v2.8.2
+    Checking regex-automata v0.4.14
+   Compiling getrandom v0.4.3
+    Checking smallvec v1.15.2
+    Checking fastrand v2.4.1
+   Compiling parking_lot_core v0.9.12
+    Checking scopeguard v1.2.0
+    Checking lock_api v0.4.14
+    Checking tinyvec_macros v0.1.1
+    Checking tinyvec v1.11.0
+    Checking typenum v1.20.1
+    Checking bstr v1.12.3
+    Checking unicode-normalization v0.1.25
+    Checking gix-error v0.5.3
+   Compiling autocfg v1.5.1
+   Compiling proc-macro2 v1.0.106
+   Compiling quote v1.0.46
+    Checking gix-validate v0.13.2
+   Compiling unicode-ident v1.0.24
+    Checking bitflags v2.13.0
+    Checking hybrid-array v0.4.13
+   Compiling heapless v0.8.0
+    Checking byteorder v1.5.0
+    Checking crypto-common v0.2.2
+    Checking hash32 v0.3.1
+    Checking block-buffer v0.12.1
+   Compiling faster-hex v0.10.1
+    Checking gix-trace v0.3.2
+    Checking stable_deref_trait v1.2.1
+    Checking digest v0.11.3
+    Checking parking_lot v0.12.5
+    Checking cpufeatures v0.3.0
+    Checking once_cell v1.21.4
+    Checking sha2 v0.11.0
+    Checking prodash v31.0.1
+    Checking sha1dc v0.1.5
+   Compiling rustix v1.1.4
+    Checking gix-utils v0.5.3
+    Checking gix-path v0.14.2
+    Checking itoa v1.0.18
+    Checking linux-raw-sys v0.12.1
+   Compiling syn v2.0.118
+    Checking jiff v0.2.31
+    Checking gix-hash v0.28.1
+    Checking hashbrown v0.17.1
+    Checking gix-hashtable v0.18.1
+    Checking gix-parallel v0.50.2
+    Checking same-file v1.0.6
+    Checking walkdir v2.5.0
+    Checking memmap2 v0.9.11
+    Checking gix-fs v0.24.1
+    Checking gix-chunk v0.10.2
+    Checking nonempty v0.12.0
+    Checking tempfile v3.27.0
+    Checking gix-quote v0.10.2
+    Checking gix-sec v0.16.1
+    Checking gix-tempfile v26.0.1
+    Checking gix-lock v26.0.1
+    Checking equivalent v1.0.2
+    Checking foldhash v0.2.0
+   Compiling crc32fast v1.5.0
+   Compiling rustversion v1.0.22
+    Checking zlib-rs v0.6.5
+    Checking allocator-api2 v0.2.21
+    Checking hashbrown v0.16.1
+    Checking gix-date v0.18.1
+    Checking gix-commitgraph v0.42.0
+    Checking gix-actor v0.44.1
+    Checking gix-object v0.66.1
+    Checking faster-hex v2.2.0
+    Checking percent-encoding v2.3.2
+    Checking gix-url v0.40.1
+    Checking gix-zlib v0.4.1
+    Checking gix-packetline v0.24.2
+    Checking gix-ref v0.69.1
+    Checking gix-revwalk v0.38.0
+    Checking clru v0.6.3
+    Checking gix-command v0.12.2
+   Compiling syn v3.0.12
+    Checking gix-transport v0.62.0
+    Checking arc-swap v1.9.2
+    Checking gix-pack v0.77.0
+    Checking gix-shallow v0.15.1
+    Checking gix-glob v0.29.1
+    Checking gix-config-value v0.21.2
+    Checking unicode-bom v2.0.3
+   Compiling thiserror v2.0.18
+    Checking gix-config v0.62.2
+    Checking gix-odb v0.87.0
+   Compiling thiserror-impl v2.0.18
+    Checking gix-discover v0.57.1
+    Checking gix-revision v0.52.0
+    Checking gix-traverse v0.64.0
+    Checking gix-diff v0.70.0
+    Checking gix-refspec v0.47.1
+    Checking flate2 v1.1.9
+    Checking bytes v1.12.0
+   Compiling getrandom v0.3.4
+   Compiling cfg_aliases v0.2.1
+   Compiling nix v0.29.0
+   Compiling zerocopy v0.8.52
+    Checking rand_core v0.9.5
+   Compiling num-traits v0.2.19
+    Checking wait-timeout v0.2.1
+    Checking quick-error v1.2.3
+    Checking bit-vec v0.8.0
+    Checking fnv v1.0.7
+    Checking rusty-fork v0.3.1
+   Compiling gix-macros v0.2.2
+    Checking bit-set v0.8.0
+    Checking gix-protocol v0.68.0
+    Checking gix v0.90.0
+    Checking rand v0.9.4
+    Checking rand_xorshift v0.4.0
+    Checking unarray v0.1.4
+    Checking regex-syntax v0.8.11
+    Checking console v0.16.4
+    Checking similar v2.7.0
+    Checking insta v1.48.0
+    Checking acetone-store v0.7.0 (/home/user/w11/review-372/crates/acetone-store)
+   Compiling zmij v1.0.21
+   Compiling serde v1.0.228
+   Compiling serde_derive v1.0.228
+    Checking acetone-prolly v0.7.0 (/home/user/w11/review-372/crates/acetone-prolly)
+   Compiling serde_core v1.0.228
+    Checking acetone-model v0.7.0 (/home/user/w11/review-372/crates/acetone-model)
+    Checking ppv-lite86 v0.2.21
+    Checking rand_chacha v0.9.0
+    Checking proptest v1.11.0
+    Checking acetone-graph v0.7.0 (/home/user/w11/review-372/crates/acetone-graph)
+    Checking unicode-width v0.2.2
+   Compiling serde_json v1.0.157
+   Compiling version_check v0.9.5
+    Checking acetone-cypher v0.7.0 (/home/user/w11/review-372/crates/acetone-cypher)
+   Compiling generic-array v0.14.7
+    Checking utf8parse v0.2.2
+    Checking anstyle-parse v1.0.0
+    Checking is_terminal_polyfill v1.70.2
+    Checking anstyle v1.0.14
+    Checking anstyle-query v1.1.5
+    Checking colorchoice v1.0.5
+    Checking anstream v1.0.0
+    Checking block-buffer v0.10.4
+    Checking crypto-common v0.1.7
+    Checking errno v0.3.14
+    Checking nibble_vec v0.1.0
+    Checking endian-type v0.1.2
+   Compiling heck v0.5.0
+   Compiling anyhow v1.0.103
+    Checking clap_lex v1.1.0
+   Compiling signal-hook v0.3.18
+    Checking strsim v0.11.1
+   Compiling clap_derive v4.6.1
+    Checking clap_builder v4.6.0
+    Checking radix_trie v0.2.1
+    Checking signal-hook-registry v1.4.8
+    Checking digest v0.10.7
+    Checking acetone-core v0.7.0 (/home/user/w11/review-372/crates/acetone-core)
+    Checking fd-lock v4.0.4
+    Checking csv-core v0.1.13
+    Checking unicode-segmentation v1.13.3
+    Checking cpufeatures v0.2.17
+    Checking log v0.4.33
+    Checking ryu v1.0.23
+    Checking home v0.5.12
+    Checking csv v1.4.0
+    Checking rustyline v15.0.0
+    Checking clap v4.6.1
+    Checking sha2 v0.10.9
+   Compiling peg-runtime v0.6.3
+   Compiling heck v0.4.1
+   Compiling thiserror v1.0.69
+   Compiling peg-macros v0.6.3
+   Compiling thiserror-impl v1.0.69
+   Compiling typed-builder-macro v0.15.2
+    Checking smawk v0.3.3
+   Compiling gherkin v0.14.0
+    Checking unicode-linebreak v0.1.5
+    Checking typed-builder v0.15.2
+    Checking textwrap v0.16.2
+    Checking peg v0.6.3
+    Checking acetone-lab v0.7.0 (/home/user/w11/review-372/lab)
+    Checking acetone-bench v0.7.0 (/home/user/w11/review-372/benches)
+    Checking acetone-cli v0.7.0 (/home/user/w11/review-372/crates/acetone-cli)
+    Checking acetone-tck v0.7.0 (/home/user/w11/review-372/tck)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 36.49s
+clippy 0
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.4
+   Compiling memchr v2.8.2
+   Compiling regex-automata v0.4.14
+   Compiling smallvec v1.15.2
+   Compiling fastrand v2.4.1
+   Compiling scopeguard v1.2.0
+   Compiling lock_api v0.4.14
+   Compiling tinyvec_macros v0.1.1
+   Compiling tinyvec v1.11.0
+   Compiling typenum v1.20.1
+   Compiling bstr v1.12.3
+   Compiling unicode-normalization v0.1.25
+   Compiling gix-error v0.5.3
+   Compiling bitflags v2.13.0
+   Compiling hybrid-array v0.4.13
+   Compiling byteorder v1.5.0
+   Compiling getrandom v0.4.3
+   Compiling parking_lot_core v0.9.12
+   Compiling itoa v1.0.18
+   Compiling parking_lot v0.12.5
+   Compiling gix-validate v0.13.2
+   Compiling crypto-common v0.2.2
+   Compiling prodash v31.0.1
+   Compiling block-buffer v0.12.1
+   Compiling hash32 v0.3.1
+   Compiling gix-trace v0.3.2
+   Compiling stable_deref_trait v1.2.1
+   Compiling heapless v0.8.0
+   Compiling cpufeatures v0.3.0
+   Compiling gix-utils v0.5.3
+   Compiling sha1dc v0.1.5
+   Compiling faster-hex v0.10.1
+   Compiling digest v0.11.3
+   Compiling once_cell v1.21.4
+   Compiling sha2 v0.11.0
+   Compiling gix-path v0.14.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling rustix v1.1.4
+   Compiling gix-hash v0.28.1
+   Compiling jiff v0.2.31
+   Compiling hashbrown v0.17.1
+   Compiling gix-parallel v0.50.2
+   Compiling same-file v1.0.6
+   Compiling gix-hashtable v0.18.1
+   Compiling walkdir v2.5.0
+   Compiling memmap2 v0.9.11
+   Compiling gix-fs v0.24.1
+   Compiling gix-chunk v0.10.2
+   Compiling tempfile v3.27.0
+   Compiling nonempty v0.12.0
+   Compiling gix-quote v0.10.2
+   Compiling gix-tempfile v26.0.1
+   Compiling gix-sec v0.16.1
+   Compiling zlib-rs v0.6.5
+   Compiling gix-lock v26.0.1
+   Compiling equivalent v1.0.2
+   Compiling foldhash v0.2.0
+   Compiling allocator-api2 v0.2.21
+   Compiling gix-commitgraph v0.42.0
+   Compiling hashbrown v0.16.1
+   Compiling faster-hex v2.2.0
+   Compiling percent-encoding v2.3.2
+   Compiling clru v0.6.3
+   Compiling gix-url v0.40.1
+   Compiling gix-packetline v0.24.2
+   Compiling crc32fast v1.5.0
+   Compiling gix-command v0.12.2
+   Compiling gix-date v0.18.1
+   Compiling gix-transport v0.62.0
+   Compiling gix-actor v0.44.1
+   Compiling gix-object v0.66.1
+   Compiling gix-zlib v0.4.1
+   Compiling arc-swap v1.9.2
+   Compiling gix-shallow v0.15.1
+   Compiling gix-glob v0.29.1
+   Compiling gix-config-value v0.21.2
+   Compiling unicode-bom v2.0.3
+   Compiling gix-ref v0.69.1
+   Compiling gix-revwalk v0.38.0
+   Compiling gix-pack v0.77.0
+   Compiling gix-traverse v0.64.0
+   Compiling gix-revision v0.52.0
+   Compiling gix-protocol v0.68.0
+   Compiling gix-config v0.62.2
+   Compiling gix-odb v0.87.0
+   Compiling gix-discover v0.57.1
+   Compiling gix-diff v0.70.0
+   Compiling gix-refspec v0.47.1
+   Compiling thiserror v2.0.18
+   Compiling flate2 v1.1.9
+   Compiling gix v0.90.0
+   Compiling bytes v1.12.0
+   Compiling getrandom v0.3.4
+   Compiling nix v0.29.0
+   Compiling rand_core v0.9.5
+   Compiling zerocopy v0.8.52
+   Compiling wait-timeout v0.2.1
+   Compiling bit-vec v0.8.0
+   Compiling fnv v1.0.7
+   Compiling quick-error v1.2.3
+   Compiling rusty-fork v0.3.1
+   Compiling bit-set v0.8.0
+   Compiling num-traits v0.2.19
+   Compiling acetone-store v0.7.0 (/home/user/w11/review-372/crates/acetone-store)
+   Compiling rand_xorshift v0.4.0
+   Compiling rand v0.9.4
+   Compiling acetone-prolly v0.7.0 (/home/user/w11/review-372/crates/acetone-prolly)
+   Compiling ppv-lite86 v0.2.21
+   Compiling acetone-model v0.7.0 (/home/user/w11/review-372/crates/acetone-model)
+   Compiling rand_chacha v0.9.0
+   Compiling unarray v0.1.4
+   Compiling regex-syntax v0.8.11
+   Compiling acetone-graph v0.7.0 (/home/user/w11/review-372/crates/acetone-graph)
+   Compiling console v0.16.4
+   Compiling proptest v1.11.0
+   Compiling similar v2.7.0
+   Compiling insta v1.48.0
+   Compiling zmij v1.0.21
+   Compiling serde_core v1.0.228
+   Compiling acetone-cypher v0.7.0 (/home/user/w11/review-372/crates/acetone-cypher)
+   Compiling unicode-width v0.2.2
+   Compiling serde_json v1.0.157
+   Compiling serde v1.0.228
+   Compiling utf8parse v0.2.2
+   Compiling generic-array v0.14.7
+   Compiling anstyle-parse v1.0.0
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle v1.0.14
+   Compiling anstyle-query v1.1.5
+   Compiling colorchoice v1.0.5
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling anstream v1.0.0
+   Compiling errno v0.3.14
+   Compiling nibble_vec v0.1.0
+   Compiling endian-type v0.1.2
+   Compiling clap_lex v1.1.0
+   Compiling strsim v0.11.1
+   Compiling clap_builder v4.6.0
+   Compiling acetone-core v0.7.0 (/home/user/w11/review-372/crates/acetone-core)
+   Compiling radix_trie v0.2.1
+   Compiling signal-hook-registry v1.4.8
+   Compiling digest v0.10.7
+   Compiling fd-lock v4.0.4
+   Compiling csv-core v0.1.13
+   Compiling log v0.4.33
+   Compiling home v0.5.12
+   Compiling unicode-segmentation v1.13.3
+   Compiling cpufeatures v0.2.17
+   Compiling ryu v1.0.23
+   Compiling csv v1.4.0
+   Compiling clap v4.6.1
+   Compiling sha2 v0.10.9
+   Compiling rustyline v15.0.0
+   Compiling signal-hook v0.3.18
+   Compiling anyhow v1.0.103
+   Compiling peg-runtime v0.6.3
+   Compiling peg-macros v0.6.3
+   Compiling smawk v0.3.3
+   Compiling unicode-linebreak v0.1.5
+   Compiling gherkin v0.14.0
+   Compiling textwrap v0.16.2
+   Compiling typed-builder v0.15.2
+   Compiling thiserror v1.0.69
+   Compiling acetone-lab v0.7.0 (/home/user/w11/review-372/lab)
+   Compiling peg v0.6.3
+   Compiling acetone-bench v0.7.0 (/home/user/w11/review-372/benches)
+   Compiling acetone-tck v0.7.0 (/home/user/w11/review-372/tck)
+   Compiling acetone-cli v0.7.0 (/home/user/w11/review-372/crates/acetone-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 17s
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-bench/dc6c3e0e588ba00c/out/acetone_bench-dc6c3e0e588ba00c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (/home/user/w11/target-372/debug/build/acetone-bench/e95c7efbca9f40c7/out/bench-e95c7efbca9f40c7)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/smoke.rs (/home/user/w11/target-372/debug/build/acetone-bench/12d4789fbd477575/out/smoke-12d4789fbd477575)
+
+running 2 tests
+test scenario_subset_still_bulk_loads_first ... ok
+test smoke_runs_all_scenarios_and_holds_invariants ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.26s
+
+     Running unittests src/main.rs (/home/user/w11/target-372/debug/build/acetone-cli/2bacd8a80590dbea/out/acetone-2bacd8a80590dbea)
+
+running 56 tests
+test author::tests::environment_is_the_fallback ... ok
+test author::tests::environment_identity_is_trimmed ... ok
+test author::tests::half_an_identity_is_refused ... ok
+test author::tests::nothing_set_is_neutral ... ok
+test author::tests::flag_wins_over_environment ... ok
+test author::tests::injected_identities_are_refused ... ok
+test export::tests::edge_table_rejects_heterogeneous_endpoint_labels ... ok
+test export::tests::edge_table_rejects_a_property_colliding_with_a_reserved_column ... ok
+test export::tests::a_file_that_cannot_be_put_back_is_kept_and_named ... ok
+test export::tests::safe_filename_rejects_path_traversal_and_absolute_names ... ok
+test export::tests::text_that_a_spreadsheet_would_run_is_marked ... ok
+test export::tests::csv_serialises_header_and_quotes_special_fields ... ok
+test export::tests::node_table_puts_key_first_then_sorted_non_key ... ok
+test import::tests::edge_mapping_consumes_endpoint_fields ... ok
+test import::tests::endpoint_spec_parse_validates ... ok
+test export::tests::ndjson_omits_absent_properties_and_preserves_types ... ok
+test import::tests::nested_json_objects_are_rejected ... ok
+test import::tests::csv_streams_header_and_rows_as_strings ... ok
+test json::tests::clean_document_is_returned_unchanged ... ok
+test json::tests::residual_pass_escapes_c1_del_and_bidi_but_keeps_layout ... ok
+test query::tests::json_string_escapes_controls_and_bidi ... ok
+test import::tests::json_array_and_ndjson_parse_to_typed_values ... ok
+test import::tests::source_hash_is_stable_and_sensitive ... ok
+test query::tests::shallow_values_render_unchanged ... ok
+test report::tests::labels_delta_reports_secondary_label_changes ... ok
+test report::tests::markdown_edge_lines_carry_the_discriminator ... ok
+test report::tests::typed_json_unwraps_stored_carriers_like_the_change_list ... ok
+test report::tests::markdown_keeps_repository_text_inside_code_spans ... ok
+test serve::tests::a_daemon_unlinks_only_its_own_socket ... ok
+test query::tests::renderers_bound_recursion_over_deep_nesting ... ok
+test serve::tests::a_payload_of_empty_chunks_is_refused ... ok
+test import::tests::a_float_written_as_json_reads_back_as_the_same_float ... ok
+test serve::tests::a_large_frame_waits_for_room_and_is_refused_without_it ... ok
+test serve::tests::a_payload_past_the_last_place_is_refused ... ok
+test serve::tests::a_payload_that_trickles_in_is_ended ... ok
+test serve::tests::a_peer_that_stops_has_only_the_grace ... ok
+test serve::tests::a_connection_lasts_while_each_message_keeps_up ... ok
+test serve::tests::a_steady_transfer_outlasts_the_grace ... ok
+test serve::tests::a_wait_ends_when_the_time_is_spent ... ok
+test serve::tests::nothing_follows_a_row_that_was_cut_short ... ok
+test serve::tests::only_a_dead_socket_is_removed ... ok
+test serve::tests::two_very_large_frames_are_both_served ... ok
+test serve::tests::what_a_frame_becomes_is_counted ... ok
+test value::tests::a_declared_type_decides_and_a_large_integer_is_refused ... ok
+test value::tests::everything_else_is_a_string ... ok
+test value::tests::format_label_escapes_control_characters ... ok
+test value::tests::int_like_strings_parse_as_int ... ok
+test value::tests::kv_rejects_missing_equals_or_empty_key ... ok
+test value::tests::kv_splits_on_first_equals ... ok
+test value::tests::sanitise_identifier_escapes_zero_width_characters ... ok
+test value::tests::sanitise_line_leaves_zero_width_in_values_untouched ... ok
+test value::tests::sanitise_line_neutralises_bidi_overrides ... ok
+test value::tests::sanitise_line_neutralises_control_characters ... ok
+test serve::tests::a_steady_reader_of_one_large_frame_is_not_cut ... ok
+test serve::tests::a_slow_reader_of_one_large_frame_is_cut ... ok
+test serve::tests::a_reply_read_a_little_at_a_time_is_ended ... ok
+
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.03s
+
+     Running tests/cli.rs (/home/user/w11/target-372/debug/build/acetone-cli/8c84097503a6a9cd/out/cli-8c84097503a6a9cd)
+
+running 78 tests
+test a_write_that_cannot_persist_leaves_the_workspace_untouched ... ok
+test allow_empty_opts_in_to_marker_commits ... ok
+test blame_distinguishes_absent_from_uncommitted ... ok
+test blame_json_mirrors_log_rows ... ok
+test blame_answers_why_is_this_fact_here ... ok
+test call_blame_errors_on_composite_key_arity_mismatch ... ok
+test call_blame_attributes_node_changes_to_commits ... ok
+test attach_reattaches_a_cloned_co_tenant_graph ... ok
+test branch_takes_a_start_point_and_supports_deletion ... ok
+test call_conflicts_exposes_the_merge_conflicts ... ok
+test call_diff_yields_a_queryable_virtual_graph ... ok
+test call_conflicts_surfaces_base_ours_theirs_side_by_side ... ok
+test closed_stdout_pipe_is_a_clean_exit_not_a_panic ... ok
+test call_history_procedures_run_through_the_query_path ... ok
+test call_conflicts_surfaces_a_merged_rel_type_breach ... ok
+test control_characters_in_labels_are_escaped_not_raw ... ok
+test cypher_write_handles_composite_keys_and_value_types ... ok
+test conflicts_node_falls_back_to_theirs_when_ours_deleted ... ok
+test create_of_a_duplicate_edge_is_rejected ... ok
+test cypher_write_path_persists_and_stays_consistent ... ok
+test cypher_writes_enforce_schema_constraints ... ok
+test diff_accepts_ancestry_refspecs ... ok
+test friendly_errors_not_debug_dumps ... ok
+test diff_command_shows_classified_changes ... ok
+test fsck_reports_clean_and_detects_damage ... ok
+test get_node_escapes_hostile_secondary_labels ... ok
+test gc_deletes_unreachable_objects_when_told_to ... ok
+test discard_resets_the_workspace_and_is_refused_mid_merge ... ok
+test help_text_matches_shipped_behaviour ... ok
+test get_node_json_hit_returns_the_node_object ... ok
+test get_node_json_miss_is_null_on_stdout_and_nonzero_exit ... ok
+test json_output_escapes_hostile_property_values ... ok
+test list_nodes_json_is_an_array_of_node_objects ... ok
+test hostile_merge_trailer_cannot_forge_the_structural_merge_line ... ok
+test log_all_shows_branch_side_commits_and_merge_parents ... ok
+test log_sanitises_hostile_commit_messages ... ok
+test malformed_prop_is_rejected_with_a_clear_message ... ok
+test log_and_branch_and_diff_json_shapes ... ok
+test log_and_blame_oneline_print_one_line_per_commit ... ok
+test merge_conflict_resolve_and_complete ... ok
+test merge_conflict_resolved_by_ordinary_write ... ok
+test merge_renders_edge_and_schema_conflicts ... ok
+test fsck_counts_the_faults_it_does_not_list ... ok
+test migrate_says_what_it_finished ... ok
+test migrate_with_no_flags_preserves_history ... ok
+test put_node_enforces_declared_constraints ... ok
+test migrate_keeps_the_old_history_until_told_otherwise ... ok
+test query_at_ref_is_whole_query_time_travel ... ok
+test put_node_and_key_declarations_keep_records_and_keys_in_step ... ok
+test query_command_table_is_never_row_capped ... ok
+test query_errors_render_with_line_and_column ... ok
+test query_clause_group_at_reads_a_past_version ... ok
+test query_at_resolves_short_tag_names_and_peels_annotated_tags ... ok
+test query_output_sanitises_hostile_strings ... ok
+test query_command_runs_cypher_over_the_graph ... ok
+test rekey_command_changes_a_nodes_identity ... ok
+test rekey_and_rename_rel_type_refuse_other_work_and_composite_keys ... ok
+test report_conflict_items_carry_typed_keys_matching_the_change_list ... ok
+test replacing_a_whole_map_or_deleting_resolves_every_property ... ok
+test report_refuses_a_bad_refspec ... ok
+test report_includes_conflicts_during_a_merge ... ok
+test report_shows_property_level_changes ... ok
+test retrofit_declare_over_violating_data_is_refused ... ok
+test report_conflict_items_cover_graph_violations_and_schema_keys ... ok
+test schema_json_lists_labels_types_and_indexes ... ok
+test schema_command_shows_and_time_travels ... ok
+test shell_log_sanitises_hostile_commit_subjects ... ok
+test resolution_left_violations_surface_through_resolve_conflicts_and_commit ... ok
+test shell_runs_queries_and_meta_commands ... ok
+test scripted_session_exercises_every_command ... ok
+test shell_persists_write_queries ... ok
+test status_json_reports_the_workspace_state ... ok
+test set_and_remove_resolve_only_the_properties_they_name ... ok
+test tag_creates_lists_and_deletes_through_the_graph_namespace ... ok
+test version_flag_reports_the_crate_version ... ok
+test status_names_an_interrupted_checkout_and_the_way_out ... ok
+test undeclared_label_match_in_a_schema_free_repo_advises_on_stderr ... ok
+test two_worktrees_cannot_undo_each_others_commits ... ok
+
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.94s
+
+     Running tests/co_tenant_cli.rs (/home/user/w11/target-372/debug/build/acetone-cli/ebb4c94f1f62dc7b/out/co_tenant_cli-ebb4c94f1f62dc7b)
+
+running 10 tests
+test init_co_tenant_on_a_non_git_directory_errors_clearly ... ok
+test init_co_tenant_refuses_a_same_name_reinit_but_allows_a_distinct_graph ... ok
+test init_co_tenant_creates_the_graph_beside_code_and_is_cli_usable ... ok
+test a_bare_clone_refuses_init_and_attaches_its_own_branches ... ok
+test init_co_tenant_rejects_a_bad_graph_name ... ok
+test init_co_tenant_rejects_a_legacy_standalone_workspace ... ok
+test a_graph_with_a_reserved_name_still_opens_and_can_be_renamed ... ok
+test init_refuses_graph_names_acetone_uses_for_its_own_refs ... ok
+test multi_graph_cli_selection_and_listing ... ok
+test tag_in_co_tenant_mode_lands_in_the_graph_namespace_and_resolves_by_short_name ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+
+     Running tests/discovery.rs (/home/user/w11/target-372/debug/build/acetone-cli/7ba11f38046db029/out/discovery-7ba11f38046db029)
+
+running 7 tests
+test explicit_repo_root_opens_immediately ... ok
+test cwd_subdirectory_with_default_repo_discovers_root ... ok
+test ceiling_directories_bounds_the_walk ... ok
+test no_repository_ancestor_fails_clearly ... ok
+test symlinked_subdirectory_discovers_the_root_behind_the_link ... ok
+test repo_flag_subdirectory_discovers_root ... ok
+test init_does_not_discover_enclosing_repository ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/error_messages.rs (/home/user/w11/target-372/debug/build/acetone-cli/aa7363f85d1ce33c/out/error_messages-aa7363f85d1ce33c)
+
+running 11 tests
+test an_unindexable_value_prints_its_cause_once ... ok
+test init_refusal_on_a_non_empty_directory_prints_the_cause_once ... ok
+test bind_time_unknown_label_without_near_miss_carries_declare_guidance ... ok
+test bind_time_unknown_label_near_miss_still_suggests ... ok
+test import_noop_message_is_graph_level_not_source_level ... ok
+test lock_file_io_error_prints_its_cause_exactly_once ... FAILED
+test write_only_query_prints_the_summary_without_a_no_columns_line ... ok
+test map_projection_error_names_the_unsupported_construct ... ok
+test write_only_query_with_no_effect_still_reports_no_changes ... ok
+test read_query_with_columns_is_unchanged_by_the_suppression ... ok
+test stale_ref_lock_error_prints_the_cause_once ... ok
+
+failures:
+
+---- lock_file_io_error_prints_its_cause_exactly_once stdout ----
+
+thread 'lock_file_io_error_prints_its_cause_exactly_once' (26061) panicked at crates/acetone-cli/tests/error_messages.rs:242:5:
+assertion failed: !out.status.success()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    lock_file_io_error_prints_its_cause_exactly_once
+
+test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.53s
+
+error: test failed, to rerun pass `-p acetone-cli --test error_messages`
+     Running tests/help_snapshots.rs (/home/user/w11/target-372/debug/build/acetone-cli/c78eca97e92afbc9/out/help_snapshots-c78eca97e92afbc9)
+
+running 3 tests
+test top_level_help_snapshot ... ok
+test subcommand_help_snapshot ... ok
+test failure_output_snapshot ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/hostile_text.rs (/home/user/w11/target-372/debug/build/acetone-cli/91d8d63f3c9bc8f5/out/hostile_text-91d8d63f3c9bc8f5)
+
+running 5 tests
+test a_message_cannot_set_provenance ... ok
+test a_schema_document_has_a_size_limit ... ok
+test csv_for_a_spreadsheet_holds_no_formula ... ok
+test the_report_quotes_what_the_graph_holds ... ok
+test no_command_shows_a_misleading_character ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/phrase_rel_types.rs (/home/user/w11/target-372/debug/build/acetone-cli/608bafbf24e25a97/out/phrase_rel_types-608bafbf24e25a97)
+
+running 4 tests
+test phrase_names_coin_under_autodeclare ... ok
+test rename_rel_type_heals_a_phrase_predicate_through_the_cli ... ok
+test phrase_names_survive_declare_create_match_and_fsck ... ok
+test phrase_names_round_trip_through_schema_apply ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/serve.rs (/home/user/w11/target-372/debug/build/acetone-cli/84fb09e623ce8a6f/out/serve-84fb09e623ce8a6f)
+
+running 62 tests
+test a_live_writer_lock_is_a_typed_error_not_a_hang ... ok
+test a_bad_schema_document_is_typed_and_the_connection_survives ... ok
+test a_connections_reads_proceed_while_another_connections_merge_runs ... ok
+test a_non_rust_python_client_drives_a_full_session ... ok
+test a_ref_verb_recovers_a_stale_writer_lock ... ok
+test a_client_that_is_still_sending_holds_no_one_up ... ok
+test a_second_daemon_on_one_worktree_is_refused ... ok
+test a_second_sigterm_during_the_drain_exits_immediately ... ok
+test a_merged_key_change_over_the_other_branchs_nodes_is_a_conflict ... ok
+test a_stale_socket_from_a_dead_daemon_is_reclaimed ... ok
+test a_stdio_child_excludes_a_socket_daemon_and_releases_on_exit ... ok
+test a_truncated_frame_does_not_wedge_the_daemon ... ok
+test a_streamed_import_is_staged_in_the_repository ... ok
+test a_whole_graph_export_refuses_a_hostile_label_like_the_cli ... ok
+test a_write_coins_a_rel_type_only_with_autodeclare ... ok
+test a_whole_graph_export_refuses_labels_that_differ_only_in_case ... ok
+test a_write_query_advances_the_workspace_and_reports_its_summary ... ok
+test a_write_that_returns_rows_streams_them_then_the_write_summary ... ok
+test an_over_cap_import_payload_is_refused_and_closes ... ok
+test an_import_error_surfaces_its_cause_not_a_bare_importing ... ok
+test an_over_cap_schema_apply_payload_is_refused_and_closes ... ok
+test blame_subject_reaches_the_socket ... ok
+test concurrent_connections_and_unknown_verb_and_over_cap_request ... ok
+test concurrent_writes_do_not_deadlock ... ok
+test hello_then_streamed_read_query ... ok
+test ill_typed_and_unbound_socket_parameters_are_typed_errors ... ok
+test reads_proceed_while_another_writer_holds_the_lock ... ok
+test params_at_accepts_ancestry_and_survives_hostile_suffixes ... ok
+test ref_verbs_reject_bad_input_typed_not_panicking ... ok
+test schema_apply_dry_run_streams_the_plan_without_applying ... ok
+test schema_apply_rejects_a_malformed_chunk_frame_and_closes ... ok
+test serve_requires_exactly_one_transport ... ok
+test sigterm_drains_a_live_connection_after_its_request ... ok
+test sigterm_on_an_idle_daemon_exits_cleanly_and_unlinks_the_socket ... ok
+test sigterm_straight_after_readiness_always_drains ... ok
+test a_slow_reader_does_not_starve_the_query_permits ... ok
+test socket_parameters_bind_injection_shaped_input_literally_in_writes ... ok
+test socket_parameters_compose_with_at_and_work_over_stdio ... ok
+test stdio_transport_serves_the_same_protocol ... ok
+test socket_parameters_match_the_cli_param_on_every_shared_type ... ok
+test the_daemon_recovers_a_stale_writer_lock_but_not_a_live_one ... ok
+test the_exclusivity_lock_dies_with_its_daemon ... ok
+test the_export_verb_refuses_bad_params ... ok
+test the_discard_verb_resets_the_shared_workspace_and_is_refused_mid_merge ... ok
+test the_export_verb_streams_a_table_matching_the_cli ... ok
+test the_export_verb_streams_the_whole_graph_as_announced_tables ... ok
+test the_fsck_verb_reports_a_clean_repository ... ok
+test the_import_verb_recovers_a_stale_writer_lock ... ok
+test the_import_verb_streams_a_source_and_commits ... ok
+test the_query_verb_accepts_params_at ... ok
+test the_merge_verb_lists_typed_conflict_items_matching_the_report ... ok
+test the_ref_advancing_verbs_drive_a_full_branch_and_merge_cycle ... ok
+test the_report_verb_streams_the_cli_document ... ok
+test the_schema_apply_verb_applies_a_streamed_document ... ok
+test the_schema_apply_verb_recovers_a_stale_writer_lock ... ok
+test the_status_frame_matches_the_cli_json_document ... ok
+test the_schema_verb_matches_the_cli_document_and_round_trips ... ok
+test the_status_verb_reports_workspace_state ... ok
+test typed_errors_carry_kind_and_span ... ok
+test the_status_frame_reports_merge_in_progress ... ok
+test the_row_cap_counts_what_a_query_returns ... ok
+test an_over_cap_result_frame_terminates_typed_not_with_a_bare_eof ... ok
+
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.64s
+
+     Running tests/suite/main.rs (/home/user/w11/target-372/debug/build/acetone-cli/406209af771c4bb3/out/suite-406209af771c4bb3)
+
+running 102 tests
+test authorship::cli_import_author_round_trips ... ok
+test authorship::cli_clean_merge_commit_author_round_trips ... ok
+test authorship::cli_falls_back_to_git_author_env_and_the_flag_wins ... ok
+test authorship::cli_refuses_half_an_env_identity ... ok
+test authorship::cli_commit_author_round_trips ... ok
+test authorship::cli_tag_author_round_trips ... ok
+test authorship::cli_refuses_injected_authors_on_every_surface ... ok
+test authorship::daemon_refuses_bad_authors_with_typed_errors_and_survives ... ok
+test authorship::daemon_commit_author_round_trips ... ok
+test authorship::daemon_commit_without_author_is_neutral_despite_its_environment ... ok
+test autodeclare::a_coining_no_op_write_reports_the_schema_change ... ok
+test autodeclare::the_flag_never_coins_on_a_read ... ok
+test autodeclare::the_flag_coins_the_type_and_it_round_trips ... ok
+test autodeclare::the_shell_meta_command_toggles_coinage ... ok
+test autodeclare::without_the_flag_an_unknown_type_refuses_with_guidance ... ok
+test authorship::daemon_merge_and_import_author_round_trip ... ok
+test coercion::an_edge_error_names_the_source_file_s_own_column ... ok
+test coercion::json_integers_past_64_bits_are_refused_not_merged ... ok
+test coercion::a_float_key_finds_a_node_a_query_stored_under_an_integer ... ok
+test coercion::an_import_error_names_the_row_the_column_and_the_value ... ok
+test export::a_failed_export_removes_the_parents_it_made ... ok
+test export::a_composite_key_endpoint_stops_the_export_before_it_writes ... ok
+test coercion::put_node_refuses_what_import_refuses ... ok
+test coercion::csv_json_and_put_node_give_the_same_values ... ok
+test export::an_export_never_replaces_a_table_it_has_just_placed ... ok
+test export::a_label_and_a_relationship_type_never_share_a_file ... ok
+test export::a_write_keeps_its_summary_out_of_json_and_csv ... ok
+test export::an_export_replaces_a_link_and_not_what_it_points_to ... ok
+test export::an_export_that_cannot_be_placed_leaves_what_was_there ... ok
+test export::csv_round_trip_reproduces_identical_map_roots_for_string_properties ... ok
+test export::json_round_trip_reproduces_identical_map_roots ... ok
+test export::stdout_holds_the_exported_table_alone ... ok
+test export::ndjson_round_trip_reproduces_identical_map_roots ... ok
+test export::names_that_some_filesystems_take_for_one_stop_the_export_before_it_writes ... ok
+test import::branch_import_leaves_the_current_branch_unchanged ... ok
+test import::constraint_violating_import_fails_atomically_for_csv_and_json ... ok
+test import::csv_import_records_trailers_and_detects_noop ... ok
+test import::dirty_workspace_import_is_refused ... ok
+test import::ndjson_import_commits_new_nodes ... ok
+test import::edge_import_creates_relationships ... ok
+test import::a_giant_ndjson_line_is_refused_at_the_bound ... ok
+test index::declare_index_reindex_and_fsck ... ok
+test parallel_edges::discriminated_type_parallel_edges_through_the_binary ... ok
+test index::an_indexed_query_answers_as_a_scan_does ... ok
+test parallel_edges::a_merged_discriminator_over_the_other_branchs_edges_is_a_conflict ... ok
+test params::key_may_carry_the_dollar_sigil ... ok
+test parallel_edges::edge_import_without_disc_into_a_discriminated_type_is_refused ... ok
+test params::list_param_drives_unwind ... ok
+test params::missing_param_still_errors_clearly ... ok
+test params::malformed_value_errors_name_the_parameter ... ok
+test params::params_affect_match_results ... ok
+test params::params_work_with_at_time_travel ... ok
+test params::shell_param_binds_lists_and_clears ... ok
+test params::typed_params_bind_and_round_trip ... ok
+test property_types::a_cli_built_graph_answers_a_string_key_lookup_like_the_scan ... ok
+test property_types::a_cli_built_graph_serves_a_string_equality_seek ... ok
+test property_types::declared_types_appear_in_schema_output ... ok
+test property_types::a_write_contradicting_a_declared_type_is_rejected ... ok
+test property_types::a_key_property_type_is_enforced_and_backfill_checked ... ok
+test property_types::declaring_one_property_twice_is_an_error_not_last_wins ... ok
+test property_types::declaring_a_type_and_writing_conforming_values_in_one_transaction_succeeds ... ok
+test property_types::declaring_a_type_over_contradicting_data_is_refused ... ok
+test property_types::malformed_type_flags_are_rejected ... ok
+test property_types::fsck_reports_a_declared_type_violation ... ok
+test import::a_giant_csv_field_is_refused_at_the_bound ... ok
+test property_types::null_does_not_violate_a_declared_type ... ok
+test property_types::put_node_cannot_bypass_a_declared_type ... ok
+test property_types::the_shell_declare_label_form_takes_types_too ... ok
+test property_types::rel_property_types_round_trip_through_the_cli ... ok
+test schema_apply::a_refused_change_rejects_the_whole_document ... ok
+test schema_apply::additions_and_changes_are_reported_and_absences_left_alone ... ok
+test property_types::every_type_name_is_accepted ... ok
+test scheduled_import::scheduled_import_simulation ... ok
+test schema_apply::apply_refuses_what_declare_label_refuses ... ok
+test schema_apply::dry_run_prints_the_plan_and_changes_nothing ... ok
+test schema_apply::export_flags_are_refused_with_apply ... ok
+test schema_apply::duplicate_json_keys_within_an_entry_are_refused ... ok
+test schema_apply::omitting_a_facet_drops_it_and_the_plan_names_the_drop ... ok
+test schema_apply::stdin_apply_works ... ok
+test schema_apply::re_apply_is_idempotent_and_leaves_the_workspace_clean ... ok
+test schema_apply::apply_refuses_while_a_merge_is_unresolved ... ok
+test schema_apply::export_apply_export_round_trips_identically ... ok
+test schema_apply::unknown_fields_and_types_are_refused ... ok
+test shell::help_lists_the_meta_commands ... ok
+test shell::a_query_runs_in_the_shell ... ok
+test shell::commit_and_status_in_the_shell ... ok
+test shell::shell_meta_command_errors_go_to_stderr ... ok
+test shell::declare_then_query_in_the_same_session ... ok
+test shell::shell_null_and_string_null_render_distinctly ... ok
+test shell::shell_caps_large_result_and_reports_true_total ... ok
+test shell::schema_meta_command_shows_declarations ... ok
+test shell::shell_wide_char_table_borders_align ... ok
+test shell::shell_query_errors_go_to_stderr_not_stdout ... ok
+test shell::unknown_meta_command_does_not_end_the_session ... ok
+test shell::unterminated_final_statement_runs_at_eof ... ok
+test surrogate_mint::surrogate_declare_create_and_fsck_through_the_binary ... ok
+test trojan_source::override_is_escaped_on_every_output_path ... ok
+test trojan_source::override_in_a_branch_name_is_escaped_on_status_and_branch_list ... ok
+test zero_width::zero_width_in_a_branch_name_is_escaped_on_status_and_branch_list ... ok
+test zero_width::zero_width_in_a_label_is_escaped_on_query_output ... ok
+test zero_width::zero_width_in_identifiers_is_escaped_but_values_keep_emoji ... ok
+test zero_width::projected_identifier_columns_escape_zero_width_in_table_and_csv_not_json ... ok
+
+test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.00s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-core/294b02d470cdacd1/out/acetone_core-294b02d470cdacd1)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-cypher/a8b44d28f5a25949/out/acetone_cypher-a8b44d28f5a25949)
+
+running 272 tests
+test bind::binder::tests::the_comparator_matches_introduced_variables_one_to_one ... ok
+test bind::tests::a_pattern_cannot_read_what_it_has_not_created ... ok
+test bind::binder::tests::different_shapes_have_different_digests ... ok
+test bind::tests::aggregates_in_iteration_bodies_are_invalid ... ok
+test bind::tests::aggregation_placement_is_validated ... ok
+test bind::tests::comprehension_variable_shadows_and_restores ... ok
+test bind::tests::create_binds_and_introduces_variables ... ok
+test bind::tests::create_may_reference_a_bound_node ... ok
+test bind::tests::distinct_and_star_are_aggregate_only ... ok
+test bind::tests::duplicate_columns_are_rejected ... ok
+test bind::tests::create_relationship_rules_are_enforced ... ok
+test bind::tests::function_arity_is_checked ... ok
+test bind::tests::gate_b_corpus_binds_lenient ... ok
+test bind::tests::a_sort_key_that_aggregates_reads_only_simple_keys ... ok
+test bind::tests::grouping_keys_are_recorded ... ok
+test bind::tests::a_projected_pattern_may_be_repeated ... ok
+test bind::tests::kind_conflicts_are_caught ... ok
+test bind::tests::merge_binds_pattern_and_on_actions ... ok
+test bind::tests::near_typos_get_a_did_you_mean_and_nonsense_does_not ... ok
+test bind::tests::hints_cover_keys_and_indexes_wherever_the_value_is_written ... ok
+test bind::tests::order_by_sees_both_scopes ... ok
+test bind::tests::order_by_and_aggregation_scoping_families ... ok
+test bind::tests::pattern_predicates_cannot_introduce_variables ... ok
+test bind::tests::procedures_bind_against_the_registry ... ok
+test bind::tests::resolves_variables_across_clauses ... ok
+test bind::tests::return_derives_column_names_from_source ... ok
+test bind::tests::return_star_projects_scope_and_errors_when_empty ... ok
+test bind::tests::set_and_remove_bind ... ok
+test bind::tests::skip_and_limit_cannot_read_a_row ... ok
+test bind::tests::set_rejects_key_property_modification_in_strict_mode ... ok
+test bind::tests::strict_mode_enforces_the_catalogue ... ok
+test bind::tests::undefined_variable_is_precise ... ok
+test bind::tests::suggested_rel_type_command_escapes_the_typed_name ... ok
+test bind::tests::unknown_function_is_an_error_in_both_modes ... ok
+test bind::tests::unknown_label_without_a_near_miss_carries_the_declare_hint ... ok
+test bind::tests::unwind_alias_cannot_shadow ... ok
+test bind::tests::var_length_binds_a_relationship_list ... ok
+test bind::tests::variable_reuse_follows_opencypher ... ok
+test bind::tests::where_after_grouping_reads_only_what_was_projected ... ok
+test bind::tests::with_requires_aliases_for_expressions ... ok
+test bind::tests::where_range_predicates_hint_an_index_range ... ok
+test bind::tests::with_rescopes_exactly_to_projected_names ... ok
+test exec::adapter::tests::a_model_cap_deep_stored_list_converts_losslessly ... ok
+test bind::tests::grouping_key_validation_stays_linear_on_large_queries ... ok
+test exec::adapter::tests::a_relationship_id_never_equals_a_node_id ... ok
+test exec::adapter::tests::composite_index_seek_matches_scan ... ok
+test exec::adapter::tests::converts_records_to_queryable_nodes ... ok
+test exec::adapter::tests::cross_type_key_pins_match_scan_end_to_end ... ok
+test exec::adapter::tests::direction_and_labels_filter_expansion ... ok
+test exec::adapter::tests::distinct_relationships_have_distinct_identities ... ok
+test exec::adapter::tests::executes_a_query_over_stored_records ... ok
+test exec::adapter::tests::hinted_execution_matches_scan_results ... ok
+test exec::adapter::tests::index_range_handles_zero_and_degenerates ... ok
+test exec::adapter::tests::index_range_refuses_composite_indexes ... ok
+test exec::adapter::tests::index_range_spans_both_numeric_families ... ok
+test exec::adapter::tests::indexed_expand_handles_self_loops_and_parallel_edges ... ok
+test exec::adapter::tests::key_names_from_schema_collects_only_label_entries ... ok
+test exec::adapter::tests::key_properties_are_re_exposed_with_schema ... ok
+test exec::adapter::tests::key_seek_bails_at_the_float_precision_edge ... ok
+test exec::adapter::tests::key_seek_candidates_and_fallbacks ... ok
+test exec::adapter::tests::key_seek_probes_numeric_cross_types ... ok
+test exec::adapter::tests::relationship_identity_is_stable_across_snapshots ... ok
+test exec::adapter::tests::virtual_diff_node_renders_a_removed_node_from_the_from_schema ... ok
+test exec::adapter::tests::virtual_diff_node_without_schema_keeps_the_node_but_not_key_properties ... ok
+test exec::eval::scan_cache_tests::a_partial_scan_is_not_kept ... ok
+test exec::eval::scan_cache_tests::expand_accumulator_advances_by_result_len ... ok
+test exec::eval::scan_cache_tests::retention_boundary_is_exact_and_overflow_safe ... ok
+test exec::governor::tests::a_wall_clock_budget_too_large_for_a_deadline_does_not_panic ... ok
+test exec::governor::tests::collection_cap_rejects_before_allocating ... ok
+test exec::governor::tests::expansion_cap_bounds_cumulative_hops ... ok
+test exec::adapter::tests::a_hostile_over_deep_stored_list_converts_bounded_not_overflowing ... ok
+test exec::governor::tests::many_small_values_read_the_clock ... ok
+test exec::governor::tests::row_cap_rejects_the_row_that_would_exceed_the_set_bound ... ok
+test exec::governor::tests::work_cap_is_the_odometer_over_every_charge ... ok
+test exec::governor::tests::work_counting_is_deterministic_across_governors ... ok
+test exec::adapter::tests::an_over_deep_runtime_value_is_not_index_eligible ... ok
+test exec::governor::tests::unbounded_charges_a_lot_without_erroring ... ok
+test exec::run::tests::every_assignment_reads_the_clock ... ok
+test exec::run::tests::an_edge_that_does_not_match_copies_no_row ... ok
+test exec::store_source::tests::only_types_that_rule_out_a_deferred_value_admit_a_string_probe ... ok
+test exec::tests::and_and_or_stop_when_the_left_side_decides ... ok
+test exec::tests::at_snapshot_survives_a_later_write ... ok
+test exec::tests::bidirectional_relationship_matches_both_orientations ... ok
+test exec::tests::bound_rel_list_var_length_pins_the_path ... ok
+test exec::tests::call_binds_yields_and_applies_where ... ok
+test exec::tests::call_without_a_provider_is_a_clean_error ... ok
+test exec::tests::call_yield_alias_collisions_are_already_bound ... ok
+test exec::tests::call_yield_alias_keeps_identifier_provenance ... ok
+test exec::tests::call_yield_aliases_bind_and_project ... ok
+test exec::tests::call_yield_aliases_may_swap_column_names ... ok
+test exec::tests::call_yield_same_column_under_two_aliases_is_pinned ... ok
+test exec::tests::call_yield_star_projects_declared_columns ... ok
+test exec::tests::call_yields_virtual_diff_nodes ... ok
+test exec::tests::chained_comparisons_evaluate_as_conjunctions ... ok
+test exec::tests::clause_group_at_queries_another_version ... ok
+test exec::tests::create_binds_a_path_variable ... ok
+test exec::tests::create_incoming_direction_orients_the_edge ... ok
+test exec::tests::create_over_unwind_makes_one_node_per_row ... ok
+test exec::tests::create_overlays_the_base_graph ... ok
+test exec::tests::create_relationship_is_traversable ... ok
+test exec::tests::create_reuses_a_bound_node_variable ... ok
+test exec::tests::create_then_match_sees_the_new_node ... ok
+test exec::tests::delete_a_base_node ... ok
+test exec::tests::delete_a_node_then_it_is_gone ... ok
+test exec::tests::delete_a_path_deletes_all_elements ... ok
+test exec::tests::delete_connected_node_without_detach_errors ... ok
+test exec::tests::delete_on_null_is_a_noop ... ok
+test exec::tests::delete_relationship_then_endpoints_are_free ... ok
+test exec::tests::detach_delete_removes_incident_edges ... ok
+test exec::tests::distinct_order_skip_limit ... ok
+test exec::tests::grouping_by_non_aggregated_items ... ok
+test exec::tests::i64_min_literal_evaluates ... ok
+test exec::tests::identifier_functions_flag_their_result_columns ... ok
+test exec::tests::identifier_provenance_survives_with_and_unwind_aliases ... ok
+test exec::tests::label_predicate_evaluates_on_nodes_rels_and_null ... ok
+test exec::tests::match_expand_and_filter ... ok
+test exec::tests::merge_a_relationship_reusing_a_bound_node ... ok
+test exec::tests::merge_creates_when_absent_matches_when_present ... ok
+test exec::tests::merge_is_idempotent_on_reexecution ... ok
+test exec::tests::merge_matches_an_existing_base_node ... ok
+test exec::run::tests::a_projection_copies_no_dropped_variable ... ok
+test exec::tests::merge_null_is_a_noop ... ok
+test exec::tests::merge_on_create_and_on_match_set ... ok
+test exec::tests::null_ordering_places_null_last_ascending ... ok
+test exec::tests::optional_match_extends_with_nulls ... ok
+test exec::tests::pattern_comprehension_evaluates ... ok
+test exec::tests::pattern_comprehension_rejects_aggregates_and_pins_scoping ... ok
+test exec::tests::numbers_at_the_edge_of_their_range ... ok
+test exec::tests::pattern_predicate_probes ... ok
+test exec::tests::plain_delete_of_a_node_and_all_its_relationships ... ok
+test exec::tests::procedure_identifier_yields_flag_their_columns ... ok
+test exec::tests::pure_expressions_execute ... ok
+test exec::tests::quantifiers_with_three_valued_logic ... ok
+test exec::tests::remove_property ... ok
+test exec::tests::reduce_folds_a_list ... ok
+test exec::tests::runtime_errors_surface ... ok
+test exec::tests::set_a_relationship_property ... ok
+test exec::tests::set_and_remove_labels ... ok
+test exec::tests::set_items_see_earlier_effects_in_the_same_clause ... ok
+test exec::tests::set_null_removes_a_property ... ok
+test exec::tests::set_on_optional_miss_is_a_noop ... ok
+test exec::tests::set_property_on_a_base_node ... ok
+test exec::tests::set_property_then_read_it ... ok
+test exec::tests::set_replace_and_merge_maps ... ok
+test exec::tests::standalone_call_projects_declared_yield_columns ... ok
+test exec::tests::standalone_yield_star_supports_where ... ok
+test exec::tests::unwind_and_aggregates ... ok
+test exec::tests::unwind_streams_into_a_following_with_limit ... ok
+test exec::tests::var_length_and_paths ... ok
+test exec::tests::var_length_over_created_edges_traverses_each_once ... ok
+test exec::tests::where_after_grouping_filters_on_keys_and_aliases ... ok
+test exec::tests::with_pipeline_and_where ... ok
+test exec::tests::yield_without_return_projects_the_yielded_columns ... ok
+test exec::value::tests::a_carrier_behaves_as_its_string_rendering ... ok
+test exec::value::tests::cross_type_comparison_is_null ... ok
+test exec::value::tests::distinct_key_agrees_with_equivalent ... ok
+test exec::value::tests::distinct_key_is_collision_free_across_tuple_boundaries ... ok
+test exec::value::tests::distinct_key_unions_the_number_domain ... ok
+test exec::value::tests::equality_is_ternary ... ok
+test exec::value::tests::equivalence_unifies_null_and_nan ... ok
+test exec::value::tests::format_escapes_strings_and_renders_scalars ... ok
+test exec::value::tests::format_neutralises_control_characters ... ok
+test exec::value::tests::global_order_ranks_types_and_places_null_last ... ok
+test exec::value::tests::list_equality_propagates_null_elementwise ... ok
+test exec::value::tests::nan_equality_and_comparison ... ok
+test exec::value::tests::nesting_exceeds_measures_container_depth_only ... ok
+test exec::value::tests::path_distinct_key_separates_node_and_rel_counts ... ok
+test exec::value::tests::render_stored_pins_the_frozen_string_for_every_deferred_type ... ok
+test exec::value::tests::well_formed_path_keys_agree_with_equivalent ... ok
+test exec::write::tests::a_created_node_is_looked_up_and_not_searched_for ... ok
+test exec::write::tests::changes_come_out_in_id_order ... ok
+test exec::write::tests::created_relationships_expand_from_created_nodes ... ok
+test exec::write::tests::overlay_ids_cannot_collide_with_storage_keys ... ok
+test exec::write::tests::overlay_merges_reads_over_the_base ... ok
+test lex::tests::a_leading_zero_does_not_make_an_integer_octal ... ok
+test lex::tests::comments_are_skipped_and_unterminated_block_comment_errors ... ok
+test lex::tests::i64_overflowing_magnitudes_lex_as_a_dedicated_token ... ok
+test lex::tests::integer_overflow_is_an_error_not_a_panic ... ok
+test lex::tests::lexes_backquoted_names_with_escapes ... ok
+test lex::tests::lexes_numbers ... ok
+test lex::tests::lexes_parameters ... ok
+test lex::tests::lexes_relationship_arrows ... ok
+test lex::tests::lexes_strings_with_escapes ... ok
+test lex::tests::range_after_integer_stays_a_range ... ok
+test lex::tests::spans_are_byte_accurate ... ok
+test lex::tests::string_errors_carry_spans ... ok
+test lex::tests::unicode_escapes_take_only_hex_digits ... ok
+test lex::tests::unicode_identifiers_lex ... ok
+test parser::tests::a_long_flat_chain_is_refused_for_its_length ... ok
+test parser::tests::a_write_target_may_stand_in_parentheses ... ok
+test parser::tests::ast_depth_bound_is_exact ... ok
+test parser::tests::at_bare_refspec_error_suggests_quoting ... ok
+test parser::tests::at_ref_forms ... ok
+test parser::tests::at_without_refspec_keeps_the_generic_error ... ok
+test parser::tests::backquoting_lifts_reservation ... ok
+test parser::tests::bare_match_is_not_a_complete_query ... ok
+test parser::tests::bidirectional_relationship_parses_as_undirected ... ok
+test parser::tests::boolean_layering ... ok
+test parser::tests::bracketless_relationships ... ok
+test parser::tests::call_yield_supports_aliases_and_star ... ok
+test parser::tests::chain_expansion_counts_identifier_payload_bytes ... ok
+test parser::tests::chain_expansion_counts_string_payload_bytes ... ok
+test parser::tests::chained_comparisons_desugar_to_conjunctions ... ok
+test parser::tests::clause_order_is_validated ... ok
+test parser::tests::connector_lookalike_arithmetic_parses ... ok
+test parser::tests::count_star_and_distinct_aggregates ... ok
+test parser::tests::create_clause_can_terminate_a_query ... ok
+test parser::tests::create_relationship_pattern_parses ... ok
+test parser::tests::deep_operator_chains_are_rejected_and_dropped_on_a_tiny_stack ... ok
+test parser::tests::delete_clauses_parse ... ok
+test parser::tests::depth_limit_is_an_error_not_a_stack_overflow ... ok
+test parser::tests::depth_limit_leaves_reasonable_queries_alone ... ok
+test parser::tests::double_minus_folds_the_inner_minus_only ... ok
+test parser::tests::errors_carry_spans_and_render_line_col ... ok
+test parser::tests::i64_min_literal_parses_in_all_bases ... ok
+test parser::tests::in_query_yield_star_is_rejected ... ok
+test parser::tests::is_null_forms ... ok
+test parser::tests::keywords_stay_legal_as_labels_types_and_property_names ... ok
+test parser::tests::label_predicate_parses_in_expression_position ... ok
+test parser::tests::map_projection_is_named_not_misdiagnosed ... ok
+test parser::tests::merge_clause_parses_with_on_actions ... ok
+test parser::tests::nested_paren_map_values_parse_in_linear_time ... ok
+test parser::tests::node_shaped_group_with_connector_is_a_pattern ... ok
+test parser::tests::operator_precedence_table ... ok
+test parser::tests::out_of_range_integers_error_cleanly ... ok
+test parser::tests::parameters_as_pattern_properties ... ok
+test parser::tests::parse_literal_bounds_depth_without_panicking ... ok
+test parser::tests::parse_literal_collections ... ok
+test parser::tests::parse_literal_extreme_integers ... ok
+test parser::tests::parse_literal_rejects_non_literals ... ok
+test parser::tests::parse_literal_scalars ... ok
+test parser::tests::pattern_comprehension_parses ... ok
+test parser::tests::power_is_right_associative_over_unary_minus ... ok
+test parser::tests::precedence_add_mul ... ok
+test parser::tests::quantifiers_and_reduce_parse ... ok
+test parser::tests::reserved_words_are_rejected_in_binding_positions ... ok
+test parser::tests::return_star_and_order_by ... ok
+test parser::tests::row_clauses_out_of_order_are_named_where_they_stand ... ok
+test parser::tests::set_and_remove_clauses_parse ... ok
+test parser::tests::subtraction_vs_pattern ... ok
+test parser::tests::trailing_semicolon_is_allowed ... ok
+test parser::tests::unsupported_forms_are_named_where_they_stand ... ok
+test parser::tests::var_length_bounds ... ok
+test parser::tests::with_where_then_return ... ok
+test persist::held_bytes_tests::a_stored_value_no_index_entry_can_hold_can_be_corrected ... ok
+test exec::run::tests::the_end_of_a_query_reads_the_clock ... ok
+test bind::tests::grouping_key_validation_stays_linear_on_patterns ... ok
+test persist::tests::a_created_node_has_no_base_and_converts_directly ... ok
+test persist::tests::a_labelled_node_with_no_keyed_label_names_the_labels_and_the_fix ... ok
+test persist::tests::a_node_with_no_labels_gets_the_missing_colon_hint ... ok
+test persist::tests::an_over_deep_runtime_list_fails_persist_with_a_clean_error ... ok
+test persist::tests::bound_edge_key_reuses_the_exact_bound_identity ... ok
+test persist::tests::deferred_typed_key_values_always_error_cleanly ... ok
+test persist::tests::deferred_typed_key_values_are_rejected_with_a_typed_error ... ok
+test persist::tests::deferred_types_stay_storable_as_non_key_properties ... ok
+test persist::tests::round_trippable_key_values_persist_with_identity_intact ... ok
+test persist::tests::write_back_of_a_changed_deferred_property_stores_the_new_value ... ok
+test persist::tests::write_back_preserves_unchanged_deferred_properties ... ok
+test persist::time_limit_tests::persisting_stops_when_time_runs_out ... ok
+test span::tests::line_col_clamps_out_of_range_start ... ok
+test span::tests::line_col_is_one_based ... ok
+test span::tests::to_covers_both_spans ... ok
+test suggest::tests::distance_counts_single_edits ... ok
+test suggest::tests::distance_handles_empty_strings ... ok
+test suggest::tests::distance_is_case_insensitive ... ok
+test suggest::tests::nearest_is_deterministic_across_ties ... ok
+test suggest::tests::nearest_rejects_nonsense ... ok
+test suggest::tests::nearest_respects_the_proportional_threshold ... ok
+test suggest::tests::nearest_suggests_a_close_typo ... ok
+test persist::held_bytes_tests::long_keys_are_counted_for_each_copy_kept ... ok
+test persist::held_bytes_tests::index_entries_are_counted_as_the_save_holds_them ... ok
+test exec::tests::repeated_anchor_scans_are_governed has been running for over 60 seconds
+test exec::tests::repeated_anchor_scans_are_governed ... ok
+
+test result: ok. 272 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 80.60s
+
+     Running tests/autodeclare.rs (/home/user/w11/target-372/debug/build/acetone-cypher/6e8fc2cca040b219/out/autodeclare-6e8fc2cca040b219)
+
+running 8 tests
+test duplicate_coinage_in_one_query_declares_once ... ok
+test a_later_clause_may_read_the_type_this_query_coins ... ok
+test off_by_default_an_unknown_type_still_errors ... ok
+test merge_position_coins_too ... ok
+test opt_in_coins_the_type_stores_the_edge_and_advises ... ok
+test convergent_coinage_across_branches_merges_cleanly ... ok
+test reads_never_coin_even_with_the_flag_on ... ok
+test coinage_is_refused_while_a_merge_is_unresolved ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/bound_edge_key.rs (/home/user/w11/target-372/debug/build/acetone-cypher/1680c28d6a8b1038/out/bound_edge_key-1680c28d6a8b1038)
+
+running 5 tests
+test detach_delete_removes_a_node_with_discriminated_edges ... ok
+test delete_plus_create_cannot_clobber_an_unrelated_null_edge ... ok
+test delete_of_one_parallel_edge_removes_exactly_that_edge ... ok
+test set_on_one_parallel_edge_updates_it_in_place_without_a_phantom ... ok
+test undiscriminated_edges_are_unaffected ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/call_shapes.rs (/home/user/w11/target-372/debug/build/acetone-cypher/8d5944979fa84063/out/call_shapes-8d5944979fa84063)
+
+running 4 tests
+test a_write_whose_call_fails_saves_nothing ... ok
+test a_call_beside_other_clauses_needs_yield ... ok
+test a_write_can_use_what_a_call_yields ... ok
+test a_query_that_ends_in_a_call_gives_every_call_s_columns ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/corpus.rs (/home/user/w11/target-372/debug/build/acetone-cypher/54a1c87c2a4d1778/out/corpus-54a1c87c2a4d1778)
+
+running 2 tests
+test corpus_invalid_queries_are_rejected_with_in_bounds_spans ... ok
+test corpus_valid_queries_parse ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/costed_seek.rs (/home/user/w11/target-372/debug/build/acetone-cypher/3cd7b8cb450885e0/out/costed_seek-3cd7b8cb450885e0)
+
+running 3 tests
+test the_smallest_sized_seek_is_the_one_materialised ... ok
+test an_unsizable_source_keeps_serve_order ... ok
+test a_sized_winner_that_declines_falls_through_in_order ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/crash_hardening.rs (/home/user/w11/target-372/debug/build/acetone-cypher/e58f3f638048d0de/out/crash_hardening-e58f3f638048d0de)
+
+running 4 tests
+test range_up_to_i64_max_does_not_overflow ... ok
+test range_over_a_huge_span_is_rejected_not_oom ... ok
+test nested_chained_comparisons_cannot_explode_the_ast ... ok
+test a_deep_variable_length_walk_does_not_overflow_the_stack ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.48s
+
+     Running tests/early_filter.rs (/home/user/w11/target-372/debug/build/acetone-cypher/1bb120d932a85b8f/out/early_filter-1bb120d932a85b8f)
+
+running 11 tests
+test a_limit_stops_the_match_that_feeds_it ... ok
+test a_limited_scan_sees_pending_changes ... ok
+test a_limited_scan_that_ends_is_kept ... ok
+test a_condition_applies_as_soon_as_its_variables_are_bound ... ok
+test a_failed_condition_leaves_nothing_counted ... ok
+test an_early_condition_raises_no_error ... ok
+test a_costly_condition_waits_for_those_before_it ... ok
+test a_long_list_of_patterns_takes_bounded_stack ... ok
+test the_row_limit_counts_what_is_returned ... ok
+test filtering_and_stopping_early_change_no_row ... ok
+test a_self_join_and_a_limited_cross_product_answer ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.44s
+
+     Running tests/error_messages.rs (/home/user/w11/target-372/debug/build/acetone-cypher/6678a5a2bfb4f826/out/error_messages-6678a5a2bfb4f826)
+
+running 2 tests
+test cypher_diagnostics_snapshot ... ok
+test run_and_save_diagnostics_snapshot ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/fuzz.rs (/home/user/w11/target-372/debug/build/acetone-cypher/24688be08bec741f/out/fuzz-24688be08bec741f)
+
+running 3 tests
+test byte_noise_never_panics ... ok
+test mutated_corpus_never_panics ... ok
+test arbitrary_input_never_panics ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/governor.rs (/home/user/w11/target-372/debug/build/acetone-cypher/2a97fb7f91e9f2f4/out/governor-2a97fb7f91e9f2f4)
+
+running 21 tests
+test a_distinct_aggregate_charges_the_collection_cap ... ok
+test a_doubling_reduce_over_strings_is_bounded ... ok
+test a_huge_grouping_set_charges_the_collection_cap ... ok
+test a_huge_intermediate_row_set_is_bounded ... ok
+test a_list_returning_function_is_charged_against_the_collection_cap ... ok
+test a_mid_size_list_comprehension_passes_under_defaults ... ok
+test a_registry_scale_query_stays_under_the_defaults ... ok
+test an_amplifying_replace_is_charged_before_allocation ... ok
+test an_empty_pattern_replace_charges_its_boundary_insertions ... ok
+test charged_work_is_reproducible_across_runs ... ok
+test distinct_dedups_correctly_across_the_number_domain ... ok
+test grouped_aggregation_folds_groups_correctly ... ok
+test range_over_a_huge_span_is_bounded ... ok
+test the_default_path_never_reads_the_wall_clock ... ok
+test a_huge_distinct_projection_runs_in_linear_time ... ok
+test the_wall_clock_backstop_trips_on_an_already_past_deadline ... ok
+test the_work_odometer_catches_a_query_that_dodges_the_dimensional_caps ... ok
+test unbounded_var_length_on_a_dense_graph_is_bounded ... ok
+test a_doubling_replace_is_bounded_under_the_defaults ... ok
+test a_doubling_reduce_over_lists_is_bounded ... ok
+test the_phase_2_review_repro_is_bounded_under_the_shipped_defaults ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.55s
+
+     Running tests/index_seek.rs (/home/user/w11/target-372/debug/build/acetone-cypher/17f53d479d700176/out/index_seek-17f53d479d700176)
+
+running 6 tests
+test list_valued_seek_falls_back_to_a_scan ... ok
+test nodes_by_index_selects_correctly_and_is_null_blind ... ok
+test numeric_index_seek_matches_across_int_and_float_like_a_scan ... ok
+test index_seek_returns_the_same_rows_as_a_scan ... ok
+test numeric_cross_type_query_matches_a_scan_end_to_end ... ok
+test bytes_property_seek_matches_a_scan_end_to_end ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/lookups.rs (/home/user/w11/target-372/debug/build/acetone-cypher/9382566dc23edc99/out/lookups-9382566dc23edc99)
+
+running 7 tests
+test a_value_that_cannot_be_evaluated_is_left_to_the_scan ... ok
+test a_pattern_predicate_tests_its_properties ... ok
+test looked_up_values_count_once_however_many_lookups_they_make ... ok
+test both_spellings_of_a_pattern_cost_the_same ... ok
+test each_query_shape_seeks_and_scans_as_expected ... ok
+test the_start_of_a_match_never_changes_its_rows ... ok
+test walking_back_gives_what_walking_forward_does ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.08s
+
+     Running tests/memory_limit.rs (/home/user/w11/target-372/debug/build/acetone-cypher/54e48b2969ac9ef1/out/memory_limit-54e48b2969ac9ef1)
+
+running 12 tests
+test a_value_no_index_entry_can_hold_is_refused ... ok
+test a_write_out_of_time_changes_nothing ... ok
+test an_index_on_very_many_properties_falls_back_to_a_scan ... ok
+test nested_patterns_count_every_row_in_hand ... ok
+test query_text_has_a_size_limit ... ok
+test the_limit_is_met_at_the_same_point_every_time ... ok
+test the_names_a_write_decides_on_are_counted ... ok
+test a_write_is_held_to_the_memory_limit_and_changes_nothing ... ok
+test whatever_a_query_keeps_is_counted ... ok
+test what_a_query_has_finished_with_is_not_counted ... ok
+test the_keys_a_write_copies_are_counted ... ok
+test the_index_entries_a_write_makes_are_counted ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.46s
+
+     Running tests/merge_undirected.rs (/home/user/w11/target-372/debug/build/acetone-cypher/2831785120513d3e/out/merge_undirected-2831785120513d3e)
+
+running 4 tests
+test a_parenthesised_set_target_is_the_variable ... ok
+test an_undirected_merge_sees_what_the_statement_created ... ok
+test an_undirected_merge_creates_left_to_right_once ... ok
+test an_undirected_merge_matches_either_way_round ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/parallel_edges.rs (/home/user/w11/target-372/debug/build/acetone-cypher/7f5b03224135d18a/out/parallel_edges-7f5b03224135d18a)
+
+running 10 tests
+test a_missing_declared_discriminator_is_refused ... ok
+test a_null_discriminator_value_is_refused ... ok
+test a_divergent_legacy_edge_stays_editable_and_self_heals ... ok
+test import_shape_edges_expose_the_discriminator_on_read ... ok
+test create_makes_parallel_edges_per_discriminator_value ... ok
+test same_discriminator_value_is_still_a_duplicate ... ok
+test merge_matches_per_discriminator_value ... ok
+test remove_and_whole_map_set_cannot_drop_the_discriminator ... ok
+test declared_type_delete_and_detach_delete ... ok
+test set_of_the_discriminator_is_refused_and_unchanged_value_is_fine ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/scan_memoisation.rs (/home/user/w11/target-372/debug/build/acetone-cypher/eae713438be22e70/out/scan_memoisation-eae713438be22e70)
+
+running 10 tests
+test cache_hits_still_charge_the_deterministic_scan_budget ... ok
+test comprehension_fresh_anchor_materialises_once_per_clause_not_per_row ... ok
+test distinct_label_sets_are_cached_separately ... ok
+test comprehension_expansion_probes_once_per_anchor_per_clause_not_per_row ... ok
+test statement_position_match_is_unchanged ... ok
+test merge_per_row_evaluation_sees_earlier_rows_writes ... ok
+test hop_charges_are_exact_and_cache_oblivious ... ok
+test writes_are_visible_to_later_clauses_no_stale_cache ... ok
+test var_length_expansion_probes_are_memoised ... ok
+test pattern_predicate_fresh_anchor_materialises_once_per_clause_not_per_row ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/session.rs (/home/user/w11/target-372/debug/build/acetone-cypher/9038386df90fd900/out/session-9038386df90fd900)
+
+running 23 tests
+test a_schema_free_repository_binds_leniently ... ok
+test call_acetone_blame_runs_through_the_session_procedures ... ok
+test aggregate_in_a_skipped_case_branch_does_not_desync_slots ... ok
+test call_acetone_diff_in_a_schemaless_repository_renders_record_properties_only ... ok
+test call_acetone_log_runs_through_the_session_procedures ... ok
+test call_acetone_diff_runs_through_the_session_procedures ... ok
+test call_acetone_diff_renders_a_removed_node_from_the_from_schema ... ok
+test declared_rel_type_in_expression_position_is_not_advised ... ok
+test call_acetone_diff_yields_a_null_node_column_for_edge_changes ... ok
+test in_statement_unique_collision_is_rejected ... ok
+test over_deep_parameters_are_refused_at_ingestion ... ok
+test query_at_rejects_a_write ... ok
+test query_at_reads_a_past_version_read_only ... ok
+test in_statement_value_move_is_accepted ... ok
+test in_statement_claims_use_opencypher_value_equality ... ok
+test query_error_renders_with_line_and_column ... ok
+test run_reads_the_workspace ... ok
+test run_with_honours_an_explicit_governor_budget ... ok
+test run_with_binds_query_parameters ... ok
+test undeclared_expression_label_carries_an_advisory ... ok
+test run_writes_and_advances_the_workspace ... ok
+test undeclared_shape_property_carries_an_advisory ... ok
+test stored_unique_collision_parity_with_and_without_index ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/set_entity.rs (/home/user/w11/target-372/debug/build/acetone-cypher/19c7d95a7cd5f2d0/out/set_entity-19c7d95a7cd5f2d0)
+
+running 5 tests
+test set_merge_from_node_keeps_unlisted_properties ... ok
+test set_replace_from_node_copies_its_properties_and_drops_the_rest ... ok
+test set_replace_from_a_non_entity_is_still_a_type_error ... ok
+test merge_on_create_set_from_node_copies_properties ... ok
+test set_replace_from_relationship_copies_onto_a_node ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/set_whole_map.rs (/home/user/w11/target-372/debug/build/acetone-cypher/1fa981591699cb79/out/set_whole_map-1fa981591699cb79)
+
+running 6 tests
+test a_key_fault_is_named_for_what_it_is ... ok
+test a_created_node_can_still_be_given_the_key_it_lacks ... ok
+test naming_the_key_itself_is_still_refused_before_the_query_runs ... ok
+test a_map_that_keeps_the_key_is_saved ... ok
+test a_map_that_changes_or_drops_the_key_is_refused ... ok
+test a_whole_map_never_changes_a_key ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.11s
+
+     Running tests/store_source.rs (/home/user/w11/target-372/debug/build/acetone-cypher/be6c787c82def86c/out/store_source-be6c787c82def86c)
+
+running 27 tests
+test a_bytes_declared_key_declines_where_declining_changes_the_answer ... ok
+test a_declining_hint_falls_through_to_the_next ... ok
+test a_declared_string_key_is_seekable_and_agrees_with_the_scan ... ok
+test a_composite_key_needs_every_string_component_declared ... ok
+test a_string_pin_on_an_untyped_property_falls_back_to_a_scan ... ok
+test an_unconflicted_workspace_still_trusts_its_declarations ... ok
+test a_conflicted_workspace_does_not_trust_its_own_declarations ... ok
+test a_resolved_but_unfinished_merge_still_does_not_trust_declarations ... ok
+test candidate_budget_tracks_estimated_scan_cost ... ok
+test an_undeclared_string_key_pin_would_drop_a_colliding_row ... ok
+test composite_seek_serves_with_per_component_cross_typing ... ok
+test composite_seek_edges_bail_or_empty_per_component ... ok
+test expand_reads_incident_edges_lazily ... ok
+test index_range_over_a_mixed_type_column_never_under_selects ... ok
+test index_range_is_served_by_the_store_and_agrees_with_a_scan ... ok
+test node_round_trips_by_id ... ok
+test an_unfinished_merge_does_not_trust_declarations_on_the_index_path ... ok
+test numeric_index_seek_probes_int_and_float ... ok
+test a_truncated_walk_is_never_mistaken_for_a_complete_one ... ok
+test primary_key_pin_is_served_by_the_store_backed_source ... ok
+test string_index_seek_matches_the_scan ... ok
+test unknown_index_falls_back ... ok
+test string_key_pin_declines_rather_than_under_selecting ... ok
+test where_equality_uses_the_index ... ok
+test visiting_nodes_agrees_with_the_scan ... ok
+test unselective_seeks_decline_on_both_paths ... ok
+test the_cap_boundary_is_exact ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests/surrogate_mint.rs (/home/user/w11/target-372/debug/build/acetone-cypher/d66d43d0b5c4589b/out/surrogate_mint-d66d43d0b5c4589b)
+
+running 8 tests
+test a_bare_merge_matches_existing_notes_without_minting ... ok
+test merge_by_explicit_id_is_idempotent ... ok
+test create_mints_a_ulid_visible_to_the_same_query ... ok
+test an_explicit_id_is_respected ... ok
+test merge_matches_before_minting_again ... ok
+test surrogate_plus_natural_label_is_refused ... ok
+test natural_key_labels_are_untouched ... ok
+test two_creates_mint_distinct_ids ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/value_carrier.rs (/home/user/w11/target-372/debug/build/acetone-cypher/11e9efaa6921fbd1/out/value_carrier-11e9efaa6921fbd1)
+
+running 4 tests
+test a_carrier_decays_to_its_string_through_a_function ... ok
+test unchanged_node_bytes_and_temporal_survive_a_set_as_their_types ... ok
+test setting_a_deferred_property_to_its_own_rendering_stores_a_string ... ok
+test unchanged_edge_bytes_survives_a_set_as_its_type ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/value_depth.rs (/home/user/w11/target-372/debug/build/acetone-cypher/5480477520e673d4/out/value_depth-5480477520e673d4)
+
+running 15 tests
+test collect_of_at_cap_values_is_capped ... ok
+test collect_below_the_cap_still_works ... ok
+test deep_reduce_through_grouping_errors_instead_of_aborting ... ok
+test deep_reduce_through_distinct_errors_instead_of_aborting ... ok
+test hundred_deep_nesting_flows_through_distinct_grouping_and_order_by ... ok
+test list_comprehension_element_is_capped ... ok
+test deep_reduce_through_order_by_errors_instead_of_aborting ... ok
+test list_push_concat_arm_is_capped ... ok
+test nesting_past_the_cap_is_refused_at_construction ... ok
+test nesting_up_to_the_cap_is_constructible ... ok
+test param_at_the_cap_is_accepted ... ok
+test wide_shallow_literals_are_unaffected ... ok
+test map_literal_growth_is_capped ... ok
+test embedder_supplied_deep_param_is_refused_at_ingestion ... ok
+test flat_accumulation_is_unaffected ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-graph/0cdce9d83823c29e/out/acetone_graph-0cdce9d83823c29e)
+
+running 69 tests
+test cell_merge::tests::both_delete_is_clean ... ok
+test cell_merge::tests::add_vs_modify_conflicts ... ok
+test cell_merge::tests::delete_vs_modify_conflicts ... ok
+test cell_merge::tests::merge_is_symmetric_up_to_conflict_sides ... ok
+test cell_merge::tests::nan_on_all_sides_is_clean_not_a_conflict ... ok
+test cell_merge::tests::divergent_properties_auto_merge ... ok
+test cell_merge::tests::one_sided_change_is_taken ... ok
+test cell_merge::tests::same_property_different_values_conflicts ... ok
+test cell_merge::tests::same_property_same_value_is_clean ... ok
+test conflicts::tests::a_field_too_long_for_its_prefix_is_an_error ... ok
+test cell_merge::tests::labels_merge_set_wise ... ok
+test cell_merge::tests::node_record_merges_labels_and_properties_together ... ok
+test conflicts::tests::cell_and_graph_keys_do_not_alias ... ok
+test conflicts::tests::distinct_graph_violations_get_distinct_entry_keys ... ok
+test constraints::tests::absent_unique_property_is_not_a_collision ... ok
+test conflicts::tests::per_property_cell_entries_are_distinct_and_decode ... ok
+test conflicts::tests::key_and_property_boundary_is_unambiguous ... ok
+test constraints::tests::key_properties_satisfy_existence_by_identity ... ok
+test constraints::tests::focus_filters_to_involved_violations ... ok
+test constraints::tests::missing_required_is_reported_in_key_order ... ok
+test constraints::tests::unique_groups_two_or_more ... ok
+test constraints::tests::rendering_escapes_hostile_names ... ok
+test error::tests::merge_violations_message_is_named_and_bounded ... ok
+test constraints::tests::rendering_is_bounded_and_counts_the_rest ... ok
+test fsck::tests::nodes_and_relationships_whose_keys_cannot_be_compared_are_an_error ... ok
+test import::tests::claim_keys_stays_congruent_with_claim_ids ... ok
+test fsck::tests::packs_that_cannot_be_listed_are_an_error ... ok
+test lock::tests::a_lock_naming_a_dead_pid_is_broken ... ok
+test fsck::tests::a_comparison_that_cannot_run_is_an_error ... ok
+test lock::tests::a_lock_naming_a_live_pid_is_left_alone ... ok
+test lock::tests::an_absent_lock_reports_absent ... ok
+test lock::tests::daemon_lock_excludes_and_releases ... ok
+test lock::tests::an_unparseable_lock_is_never_broken ... ok
+test lock::tests::lock_is_exclusive_and_released_on_drop ... ok
+test lock::tests::oversize_lock_holder_is_truncated ... ok
+test lock::tests::proc_stat_starttime_parses_past_a_hostile_comm ... ok
+test lock::tests::recorded_holder_is_dead_only_on_positive_start_time_mismatch ... ok
+test lock::tests::stale_lock_reports_manual_recovery ... ok
+test lock::tests::poisoned_lock_holder_is_sanitised_in_the_error ... ok
+test lock::tests::writer_lock_records_start_and_breaker_respects_live_holder ... ok
+test fsck::tests::anchors_that_cannot_be_compared_are_an_error_unless_the_damage_is_known ... ok
+test lock::tests::the_cli_acquire_path_never_recovers_a_stale_lock ... ok
+test migrate::tests::journal_rejects_unknown_headers_and_malformed_lines ... ok
+test migrate::tests::journal_round_trips_including_creates ... ok
+test names::tests::ordinary_names_are_allowed ... ok
+test names::tests::a_path_component_conflicts_but_a_shared_prefix_does_not ... ok
+test refns::tests::branch_name_inverts_branch_ref ... ok
+test refns::tests::branch_name_rejects_non_branch_refs ... ok
+test refns::tests::branch_ref_prepends_the_prefix ... ok
+test refns::tests::co_tenant_namespaces_under_acetone ... ok
+test refns::tests::co_tenant_does_not_own_another_graphs_refs ... ok
+test refns::tests::co_tenant_owns_only_its_own_refs ... ok
+test refns::tests::migrate_journal_ref_is_private_and_owned ... ok
+test refns::tests::standalone_owns_every_ref ... ok
+test refns::tests::standalone_uses_git_native_prefixes ... ok
+test repo::tests::a_workspace_behind_its_branch_is_not_an_interrupted_merge ... ok
+test repo::tests::a_half_aborted_resolved_merge_is_refused_by_commit_and_finished_by_abort ... ok
+test repo::tests::a_crash_after_the_mark_leaves_the_merge_completable ... ok
+test repo::tests::abort_recovers_the_old_order_half_aborted_state ... ok
+test repo::tests::an_interrupted_checkout_is_finished_by_checking_out_again ... ok
+test repo::tests::aborting_a_resolved_merge_restores_the_tip ... ok
+test repo::tests::an_interrupted_fast_forward_is_finished_by_merging_again ... ok
+test import::tests::the_65537th_unique_pair_is_a_typed_error_not_a_panic ... ok
+test repo::tests::an_interrupted_clean_merge_is_refused_by_commit_and_finished_by_merging_again ... ok
+test repo::tests::an_interrupted_merge_into_a_branch_with_no_commits_is_finished_by_merging_again ... ok
+test repo::tests::commit_rejects_chunk_params_that_differ_from_the_parent ... ok
+test repo::tests::an_interrupted_merge_can_be_discarded_and_a_write_over_it_is_kept ... ok
+test repo::tests::an_interrupted_merge_after_a_stale_merge_head_is_still_finished ... ok
+test repo::tests::writes_are_refused_in_a_half_aborted_merge ... ok
+
+test result: ok. 69 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+     Running tests/at_resolution.rs (/home/user/w11/target-372/debug/build/acetone-graph/23cbb11bb11fccdb/out/at_resolution-23cbb11bb11fccdb)
+
+running 17 tests
+test a_lightweight_tag_short_name_resolves_to_its_commit ... ok
+test a_name_that_is_both_tag_and_branch_is_refused ... ok
+test a_hex_address_of_a_tag_object_resolves_to_its_commit ... ok
+test a_name_beneath_or_above_an_existing_one_is_a_typed_conflict ... ok
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f outer fe5564e83a0387a0648eecefd9629f04c7b5ccf8^{}
+hint: Disable this message with "git config advice.nestedTag false"
+test an_ambiguous_name_is_refused_wherever_a_refspec_is_taken ... ok
+test an_absent_hash_is_unresolved_even_when_a_ref_has_its_name ... ok
+test an_annotated_tag_peels_to_its_target_commit ... ok
+test a_nested_annotated_tag_chain_peels_all_the_way_down ... ok
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-1 b8554897d39765937491eb9060e42bd843148103^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-2 a12cdae38b7bc5355112ea77c0f2da050bc0c490^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-3 8a3cc1639abbbe22edfcf983c2d5542dd7274ec2^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-4 daae2231ffb9ddf8549d063ac9c97b24c3fb1f11^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-5 ae1a6a776ac1ef6d7db3a28e8b3446c5d5762eae^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-6 5df218653d033cf15c4120bcdb426a11075d4dd3^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-7 223fff1d3228fb91bf5380a1fc401b0f7bf4b029^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-8 e1b9035f17ea2df04899878dad102a9d794bf662^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-9 e17d5d0f22ccd2de3f9faee07b51ec5289ad91b9^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-10 8d4d2cc577c69cab1b6c71ef88df06c9969aa716^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-11 4daffd94dfa3c30977b7103c2365a039034dcc7f^{}
+hint: Disable this message with "git config advice.nestedTag false"
+test branch_short_names_and_absent_names_are_unchanged ... ok
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-12 001f8f5cbb22d30fe649d62e059aabd6b656925e^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-13 31880f806ac751ddb29e0a12010c5bb27c75de20^{}
+hint: Disable this message with "git config advice.nestedTag false"
+test ancestry_refspecs_walk_the_commit_graph ... ok
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-14 e5c070eb5e73c93110f85718b52a3d37bd5336b6^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-15 d1dae1ba1c26b16149e6fcbd1d32cc37ed84dc9b^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-16 de9a1feb788c137d0d7ba72dc4ebb3f989f8658d^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-17 c7fa5ef2a9f6227adeee8cb2b1411ea2be765ed2^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-18 253ea4364addc017fb6aac54810c805c683c1f0c^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-19 5c4a40896d96bd66c8cac6df03bf5c08c727ece6^{}
+hint: Disable this message with "git config advice.nestedTag false"
+test an_existing_ref_with_a_refused_name_can_be_renamed ... ok
+test head_is_unresolved_on_an_unborn_branch ... ok
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-20 e2ff3e5b4dab12fd8c7a7ddb65c83a33bbaae94a^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-21 2d3c136d0f21d9a98f32a3819a4acf7cad2a3048^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-22 13c7dc8de862a75167965050034925792b2b0b9b^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-23 f438802846c761ab9d6e01ee256e1caad2690206^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-24 e289cb05dd012b79365cf7a2f3de66d26a532289^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-25 878c459488296c5280a25b0518ea0f69f7179503^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-26 28ed7e82c8273e0b087579579f48a029c2ba4574^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-27 8fe94f7822dcdda98ffa5a3cb0a7b023b8a3523d^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-28 e0ac5968ac67b546666d8126fefb04f82fa733fc^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-29 344d5d2a46e593066b54e2b6b27fd2c8f216ceef^{}
+hint: Disable this message with "git config advice.nestedTag false"
+test caret_two_names_a_merges_second_parent ... ok
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-30 7836de7cf2d92f1555b9a8232040b662ba256026^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-31 0bf828184d3e90dd5e096c3dabfd2d68a5f8411a^{}
+hint: Disable this message with "git config advice.nestedTag false"
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint: 
+hint: 	git tag -f chain-32 3d81d5f54f00554508b598d23c3bc133cb907cc4^{}
+hint: Disable this message with "git config advice.nestedTag false"
+test new_branches_and_tags_refuse_names_that_mean_something_else ... ok
+test hostile_ancestry_suffixes_refuse_without_panicking ... ok
+test an_over_deep_tag_chain_is_a_typed_error_not_a_panic ... ok
+test the_form_of_a_refspec_decides_its_meaning_before_any_ref ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running tests/attach.rs (/home/user/w11/target-372/debug/build/acetone-graph/b668ecb1302cf16d/out/attach-b668ecb1302cf16d)
+
+running 16 tests
+test a_graph_with_a_reserved_name_attaches_only_when_named ... ok
+test a_local_graph_does_not_make_attaching_a_remote_one_ambiguous ... ok
+test attach_adopts_the_branches_of_a_bare_clone ... ok
+test a_remote_with_a_slash_in_its_name_still_carries_its_graph ... ok
+test attach_makes_a_cloned_graph_readable_and_is_idempotent ... ok
+test attach_discovery_refuses_ambiguity_and_never_moves_existing_state ... ok
+test attach_migrates_a_sole_graphs_shared_workspace_first ... ok
+test attach_does_not_guess_a_detached_graphs_branch ... ok
+test attach_missing_main_refuses_and_partial_state_heals ... ok
+test attach_multi_remote_precedence_and_refusal ... ok
+test attach_picks_among_local_graphs_by_the_same_rules ... ok
+test attach_refuses_when_nothing_is_attachable ... ok
+test attach_refuses_a_standalone_acetone_repository ... ok
+test attach_puts_a_mirror_clone_back_on_its_branch ... ok
+test the_standalone_guard_sees_across_worktrees ... ok
+test init_refuses_where_the_graphs_branches_already_are ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.79s
+
+     Running tests/authorship.rs (/home/user/w11/target-372/debug/build/acetone-graph/0a07e2874fc2fb63/out/authorship-0a07e2874fc2fb63)
+
+running 9 tests
+test commit_records_the_caller_author_and_a_neutral_committer ... ok
+test annotated_tag_records_the_caller_tagger ... ok
+test commit_refuses_an_injected_author_before_applying_anything ... ok
+test commit_without_an_author_is_neutral ... ok
+test import_refuses_an_injected_author_before_pulling_or_branching ... ok
+test tag_refuses_an_injected_tagger_and_writes_no_ref ... ok
+test merge_refuses_an_injected_author_before_merging ... ok
+test clean_merge_commit_records_the_caller_author ... ok
+test plain_merge_stays_neutral ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/blame.rs (/home/user/w11/target-372/debug/build/acetone-graph/a2bf54d41f24224e/out/blame-a2bf54d41f24224e)
+
+running 8 tests
+test a_deletion_is_a_blamed_change ... ok
+test blame_of_an_absent_node_is_empty ... ok
+test blame_lists_only_the_commits_that_change_the_node ... ok
+test a_merge_attributes_a_branch_change_to_the_merge_commit ... ok
+test blame_rejects_wrong_key_arity_for_a_declared_label ... ok
+test blame_with_the_declared_arity_still_works ... ok
+test oscillating_values_credit_every_commit ... ok
+test blame_is_exactly_the_touching_commits ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.65s
+
+     Running tests/cell_merge_integration.rs (/home/user/w11/target-372/debug/build/acetone-graph/41238354114383fb/out/cell_merge_integration-41238354114383fb)
+
+running 8 tests
+test a_property_deleted_on_one_side_and_changed_on_the_other_conflicts ... ok
+test a_partial_conflict_keeps_auto_merged_properties_and_resolves_the_rest ... ok
+test a_cell_merged_indexed_property_stays_index_consistent ... ok
+test divergent_properties_on_one_node_auto_merge ... ok
+test resolve_theirs_picks_the_other_side_for_the_conflicted_property ... ok
+test edge_property_divergence_auto_merges ... ok
+test secondary_labels_merge_set_wise_through_a_repository_merge ... ok
+test cell_wise_merge_is_deterministic_and_symmetric ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.06s
+
+     Running tests/co_tenant.rs (/home/user/w11/target-372/debug/build/acetone-graph/30b9da55ffe08abb/out/co_tenant-30b9da55ffe08abb)
+
+running 24 tests
+test a_torn_second_init_does_not_read_the_first_graphs_workspace ... ok
+test a_pre_split_co_tenant_workspace_survives_the_upgrade_and_migrates_on_write ... ok
+test a_graph_co_tenants_a_code_repo_without_touching_it ... ok
+test an_interrupted_co_tenant_init_never_lets_a_write_reach_code ... ok
+test a_write_cleans_up_the_pre_split_shared_refs ... ok
+test adding_a_second_graph_preserves_the_first_graphs_shared_workspace ... ok
+test an_invalid_marker_does_not_abort_the_union_fsck ... ok
+test fsck_of_a_co_tenant_graph_ignores_the_users_own_branches ... ok
+test faults_in_shared_refs_are_counted_once_beyond_the_limit ... ok
+test fsck_verifies_the_per_graph_workspace_ref ... ok
+test a_kept_pack_survives_a_foreign_git_gc_and_falls_when_the_keep_is_removed ... ok
+test gc_deletes_the_graphs_garbage_and_not_the_users ... ok
+test init_co_tenant_rejects_bad_graph_names_and_duplicates ... ok
+test gc_guards_a_code_worktrees_private_refs_and_packs_the_graphs ... ok
+test merge_in_progress_sees_a_legacy_shared_merge_head ... ok
+test gc_guards_code_reachable_only_from_remote_tracking_refs ... ok
+test migrate_recovery_refuses_a_journal_naming_the_code_branch ... ok
+test gc_scopes_to_the_graph_and_leaves_code_storage_untouched ... ok
+test migrate_recovery_refuses_a_journal_naming_worktree_merge_state ... ok
+test open_revalidates_a_hand_crafted_graph_marker_name ... ok
+test migrate_rewrites_only_graph_refs_leaving_code_untouched ... ok
+test per_graph_wins_while_a_stale_shared_ref_coexists ... ok
+test multi_graph_check_path_walks_the_union_not_the_users_branches ... ok
+test two_co_tenant_graphs_coexist_and_are_selectable_and_isolated ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.83s
+
+     Running tests/commit_messages.rs (/home/user/w11/target-372/debug/build/acetone-graph/5252d8cf74bbd08a/out/commit_messages-5252d8cf74bbd08a)
+
+running 4 tests
+test import_checks_the_message_before_pulling_or_branching ... ok
+test commit_checks_the_message_before_applying_staged_writes ... ok
+test rekey_and_rename_check_the_message_before_rewriting ... ok
+test merge_checks_the_message_before_merging ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/conflict_resolution.rs (/home/user/w11/target-372/debug/build/acetone-graph/3c196aeade23d795/out/conflict_resolution-3c196aeade23d795)
+
+running 15 tests
+test a_write_to_an_unconflicted_key_leaves_conflicts_intact ... ok
+test a_conflicted_merge_enters_merge_in_progress_state ... ok
+test an_edge_conflict_resolves_by_writing_the_edge ... ok
+test a_put_resolves_only_the_properties_its_record_carries ... ok
+test commit_refuses_while_conflicts_remain ... ok
+test an_ordinary_write_to_a_conflicted_key_resolves_it ... ok
+test deleting_an_entity_resolves_all_its_conflicts ... ok
+test naming_a_property_resolves_it_without_a_value ... ok
+test resolve_all_theirs_picks_the_other_side ... ok
+test resolve_all_ours_then_commit_completes_the_merge ... ok
+test resolve_with_no_merge_in_progress_errors ... ok
+test resolve_ours_on_a_delete_vs_modify_conflict_deletes_the_node ... ok
+test taking_the_side_that_deleted_an_edge_leaves_no_reverse_entry ... ok
+test resolves_an_edge_cell_conflict_and_keeps_edges_rev_symmetric ... ok
+test the_last_put_of_a_save_decides_what_it_carries ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+     Running tests/constraint_backfill.rs (/home/user/w11/target-372/debug/build/acetone-graph/1aed01a97d300838/out/constraint_backfill-1aed01a97d300838)
+
+running 3 tests
+test check_label_matches_check_nodes_exactly ... ok
+test check_label_on_a_clean_label_is_empty ... ok
+test check_upsert_focus_semantics ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/damaged_objects.rs (/home/user/w11/target-372/debug/build/acetone-graph/8210197dca21ebf2/out/damaged_objects-8210197dca21ebf2)
+
+running 9 tests
+test a_damaged_chunk_is_named_in_the_finding ... ok
+test migrate_finds_a_damaged_detached_head_and_workspace ... ok
+test migrate_finds_a_damaged_object_the_new_history_would_use ... ok
+test a_loose_object_with_another_objects_contents_is_found ... ok
+test migrate_finds_a_damaged_object_in_an_older_version ... ok
+test a_packed_object_with_another_objects_contents_is_found ... ok
+test migrate_finds_a_damaged_tag ... ok
+test migrate_rewrites_a_sound_repository ... ok
+test migrate_tells_a_damaged_commit_from_a_ref_to_something_else ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+     Running tests/derived_maps.rs (/home/user/w11/target-372/debug/build/acetone-graph/e5e4309abfa798f7/out/derived_maps-e5e4309abfa798f7)
+
+running 6 tests
+test a_history_rewrite_names_the_commit_it_cannot_rewrite ... ok
+test edge_maps_are_checked_again_under_other_chunk_parameters ... ok
+test reindex_is_refused_during_a_merge ... ok
+test fsck_writes_nothing_to_the_repository ... ok
+test every_fault_in_a_derived_map_is_an_error_and_reindex_repairs_it ... ok
+test a_history_rewrite_repairs_derived_maps_in_committed_versions ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.77s
+
+     Running tests/derived_maps_prop.rs (/home/user/w11/target-372/debug/build/acetone-graph/ec5b9a51d153928e/out/derived_maps_prop-ec5b9a51d153928e)
+
+running 1 test
+test derived_maps_match_their_sources_after_anything ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.29s
+
+     Running tests/diff_prop.rs (/home/user/w11/target-372/debug/build/acetone-graph/877c6c4c5ee7b168/out/diff_prop-877c6c4c5ee7b168)
+
+running 2 tests
+test diff_equals_the_model_node_difference ... ok
+test diff_equals_the_model_edge_difference ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s
+
+     Running tests/discard.rs (/home/user/w11/target-372/debug/build/acetone-graph/a3170db1b27af737/out/discard-a3170db1b27af737)
+
+running 7 tests
+Preparing worktree (detached HEAD dbf14a9)
+test discard_is_refused_while_another_writer_holds_the_lock ... ok
+HEAD is now at dbf14a9 base
+test discard_is_refused_over_a_stray_merge_head ... ok
+test discard_on_a_clean_workspace_reports_nothing_discarded ... ok
+test discard_in_a_detached_worktree_resets_to_its_checked_out_commit ... ok
+test discard_is_refused_while_a_merge_is_in_progress ... ok
+test discard_on_an_unborn_branch_returns_to_the_empty_graph ... ok
+test discard_resets_a_dirty_workspace_to_the_committed_state ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/edge_symmetry.rs (/home/user/w11/target-372/debug/build/acetone-graph/2cd46ac224a12da3/out/edge_symmetry-2cd46ac224a12da3)
+
+running 1 test
+test edge_maps_stay_symmetric ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/fsck.rs (/home/user/w11/target-372/debug/build/acetone-graph/b3ab70b5962177b5/out/fsck-b3ab70b5962177b5)
+
+running 36 tests
+test a_dangling_edge_is_a_referential_integrity_error ... ok
+test a_reverse_edge_with_no_forward_edge_is_an_error ... ok
+test a_node_that_contradicts_its_labels_key_is_a_named_advisory ... ok
+test absent_workspace_manifest_blob_is_a_manifest_finding ... ok
+test a_root_one_level_too_tall_is_reported_and_repaired ... ok
+test annotated_tag_with_absent_target_commit_is_a_commit_error ... ok
+test asymmetric_edge_maps_are_an_error ... ok
+test conflicts_map_participates_in_anchor_completeness ... ok
+test constraint_violations_are_a_named_advisory_not_an_error ... ok
+test corrupt_manifest_inside_a_commit_is_a_manifest_finding ... ok
+test dangling_symbolic_ref_is_a_named_advisory ... ok
+test a_damaged_pack_index_is_named_before_what_it_hides ... ok
+test empty_repository_is_clean ... ok
+test deleted_chunk_is_reported_missing_and_named ... ok
+test fsck_runs_on_a_repo_whose_default_workspace_manifest_is_damaged ... ok
+test garbage_manifest_behind_workspace_ref_is_a_manifest_finding ... ok
+test legacy_shared_workspace_exposure_and_coverage ... ok
+test lightweight_and_annotated_tags_are_both_verified ... ok
+test live_workspace_must_anchor_its_own_chunks ... ok
+test fsck_writes_nothing ... ok
+test live_workspace_tree_covers_a_legacy_shared_ref ... ok
+test logically_corrupt_chunk_spliced_into_manifest_is_corrupt ... ok
+test many_nodes_that_contradict_a_key_are_counted ... ok
+test many_dangling_edges_are_named_up_to_a_limit_and_counted ... ok
+test non_commit_branch_tip_is_a_commit_finding ... ok
+test physically_corrupted_loose_object_is_reported_corrupt ... ok
+test populated_and_committed_repository_is_clean ... ok
+test pre_huo_worktree_workspace_is_an_anchor_incomplete_error ... ok
+test satisfied_constraints_yield_no_findings ... ok
+test shared_edge_map_pair_across_versions_is_checked_once ... ok
+test non_canonical_map_is_a_history_independence_error ... ok
+test symbolic_ref_only_route_to_damage_is_walked ... ok
+test unanchored_reachable_chunks_are_an_error ... ok
+test shared_root_hash_with_wrong_height_is_not_memoised_clean ... ok
+test commit_history_versions_are_verified ... ok
+test a_fault_shared_by_many_versions_is_counted_not_repeated ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s
+
+     Running tests/gc.rs (/home/user/w11/target-372/debug/build/acetone-graph/4764ba127a6470bf/out/gc-4764ba127a6470bf)
+
+running 10 tests
+Preparing worktree (detached HEAD c850697)
+Preparing worktree (detached HEAD 2c10c06)
+Preparing worktree (detached HEAD 0c4b02a)
+HEAD is now at c850697 schema
+HEAD is now at 2c10c06 seed
+HEAD is now at 0c4b02a seed
+test gc_never_deletes_the_last_copy_of_unenumerated_objects ... ok
+test gc_packs_worktree_state_even_without_its_durability_anchor ... ok
+test gc_keeps_a_worktree_that_appears_in_the_residual_window ... ok
+test gc_from_a_linked_worktree_packs_the_main_worktrees_state ... ok
+Initialized empty Git repository in /home/user/.tmpLMscCc/host/.git/
+Preparing worktree (detached HEAD c850697)
+HEAD is now at c850697 schema
+test gc_preserves_uncommitted_workspace_state ... ok
+Initialized empty Git repository in /home/user/.tmpijlPni/host/.git/
+test gc_with_linked_worktrees_packs_their_private_state ... ok
+[main (root-commit) fb8587b] code
+ 1 file changed, 1 insertion(+)
+ create mode 100644 code.txt
+[main (root-commit) fb8587b] code
+ 1 file changed, 1 insertion(+)
+ create mode 100644 code.txt
+Preparing worktree (detached HEAD fb8587b)
+HEAD is now at fb8587b code
+Preparing worktree (detached HEAD fb8587b)
+HEAD is now at fb8587b code
+error: Object 29d7e289b317c4c10143918fa4eb3bca336abeef not a commit
+error: Object 29d7e289b317c4c10143918fa4eb3bca336abeef not a commit
+error: object 29d7e289b317c4c10143918fa4eb3bca336abeef is a commit, not a tree
+error: object 29d7e289b317c4c10143918fa4eb3bca336abeef is a commit, not a tree
+error: object a57d5532dcff171784cfa3c128ccc8ed6a8e1699 is a tree, not a commit
+error: object d6da567d00bc811dc8ae54d318b757631e0aa6fe is a tree, not a commit
+error: object 29d7e289b317c4c10143918fa4eb3bca336abeef is a commit, not a tree
+error: object 29d7e289b317c4c10143918fa4eb3bca336abeef is a commit, not a tree
+test per_graph_anchors_survive_a_foreign_git_gc ... ok
+test per_graph_anchors_do_not_clobber_and_sweep_together ... ok
+test repeated_gc_keeps_one_pack_and_does_not_grow_the_store ... ok
+test gc_reclaims_space_after_churn ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.12s
+
+     Running tests/import.rs (/home/user/w11/target-372/debug/build/acetone-graph/b91aedfd6e373a5a/out/import-b91aedfd6e373a5a)
+
+running 27 tests
+test dirty_workspace_is_refused ... ok
+test branch_equal_to_current_is_rejected ... ok
+test extractor_failure_leaves_repo_untouched ... ok
+test branch_import_isolates_and_returns_to_original ... ok
+test an_empty_discriminator_is_a_value ... ok
+test failed_branch_import_removes_created_branch ... ok
+test forward_reference_across_batches_errors_and_cleans_up ... ok
+test edge_import_enforces_the_declared_discriminator ... ok
+test import_shrinking_a_pre_existing_breach_succeeds ... ok
+test importing_an_edge_to_a_missing_node_is_rejected_and_leaves_no_commit ... ok
+test imports_edges_maintaining_both_edge_maps ... ok
+test invalid_provenance_fails_before_staging_leaving_workspace_clean ... ok
+test require_violating_import_fails_atomically ... ok
+test imports_nodes_with_provenance_trailers ... ok
+test last_record_for_a_key_wins_before_constraint_checks ... ok
+test mid_stream_failure_resets_the_workspace ... ok
+test unchanged_reimport_is_a_detected_noop ... ok
+test unique_collision_between_two_imported_rows_fails ... ok
+test unknown_label_is_a_mapping_error ... ok
+test unique_constraints_hold_across_batches ... ok
+test unique_violating_import_against_base_fails_atomically ... ok
+test untouched_pre_existing_violation_does_not_fail_import ... ok
+test vec_extractor_imports ... ok
+test valid_import_against_constrained_label_commits ... ok
+test violation_report_is_sorted_and_bounded ... ok
+test violating_branch_import_restores_original_branch ... ok
+test streamed_batches_yield_identical_manifests ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+     Running tests/import_curation_merge.rs (/home/user/w11/target-372/debug/build/acetone-graph/3b7b316cefd48bce/out/import_curation_merge-3b7b316cefd48bce)
+
+running 3 tests
+test re_import_preserves_a_human_annotation_on_a_different_property ... ok
+test a_clash_on_the_same_property_surfaces_as_conflict_as_data ... ok
+test the_annotation_survives_repeated_re_import_cycles ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/index.rs (/home/user/w11/target-372/debug/build/acetone-graph/14dfafe6883c344b/out/index-14dfafe6883c344b)
+
+running 21 tests
+test a_value_no_index_entry_can_hold_is_refused ... ok
+test composite_index_maintains_a_value_tuple_and_is_null_blind ... ok
+test declaring_an_index_builds_it_from_existing_nodes ... ok
+test a_node_an_earlier_version_left_out_is_reported_and_can_be_corrected ... ok
+test a_commit_that_left_a_node_out_stays_reported_and_stops_migrate ... ok
+test fsck_flags_a_declared_index_with_no_map ... ok
+test fsck_flags_an_index_map_with_no_schema_declaration ... ok
+test index_scan_returns_the_node_keys_for_an_equality_prefix ... ok
+test key_property_index_sources_value_from_the_node_key ... ok
+test fsck_passes_a_maintained_index_and_flags_a_stale_one ... ok
+test maintenance_tracks_inserts_updates_and_deletes ... ok
+test nan_valued_property_is_not_indexed ... ok
+test multiple_ops_on_one_key_in_a_transaction_settle_on_the_final_state ... ok
+test nan_nested_in_a_list_value_is_not_indexed_and_does_not_panic ... ok
+test null_and_missing_values_are_not_indexed ... ok
+test out_and_in_edges_are_degree_bounded_and_agree_with_a_full_scan ... ok
+test redeclaring_a_composite_index_with_reordered_properties_rebuilds_it ... ok
+test redeclaring_an_index_with_a_new_property_rebuilds_it ... ok
+test redeclaring_one_of_two_indexes_leaves_the_other_untouched ... ok
+test secondary_label_membership_is_indexed_and_maintained ... ok
+test reindex_reproduces_identical_roots ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests/index_alloc.rs (/home/user/w11/target-372/debug/build/acetone-graph/1bfda5d67726a46c/out/index_alloc-1bfda5d67726a46c)
+
+running 1 test
+test a_save_does_not_keep_the_records_of_the_nodes_it_touches ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.06s
+
+     Running tests/index_prop.rs (/home/user/w11/target-372/debug/build/acetone-graph/0687136a37fa1ba0/out/index_prop-0687136a37fa1ba0)
+
+running 1 test
+test incremental_index_matches_reindex ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.51s
+
+     Running tests/key_declaration.rs (/home/user/w11/target-372/debug/build/acetone-graph/ce35761781d79a61/out/key_declaration-ce35761781d79a61)
+
+running 6 tests
+test a_declaration_may_bring_its_own_repair ... ok
+test a_first_declaration_rebuilds_the_indexes_it_changes ... ok
+test a_declaration_the_records_contradict_is_refused_and_lists_them ... ok
+test a_write_that_contradicts_a_declared_key_is_refused ... ok
+test a_rekey_drops_what_the_record_repeats_of_the_old_key ... ok
+test a_declaration_is_judged_and_leaves_true_indexes ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s
+
+     Running tests/lifecycle.rs (/home/user/w11/target-372/debug/build/acetone-graph/68b0063d86ad7de5/out/lifecycle-68b0063d86ad7de5)
+
+running 10 tests
+test an_empty_root_commit_is_refused_by_default_but_allowed_by_opt_in ... ok
+test a_transaction_whose_ops_net_to_no_change_is_refused ... ok
+test checkout_between_branches_at_the_same_commit_stays_a_noop_for_the_workspace ... ok
+test dirty_checkout_of_a_missing_branch_still_reports_dirty_workspace ... ok
+test nothing_to_commit_error_text_names_the_condition ... ok
+test a_no_change_commit_on_a_clean_workspace_is_refused_by_default ... ok
+test interrupted_checkout_still_guards_other_branches ... ok
+test interrupted_checkout_recovers_by_rerunning_it ... ok
+test open_and_read_work_on_a_read_only_filesystem_copy ... ok
+test open_of_a_fresh_worktree_writes_nothing_and_takes_no_lock ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/merge_commit.rs (/home/user/w11/target-372/debug/build/acetone-graph/d15536c37ffc041e/out/merge_commit-d15536c37ffc041e)
+
+running 7 tests
+test conflicting_merge_reports_conflicts_and_changes_nothing ... ok
+test disjoint_deletions_and_additions_merge_cleanly ... ok
+test merge_refuses_a_dirty_workspace ... ok
+test clean_three_way_merge_creates_a_two_parent_commit ... ok
+test merging_a_descendant_fast_forwards ... ok
+test merge_is_content_deterministic_across_repositories ... ok
+test merging_an_ancestor_is_up_to_date ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/merge_discriminator.rs (/home/user/w11/target-372/debug/build/acetone-graph/60c942b959c3d064/out/merge_discriminator-60c942b959c3d064)
+
+running 7 tests
+test an_unchanged_discriminator_merges_cleanly ... ok
+test dropping_a_discriminator_over_the_other_sides_edges_is_reported ... ok
+test declaring_a_discriminator_over_the_other_sides_edges_is_reported_both_ways ... ok
+test edges_of_a_type_the_side_never_declared_are_reported_both_ways ... ok
+test a_stale_discriminator_blocks_completion_until_repaired_both_ways ... ok
+test renaming_a_discriminator_over_the_other_sides_edges_is_reported ... ok
+test exactly_the_other_sides_edges_are_reported_deterministically ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+
+     Running tests/merge_index_prop.rs (/home/user/w11/target-372/debug/build/acetone-graph/08ccbcb06fe190c7/out/merge_index_prop-08ccbcb06fe190c7)
+
+running 2 tests
+test wrapper_merge_of_an_indexed_repository_survives_reindex_unchanged ... ok
+test merged_indexes_equal_a_from_scratch_reindex ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.52s
+
+     Running tests/merge_lifecycle.rs (/home/user/w11/target-372/debug/build/acetone-graph/f215523cd9b29b59/out/merge_lifecycle-f215523cd9b29b59)
+
+running 8 tests
+test a_stale_merge_head_is_not_re_added_as_a_parent_and_is_cleared ... ok
+test abort_with_no_merge_in_progress_errors ... ok
+test commit_refuses_while_a_graph_violation_remains ... ok
+test abort_recovers_a_half_aborted_state_with_no_merge_head ... ok
+test merge_abort_restores_the_branch_tip_and_clears_state ... ok
+test completion_re_validation_catches_a_merge_that_drops_a_required_property ... ok
+test resolving_a_dangling_edge_by_restoring_the_endpoint_completes_the_merge ... ok
+test resolving_a_dangling_edge_by_deleting_it_completes_the_merge ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/merge_prop.rs (/home/user/w11/target-372/debug/build/acetone-graph/dca511474869727f/out/merge_prop-dca511474869727f)
+
+running 5 tests
+test concurrent_edits_to_the_same_key_conflict ... ok
+test sides_with_other_chunk_parameters_are_refused ... ok
+test disjoint_edits_merge_cleanly_to_the_union ... ok
+test edge_merge_rebuilds_the_reverse_map_to_match_a_direct_build ... ok
+test merge_is_deterministic_and_symmetric ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.67s
+
+     Running tests/merge_regime.rs (/home/user/w11/target-372/debug/build/acetone-graph/9d1490f282942d1a/out/merge_regime-9d1490f282942d1a)
+
+running 3 tests
+test has_dangling_detects_a_missing_endpoint ... ok
+test merging_a_branch_with_itself_is_a_noop ... ok
+test merge_regime ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.28s
+
+     Running tests/merge_resolution_validation.rs (/home/user/w11/target-372/debug/build/acetone-graph/fba580134343f2bc/out/merge_resolution_validation-fba580134343f2bc)
+
+running 8 tests
+test a_stale_merge_head_derives_no_conflicts ... ok
+test mixed_merge_reports_only_cell_conflicts_at_merge_time ... ok
+test completion_refusal_names_the_violations ... ok
+test pure_graph_violation_merge_reports_violations_via_conflicts ... ok
+test repairing_after_resolution_clears_conflicts_and_completes ... ok
+test resolution_surfaces_the_dangling_edge_as_a_structured_conflict ... ok
+test surfaced_violations_are_deterministic ... ok
+test taking_the_side_that_deleted_a_linked_node_is_a_listed_violation ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/merge_stale_key.rs (/home/user/w11/target-372/debug/build/acetone-graph/d3a2b855a054815f/out/merge_stale_key-d3a2b855a054815f)
+
+running 11 tests
+test a_node_added_under_a_dropped_label_is_reported ... ok
+test a_first_declaration_reports_only_nodes_that_contradict_it ... ok
+test a_node_added_on_both_branches_under_different_keys_is_reported ... ok
+test an_unchanged_key_merges_cleanly ... ok
+test a_node_kept_by_resolving_a_conflict_is_reported ... ok
+test nodes_of_other_labels_are_left_alone ... ok
+test a_stale_key_blocks_completion_until_repaired ... ok
+test nodes_the_redeclaring_branch_moved_itself_are_not_stale ... ok
+test a_key_changed_on_both_branches_is_judged_by_the_one_chosen ... ok
+test nodes_written_under_the_old_key_are_reported ... ok
+test exactly_the_nodes_under_the_old_key_are_reported ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.36s
+
+     Running tests/merge_validation.rs (/home/user/w11/target-372/debug/build/acetone-graph/e062ddb7bcf6213e/out/merge_validation-e062ddb7bcf6213e)
+
+running 19 tests
+test a_pre_existing_dangling_edge_is_not_attributed_to_the_merge ... ok
+test a_conforming_value_under_a_retyped_property_merges_cleanly ... ok
+test a_dangling_merge_enters_merge_in_progress_without_advancing_the_branch ... ok
+test a_pre_existing_type_violation_is_not_attributed_to_a_disjoint_merge ... ok
+test a_pre_existing_unique_collision_is_not_attributed_to_a_disjoint_merge ... ok
+test a_rel_retype_merged_over_contradicting_edges_is_a_violation ... ok
+test cross_branch_unique_collision_is_a_conflict ... ok
+test a_single_merge_can_report_both_a_dangling_edge_and_a_unique_collision ... ok
+test deleting_the_edge_source_also_dangles ... ok
+test distinct_unique_values_merge_cleanly ... ok
+test merging_an_indexed_repository_rebuilds_the_index_not_refuses_it ... ok
+test modifying_a_node_to_drop_a_required_property_is_a_conflict ... ok
+test ours_adds_edge_theirs_deletes_endpoint_is_a_dangling_conflict ... ok
+test retyping_alone_flags_an_untouched_pre_existing_node ... ok
+test repository_merge_of_an_indexed_repo_commits_and_stays_fsck_clean ... ok
+test schema_retyping_flags_a_node_whose_value_contradicts_the_new_type ... ok
+test resolving_a_cell_conflict_on_an_indexed_property_keeps_the_index_consistent ... ok
+test schema_tightening_flags_a_pre_existing_node_missing_the_new_required_property ... ok
+test validation_is_deterministic ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+
+     Running tests/merge_wrapper.rs (/home/user/w11/target-372/debug/build/acetone-graph/3ad5c1283375eae9/out/merge_wrapper-3ad5c1283375eae9)
+
+running 10 tests
+test concurrent_edge_property_edits_conflict_on_the_edges_map ... ok
+test divergent_schema_declarations_conflict_on_the_schema_map ... ok
+test criss_cross_merge_base_is_the_smallest_manifest ... ok
+test edge_delete_versus_modify_is_a_whole_record_conflict ... ok
+test merging_an_unknown_hash_is_an_unresolved_refspec ... ok
+test merging_a_bare_commit_hash_resolves_like_a_branch ... ok
+test merging_into_a_non_main_branch_advances_only_that_branch ... ok
+test merging_into_an_unborn_branch_adopts_theirs_wholesale ... ok
+test a_criss_cross_merges_the_same_whatever_the_commit_hashes ... ok
+test deep_chain_merge_base_is_the_fork_point ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.11s
+
+     Running tests/migrate.rs (/home/user/w11/target-372/debug/build/acetone-graph/21e10fb27107243c/out/migrate-21e10fb27107243c)
+
+running 11 tests
+test migrate_refuses_a_dirty_workspace ... ok
+test migrate_reports_a_non_commit_ref_target ... ok
+test migrate_refuses_a_signed_tag_without_moving_anything ... ok
+dangling tree 983ee32e6880ba8f322003b88190b1b01ab84190
+dangling blob 21b71deda731483ac2bb7b6204969f240efad0f9
+dangling tree b5cc9a13a2e18dbfb5c56b8e87461a74f70df079
+dangling tree 3fdcadc4aff49d719e510ddb6ee1d14356a73b9b
+dangling tree 6201766f98b7307ef5ab7a7996535cd827ffc36e
+dangling tree e21feed25bd56615e5bf2fca60288d7ea2f48b88
+dangling tree 0482a2ab4cc106ca8b107f7d116568d38a23448f
+dangling blob 11d88cc8a0194cf1f8f6767b0f2908d745a5c3b7
+dangling tree 3fdcadc4aff49d719e510ddb6ee1d14356a73b9b
+dangling tree 6201766f98b7307ef5ab7a7996535cd827ffc36e
+dangling blob 6b5018a0db078849d73bbb782113f16bda519068
+dangling tree 983ee32e6880ba8f322003b88190b1b01ab84190
+dangling tree b5cc9a13a2e18dbfb5c56b8e87461a74f70df079
+dangling tree e21feed25bd56615e5bf2fca60288d7ea2f48b88
+dangling tree f03f04b32767bf9099a34a9fa806d0e5c22b12a5
+test migrate_leaves_a_virtual_workspace_virtual ... ok
+dangling blob 3034b52a884a6cdff022fec7f33d76e1a593edec
+dangling tree 6c645f30daa1214bd27ed90bcd30e6cbfed39954
+dangling tree 7527d19faebe320af6764d89c969073bc0b706a4
+dangling tree 7ae08352a9c0a5fc5f3a2e63222de95c8dcb0e6f
+dangling tree 7c684acb11f206352d8b9e1fe0dd2a2ceac2eb86
+dangling tree 983ee32e6880ba8f322003b88190b1b01ab84190
+dangling tree b510b4a7c831f65c2a9f0f99776f790a54d9fe52
+dangling tree cb23ddbc8e801fda7b96c180a55e6b310e4249b5
+dangling tree f5cbae186c6de296a845fc73b419cc7f4da8c3cc
+dangling tree 983ee32e6880ba8f322003b88190b1b01ab84190
+dangling tree 3cf0545330a6e5c29d9b0e18cafeffd8986c6cd7
+dangling blob e020309fde4c39c5c9e113ae18e42aa6002be43f
+dangling tree 6cf1c8b11178b1340663604593f2de51d9c9ba2b
+dangling tree 6d743cdbd983859eb40ba4970f3c953f998feb4d
+dangling tree 7bfa583c96c3ede42bb543b79c5b93af1dcdcb75
+dangling tree 0899707571cf76f0471019f9f4d16997debdfd26
+dangling tree 983ee32e6880ba8f322003b88190b1b01ab84190
+dangling blob baed8d94c33ff3aa7d00962fb20828f656ec8f00
+dangling tree 7c684acb11f206352d8b9e1fe0dd2a2ceac2eb86
+test interrupted_swing_is_detected_and_recovered_to_fully_new ... ok
+test migrate_rewrites_a_merge_commit_remapping_both_parents ... ok
+test migrate_rewrites_nested_tag_chains ... ok
+test migrate_rewrites_annotated_tag_objects_preserving_metadata ... ok
+test recovery_refuses_a_swing_whose_target_names_no_object ... ok
+dangling tree 3c312e5565c71d4e354f2285ac5dc7a76f9c69c6
+dangling tree 956da4f60f8ee89f2f1504c6ec95363fdbdf3d4a
+dangling tree 983ee32e6880ba8f322003b88190b1b01ab84190
+dangling blob c05cb100da5162b195365c264c52c16f245426fd
+dangling tree c7112ff433641e605158e1c1d4f2327f7b495cd2
+dangling tree ce230f88f6be6a1a2f440f01366b34df3af0cc3f
+dangling tree e1fe10c74c86ad82d5e0c4ca46ee4581ffde875e
+dangling tree ebdb77fe24276e4f9616dd05fb9ed787cd6d77ed
+test recovery_refuses_a_ref_moved_while_the_migration_lay_interrupted ... ok
+test rechunk_migration_rewrites_history_preserving_data_and_metadata ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+     Running tests/migrate_safety.rs (/home/user/w11/target-372/debug/build/acetone-graph/ffcc4c3d26d7a779/out/migrate_safety-ffcc4c3d26d7a779)
+
+running 11 tests
+test an_error_after_a_resume_tells_of_it ... ok
+test a_finished_swing_does_not_hold_back_other_worktrees ... ok
+test a_linked_worktrees_anchor_follows_its_workspace ... ok
+test every_ref_that_holds_another_worktrees_work_counts ... ok
+test migrate_refuses_a_resolved_merge ... ok
+test backup_refs_keep_the_old_history_and_restore_it ... ok
+test migrate_refuses_while_another_worktree_has_a_workspace ... ok
+test resuming_refuses_a_resolved_merge ... ok
+test writers_during_the_rewrite_do_not_slip_past ... ok
+test resuming_does_not_strand_another_worktree ... ok
+test an_interrupted_migration_resumes_from_any_point ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.89s
+
+     Running tests/property_types.rs (/home/user/w11/target-372/debug/build/acetone-graph/35222fd2e360c7e4/out/property_types-35222fd2e360c7e4)
+
+running 12 tests
+test a_disc_named_record_property_is_checked_in_both_positions ... ok
+test a_wrongly_typed_edge_property_is_refused_at_save ... ok
+test a_retype_and_its_backfill_land_in_one_transaction ... ok
+test changing_a_discriminator_over_existing_edges_is_refused ... ok
+test declaring_a_discriminator_while_replacing_the_stored_edges_lands ... ok
+test declaring_a_new_type_with_a_discriminator_over_stored_edges_is_refused ... ok
+test deleting_the_violating_edge_in_the_retype_transaction_lands ... ok
+test an_unrelated_schema_change_does_not_re_judge_a_pre_existing_breach ... ok
+test retyping_a_key_around_existing_data_is_refused ... ok
+test retyping_a_record_property_around_existing_data_is_refused ... ok
+test retyping_a_rel_property_around_existing_edges_is_refused ... ok
+test renaming_a_discriminated_type_with_edges_still_lands ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/reader_isolation.rs (/home/user/w11/target-372/debug/build/acetone-graph/bdf6574fb8beb4b2/out/reader_isolation-bdf6574fb8beb4b2)
+
+running 8 tests
+test reads_during_a_clean_merge_see_the_pre_or_post_state ... ok
+test reads_during_a_conflicted_merge_and_its_abort_see_the_pre_or_post_state ... ok
+test a_reader_keeps_a_replaced_version_through_gc ... ok
+test reads_proceed_and_see_the_pre_state_while_a_write_transaction_holds_the_lock ... ok
+test window_abort_merge_merge_head_delete_before_workspace_reset ... ok
+test window_conflicted_merge_workspace_before_merge_head ... ok
+test window_merge_completion_branch_before_merge_head_delete ... ok
+test reads_during_gc_succeed_and_see_unchanged_data ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+
+     Running tests/referential_integrity.rs (/home/user/w11/target-372/debug/build/acetone-graph/56369f8858aa8583/out/referential_integrity-56369f8858aa8583)
+
+running 6 tests
+test deleting_a_node_that_is_an_edge_source_is_rejected ... ok
+test deleting_a_node_and_its_incident_edge_together_succeeds ... ok
+test deleting_a_node_with_an_incident_edge_target_is_rejected ... ok
+test putting_an_edge_to_a_missing_node_is_rejected ... ok
+test only_the_last_write_of_an_edge_counts ... ok
+test completing_a_merge_whose_resolution_dangles_an_edge_is_rejected ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/repository.rs (/home/user/w11/target-372/debug/build/acetone-graph/650ec228d99f6f3a/out/repository-650ec228d99f6f3a)
+
+running 43 tests
+Preparing worktree (detached HEAD 27746f7)
+Preparing worktree (detached HEAD 27746f7)
+Preparing worktree (detached HEAD 6b3c700)
+HEAD is now at 27746f7 seed
+HEAD is now at 27746f7 seed
+HEAD is now at 6b3c700 base
+test a_detached_head_worktree_bootstraps_instead_of_failing ... ok
+Preparing worktree (detached HEAD 08000f0)
+HEAD is now at 08000f0 c1
+test a_detached_worktree_bootstraps_from_its_own_commit_not_the_branch_tip ... ok
+test branch_and_checkout_move_the_workspace ... ok
+test a_linked_worktrees_uncommitted_workspace_survives_git_gc ... ok
+test acetone_gc_prunes_a_removed_worktrees_stale_anchor ... ok
+test changing_a_key_of_a_label_used_only_as_secondary_is_allowed ... ok
+test changing_a_label_key_before_any_data_is_allowed ... ok
+test commit_requires_a_branch_and_rejects_merge_state ... ok
+test changing_a_label_key_over_live_data_is_rejected ... ok
+test commit_advances_branch_and_log_walks_history ... ok
+test delete_branch_removes_the_ref_and_returns_its_tip ... ok
+test delete_branch_refuses_the_checked_out_branch ... ok
+test delete_branch_reports_a_missing_branch ... ok
+test init_creates_empty_workspace_that_reopens ... ok
+test lock_file_lives_in_the_per_worktree_git_dir ... ok
+test diff_classifies_node_and_edge_changes ... ok
+test legacy_workspace_ref_is_adopted_and_migrated ... ok
+test log_all_is_deterministic_and_matches_log_on_linear_history ... ok
+test merge_from_detached_head_reports_no_current_branch_not_dirty ... ok
+test merge_refuses_conflicting_property_and_discriminator_mismatch ... ok
+test open_of_plain_git_repo_reports_no_workspace ... ok
+test mutations_round_trip_and_maintain_edge_symmetry ... ok
+test log_follows_first_parent_but_log_all_sees_every_branch ... ok
+test redeclaring_a_label_with_the_same_key_over_live_data_is_allowed ... ok
+test rekey_moves_a_node_and_its_edges_in_one_commit ... ok
+test rename_into_existing_type_refuses_a_collision_then_merges ... ok
+test rename_between_undeclared_and_disc_free_types_lands ... ok
+test rename_of_an_absent_type_errors ... ok
+test rename_refuses_declared_discriminator_onto_undeclared_edges ... ok
+test rename_refuses_discriminator_regime_mismatch ... ok
+test rename_of_a_parallel_edge_type_preserves_distinct_discriminators ... ok
+test rename_refuses_undeclared_edges_into_a_declared_discriminator ... ok
+test shipped_chunk_profile_is_pinned ... ok
+test snapshots_are_pinned_while_workspace_advances ... ok
+test reordering_a_composite_label_key_over_live_data_is_rejected ... ok
+test rename_rel_type_moves_edges_and_schema_in_one_commit ... ok
+test stale_refs_lock_does_not_block_a_save_that_changes_nothing ... ok
+test transaction_holds_the_single_writer_lock ... ok
+test workspace_advance_is_compare_and_swap ... ok
+test committed_versions_survive_git_gc ... ok
+test worktrees_are_first_class ... ok
+test uncommitted_workspace_survives_git_gc ... ok
+test stale_refs_lock_blocks_a_manifest_changing_workspace_save ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.01s
+
+     Running tests/rewrite_guards.rs (/home/user/w11/target-372/debug/build/acetone-graph/b30d2ca3972406db/out/rewrite_guards-b30d2ca3972406db)
+
+running 4 tests
+test a_rekey_moves_exactly_the_nodes_own_edges ... ok
+test each_impossible_rekey_says_what_is_wrong ... ok
+test both_refuse_uncommitted_changes ... ok
+test both_refuse_a_merge_in_progress ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests/shared_branch.rs (/home/user/w11/target-372/debug/build/acetone-graph/418293c800e18ecc/out/shared_branch-418293c800e18ecc)
+
+running 18 tests
+test a_fast_forward_and_a_migration_record_the_new_tip ... ok
+test a_damaged_worktree_entry_is_named ... ok
+test a_bare_repository_acetone_never_wrote_in_holds_no_branch ... ok
+test a_first_commit_does_not_land_on_somebody_elses ... ok
+test a_head_naming_no_branch_refuses_to_commit_and_gives_its_changes_back ... ok
+test a_co_tenant_graphs_worktrees_share_a_branch_and_cannot_undo_each_other ... ok
+test a_workspace_that_does_not_say_where_it_started_still_commits ... ok
+test a_main_worktree_holds_its_branch_wherever_its_git_directory_is ... ok
+test checkout_refuses_a_branch_another_worktree_holds ... ok
+test a_merge_in_progress_is_not_carried_and_its_branch_must_stand_still ... ok
+test commit_refuses_once_the_branch_has_moved ... ok
+test delete_ref_at_deletes_only_the_expected_value ... ok
+test commit_refuses_when_the_change_is_made_after_the_move ... ok
+test delete_refuses_a_branch_another_worktree_holds ... ok
+test dirty_changes_are_not_carried_to_a_branch_while_their_own_stands ... ok
+test discard_moves_the_workspace_to_the_new_tip ... ok
+test stranded_changes_move_to_a_branch_at_their_start_and_merge ... ok
+test a_first_write_records_its_start_even_while_the_branch_moves ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.08s
+
+     Running tests/tags.rs (/home/user/w11/target-372/debug/build/acetone-graph/560e68ff248a3ed9/out/tags-560e68ff248a3ed9)
+
+running 10 tests
+test create_tag_defaults_to_head_and_writes_an_annotated_tag ... ok
+test create_tag_on_an_unborn_head_reports_no_current_branch ... ok
+test create_tag_message_defaults_to_the_tag_name ... ok
+test an_explicit_empty_message_is_a_validation_error_not_corruption ... ok
+test create_tag_rejects_an_invalid_name_without_leaving_debris ... ok
+test delete_tag_removes_the_ref_and_reports_the_former_target ... ok
+test duplicate_tag_creation_is_refused ... ok
+test tags_lists_short_names_in_order ... ok
+test create_tag_takes_a_refspec_like_branch_creation ... ok
+test co_tenant_tags_land_in_the_graph_namespace_not_the_code_repos ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/undecodable_records.rs (/home/user/w11/target-372/debug/build/acetone-graph/8e497c1d9bdd7443/out/undecodable_records-8e497c1d9bdd7443)
+
+running 6 tests
+test damage_in_every_map_is_reported_for_every_map ... ok
+test many_undecodable_entries_are_named_up_to_a_limit_and_counted ... ok
+test relationship_types_are_checked_when_only_the_relationships_change ... ok
+test what_damage_keeps_from_being_checked_is_named ... ok
+test a_conflict_entry_holding_an_undecodable_key_is_an_error ... ok
+test an_undecodable_entry_in_any_map_is_one_error_naming_the_map ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-lab/d47ed3e789bb1d34/out/acetone_lab-d47ed3e789bb1d34)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/lab.rs (/home/user/w11/target-372/debug/build/acetone-lab/31b12a689e5217d1/out/lab-31b12a689e5217d1)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/registry.rs (/home/user/w11/target-372/debug/build/acetone-lab/c01dc49c12cceed8/out/registry-c01dc49c12cceed8)
+
+running 9 tests
+test indexed_host_count_matches_the_generator ... ok
+test key_properties_are_filterable_and_returnable ... ok
+test certificate_expiry_sweep_is_correct ... ok
+test strict_binding_rejects_an_undeclared_label ... ok
+test lab_graph_builds_deterministically_and_queries_bind_strict ... ok
+test orphaned_software_finds_the_seeded_orphans ... ok
+test supply_chain_blast_radius_traverses_variable_length_deps ... ok
+test the_unindexed_twin_holds_an_identical_graph ... ok
+test twins_match_rejects_a_divergent_graph ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.87s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-model/3db7f7a8362a800f/out/acetone_model-3db7f7a8362a800f)
+
+running 104 tests
+test cbor::tests::canonical_str_cmp_is_length_first ... ok
+test cbor::tests::head_widths_at_every_length_regime_boundary ... ok
+test coerce::tests::a_long_value_is_cut_in_the_message ... ok
+test coerce::tests::a_number_past_the_largest_float_is_refused_and_a_named_infinity_is_not ... ok
+test coerce::tests::a_float_takes_only_the_integers_it_holds_exactly ... ok
+test coerce::tests::already_typed_values_are_kept ... ok
+test coerce::tests::int_widens_to_float_but_not_the_reverse ... ok
+test cbor::tests::boundary_values_one_width_up_are_overlong ... ok
+test coerce::tests::integers_at_the_64_bit_limits ... ok
+test cbor::tests::canonical_str_cmp_matches_encoded_bytes ... ok
+test coerce::tests::null_passes_through_for_any_declared_type ... ok
+test coerce::tests::strings_parse_to_scalar_targets ... ok
+test coerce::tests::unparseable_scalars_and_type_mismatches_error ... ok
+test coerce::tests::coercion_never_merges_integers ... ok
+test display::tests::control_characters_and_ansi_are_neutralised ... ok
+test display::tests::edge_key_renders_endpoints_type_and_discriminator ... ok
+test display::tests::every_value_variant_renders_without_panic ... ok
+test display::tests::labels_render_escaped_and_bracketed ... ok
+test display::tests::node_identity_pairs_label_and_key ... ok
+test display::tests::node_key_renders_via_identity ... ok
+test display::tests::key_tuple_renders_without_debug_internals ... ok
+test display::tests::strings_are_escaped_not_leaked ... ok
+test graph_keys::tests::composite_index_entry_round_trips_and_seek_prefix_nests ... ok
+test graph_keys::tests::edge_prefixes_group_by_endpoint_then_type ... ok
+test graph_keys::tests::index_entry_round_trips_and_prefixes_nest ... ok
+test graph_keys::tests::label_prefix_covers_exactly_that_label ... ok
+test graph_keys::tests::node_key_encoding_is_identical_standalone_and_embedded ... ok
+test graph_keys::tests::node_key_rejects_invalid_identity ... ok
+test graph_keys::tests::node_key_round_trips ... ok
+test graph_keys::tests::prefix_successor_bounds ... ok
+test graph_keys::tests::shared_prefix_rel_types_order_and_group_correctly ... ok
+test keys::tests::bytes_order ... ok
+test keys::tests::chunked_framing ... ok
+test keys::tests::cross_type_order_follows_tags ... ok
+test keys::tests::decoder_enforces_depth_limit ... ok
+test keys::tests::decoder_rejects_malformed_input ... ok
+test keys::tests::decoder_rejects_non_canonical_forms ... ok
+test keys::tests::encoder_rejects_excessive_depth ... ok
+test keys::tests::encoder_rejects_out_of_range_temporal ... ok
+test keys::tests::fixed_width_encodings ... ok
+test keys::tests::float_order ... ok
+test keys::tests::integer_order ... ok
+test keys::tests::list_encoding ... ok
+test keys::tests::list_order_is_lexicographic_with_prefix_first ... ok
+test keys::tests::nan_is_rejected_in_keys ... ok
+test keys::tests::negative_zero_normalises_to_positive_zero ... ok
+test keys::tests::offset_i16_min_is_rejected_without_panicking ... ok
+test keys::tests::round_trips ... ok
+test keys::tests::string_order_is_code_point_order ... ok
+test keys::tests::temporal_order ... ok
+test keys::tests::tuple_order_and_prefix_scans ... ok
+test graph_keys::tests::edge_keys_round_trip_both_directions ... ok
+test manifest::tests::body_field_order_is_canonical ... ok
+test manifest::tests::decode_dispatches_to_the_matching_version ... ok
+test manifest::tests::encoding_is_deterministic ... ok
+test manifest::tests::map_root_reconstructs_prolly_root ... ok
+test manifest::tests::production_build_reads_only_current_format ... ok
+test graph_keys::tests::default_discriminator_sorts_first_within_group ... ok
+test manifest::tests::decode_rejects_invalid_heights_and_hashes ... ok
+test manifest::tests::read_old_write_new_coexistence ... ok
+test manifest::tests::version_is_checked_first ... ok
+test records::tests::decoder_rejects_unsorted_and_duplicate_keys ... ok
+test records::tests::decoder_rejects_unsorted_labels_and_trailing_bytes ... ok
+test records::tests::empty_node_record_is_canonical ... ok
+test records::tests::hostile_declared_counts_do_not_allocate ... ok
+test manifest::tests::version_beyond_u32_is_unsupported_not_mis_dispatched ... ok
+test records::tests::node_record_round_trips ... ok
+test records::tests::property_keys_encode_in_canonical_order_not_string_order ... ok
+test records::tests::secondary_labels_are_normalised ... ok
+test schema::tests::declaration_rules_are_enforced ... ok
+test schema::tests::decode_rejects_unknown_kind_and_wrong_shape ... ok
+test schema::tests::entries_round_trip ... ok
+test schema::tests::int_does_not_admit_a_float ... ok
+test schema::tests::kind_prefixes_partition_the_map ... ok
+test schema::tests::label_field_order_is_canonical ... ok
+test schema::tests::matches_accepts_exactly_its_own_type ... ok
+test schema::tests::null_matches_every_declared_type ... ok
+test schema::tests::of_agrees_with_matches ... ok
+test schema::tests::surrogate_declares_its_own_key_type ... ok
+test schema::tests::type_names_round_trip_and_names_is_complete ... ok
+test values::tests::decoder_enforces_depth_limit ... ok
+test values::tests::decoder_rejects_bad_tag_content ... ok
+test values::tests::decoder_rejects_indefinite_and_unsupported ... ok
+test values::tests::decoder_rejects_integers_out_of_i64_range ... ok
+test values::tests::decoder_rejects_invalid_utf8 ... ok
+test values::tests::decoder_rejects_non_canonical_nan ... ok
+test values::tests::decoder_rejects_non_shortest_floats ... ok
+test values::tests::decoder_rejects_overlong_heads ... ok
+test values::tests::decoder_rejects_retired_tags ... ok
+test values::tests::decoder_rejects_truncation_and_trailing ... ok
+test values::tests::encoder_rejects_excessive_depth ... ok
+test values::tests::encoder_rejects_out_of_range_temporal ... ok
+test manifest::tests::round_trips_with_and_without_conflicts ... ok
+test values::tests::f16_rejects_inexact ... ok
+test manifest::tests::decode_rejects_corrupted_fields ... ok
+test values::tests::nan_payloads_collapse_to_canonical_nan ... ok
+test values::tests::offset_i16_min_is_rejected_without_panicking ... ok
+test values::tests::rfc8949_float_vectors ... ok
+test values::tests::rfc8949_integer_vectors ... ok
+test values::tests::rfc8949_string_bytes_array_vectors ... ok
+test values::tests::round_trips ... ok
+test values::tests::string_head_length_boundaries_round_trip_with_pinned_heads ... ok
+test values::tests::tag_content_errors_preserve_inner_kind ... ok
+test values::tests::f16_conversion_is_exact_for_all_bit_patterns ... ok
+
+test result: ok. 104 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/alloc_bounds.rs (/home/user/w11/target-372/debug/build/acetone-model/9350e12b0326ddd2/out/alloc_bounds-9350e12b0326ddd2)
+
+running 1 test
+test hostile_claimed_counts_decode_or_error_within_a_small_memory_envelope ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/golden.rs (/home/user/w11/target-372/debug/build/acetone-model/b9701fc44cca72f0/out/golden-b9701fc44cca72f0)
+
+running 12 tests
+test golden_keys_temporal ... ok
+test golden_index_entry ... ok
+test golden_keys_scalars ... ok
+test golden_edge_keys ... ok
+test golden_node_keys ... ok
+test golden_node_and_edge_records ... ok
+test golden_values_lists ... ok
+test golden_values_scalars ... ok
+test golden_values_temporal ... ok
+test golden_schema_entries ... ok
+test golden_manifest ... ok
+test golden_keys_tuples_and_lists ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/map_layouts.rs (/home/user/w11/target-372/debug/build/acetone-model/494f5fa484e4593f/out/map_layouts-494f5fa484e4593f)
+
+running 14 tests
+test future_manifest_is_rejected_by_version ... ok
+test decoders_are_total_on_arbitrary_bytes ... ok
+test label_prefix_matches_exactly ... ok
+test edge_record_round_trip ... ok
+test edge_key_round_trip_and_prefixes ... ok
+test index_entry_round_trip ... ok
+test manifest_round_trip_and_determinism ... ok
+test prefix_successor_bounds_extensions ... ok
+test manifest_truncation_always_errors ... ok
+test node_record_round_trip ... ok
+test node_key_round_trip_and_embedding ... ok
+test schema_entry_round_trip ... ok
+test record_mutation_never_aliases ... ok
+test shared_prefix_rel_type_byte_order_is_logical_order ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running tests/prolly_maps.rs (/home/user/w11/target-372/debug/build/acetone-model/ea3937f8f8cef07a/out/prolly_maps-ea3937f8f8cef07a)
+
+running 3 tests
+test label_and_endpoint_prefix_scans_select_exactly ... ok
+test all_maps_round_trip_through_prolly_trees ... ok
+test manifest_hash_is_deterministic_and_history_independent ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/properties.rs (/home/user/w11/target-372/debug/build/acetone-model/72e8952be14a67da/out/properties-72e8952be14a67da)
+
+running 11 tests
+test hostile_temporal_fields_never_panic ... ok
+test decoders_never_panic ... ok
+test key_decoding_accepts_only_canonical_bytes ... ok
+test decoders_survive_truncation ... ok
+test key_round_trip ... ok
+test value_decoding_accepts_only_canonical_bytes ... ok
+test key_byte_order_is_logical_order ... ok
+test value_encoding_is_injective_under_mutation ... ok
+test value_round_trip ... ok
+test key_encoding_is_injective ... ok
+test key_tuple_prefix_is_byte_prefix ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-prolly/34cf079d659ff931/out/acetone_prolly-34cf079d659ff931)
+
+running 18 tests
+test chunker::tests::default_params_are_valid ... ok
+test chunker::tests::gear_table_is_pinned ... ok
+test chunker::tests::params_validation_rejects_out_of_range ... ok
+test node::tests::bad_digest_width_is_corrupt ... ok
+test node::tests::empty_leaf_is_valid_and_empty_inner_is_not ... ok
+test node::tests::huge_declared_count_is_corrupt_without_allocation ... ok
+test node::tests::huge_declared_length_is_corrupt ... ok
+test node::tests::inner_round_trips ... ok
+test node::tests::leaf_round_trips ... ok
+test node::tests::trailing_bytes_are_corrupt ... ok
+test node::tests::truncation_anywhere_is_corrupt_not_panic ... ok
+test node::tests::unsorted_or_duplicate_keys_are_corrupt ... ok
+test node::tests::wrong_level_tag_is_corrupt ... ok
+test walk::tests::a_non_finite_product_is_refused_not_saturated ... ok
+test walk::tests::plausible_estimates_pass_through ... ok
+test chunker::tests::chunking_is_deterministic ... ok
+test chunker::tests::chunking_resynchronises_after_boundary ... ok
+test chunker::tests::chunk_sizes_respect_bounds_and_target ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/anchors.rs (/home/user/w11/target-372/debug/build/acetone-prolly/c96a4fee0dae21ec/out/anchors-c96a4fee0dae21ec)
+
+running 5 tests
+test empty_tree_has_exactly_one_chunk ... ok
+test accumulator_reuse_skips_shared_subtrees ... ok
+test reachable_set_is_exactly_the_written_set ... ok
+test walk_reads_only_internal_nodes ... ok
+test a_walker_gives_each_version_its_own_set_and_reads_shared_nodes_once ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+     Running tests/corruption.rs (/home/user/w11/target-372/debug/build/acetone-prolly/6df1ac14554cb92e/out/corruption-6df1ac14554cb92e)
+
+running 14 tests
+test arbitrary_root_bytes_never_panic ... ok
+test diff_and_merge_report_damage ... ok
+test donor_leaf_above_victim_range_is_corrupt_not_absent ... ok
+test dangling_references_are_missing_chunk_errors ... ok
+test forged_root_height_is_detected ... ok
+test oversized_stored_chunk_is_a_store_error_not_an_allocation ... ok
+test key_order_forgeries_are_detected ... ok
+test count_mutations_are_detected ... ok
+test self_referencing_node_cannot_trap_a_walk ... ok
+test pristine_fixture_exercises_clean ... ok
+test random_byte_flips_never_panic ... ok
+test wrong_but_well_formed_child_is_detected ... ok
+test level_tag_mutations_are_detected ... ok
+test truncations_and_trailing_bytes_are_detected ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.70s
+
+     Running tests/diff_props.rs (/home/user/w11/target-372/debug/build/acetone-prolly/40ad61143be8766b/out/diff_props-40ad61143be8766b)
+
+running 7 tests
+test diff_cost_is_proportional_to_change_not_size ... ok
+test diff_handles_height_mismatch ... ok
+test diff_streams_lazily ... ok
+test equal_roots_diff_empty_without_reads ... ok
+test diff_matches_reference_and_is_ordered ... ok
+test diff_applied_reproduces_target ... ok
+test diff_is_symmetric_inverse ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.50s
+
+     Running tests/git_store.rs (/home/user/w11/target-372/debug/build/acetone-prolly/e6b7a23600ba2a23/out/git_store-e6b7a23600ba2a23)
+
+running 4 tests
+test unanchored_chunks_are_pruned_demonstrating_the_contract ... ok
+test cross_store_determinism_memstore_vs_gitstore ... ok
+test full_lifecycle_over_git ... ok
+test anchored_commit_is_fsck_connected_and_survives_gc ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/golden.rs (/home/user/w11/target-372/debug/build/acetone-prolly/3485465f321cbee8/out/golden-3485465f321cbee8)
+
+running 4 tests
+test golden_shipped_profile_small_map_matches_default_profile ... ok
+test golden_leaf_node_and_root_hash ... ok
+test golden_inner_node_and_root_hash ... ok
+test golden_shipped_profile_inner_node_and_root_hash ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/history_independence.rs (/home/user/w11/target-372/debug/build/acetone-prolly/00fe1a983dfbf6c6/out/history_independence-00fe1a983dfbf6c6)
+
+running 12 tests
+test chunk_params_are_format_defining ... ok
+test deleting_all_but_an_only_child_leaf_gives_a_leaf_root ... ok
+test deep_tree_histories_converge ... ok
+test all_routes_to_empty_agree ... ok
+test long_keys_converge_under_tiny_chunks ... ok
+test histories_converge_under_non_default_params ... ok
+test same_content_same_root_across_stores ... ok
+test mutate_then_revert_restores_root ... ok
+test sorted_build_refuses_keys_out_of_order ... ok
+test histories_converge_on_bulk_load_root ... ok
+test deleting_a_range_matches_a_fresh_build ... ok
+test sorted_build_matches_bulk_load ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.25s
+
+     Running tests/merge_props.rs (/home/user/w11/target-372/debug/build/acetone-prolly/bb6c48c2f691aa22/out/merge_props-bb6c48c2f691aa22)
+
+running 13 tests
+test divergent_adds_conflict_with_no_base_value ... ok
+test divergent_puts_conflict_and_key_is_excluded ... ok
+test delete_vs_modify_conflicts ... ok
+test identical_changes_are_clean ... ok
+test clean_merge_of_disjoint_batches_equals_direct_application ... ok
+test merge_of_identical_sides_is_that_side ... ok
+test merge_cost_is_proportional_to_changes ... ok
+test one_sided_change_is_taken ... ok
+test params_mismatch_is_a_typed_error ... ok
+test swapping_sides_swaps_only_the_sides ... ok
+test merge_is_deterministic_across_builds_and_stores ... ok
+test merged_leading_deletions_match_a_fresh_build ... ok
+test merge_matches_reference_semantics ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.23s
+
+     Running tests/pack_on_write.rs (/home/user/w11/target-372/debug/build/acetone-prolly/85a3150426fd659d/out/pack_on_write-85a3150426fd659d)
+
+running 3 tests
+test recorded_pairs_link_new_chunks_to_old_chunks ... ok
+test recording_produces_the_same_tree_as_apply_batch ... ok
+test recorded_predecessors_drive_consolidation_deltas ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/tree_ops.rs (/home/user/w11/target-372/debug/build/acetone-prolly/f0e12a7adcac6f66/out/tree_ops-f0e12a7adcac6f66)
+
+running 13 tests
+test bulk_load_duplicate_keys_last_wins ... ok
+test empty_map_round_trips ... ok
+test duplicate_ops_last_one_wins_and_empty_batch_is_identity ... ok
+test everything_deleted_returns_canonical_empty_root ... ok
+test batch_loads_only_affected_paths ... ok
+test oversized_entry_is_rejected_not_truncated ... ok
+test batch_apply_matches_bulk_load_of_result ... ok
+test point_get_touches_only_one_path ... ok
+test scan_bounds_between_keys_and_outside_key_space ... ok
+test small_map_get_and_scan ... ok
+test range_scans_match_btreemap_semantics ... ok
+test large_map_spans_multiple_levels ... ok
+test random_range_scans_match_reference_both_directions ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/verify.rs (/home/user/w11/target-372/debug/build/acetone-prolly/533e6418021d7964/out/verify-533e6418021d7964)
+
+running 19 tests
+test arbitrary_root_bytes_never_panic ... ok
+test apply_batch_tree_is_clean ... ok
+test empty_tree_is_clean ... ok
+test every_walk_refuses_a_node_with_keys_below_its_position ... ok
+test first_child_spine_bound_is_inherited ... ok
+test deleted_leaf_is_missing_and_named ... ok
+test garbage_leaf_is_corrupt_and_named ... ok
+test corrupt_inner_node_is_corrupt_and_named ... ok
+test oversized_stored_chunk_reads_as_corrupt ... ok
+test deleted_inner_node_is_missing_and_hides_only_its_subtree ... ok
+test missing_and_corrupt_are_reported_distinctly_in_one_pass ... ok
+test self_referencing_inner_node_cannot_trap_the_walk ... ok
+test shared_subtree_diamond_is_caught_and_terminates ... ok
+test missing_root_is_one_missing_fault_naming_it ... ok
+test pristine_tree_is_clean ... ok
+test wrong_but_well_formed_leaf_is_corrupt_via_boundary_claim ... ok
+test verifier_reads_leaves_that_anchoring_only_addresses ... ok
+test random_byte_flips_never_panic ... ok
+test truncation_anywhere_is_corrupt_not_panic ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.90s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-store/166b43417eef0965/out/acetone_store-166b43417eef0965)
+
+running 32 tests
+test consolidate::tests::chain_orders_bases_first_regardless_of_input_order ... ok
+test consolidate::tests::a_hint_cycle_is_broken_and_every_object_emitted ... ok
+test consolidate::tests::a_base_pointing_at_a_missing_object_is_dropped ... ok
+test consolidate::tests::duplicate_oid_in_input_collapses_to_one_node ... ok
+test consolidate::tests::long_chains_are_capped_with_whole_anchors ... ok
+test consolidate::tests::pack_stem_validation_accepts_only_what_consolidation_writes ... ok
+test consolidate::tests::idx_oids_rejects_a_non_v2_index ... ok
+test consolidate::tests::idx_oids_round_trips_our_own_index ... ok
+test expire::tests::a_touch_that_gc_did_not_see_does_not_count ... ok
+test expire::tests::putting_an_object_back_leaves_a_new_copy_alone ... ok
+test git::tests::empty_message_is_rejected_even_with_trailers ... ok
+test git::tests::message_text_may_not_set_a_reserved_trailer ... ok
+test git::tests::message_without_trailers_is_normalised_to_one_newline ... ok
+test git::tests::ref_name_validation_requires_refs_namespace ... ok
+test git::tests::signature_blocks_of_every_git_format_are_detected ... ok
+test git::tests::trailer_validation_rules ... ok
+test git::tests::trailers_form_the_final_paragraph ... ok
+test pack::tests::choose_delta_rejects_non_verifying_base ... ok
+test pack::tests::delta_is_small_for_single_record_edit ... ok
+test expire::tests::a_ref_moved_during_the_walk_keeps_its_object ... ok
+test pack::tests::delta_round_trips_on_degenerate_inputs ... ok
+test pack::tests::delta_round_trips_on_arbitrary_bytes ... ok
+test pack::tests::delta_round_trips_on_edited_chunks ... ok
+test pack::tests::u32_base_size_guard_boundary ... ok
+test read_cache::tests::it_keeps_what_is_used_and_stays_within_its_bound ... ok
+test store::signature_tests::fields_are_capped_at_1024_bytes ... ok
+test store::signature_tests::parse_trims_both_fields ... ok
+test store::signature_tests::surrounding_whitespace_is_refused ... ok
+test store::signature_tests::the_neutral_identity_is_valid ... ok
+test pack::tests::git_reads_back_self_contained_pack ... ok
+test expire::tests::a_touch_during_the_deletion_saves_the_object ... ok
+test consolidate::tests::a_very_long_chain_caps_without_overflowing_the_stack ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+
+     Running tests/chunks.rs (/home/user/w11/target-372/debug/build/acetone-store/1be717e51605ab21/out/chunks-1be717e51605ab21)
+
+running 11 tests
+test get_on_non_blob_object_is_error_not_none ... ok
+test empty_chunk_round_trips ... ok
+test get_absent_is_none_not_error ... ok
+test corrupt_loose_object_is_error_not_panic ... ok
+test hash_hex_and_bytes_round_trip ... ok
+test put_get_round_trip ... ok
+test put_rejects_oversized_and_accepts_exact_cap ... ok
+test put_is_content_addressed_and_idempotent ... ok
+test remembered_reads_are_the_checked_ones ... ok
+test put_batch_matches_individual_puts ... ok
+test get_rejects_oversized_object_before_materialising ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/commits.rs (/home/user/w11/target-372/debug/build/acetone-store/a36d96a28ac9f37f/out/commits-a36d96a28ac9f37f)
+
+running 31 tests
+test an_injected_committer_is_refused_like_an_author ... ok
+test anchoring_a_missing_object_is_rejected ... ok
+test anchoring_a_non_blob_is_rejected ... ok
+test commit_round_trip_with_trailers ... ok
+test commit_round_trip_without_trailers ... ok
+test commit_whose_tree_lacks_manifest_is_corrupt ... ok
+test commit_with_missing_manifest_blob_is_corrupt ... ok
+test anchors_are_deduplicated_and_order_insensitive ... ok
+test create_commit_is_idempotent_apart_from_time ... ok
+test empty_message_is_rejected ... ok
+test invalid_signatures_are_rejected ... ok
+test invalid_trailers_are_rejected ... ok
+test commits_that_share_anchors_share_the_reads ... ok
+test oversized_manifest_is_rejected_on_create ... ok
+test parent_chain_round_trips ... ok
+test peel_tag_follows_annotated_tags_to_the_commit ... ok
+test commit_and_workspace_trees_namespace_machine_entries_under_acetone ... ok
+test read_absent_commit_is_none ... ok
+test read_commit_on_blob_is_wrong_kind_error ... ok
+test read_commit_exposes_author_and_committer ... ok
+test readers_ignore_unknown_tree_entries ... ok
+test rewrite_commit_rejects_empty_message ... ok
+test signature_parse_accepts_git_author_form ... ok
+test signature_parse_refuses_malformed_and_injected_identities ... ok
+test oversized_manifest_in_hostile_commit_is_rejected_on_read ... ok
+test signature_validate_matches_the_write_path ... ok
+test syntactically_broken_commit_object_is_error_not_panic ... ok
+test workspace_anchors_distinguishes_shapes_and_rejects_commits ... ok
+test workspace_tree_without_chunks_entry_is_tree_unanchored ... ok
+test anchored_commit_round_trips_and_reads_ignore_the_anchor_tree ... ok
+test rewrite_commit_preserves_identity_message_and_changes_the_tree ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/consolidate.rs (/home/user/w11/target-372/debug/build/acetone-store/0f9e7e2f7efd4c2f/out/consolidate-0f9e7e2f7efd4c2f)
+
+running 20 tests
+test a_pack_holding_an_object_under_the_wrong_address_is_kept ... ok
+test a_pack_another_graph_needs_is_kept ... ok
+test a_pack_with_a_damaged_index_is_kept ... ok
+test a_pack_with_a_damaged_unreachable_object_is_kept ... ok
+test a_later_consolidation_supersedes_the_earlier_pack ... ok
+test a_pack_without_an_index_is_kept_while_reachable_objects_are_missing ... ok
+test a_verifying_handle_rejects_contents_that_do_not_hash_to_the_address ... ok
+test a_tampered_pack_stem_cannot_reach_outside_objects_pack ... ok
+test a_run_that_fails_while_unpacking_leaves_its_new_pack_tracked ... ok
+test a_damaged_installed_pack_is_replaced_before_loose_copies_go ... ok
+test an_object_in_several_retired_packs_is_unpacked_once ... ok
+test an_orphan_pack_left_by_an_interrupted_supersede_is_retired_next_run ... ok
+test consolidation_heals_a_pack_present_without_its_index ... ok
+test consolidation_without_hints_stores_whole_and_preserves_bytes ... ok
+test consolidation_is_representation_only_on_a_sha256_repo ... ok
+test second_consolidation_does_not_truncate_the_live_pack ... ok
+test replacement_refs_change_neither_reads_nor_consolidation ... ok
+test consolidation_is_representation_only_and_deltifies ... ok
+test re_consolidating_an_unchanged_repo_is_a_stable_no_op ... ok
+test unreachable_objects_in_a_retired_pack_are_written_out_loose ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
+
+     Running tests/expire.rs (/home/user/w11/target-372/debug/build/acetone-store/0d891fa0788e5935/out/expire-0d891fa0788e5935)
+
+running 19 tests
+test a_repository_whose_objects_are_precious_loses_none ... ok
+test a_file_staged_in_an_index_is_kept ... ok
+test a_long_lived_writer_does_not_trust_a_pack_that_is_gone ... ok
+test an_interrupted_deletion_is_finished_by_the_next_run ... ok
+test a_commit_that_acetones_own_records_name_is_kept ... ok
+test beside_code_what_a_retired_pack_held_goes_too ... ok
+test an_unreachable_object_goes_after_the_grace_period_and_not_before ... ok
+test both_the_file_and_the_first_sighting_must_be_old ... ok
+test leftover_files_go_and_others_stay ... ok
+test beside_code_only_acetones_own_objects_go ... ok
+test nothing_is_deleted_while_a_needed_object_is_missing ... ok
+test nothing_is_deleted_while_a_pack_has_a_damaged_index ... ok
+test storing_an_object_again_starts_its_grace_period_again ... ok
+test the_grace_period_can_be_changed_or_the_deletion_turned_off ... ok
+test the_log_of_a_private_ref_keeps_nothing_and_stays_valid ... ok
+test what_a_young_object_refers_to_is_kept ... ok
+test what_a_packed_unreachable_object_refers_to_is_kept ... ok
+test whatever_git_still_names_is_kept ... ok
+test a_writer_beside_gc_never_loses_what_it_stored ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.13s
+
+     Running tests/interop.rs (/home/user/w11/target-372/debug/build/acetone-store/635d5f76ed3dc3fc/out/interop-635d5f76ed3dc3fc)
+
+running 5 tests
+test hostile_repo_local_config_is_not_honoured ... ok
+test anchored_chunks_survive_gc_and_unanchored_ones_are_pruned ... ok
+test sha256_store_round_trips_and_interops_with_git ... ok
+test mirror_clone_transfers_anchored_chunks_but_not_unanchored_ones ... ok
+test git_fsck_is_clean_and_log_shows_the_commit ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/pack_check.rs (/home/user/w11/target-372/debug/build/acetone-store/38fa946a681bf3ed/out/pack_check-38fa946a681bf3ed)
+
+running 7 tests
+test a_store_without_a_pack_directory_gives_no_fault ... ok
+test an_index_made_for_another_pack_is_named ... ok
+test a_damaged_pack_in_a_borrowed_store_is_named ... ok
+test git_rebuilds_a_damaged_index_from_its_pack ... ok
+test sound_packs_and_other_files_give_no_fault ... ok
+test a_pack_or_index_without_its_other_half_is_named ... ok
+test each_kind_of_damage_names_the_one_file ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/refs.rs (/home/user/w11/target-372/debug/build/acetone-store/05c21114fad6f0ab/out/refs-05c21114fad6f0ab)
+
+running 21 tests
+test concurrent_writer_simulation_two_handles ... ok
+test create_fails_if_ref_exists ... ok
+test create_fails_if_ref_exists_even_with_the_same_value ... ok
+test create_update_read_round_trip ... ok
+test any_worktree_has_ref_sees_a_linked_worktrees_private_ref ... ok
+test invalid_ref_names_are_rejected ... ok
+test named_head_pointer_reads_sets_and_peels_like_git_head ... ok
+test read_absent_ref_is_none ... ok
+test a_damaged_ref_file_is_not_repeated_in_full_in_the_error ... ok
+test racing_creators_exactly_one_wins ... ok
+test stale_expected_value_is_rejected ... ok
+test symbolic_ref_cycle_is_a_typed_error_not_a_hang ... ok
+test symbolic_ref_is_error_not_value ... ok
+test write_refs_atomic_create_fails_when_the_ref_exists_even_value_equal ... ok
+test update_of_absent_ref_is_rejected ... ok
+test write_refs_atomic_moves_nothing_when_a_precondition_fails ... ok
+test write_refs_atomic_names_the_absent_ref_that_should_exist ... ok
+test symbolic_refs_are_listed_separately_and_resolve ... ok
+test write_refs_atomic_rejects_invalid_names_before_taking_locks ... ok
+test write_refs_atomic_swings_all_refs_together ... ok
+test a_ref_that_cannot_be_locked_is_a_backend_error_that_gives_the_reason ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/tags.rs (/home/user/w11/target-372/debug/build/acetone-store/667b304fd112c1ac/out/tags-667b304fd112c1ac)
+
+running 9 tests
+test create_tag_refuses_a_message_carrying_a_signature_block ... ok
+test create_tag_refuses_an_absent_target_and_an_empty_message ... ok
+test read_tag_decodes_a_git_created_annotated_tag ... ok
+test read_tag_is_none_for_non_tags_and_absent_objects ... ok
+test rewrite_tag_refuses_a_signed_tag ... ok
+test rewrite_tag_requires_the_new_target_to_exist ... ok
+test ssh_and_x509_signed_tags_are_detected_and_refused ... ok
+test create_tag_writes_an_annotated_tag_git_can_read ... ok
+test rewrite_tag_preserves_metadata_and_repoints_the_target ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running unittests src/lib.rs (/home/user/w11/target-372/debug/build/acetone-tck/4b0efe0e0acb6c4b/out/acetone_tck-4b0efe0e0acb6c4b)
+
+running 31 tests
+test classify::tests::a_string_does_not_excuse_a_refusal ... ok
+test classify::tests::a_wrong_side_effect_count_fails ... ok
+test classify::tests::accepting_a_query_the_tck_refuses_is_a_failure ... ok
+test classify::tests::create_side_effects_are_verified ... ok
+test classify::tests::a_query_acetone_accepts_is_run_whatever_its_names ... ok
+test classify::tests::created_then_deleted_node_nets_out ... ok
+test classify::tests::deferred_syntax_is_found_by_its_shape ... ok
+test classify::tests::duplicate_label_token_counts_once ... ok
+test classify::tests::deferred_syntax_is_unsupported_not_failed ... ok
+test classify::tests::null_valued_property_is_not_counted ... ok
+test classify::tests::parser_rejection_passes_expected_syntax_error ... ok
+test classify::tests::delete_of_a_node_with_a_property_removes_it ... ok
+test classify::tests::execution_verifies_results ... ok
+test classify::tests::refusing_a_valid_write_is_a_failure ... ok
+test classify::tests::refusing_with_another_error_is_unsupported ... ok
+test expected::tests::entity_matching_is_structural_never_by_id ... ok
+test classify::tests::setup_graph_and_overwrite_counts_both_sides ... ok
+test classify::tests::valid_query_that_fails_to_parse_is_a_failure ... ok
+test expected::tests::entity_notation_parses ... ok
+test expected::tests::integer_and_float_expectations_are_distinct ... ok
+test expected::tests::parses_the_scalar_notation ... ok
+test expected::tests::path_orientation_is_verified ... ok
+test expected::tests::row_multiset_comparison_cannot_over_credit ... ok
+test expected::tests::string_cells_use_cypher_escapes ... ok
+test expected::tests::skewed_rows_and_deep_nesting_are_malformed ... ok
+test page::tests::numbers_and_names_read_as_the_page_shows_them ... ok
+test expected::tests::undirected_path_step_is_flagged_unsupported ... ok
+test page::tests::a_missing_repeated_or_misplaced_marker_is_refused ... ok
+test vocabulary::tests::unknown_steps_are_none ... ok
+test vocabulary::tests::matches_the_core_vocabulary ... ok
+test page::tests::update_replaces_the_blocks_and_keeps_the_prose ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/bin/tck_runner.rs (/home/user/w11/target-372/debug/build/acetone-tck/1dfc08e647318137/out/tck_runner-1dfc08e647318137)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/control_queries.rs (/home/user/w11/target-372/debug/build/acetone-tck/6aef99b1ffa5cecd/out/control_queries-6aef99b1ffa5cecd)
+
+running 3 tests
+test control_query_mismatch_is_a_failure ... ok
+test control_query_reduces_to_its_own_check ... ok
+test merge_relationship_control_scenarios_pass ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running tests/harness.rs (/home/user/w11/target-372/debug/build/acetone-tck/e991e4e50c3792c6/out/harness-e991e4e50c3792c6)
+
+running 6 tests
+test normalisation_never_rewrites_docstring_content ... ok
+test the_manual_includes_the_conformance_statement ... ok
+test leading_and_normalisation_touches_exactly_the_known_sites ... ok
+test the_conformance_statement_is_current ... ok
+test report_serialises_and_summarises ... ok
+test whole_corpus_loads_and_classifies ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.72s
+
+     Running tests/read_fixtures.rs (/home/user/w11/target-372/debug/build/acetone-tck/8e11b71feadc8497/out/read_fixtures-8e11b71feadc8497)
+
+running 3 tests
+test read_scenario_with_unbuildable_setup_stays_unsupported ... ok
+test read_scenario_with_wrong_table_fails ... ok
+test read_scenarios_with_setup_pass ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+   Doc-tests acetone_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests acetone_core
+
+running 2 tests
+test crates/acetone-core/src/lib.rs - (line 20) - compile ... ok
+test crates/acetone-core/src/lib.rs - GraphError (line 68) ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.83s; merged doctests compilation took 0.82s
+   Doc-tests acetone_cypher
+
+running 2 tests
+test crates/acetone-cypher/src/session.rs - session (line 11) - compile ... ok
+test crates/acetone-cypher/src/exec/governor.rs - exec::governor::QueryLimits (line 35) ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.46s; merged doctests compilation took 0.45s
+   Doc-tests acetone_graph
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests acetone_lab
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests acetone_model
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests acetone_prolly
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests acetone_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests acetone_tck
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p acetone-cli --test error_messages`
+test 101

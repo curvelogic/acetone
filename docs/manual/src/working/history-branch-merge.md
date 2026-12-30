@@ -231,10 +231,11 @@ $ acetone query 'CALL acetone.conflicts()'
 ```
 
 > **Branches that have merged each other.** If two branches each merged the
-> other, met a conflict and settled it differently, their next merge does not
-> report that conflict again: it keeps one of the two values. Which one depends
-> only on the graphs, not on when the commits were made. After such a merge,
-> `acetone diff <your old tip> HEAD` shows what changed on your side.
+> other, met a conflict and settled it differently, their next merge may not
+> report that conflict again: it can keep one of the two values and say
+> nothing. Which one depends on what is stored, not on when the commits were
+> made. After such a merge, `acetone diff <your old tip> HEAD` shows what
+> changed on your side.
 
 ## Backing out: `merge --abort`
 
@@ -440,6 +441,10 @@ $ cd ../review
 $ acetone checkout main
 error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)
 ```
+
+A detached worktree is at a commit and on no branch: it reads that commit, its
+history and its graph, and cannot commit. `acetone branch <name>` there starts
+a branch from it, and `acetone checkout <name>` moves onto it.
 
 `acetone branch -d` refuses such a branch too, since the other worktree's next
 commit would have no parent.
