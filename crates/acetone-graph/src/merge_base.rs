@@ -28,7 +28,8 @@ use crate::error::GraphError;
 use crate::merge::{ConflictMap, GraphViolation, merge_ancestors};
 use crate::repo::Repository;
 
-/// How many pairs of ancestors one merge will merge first.
+/// How many pairs of ancestors one merge will look for older ancestors of, and
+/// merge if it finds any.
 const MAX_ANCESTOR_MERGES: usize = 64;
 
 /// What the common ancestors disagree on, for one key.
@@ -227,8 +228,8 @@ impl<'r> History<'r> {
     }
 
     /// Merge `ancestors` one after another, in the order given. `left` is how
-    /// many more merges are allowed, at every depth together, so it bounds the
-    /// recursion too.
+    /// many more pairs may be looked at, at every depth together, so it bounds
+    /// the recursion too.
     fn fold<S: ChunkStore>(
         &self,
         store: &S,
@@ -246,13 +247,15 @@ impl<'r> History<'r> {
             let older = if *left == 0 {
                 Vec::new()
             } else {
+                // Spent on the search, not on finding something: the search
+                // walks the history whether or not it does.
+                *left -= 1;
                 self.merge_bases(&ancestors[..=done], next)?
             };
             let Some(valid) = older.first() else {
                 dispute_differences(store, &mut merged, &manifest)?;
                 continue;
             };
-            *left -= 1;
             let base = self.fold(store, &older, left)?;
             let valid = self.repo.manifest_at_commit(valid)?;
             merged = merge_ancestors(store, &base, &valid, &merged, &manifest)?;

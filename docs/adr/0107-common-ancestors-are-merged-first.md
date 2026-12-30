@@ -25,8 +25,8 @@ repeatable, but could not make it right.
    relationships and properties it names. If one ancestor added a relationship
    and the other deleted its end, each branch had to repair that, and may have
    done so its own way.
-4. **At most 64 ancestor merges go into one merge.** History is untrusted, and a
-   crafted one can stack crossings without end. Past the limit, and for
+4. **One merge looks at 64 pairs of ancestors at most.** History is untrusted, and
+   a crafted one can stack crossings without end. Past the limit, and for
    ancestors with no ancestor in common, everything they differ on is in dispute.
 5. **What a merge breaks is still judged against one real ancestor**, the first in
    ADR-0106's order. Merged ancestors may themselves break the rules, and would

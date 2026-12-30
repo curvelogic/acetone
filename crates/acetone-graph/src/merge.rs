@@ -103,6 +103,11 @@ impl ConflictMap {
 /// conflict — a schema-map key, or a node/edge deleted on one side and modified
 /// on the other (its very existence disputed) — has `property == None` and the
 /// three fields hold the whole record's bytes.
+///
+/// Where the two sides have several common ancestors, and those disagree on
+/// what is in conflict, `base` is `None` whatever each of them holds. A node
+/// whose existence they disagree on is then a whole-record conflict also when
+/// both sides have it, with different labels (ADR-0107).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellConflict {
     /// Which map the key belongs to.
@@ -112,7 +117,7 @@ pub struct CellConflict {
     pub key: Vec<u8>,
     /// The conflicted property name, or `None` for a whole-record conflict.
     pub property: Option<String>,
-    /// The value in the merge base, if present.
+    /// The value in the merge base, if present, and if its ancestors agree.
     pub base: Option<Vec<u8>>,
     /// The value in `ours`, if present.
     pub ours: Option<Vec<u8>>,

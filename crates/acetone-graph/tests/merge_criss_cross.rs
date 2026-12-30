@@ -16,7 +16,7 @@ use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, SchemaEntry};
 use acetone_model::values::encode_value;
-use acetone_store::{CommitStore, Hash, NewCommit};
+use acetone_store::{ChunkStore, CommitStore, Hash, NewCommit};
 use common::assert_sound;
 use proptest::prelude::*;
 
@@ -439,6 +439,64 @@ fn a_ladder_of_crossings_reports_only_what_is_disputed() {
     commit(&made.repo, "side", &put(12, &[("round", 9)]));
     assert_eq!(made.merge("main", "side"), []);
     assert_eq!(made.value(12, "round"), Some(9));
+}
+
+/// Three common ancestors: two disagree on `v`, and the third never touched it.
+/// Merging the third must not settle what the first two dispute, wherever its
+/// place in the order, which its extra node varies.
+#[test]
+fn a_third_ancestor_does_not_settle_a_dispute() {
+    let mut places = BTreeSet::new();
+    for extra in 2..14 {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("g.git");
+        let repo = Repository::init(&path, InitOptions::default()).expect("init");
+        let root = commit(&repo, "main", &put(1, &[("v", 10)]));
+        let on = |branch: &str, from: &Hash, edit: Edit<'_>| {
+            repo.create_branch(branch, Some(&from.to_hex()))
+                .expect("branch");
+            commit(&repo, branch, edit)
+        };
+        let ancestors = [
+            on("a", &root, &put(1, &[("v", 20)])),
+            on("b", &root, &put(1, &[("v", 30)])),
+            on("c", &root, &put(extra, &[])),
+        ];
+        let address = |commit: &Hash| {
+            let snapshot = repo.snapshot(&commit.to_hex()).expect("snapshot");
+            let manifest = snapshot.manifest().encode();
+            repo.store().put(&manifest).expect("address")
+        };
+        let third = address(&ancestors[2]);
+        places.insert(ancestors.iter().filter(|a| address(a) < third).count());
+
+        // Two merges of all three, one without `v` and one that kept 30.
+        let crossing = |branch: &str, properties: &'static [(&'static str, i64)]| {
+            let graph = on(
+                &format!("{branch}-graph"),
+                &ancestors[2],
+                &put(1, properties),
+            );
+            let snapshot = repo.snapshot(&graph.to_hex()).expect("snapshot");
+            let manifest = snapshot.manifest().encode();
+            let mut crossing = NewCommit::new(&manifest, "", "cross");
+            crossing.parents = &ancestors;
+            let id = repo.store().create_commit(&crossing).expect("commit");
+            repo.create_branch(branch, Some(&id.to_hex()))
+                .expect("branch");
+        };
+        crossing("dropped", &[]);
+        crossing("kept", &[("v", 30)]);
+
+        let made = CrissCross { dir, repo };
+        for (into, from) in [("dropped", "kept"), ("kept", "dropped")] {
+            let conflicts = made.merge(into, from);
+            assert_eq!(conflicts.len(), 1, "extra node {extra}: {conflicts:?}");
+            assert_eq!(conflicts[0].property.as_deref(), Some("v"));
+            made.repo.abort_merge().expect("abort");
+        }
+    }
+    assert_eq!(places, BTreeSet::from([0, 1, 2]), "it came first and last");
 }
 
 /// Past the number of ancestors a merge will merge, a difference is still
