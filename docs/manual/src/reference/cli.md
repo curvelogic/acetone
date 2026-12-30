@@ -508,18 +508,20 @@ and stdout carries nothing but frames. The protocol is length-prefixed
 JSON frames (4-byte big-endian length, 16 MiB cap): a versioned hello
 both ways, then requests (`{"id", "verb", "params"}`) answered by
 streamed `row`/`chunk`/`advisory` frames and one terminal `ok`/`error`
-frame. Verbs: `query` (read and write), `status`, `schema-apply`,
-`import`, `commit`, `branch`, `checkout`, `merge`, `resolve`, `export`,
-`fsck` and `report`. `--max-concurrent` (default 4) bounds
+frame. Verbs: `query` (read and write), `status`, `schema`, `schema-apply`,
+`import`, `commit`, `branch`, `checkout`, `merge`, `resolve`, `discard`,
+`export`, `fsck` and `report`. `--max-concurrent` (default 4) bounds
 simultaneously executing queries — each already carries the CLI's
 per-query budgets, with 1 GiB of memory where the CLI allows 4; this bounds
 their sum. **One daemon per worktree**,
 enforced by a kernel lock released on process death (ADR-0077): a
 second `serve` on the same worktree is refused at startup, naming the
-running holder. A socket daemon replaces a dead daemon's leftover socket
+running holder. In a repository that holds several graphs, the global
+`--graph` says which one is served. A socket daemon replaces a dead daemon's leftover socket
 and refuses a path that holds anything else, prints one readiness line to stdout,
 unlinks its socket on clean exit, and drains gracefully on SIGTERM
-(stop accepting, finish in-flight requests, exit 0; a second SIGTERM
+(stop accepting, close idle connections, finish requests in progress, exit
+0; a second SIGTERM
 forces an immediate exit). A stdio daemon's shutdown is the parent
 closing stdin.
 

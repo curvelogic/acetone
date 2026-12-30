@@ -5511,6 +5511,7 @@ pub acetone_cypher::session::QueryError::Exec(acetone_cypher::exec::eval::ExecEr
 pub acetone_cypher::session::QueryError::Graph(acetone_graph::error::GraphError)
 pub acetone_cypher::session::QueryError::Parse(acetone_cypher::error::ParseError)
 pub acetone_cypher::session::QueryError::Persist(acetone_cypher::persist::PersistError)
+pub acetone_cypher::session::QueryError::Refused(alloc::string::String)
 pub acetone_cypher::session::QueryError::WriteAtVersion
 impl acetone_cypher::session::QueryError
 pub fn acetone_cypher::session::QueryError::render(&self, &str) -> alloc::string::String
@@ -5565,6 +5566,7 @@ pub fn acetone_cypher::session::Session<'r>::new(&'r acetone_graph::repo::Reposi
 pub fn acetone_cypher::session::Session<'r>::query_at(&self, &str, &str) -> core::result::Result<acetone_cypher::exec::run::QueryResult, acetone_cypher::session::QueryError>
 pub fn acetone_cypher::session::Session<'r>::query_at_with(&self, &str, &str, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>, &acetone_cypher::exec::governor::QueryLimits) -> core::result::Result<acetone_cypher::exec::run::QueryResult, acetone_cypher::session::QueryError>
 pub fn acetone_cypher::session::Session<'r>::run(&self, &str) -> core::result::Result<acetone_cypher::session::Outcome, acetone_cypher::session::QueryError>
+pub fn acetone_cypher::session::Session<'r>::run_checked(&self, &str, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>, &acetone_cypher::exec::governor::QueryLimits, &dyn core::ops::function::Fn(&acetone_cypher::exec::run::QueryResult) -> core::result::Result<(), alloc::string::String>) -> core::result::Result<acetone_cypher::session::Outcome, acetone_cypher::session::QueryError>
 pub fn acetone_cypher::session::Session<'r>::run_with(&self, &str, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_cypher::exec::value::Value>, &acetone_cypher::exec::governor::QueryLimits) -> core::result::Result<acetone_cypher::session::Outcome, acetone_cypher::session::QueryError>
 impl<'r> core::marker::Freeze for acetone_cypher::session::Session<'r>
 impl<'r> !core::marker::Send for acetone_cypher::session::Session<'r>

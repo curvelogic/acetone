@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use acetone_cypher::exec::QueryLimits;
 use acetone_cypher::exec::value::Value as RtValue;
+use acetone_cypher::exec::{QueryLimits, QueryResult};
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
@@ -873,4 +873,39 @@ fn undeclared_shape_property_carries_an_advisory() {
         Outcome::Read(_) => panic!("SET is a write"),
     };
     assert!(result.advisories.is_empty(), "{:?}", result.advisories);
+}
+
+/// The caller's check sees a write's whole result before it is saved, and can
+/// stop it. A read is not checked.
+#[test]
+fn a_write_whose_result_is_refused_is_not_saved() {
+    let (_dir, repo) = repo();
+    seed(&repo);
+    let session = Session::new(&repo).autodeclare(true);
+    let run = |cypher: &str, check: &dyn Fn(&QueryResult) -> Result<(), String>| {
+        session.run_checked(cypher, &BTreeMap::new(), &QueryLimits::default(), check)
+    };
+    let write = "MATCH (h:Host {id: 1}) CREATE (h)-[:NEAR]->(o:Host {id: 2}) RETURN o.id";
+    let manifest = || repo.workspace_manifest().expect("manifest");
+    let before = manifest();
+    let seen = std::cell::RefCell::new(None);
+    let err = run(write, &|result| {
+        *seen.borrow_mut() = Some(result.clone());
+        Err("cannot be sent".into())
+    })
+    .expect_err("refused");
+    assert!(matches!(err, QueryError::Refused(_)), "{err:?}");
+    assert_eq!(err.render(write), "cannot be sent");
+    assert_eq!(manifest(), before);
+
+    let saved = run(write, &|_| Ok(())).expect("saved");
+    assert!(saved.is_write());
+    let seen = seen.into_inner().expect("a result");
+    assert_eq!(seen.rows.len(), saved.result().rows.len());
+    assert_eq!(seen.advisories, saved.result().advisories);
+    assert_eq!(seen.advisories.len(), 1, "{:?}", seen.advisories);
+    assert_eq!(seen.stats.nodes_created, 1);
+
+    let read = run("MATCH (h:Host) RETURN h.id", &|_| Err("a read".into()));
+    assert_eq!(read.expect("a read").result().rows.len(), 2);
 }
