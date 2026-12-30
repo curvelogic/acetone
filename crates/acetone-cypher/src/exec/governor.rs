@@ -50,7 +50,7 @@ pub struct QueryLimits {
     pub max_work_units: u64,
     /// The most rows a query may return. The rows its clauses pass on to one
     /// another are not counted: `max_work_units` and `max_memory_bytes` bound
-    /// those (ADR-0101).
+    /// those (ADR-0104).
     pub max_result_rows: u64,
     /// Cumulative variable-length / expansion hops over the whole query.
     pub max_expansion_steps: u64,
@@ -316,7 +316,7 @@ impl Governor {
 
     /// Charge one row about to be made. How many a clause may make is bounded
     /// by the work budget and the memory limit, not by `max_result_rows`
-    /// (ADR-0101).
+    /// (ADR-0104).
     pub fn row(&self) -> Result<(), ExecError> {
         self.charge_work(1)
     }

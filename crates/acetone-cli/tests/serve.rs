@@ -259,7 +259,7 @@ fn an_over_cap_result_frame_terminates_typed_not_with_a_bare_eof() {
 }
 
 /// The daemon's cap is on the rows a query returns, not on those it goes
-/// through (ADR-0101).
+/// through (ADR-0104).
 #[test]
 fn the_row_cap_counts_what_a_query_returns() {
     let dir = tempfile::tempdir().expect("tempdir");

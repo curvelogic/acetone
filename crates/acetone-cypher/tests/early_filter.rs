@@ -1,5 +1,5 @@
 //! A `WHERE` that applies while its patterns are matched, and a `LIMIT` that
-//! stops the match (ADR-0101): what they save, and that neither changes the
+//! stops the match (ADR-0104): what they save, and that neither changes the
 //! rows.
 
 use std::cell::Cell;

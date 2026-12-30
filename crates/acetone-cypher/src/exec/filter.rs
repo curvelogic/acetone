@@ -1,4 +1,4 @@
-//! Applying a `WHERE` while its `MATCH` is still being searched (ADR-0101).
+//! Applying a `WHERE` while its `MATCH` is still being searched (ADR-0104).
 //!
 //! Each conjunct is evaluated once, as soon as the match has bound every
 //! variable of the clause that it reads, and a match it does not hold for

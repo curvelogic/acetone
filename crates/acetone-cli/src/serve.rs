@@ -914,7 +914,7 @@ fn run_query(
     // process-per-command does; at `--max-concurrent` the worst case is
     // that peak SUMMED. So the daemon caps the rows a query returns well
     // below the library default (1,000,000). What the query holds on the way
-    // there is bounded by its memory limit (ADR-0074 §6, ADR-0101).
+    // there is bounded by its memory limit (ADR-0074 §6, ADR-0104).
     let limits =
         crate::query::cli_limits(timeout_secs).with_max_result_rows(DAEMON_MAX_RESULT_ROWS);
     // Daemon-only stale-writer-lock recovery (ADR-0074 §8): a write that hit

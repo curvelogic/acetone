@@ -185,7 +185,7 @@ fine.)
   do:** project the variable too, here `n`.
 
 - **A `WHERE` applies while its `MATCH` is being searched, and a `LIMIT` stops
-  the search** (ADR-0101, acetone-yljb.4). Each condition joined by `AND`
+  the search** (ADR-0104, acetone-yljb.4). Each condition joined by `AND`
   applies as soon as the match has bound what it reads, so
   `MATCH (a:N), (b:N) WHERE a.x = b.y` no longer holds every pair. A `LIMIT`
   with no `ORDER BY`, `DISTINCT` or aggregate before it ends the match once it
@@ -195,7 +195,7 @@ fine.)
   first condition in an earlier `MATCH … WHERE`, or raise the limit.
   Library: `GraphSource` has a new method, `visit_nodes`, with a default.
 
-- **Breaking: the row limit counts only the rows a query returns** (ADR-0101,
+- **Breaking: the row limit counts only the rows a query returns** (ADR-0104,
   acetone-yljb.6). It counted every set of rows on the way, so the daemon
   refused `MATCH (n:N) RETURN count(n)` over 100,000 nodes. The memory limit
   bounds those rows now. Past its limit the daemon answers with the kind

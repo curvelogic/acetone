@@ -197,7 +197,7 @@ fn a_doubling_replace_is_bounded_under_the_defaults() {
 fn a_huge_intermediate_row_set_is_bounded() {
     // A cartesian blow-up whose intermediate set dwarfs the tiny final result:
     // 51 * 51 = 2601 rows materialised. The row limit is not what bounds
-    // them, as only one is returned (ADR-0101): memory is, and work.
+    // them, as only one is returned (ADR-0104): memory is, and work.
     let graph = MemoryGraph::new();
     let limits = QueryLimits::unbounded()
         .with_max_result_rows(1)
