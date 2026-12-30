@@ -78,11 +78,19 @@ pub trait GraphSource {
     /// caller still filters — numeric cross-typing means a pin can match
     /// several stored keys (`{id: 1}` matches keys `Int(1)` and
     /// `Float(1.0)`, distinct identities). `None` means this source
-    /// cannot serve the seek — fall back to a label scan. There is no
-    /// "definitively absent" answer: a miss is `None`, never an empty
-    /// promise (PR #206 review finding 1).
+    /// cannot serve the seek — fall back to a label scan. An empty `Some`
+    /// says that no node of `label` has the key, so a source may give it only
+    /// when a scan would find nothing either (ADR-0120).
     fn nodes_by_key(&self, _label: &str, _key_values: &[Value]) -> Option<Vec<NodeValue>> {
         None
+    }
+
+    /// Whether `key` names the key properties of `label` in this source, in
+    /// order. A query is bound against one version's schema and `AT` may run
+    /// it on another's, where the same values would look up a different key.
+    /// A source that can hold another version must answer for itself.
+    fn has_key(&self, _label: &str, _key: &[String]) -> bool {
+        true
     }
 
     /// Relationships incident to `node` in `direction`, filtered to
