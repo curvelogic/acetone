@@ -15,8 +15,8 @@
 /// substring twice, which is ample for typo detection and keeps the recurrence
 /// to three rolling rows.
 fn distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().flat_map(char::to_lowercase).collect();
-    let b: Vec<char> = b.chars().flat_map(char::to_lowercase).collect();
+    let a: Vec<char> = folded(a).collect();
+    let b: Vec<char> = folded(b).collect();
     let (n, m) = (a.len(), b.len());
     if n == 0 {
         return m;
@@ -47,6 +47,23 @@ fn distance(a: &str, b: &str) -> usize {
     prev[m]
 }
 
+/// Characters of a name past which no suggestion is made: the comparison takes
+/// time that grows with the product of the two lengths.
+const MAX_TARGET: usize = 256;
+
+/// Whether the length of `candidate` lets it be within `threshold` edits of a
+/// name of `target_len` characters, both counted after folding the case. The
+/// schema may come from anyone, so a long name is not read to its end.
+fn length_is_close(candidate: &str, target_len: usize, threshold: usize) -> bool {
+    let read = target_len + threshold + 1;
+    folded(candidate).take(read).count().abs_diff(target_len) <= threshold
+}
+
+/// The characters of `name` as [`distance`] compares them.
+fn folded(name: &str) -> impl Iterator<Item = char> {
+    name.chars().flat_map(char::to_lowercase)
+}
+
 /// The closest candidate to `target`, or `None` if nothing is close enough.
 ///
 /// "Close enough" is an edit distance within `max(1, len/3)` where `len` is
@@ -55,9 +72,17 @@ fn distance(a: &str, b: &str) -> usize {
 /// the smaller distance, then lexicographically, so the result is
 /// deterministic regardless of candidate iteration order.
 pub fn nearest<'a>(target: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
-    let threshold = (target.chars().count() / 3).max(1);
+    let len = target.chars().count();
+    if len > MAX_TARGET {
+        return None;
+    }
+    let threshold = (len / 3).max(1);
+    let target_len = folded(target).count();
     let mut best: Option<(usize, &str)> = None;
     for candidate in candidates {
+        if !length_is_close(candidate, target_len, threshold) {
+            continue;
+        }
         let d = distance(target, candidate);
         if d > threshold {
             continue;
@@ -136,6 +161,38 @@ mod tests {
         let backward = nearest("ba", ["ca", "aa"].into_iter());
         assert_eq!(forward, Some("aa".to_owned()));
         assert_eq!(backward, Some("aa".to_owned()));
+    }
+
+    #[test]
+    fn nearest_does_not_compare_names_of_very_different_length() {
+        // Comparing this name with itself would take hours.
+        let long = "a".repeat(10_000_000);
+        assert_eq!(nearest(&long, [long.as_str()].into_iter()), None);
+        assert_eq!(
+            nearest("Hsot", [long.as_str(), "Host"].into_iter()),
+            Some("Host".to_owned())
+        );
+        // The longest name that is still compared.
+        let most = "a".repeat(MAX_TARGET);
+        assert_eq!(
+            nearest(&most, [&most[1..]].into_iter()),
+            Some(most[1..].to_owned())
+        );
+    }
+
+    #[test]
+    fn a_name_whose_length_is_too_far_off_is_not_compared() {
+        assert!(!length_is_close("ab", 4, 1));
+        assert!(length_is_close("abc", 4, 1));
+        assert!(length_is_close("abcde", 4, 1));
+        assert!(!length_is_close("abcdef", 4, 1));
+        assert!(!length_is_close(&"a".repeat(10_000_000), 4, 1));
+    }
+
+    #[test]
+    fn nearest_compares_lengths_as_it_compares_letters() {
+        // Folding the case of one letter here gives two.
+        assert_eq!(nearest("İİİ", ["i̇i̇i̇"].into_iter()), Some("i̇i̇i̇".to_owned()));
     }
 
     #[test]

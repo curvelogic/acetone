@@ -7,12 +7,13 @@
 //! whole-node-set callers:
 //!
 //! - **existence**: a required property is present iff it is a key property
-//!   (always present, by identity) or appears in the node record;
+//!   (always present, by identity) or the node record holds a value for it.
+//!   Null is no value, here and for UNIQUE (ADR-0061, ADR-0112);
 //! - **declared types**: a property's value matches the type its label
 //!   declares (ADR-0066), reading a key property's value from the key tuple
 //!   and everything else from the record;
-//! - **UNIQUE**: two distinct nodes of the same label sharing a canonical
-//!   value encoding for a UNIQUE property collide. Node identity is the
+//! - **UNIQUE**: two distinct nodes of the same label holding equal values of
+//!   a UNIQUE property collide, where `1` equals `1.0` ([`equality_key`]). Node identity is the
 //!   encoded node key, so re-asserting the same node with the same value is
 //!   never a self-collision.
 //!
@@ -32,9 +33,9 @@ use std::fmt;
 use acetone_model::Value;
 use acetone_model::display::{format_label, format_node_key, format_value};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::records::{EdgeRecord, NodeRecord, RecordEncodeError};
+use acetone_model::keys::equality_key;
+use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef};
-use acetone_model::values::encode_value;
 
 use crate::error::GraphError;
 use crate::repo::Snapshot;
@@ -153,6 +154,56 @@ impl fmt::Display for ConstraintViolations {
 /// A node set keyed by encoded node key — the caller's would-be final state,
 /// in deterministic (memcomparable) order.
 pub type NodeSet = BTreeMap<Vec<u8>, (NodeKey, NodeRecord)>;
+
+/// The value `properties` holds for `name`. A stored null is no value: only
+/// versions before ADR-0112 wrote them, and they read as absent.
+pub(crate) fn held<'a>(properties: &'a BTreeMap<String, Value>, name: &str) -> Option<&'a Value> {
+    properties
+        .get(name)
+        .filter(|value| !matches!(value, Value::Null))
+}
+
+/// `properties` without its nulls: writing null to a property removes it
+/// (ADR-0112).
+pub(crate) fn without_nulls(mut properties: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    properties.retain(|_, value| !matches!(value, Value::Null));
+    properties
+}
+
+/// How one node contradicts the key its label declares (ADR-0094), rendered
+/// for an error message, or `None` if it does not. The key holds the key
+/// properties, so a record may repeat one of them but not say otherwise. A null
+/// says otherwise.
+pub(crate) fn key_contradiction(
+    node: &NodeKey,
+    record: &NodeRecord,
+    def: &LabelDef,
+) -> Option<String> {
+    use acetone_model::display::{format_label, format_node_key, format_value};
+    let names = def.key();
+    let values = node.key();
+    if names.len() != values.len() {
+        let names: Vec<String> = names.iter().map(|name| format_label(name)).collect();
+        return Some(format!(
+            "{} has {} key value{}, but the key is ({})",
+            format_node_key(node),
+            values.len(),
+            if values.len() == 1 { "" } else { "s" },
+            names.join(", "),
+        ));
+    }
+    names.iter().zip(values).find_map(|(name, value)| {
+        let held = record.properties().get(name)?;
+        (held != value).then(|| {
+            format!(
+                "{} holds {} = {} beside it",
+                format_node_key(node),
+                format_label(name),
+                format_value(held),
+            )
+        })
+    })
+}
 
 /// Every declared-type breach in one node — `(property, declared, actual)`,
 /// in declared-property order (ADR-0066).
@@ -275,7 +326,7 @@ pub fn check_nodes(
         };
         for property in def.exists() {
             let present = def.key().iter().any(|k| k == property)
-                || record.properties().contains_key(property);
+                || held(record.properties(), property).is_some();
             if !present {
                 violations.push(ConstraintViolation::MissingRequired {
                     node: key.clone(),
@@ -293,8 +344,8 @@ pub fn check_nodes(
         }
     }
 
-    // UNIQUE: group by (label, property, canonical value encoding) — the
-    // same equality the merge validator uses — over the whole final state.
+    // UNIQUE: group by (label, property, equality key) — the same equality
+    // the merge validator uses — over the whole final state.
     #[allow(clippy::type_complexity)]
     let mut groups: BTreeMap<(String, String, Vec<u8>), (Value, Vec<(Vec<u8>, NodeKey)>)> =
         BTreeMap::new();
@@ -303,10 +354,11 @@ pub fn check_nodes(
             continue;
         };
         for property in def.unique() {
-            if let Some(value) = record.properties().get(property) {
-                let value_enc = encode_value(value).map_err(RecordEncodeError::from)?;
+            if let Some(value) = held(record.properties(), property)
+                && let Some(same) = equality_key(value)
+            {
                 groups
-                    .entry((key.label().to_owned(), property.clone(), value_enc))
+                    .entry((key.label().to_owned(), property.clone(), same))
                     .or_insert_with(|| (value.clone(), Vec::new()))
                     .1
                     .push((encoded.clone(), key.clone()));
@@ -326,6 +378,18 @@ pub fn check_nodes(
     }
 
     Ok(violations)
+}
+
+/// Refuse to declare relationship type `name` as `def` if it has a required
+/// property: nothing enforces one on a relationship (ADR-0121).
+pub fn check_rel_type_def(name: &str, def: &RelTypeDef) -> Result<(), GraphError> {
+    if def.exists().is_empty() {
+        return Ok(());
+    }
+    Err(GraphError::RequiredOnRelType {
+        name: name.to_owned(),
+        properties: def.exists().to_vec(),
+    })
 }
 
 /// Check a single would-be node upsert against `snapshot`'s schema and
@@ -352,8 +416,9 @@ pub fn check_upsert(
             }
             _ => None,
         });
-    // Fast path: an undeclared or unconstrained label has nothing to check —
-    // plumbing writes to schema-less labels stay raw, like `put_node` itself.
+    // Fast path: an undeclared or unconstrained label has nothing to check.
+    // Whether an undeclared one may be written at all is the caller's
+    // decision (ADR-0094).
     // `types` counts as a constraint (ADR-0066) — the third place this
     // term was missed. Without it the error a caller sees for the same
     // breach depended on whether the label happened to declare something
@@ -380,9 +445,10 @@ pub fn check_upsert(
     #[allow(clippy::type_complexity)]
     let mut wanted: BTreeMap<(String, Vec<u8>), Vec<(Vec<u8>, NodeKey, Value)>> = BTreeMap::new();
     for property in def.unique() {
-        if let Some(value) = record.properties().get(property) {
-            let enc = encode_value(value).map_err(RecordEncodeError::from)?;
-            wanted.insert((property.clone(), enc), Vec::new());
+        if let Some(value) = held(record.properties(), property)
+            && let Some(same) = equality_key(value)
+        {
+            wanted.insert((property.clone(), same), Vec::new());
         }
     }
     if !wanted.is_empty() {
@@ -397,11 +463,11 @@ pub fn check_upsert(
             }
             let other = NodeRecord::decode(&vbytes)?;
             let mut other_key = None;
-            for ((property, enc), members) in wanted.iter_mut() {
+            for ((property, same), members) in wanted.iter_mut() {
                 let Some(value) = other.properties().get(property) else {
                     continue;
                 };
-                if encode_value(value).map_err(RecordEncodeError::from)? != *enc {
+                if equality_key(value).as_ref() != Some(same) {
                     continue;
                 }
                 let decoded = match &other_key {
@@ -445,8 +511,8 @@ fn node_violations(
     violations: &mut Vec<ConstraintViolation>,
 ) {
     for property in def.exists() {
-        let present =
-            def.key().iter().any(|k| k == property) || record.properties().contains_key(property);
+        let present = def.key().iter().any(|k| k == property)
+            || held(record.properties(), property).is_some();
         if !present {
             violations.push(ConstraintViolation::MissingRequired {
                 node: key.clone(),
@@ -502,10 +568,11 @@ pub fn check_label(
         let record = NodeRecord::decode(&vbytes)?;
         node_violations(&key, &record, def, &mut violations);
         for property in def.unique() {
-            if let Some(value) = record.properties().get(property) {
-                let enc = encode_value(value).map_err(RecordEncodeError::from)?;
+            if let Some(value) = held(record.properties(), property)
+                && let Some(same) = equality_key(value)
+            {
                 groups
-                    .entry((property.clone(), enc))
+                    .entry((property.clone(), same))
                     .or_insert_with(|| (value.clone(), Vec::new()))
                     .1
                     .push(key.clone());

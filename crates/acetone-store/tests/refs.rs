@@ -490,6 +490,63 @@ fn write_refs_atomic_moves_nothing_when_a_precondition_fails() {
 }
 
 #[test]
+fn write_refs_atomic_names_the_absent_ref_that_should_exist() {
+    use acetone_store::RefSwing;
+    let (_dir, store) = new_store();
+    let a = blob(&store, b"a");
+    let b = blob(&store, b"b");
+    store.write_ref("refs/heads/one", None, &a).expect("one");
+
+    let swing = |name: &str| RefSwing {
+        name: name.into(),
+        expected: Some(a),
+        new: b,
+    };
+    match store.write_refs_atomic(&[swing("refs/heads/one"), swing("refs/heads/gone")]) {
+        Err(StoreError::CasFailed { name }) => assert_eq!(name, "refs/heads/gone"),
+        other => panic!("expected CasFailed, got {other:?}"),
+    }
+    assert_eq!(store.read_ref("refs/heads/one").expect("read"), Some(a));
+}
+
+#[test]
+fn a_damaged_ref_file_is_not_repeated_in_full_in_the_error() {
+    let (dir, store) = new_store();
+    std::fs::write(
+        repo_path(&dir).join("refs/heads/damaged"),
+        "x".repeat(1 << 20),
+    )
+    .expect("ref file");
+
+    let message = store
+        .read_ref("refs/heads/damaged")
+        .expect_err("not a ref")
+        .to_string();
+    assert!(message.len() < 4096, "{} bytes", message.len());
+    assert!(message.contains("refs/heads/damaged"), "{message}");
+}
+
+#[test]
+fn a_ref_that_cannot_be_locked_is_a_backend_error_that_gives_the_reason() {
+    // Another process holds `one`'s own lock file: trouble, not a lost
+    // compare-and-swap, and the message must say what is in the way rather
+    // than only that the edit failed.
+    let (dir, store) = new_store();
+    let a = blob(&store, b"a");
+    let b = blob(&store, b"b");
+    store.write_ref("refs/heads/one", None, &a).expect("one");
+    std::fs::write(repo_path(&dir).join("refs/heads/one.lock"), b"").expect("lock file");
+
+    let error = store
+        .write_ref("refs/heads/one", Some(&a), &b)
+        .expect_err("the ref is locked");
+    assert!(matches!(error, StoreError::Backend { .. }), "{error:?}");
+    let message = error.to_string();
+    assert!(message.contains("one.lock"), "{message}");
+    assert_eq!(store.read_ref("refs/heads/one").expect("read"), Some(a));
+}
+
+#[test]
 fn write_refs_atomic_create_fails_when_the_ref_exists_even_value_equal() {
     use acetone_store::RefSwing;
     let (_dir, store) = new_store();
@@ -582,4 +639,28 @@ fn any_worktree_has_ref_sees_a_linked_worktrees_private_ref() {
             .expect("scan survives"),
         "a deleted checkout neither errors nor hides the ref"
     );
+}
+
+/// A branch that is itself a symbolic ref is refused, not taken for unborn:
+/// an unborn branch may be written from nothing, over the real one's history.
+#[test]
+fn a_head_on_a_symbolic_branch_is_not_unborn() {
+    let (dir, store) = new_store();
+    let path = dir.path().join("repo.git");
+    let value = store
+        .create_commit(&NewCommit::new(b"m", "readme", "seed"))
+        .expect("commit");
+    store
+        .write_ref("refs/heads/real", None, &value)
+        .expect("write");
+    git(&path, &["symbolic-ref", "HEAD", "refs/heads/real"]);
+    assert_eq!(store.head_commit_id("HEAD").expect("head"), Some(value));
+    git(
+        &path,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/real"],
+    );
+    git(&path, &["symbolic-ref", "HEAD", "refs/heads/alias"]);
+    assert!(store.head_commit_id("HEAD").is_err());
+    git(&path, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    assert_eq!(store.head_commit_id("HEAD").expect("head"), None);
 }

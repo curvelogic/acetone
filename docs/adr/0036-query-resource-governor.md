@@ -2,7 +2,7 @@
 
 - Status: accepted — ratified by Greg at the Phase 7 / 0.2 boundary review (2026-07-18)
 - Date: 2026-07-15
-- Amended by: ADR-0064 (scanning), ADR-0087 (memory, query text, time spent writing)
+- Amended by: ADR-0064 (scanning), ADR-0087 (memory, query text, time spent writing), ADR-0104 (the row limit counts results only), ADR-0108 (memory in the daemon, and a correction)
 - Deciders: Greg (enforcement-mechanism gate, ruled at the 0.2 kick-off); agent under the Phase 7 mandate
 - Related: Phase 2 milestone security review (MAJOR-1, MAJOR-2); spec §5 (query language); beads `acetone-iq6` (this work, absorbs `acetone-18z`), `acetone-vf6` (library query entry point — freezes this config), `acetone-ijq` (route CLI through the core facade); Load-Bearing Invariants (this ADR adds a determinism obligation)
 

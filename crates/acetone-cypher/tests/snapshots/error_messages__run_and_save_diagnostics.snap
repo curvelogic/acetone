@@ -1,0 +1,51 @@
+---
+source: crates/acetone-cypher/tests/error_messages.rs
+expression: out
+---
+### run/type-error
+input:  MATCH (h:Host) RETURN h.hostname - 1
+error:  line 1, column 23: type error: arithmetic needs numbers, got String and Integer
+
+### run/division-by-zero
+input:  RETURN 1 / 0
+error:  line 1, column 8: division by zero
+
+### run/negative-limit
+input:  MATCH (h:Host) RETURN h LIMIT -1
+error:  line 1, column 31: invalid argument: SKIP/LIMIT needs a non-negative integer, got -1
+
+### run/delete-connected
+input:  MATCH (h:Host) DELETE h
+error:  line 1, column 23: invalid argument: cannot delete a node with relationships; use DETACH DELETE
+
+### run/procedure-failure
+input:  MATCH (h:Host) CALL acetone.log('no-such-ref') YIELD commit RETURN commit
+error:  line 1, column 21: invalid argument: cannot resolve "no-such-ref" to a tag, branch, ref or commit
+
+### save/duplicate-key
+input:  CREATE (:Host {hostname: 'a'})
+error:  CREATE of "Host" ["a"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
+
+### save/duplicate-key-in-statement
+input:  CREATE (:Host {hostname: 'c'}) CREATE (:Host {hostname: 'c'})
+error:  CREATE creates the node "Host" ["c"] twice in the same statement; each CREATE makes a new node and identity must be unique
+
+### save/missing-key
+input:  CREATE (:Host {os: 'x'})
+error:  cannot persist: node "Host" is missing key property "hostname"
+
+### save/no-label
+input:  CREATE (n {hostname: 'c'})
+error:  cannot persist: this node has no labels — in Cypher a label is written with a colon, e.g. `(:Topic {…})`; a bare name like `(Topic {…})` is a variable, not a label
+
+### save/key-changed
+input:  MATCH (n) SET n.hostname = 'z'
+error:  SET must not change the key property of "Host" (node identity is immutable; a key change is a delete-plus-create — see rekey)
+
+### save/wrong-type
+input:  CREATE (:Host {hostname: 1})
+error:  property "hostname" of "Host" [1] is declared string but the value written is of type int. A declared type is enforced (ADR-0066) because seeks rely on it — index seeks and primary-key lookups alike — and a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type string, or redeclare the property's type.
+
+### save/duplicate-relationship
+input:  MATCH (a {hostname: 'a'}), (b {hostname: 'b'}) CREATE (a)-[:RUNS]->(b)
+error:  cannot add the RUNS relationship "Host" ["a"] -> "Host" ["b"]: it conflicts with an existing relationship with the same identity (source, type, target, discriminator — spec §2) — modify the existing relationship with SET, delete it first, or give this one a different discriminator value (a type without a declared discriminator property can declare one to permit parallel relationships)

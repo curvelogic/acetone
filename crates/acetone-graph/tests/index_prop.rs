@@ -3,11 +3,14 @@
 //! upserts and deletes MUST have the exact same map root as one rebuilt from
 //! scratch by `reindex` (spec §3.3: "reindex MUST reproduce identical roots").
 
+mod common;
+
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use common::assert_sound;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -15,8 +18,8 @@ fn node(id: u8) -> NodeKey {
     NodeKey::new("N", vec![Value::Int(i64::from(id))]).expect("valid key")
 }
 
-/// A record with an indexed `region` property, or absent/null variants, so the
-/// null-blind rule and the delete path are both exercised.
+/// A record with an indexed `region` property, or none: absent, or given as
+/// null, which the write leaves out. (Stored nulls: tests/nulls.rs.)
 fn record(region: Option<Option<u8>>) -> NodeRecord {
     let mut props = BTreeMap::new();
     match region {
@@ -70,18 +73,15 @@ proptest! {
                 Some(region) => tx.put_node(&node(*id), &record(*region)).expect("put"),
                 None => tx.delete_node(&node(*id)).expect("del"),
             }
-            // A delete of an absent key is a harmless no-op tombstone; commit
-            // may be a no-op, which is fine.
-            let _ = tx.commit("step", &[], None);
+            // Deleting an absent node changes nothing, so allow an empty
+            // commit rather than ignore every error.
+            tx.commit_allow_empty("step", &[], None).expect("commit");
         }
 
-        let incremental = repo.workspace_snapshot().expect("snap")
-            .manifest().indexes.get("n_region").copied();
-
+        assert_sound(&repo);
+        let incremental = repo.workspace_manifest().expect("manifest");
         repo.reindex().expect("reindex");
-        let rebuilt = repo.workspace_snapshot().expect("snap")
-            .manifest().indexes.get("n_region").copied();
-
+        let rebuilt = repo.workspace_manifest().expect("manifest");
         prop_assert_eq!(incremental, rebuilt);
     }
 }

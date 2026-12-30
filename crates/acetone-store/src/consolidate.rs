@@ -29,15 +29,17 @@
 //! pack is self-contained and needs no `git index-pack --fix-thin` pass.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write as _;
-use std::path::PathBuf;
+use std::io::{BufRead as _, BufReader, Read, Seek as _, SeekFrom, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gix::ObjectId;
 
-use crate::error::StoreError;
+use crate::error::{StoreError, reason};
+use crate::expire::{Expired, Named, files_in, push_children};
 use crate::git::GitStore;
 use crate::hash::Hash;
-use crate::pack::{self, PackEntry};
+use crate::pack::{self, PackEntry, PackWriter};
 
 /// Whole anchor cadence: a delta chain is broken with a whole object every
 /// this many links, bounding the cost of a point read (ADR-0011). The
@@ -67,13 +69,30 @@ pub struct ConsolidateOptions {
     /// reachable in them is in the new pack; anything else is written out as a
     /// loose object first (ADR-0093).
     pub prune_superseded_packs: bool,
+    /// Delete acetone's unreachable objects once this long has passed since a
+    /// run first saw them unreachable and since they were last written
+    /// (ADR-0095). `None` deletes none and forgets nothing.
+    ///
+    /// Zero deletes them at once, and is only safe while nothing else reads or
+    /// writes the repository.
+    pub expire_unreachable: Option<Duration>,
+    /// Whether every object in the repository is the graph's. If not, only
+    /// objects that are recognisably acetone's are ever deleted.
+    /// [`GitStore::consolidate`] sets this itself.
+    pub whole_repository: bool,
 }
+
+/// How long an unreachable object is kept unless the caller says otherwise:
+/// two weeks, as git does.
+pub const DEFAULT_EXPIRY: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 impl Default for ConsolidateOptions {
     fn default() -> Self {
         ConsolidateOptions {
             prune_loose: true,
             prune_superseded_packs: true,
+            expire_unreachable: Some(DEFAULT_EXPIRY),
+            whole_repository: false,
         }
     }
 }
@@ -100,6 +119,16 @@ pub struct ConsolidateStats {
     /// the new pack does not have, an object could not be read back intact, the
     /// index is damaged, or it is lost and reachable objects are missing.
     pub kept_packs: usize,
+    /// Unreachable objects deleted because their grace period was over.
+    pub expired: usize,
+    /// acetone's unreachable objects this run kept: still inside the grace
+    /// period, or past it when something that stays may need them.
+    pub unexpired: usize,
+    /// Why unreachable objects were left alone, if they were to be deleted:
+    /// something a ref needs is missing or a pack's index is damaged, so not
+    /// everything in use could be found, or the repository's configuration
+    /// forbids it.
+    pub expiry_skipped: Option<&'static str>,
 }
 
 /// A topological emission plan: the order to write objects in (every base
@@ -113,7 +142,7 @@ struct Plan {
 #[derive(Default)]
 struct Retired {
     packs: usize,
-    unpacked: usize,
+    unpacked: HashSet<ObjectId>,
     kept: usize,
 }
 
@@ -161,9 +190,11 @@ impl GitStore {
     /// partial run leaves the old representations intact, because pruning
     /// happens only after the new pack is durably `fsync`ed.
     ///
-    /// Every reachable object is checked against its address as it is read, for
-    /// the walk and again for the pack. One that does not match fails the run with
-    /// [`StoreError::HashMismatch`] before anything is written or deleted.
+    /// Every object that goes into the pack is checked against its address as
+    /// it is read, once. One that does not match fails the run with
+    /// [`StoreError::HashMismatch`]: the half-written pack, which has a
+    /// temporary name until it is complete, is deleted and nothing else has
+    /// changed.
     ///
     /// Consolidations are **serialised** through a dedicated lock file
     /// (`<common-dir>/acetone-gc.lock`, the same `gix::lock` mechanism the ref
@@ -180,6 +211,10 @@ impl GitStore {
         // Every ref is a graph root: this is the standalone reading — pack the
         // whole reachable set, no guard. Behaviour is identical to before the
         // graph-scoping seam existed.
+        let options = ConsolidateOptions {
+            whole_repository: true,
+            ..options
+        };
         self.consolidate_scoped(options, &|_name| true)
     }
 
@@ -202,35 +237,58 @@ impl GitStore {
             self.repo().common_dir().join("acetone-gc"),
             gix::lock::acquire::Fail::AfterDurationWithBackoff(std::time::Duration::from_secs(5)),
             None,
+            0,
         )
         .map_err(|e| StoreError::backend("locking for consolidation", e))?;
 
+        self.clear_leftovers(options.expire_unreachable.unwrap_or(DEFAULT_EXPIRY))?;
+
+        // Before the refs are read, so that a hint added from here on, which may
+        // be about chunks those refs do not reach, stays in the file.
+        let hints_before = self.hints_len()?;
         // Split the refs into the graph's roots (what we pack) and the rest
         // (the prune guard — objects we must not disturb).
         let (pack_roots, guard_roots) = self.classify_ref_roots(is_graph_ref)?;
-        let (reachable, graph_complete) = self.reachable_from(&pack_roots)?;
-        let present: HashSet<ObjectId> = reachable.iter().map(|(oid, _)| *oid).collect();
-        let (guarded, guard_complete) = self.reachable_from(&guard_roots)?;
-        let guard: HashSet<ObjectId> = guarded.into_iter().map(|(oid, _)| oid).collect();
-        let hints = self.load_hints(&present)?;
-        let plan = Plan::build(&reachable, &hints);
 
-        // Stream object reads into the pack in plan order; capture the first
-        // read error so a bad object surfaces as itself rather than as a
-        // count mismatch.
-        let mut read_error: Option<StoreError> = None;
-        let reader = EntryReader {
-            store: self,
-            order: plan.order.iter(),
-            base: &plan.base,
-            error: &mut read_error,
-        };
-        let count = plan.order.len();
-        let pack = pack::write_pack(self.object_hash(), count, reader)
-            .map_err(|e| StoreError::corrupt("consolidation pack", e))?;
-        if let Some(err) = read_error {
-            return Err(err);
-        }
+        // Everything but chunks goes into the pack as the walk reads it, and
+        // the chunks after, so that no body is read twice. Nothing is
+        // installed or deleted until the pack is whole and durable: on an
+        // error the file is dropped with `temp`.
+        let pack_dir = self.objects_dir().join("pack");
+        std::fs::create_dir_all(&pack_dir)
+            .map_err(|e| StoreError::backend("creating objects/pack", e))?;
+        let writing = |e| StoreError::backend("writing pack", e);
+        let temp = TempPack::new(&pack_dir, self.object_hash());
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temp.0)
+            .map_err(writing)?;
+        let mut pack = PackWriter::new(file, self.object_hash()).map_err(writing)?;
+        let (reachable, graph_complete) =
+            self.reachable_from(&pack_roots, &mut |oid, kind, data| {
+                let whole = PackEntry {
+                    oid,
+                    kind,
+                    data,
+                    base: None,
+                };
+                pack.add(&whole).map_err(writing)
+            })?;
+        let (guarded, guard_complete) = self.reachable_from(&guard_roots, &mut |_, _, _| Ok(()))?;
+        let guard: HashSet<ObjectId> = guarded.into_iter().map(|(oid, _)| oid).collect();
+        let present: HashSet<ObjectId> = reachable.iter().map(|(oid, _)| *oid).collect();
+        let chunks: HashSet<ObjectId> = reachable
+            .into_iter()
+            .filter(|(_, kind)| *kind == gix::object::Kind::Blob)
+            .map(|(oid, _)| oid)
+            .collect();
+        let hints = self.load_hints(&chunks, &guard)?;
+        self.pack_chunks(Plan::build(&chunks, &hints.packed), &mut pack)?;
+        drop(chunks);
+        let pack = pack.finish().map_err(writing)?;
         let idx = pack::write_idx(self.object_hash(), &pack)
             .map_err(|e| StoreError::corrupt("consolidation index", e))?;
 
@@ -252,10 +310,11 @@ impl GitStore {
         }
 
         let stem = format!("pack-{}", pack.trailer);
-        self.install_pack(&stem, &pack.bytes, &idx)?;
-        // Track it at once: if a later step fails (a full disk, say), an
-        // untracked pack with a `.keep` would never be retired.
+        // Track it first: if the run dies at any later point, an untracked pack
+        // with a `.keep` would never be retired.
         self.record_pack_stem(&stem)?;
+        self.install_pack(&stem, &temp.0, &idx)?;
+        self.compact_hints(&hints, hints_before)?;
 
         let pruned_loose = if options.prune_loose {
             self.prune_loose(&packed, &guard)?
@@ -268,15 +327,44 @@ impl GitStore {
             Retired::default()
         };
 
+        // What a missing object referred to looks unreachable and is not, so
+        // nothing is deleted while a ref needs something that is not there.
+        let complete = graph_complete && guard_complete;
+        let expiry_skipped = if options.expire_unreachable.is_none() {
+            None
+        } else if !complete {
+            Some("an object that a ref needs is missing, so what else is in use is unknown")
+        } else if self.objects_are_precious() {
+            Some("the repository sets extensions.preciousObjects")
+        } else {
+            None
+        };
+        let expired = match options.expire_unreachable {
+            Some(grace) if expiry_skipped.is_none() => {
+                let mut reachable = present;
+                reachable.extend(guard);
+                self.expire_unreachable(
+                    grace,
+                    reachable,
+                    &retired.unpacked,
+                    options.whole_repository,
+                )?
+            }
+            _ => Expired::default(),
+        };
+
         Ok(ConsolidateStats {
-            objects: count,
+            objects: packed.len(),
             deltas: pack.deltas,
             whole: pack.whole,
-            pack_bytes: pack.bytes.len() as u64,
+            pack_bytes: pack.len,
             pruned_loose,
             pruned_packs: retired.packs,
-            unpacked: retired.unpacked,
+            unpacked: retired.unpacked.len(),
             kept_packs: retired.kept,
+            expired: expired.deleted,
+            unexpired: expired.waiting,
+            expiry_skipped: expiry_skipped.or(expired.skipped),
         })
     }
 
@@ -286,7 +374,7 @@ impl GitStore {
     /// object (annotated tags are *not* peeled — the tag object is itself
     /// reachable); a dangling ref anchors nothing and is skipped. The predicate
     /// sees each ref's full name (e.g. `refs/heads/main`).
-    fn classify_ref_roots(
+    pub(crate) fn classify_ref_roots(
         &self,
         is_graph_ref: &dyn Fn(&str) -> bool,
     ) -> Result<(Vec<ObjectId>, Vec<ObjectId>), StoreError> {
@@ -300,8 +388,8 @@ impl GitStore {
         let mut pack_roots: Vec<ObjectId> = Vec::new();
         let mut guard_roots: Vec<ObjectId> = Vec::new();
         for reference in all {
-            let mut reference = reference
-                .map_err(|e| StoreError::corrupt("ref for consolidation", e.to_string()))?;
+            let mut reference =
+                reference.map_err(|e| StoreError::corrupt("ref for consolidation", reason(&e)))?;
             let name = reference.name().as_bstr().to_string();
             if let Ok(id) = reference.follow_to_object() {
                 let oid = id.detach();
@@ -357,7 +445,7 @@ impl GitStore {
                 .map_err(|e| StoreError::backend("iterating worktree refs", e))?;
             for reference in private {
                 let mut reference =
-                    reference.map_err(|e| StoreError::corrupt("worktree ref", e.to_string()))?;
+                    reference.map_err(|e| StoreError::corrupt("worktree ref", reason(&e)))?;
                 let name = reference.name().as_bstr().to_string();
                 if let Ok(id) = reference.follow_to_object() {
                     roots.push((name, id.detach()));
@@ -400,21 +488,38 @@ impl GitStore {
     /// tags → target) using only object decoding, so it needs no extra gix
     /// features and cannot overflow the stack on a hostile deep tree. The flag
     /// is whether every object named was found.
+    ///
+    /// `visit` is given the contents of everything but files. A blob that a tree
+    /// lists as a file refers to nothing, so its body is not read here. Anything
+    /// else is read and checked whatever its header says: a damaged commit can
+    /// read as a blob, and what it leads to must not be taken for unreachable.
     fn reachable_from(
         &self,
         roots: &[ObjectId],
+        visit: Visit<'_>,
     ) -> Result<(Vec<(ObjectId, gix::object::Kind)>, bool), StoreError> {
         use gix::object::Kind;
 
-        let mut stack: Vec<ObjectId> = roots.to_vec();
+        let mut stack: Vec<Named> = roots.iter().map(|oid| Named::object(*oid)).collect();
         let mut seen: HashSet<ObjectId> = HashSet::new();
-        let mut out: Vec<(ObjectId, Kind)> = Vec::new();
+        // Files whose bodies were not read. One that is also named in another
+        // way is read then.
+        let mut files: HashSet<ObjectId> = HashSet::new();
         let mut complete = true;
-        while let Some(oid) = stack.pop() {
-            if !seen.insert(oid) {
+        let mut out: Vec<(ObjectId, Kind)> = Vec::new();
+        while let Some(Named { oid, file }) = stack.pop() {
+            if seen.contains(&oid) || (file && files.contains(&oid)) {
                 continue;
             }
             let hash = Hash::from_oid(oid);
+            if file {
+                let header = self.find_header(&hash)?;
+                if header.is_some_and(|header| header.kind() == Kind::Blob) {
+                    files.insert(oid);
+                    continue;
+                }
+            }
+            seen.insert(oid);
             let Some((kind, data)) = self.read_any_capped(&hash)? else {
                 // A ref target or tag reference that is not actually present.
                 // Nothing to pack; leave it out (git would report it broken,
@@ -422,70 +527,138 @@ impl GitStore {
                 complete = false;
                 continue;
             };
-            match kind {
-                Kind::Commit => {
-                    let commit =
-                        gix::objs::CommitRef::from_bytes(&data, oid.kind()).map_err(|e| {
-                            StoreError::corrupt("commit for consolidation", e.to_string())
-                        })?;
-                    stack.push(commit.tree());
-                    stack.extend(commit.parents());
-                }
-                Kind::Tree => {
-                    let tree = gix::objs::TreeRef::from_bytes(&data, oid.kind()).map_err(|e| {
-                        StoreError::corrupt("tree for consolidation", e.to_string())
-                    })?;
-                    for entry in tree.entries {
-                        // A submodule's commit lives in another repository.
-                        if !entry.mode.is_commit() {
-                            stack.push(entry.oid.to_owned());
-                        }
-                    }
-                }
-                Kind::Tag => {
-                    let tag = gix::objs::TagRef::from_bytes(&data, oid.kind())
-                        .map_err(|e| StoreError::corrupt("tag for consolidation", e.to_string()))?;
-                    stack.push(tag.target());
-                }
-                Kind::Blob => {}
+            push_children(oid, kind, &data, &mut stack)?;
+            if kind != Kind::Blob {
+                visit(oid, kind, &data)?;
             }
             out.push((oid, kind));
         }
+        files.retain(|oid| !seen.contains(oid));
+        out.extend(files.into_iter().map(|oid| (oid, Kind::Blob)));
         Ok((out, complete))
     }
 
+    /// Add the chunks to the pack in plan order, reading each one once. A
+    /// chunk that others are deltas against is held until the last of those
+    /// is written; the plan puts them soon after it.
+    fn pack_chunks(&self, plan: Plan, pack: &mut PackWriter) -> Result<(), StoreError> {
+        let mut bases = Bases::new(&plan);
+        for oid in plan.order {
+            let (kind, data) = self.read_any_capped(&Hash::from_oid(oid))?.ok_or_else(|| {
+                StoreError::corrupt(
+                    "consolidation",
+                    "reachable object vanished mid-consolidation",
+                )
+            })?;
+            let base = match plan.base.get(&oid) {
+                Some(base) => {
+                    let data = bases.held.get(base).ok_or_else(|| {
+                        StoreError::corrupt("consolidation", "a delta base was not written first")
+                    })?;
+                    Some((*base, data.as_slice()))
+                }
+                None => None,
+            };
+            let entry = PackEntry {
+                oid,
+                kind,
+                data: &data,
+                base,
+            };
+            pack.add(&entry)
+                .map_err(|e| StoreError::backend("writing pack", e))?;
+            bases.written(oid, plan.base.get(&oid), data);
+        }
+        Ok(())
+    }
+
     /// Read the base-hint sidecar, keeping only hints whose endpoints are both
-    /// reachable (a base outside the packed set could not be a self-contained
-    /// pack's delta base). Last hint wins per new object.
+    /// reachable. Those whose endpoints are both to be packed are kept apart: a
+    /// base outside the packed set could not be a self-contained pack's delta
+    /// base. The last hint wins for each new object.
     fn load_hints(
         &self,
-        present: &HashSet<ObjectId>,
-    ) -> Result<HashMap<ObjectId, ObjectId>, StoreError> {
-        let path = self.sidecar_path(HINTS_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-            Err(e) => return Err(StoreError::backend("reading base-hint log", e)),
+        chunks: &HashSet<ObjectId>,
+        guard: &HashSet<ObjectId>,
+    ) -> Result<Hints, StoreError> {
+        let reading = |e| StoreError::backend("reading base-hint log", e);
+        let mut file = match std::fs::File::open(self.sidecar_path(HINTS_FILE)) {
+            Ok(file) => BufReader::new(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Hints::default()),
+            Err(e) => return Err(reading(e)),
         };
-        let mut hints: HashMap<ObjectId, ObjectId> = HashMap::new();
-        for line in text.lines() {
+        let known = |oid: &ObjectId| chunks.contains(oid) || guard.contains(oid);
+        let mut hints = Hints::default();
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            line.clear();
+            if file.read_until(b'\n', &mut line).map_err(reading)? == 0 {
+                break;
+            }
             // Parse defensively: a torn final line or stray content is skipped,
             // never fatal.
-            let Some((new_hex, base_hex)) = line.split_once(' ') else {
+            let Some((new_hex, base_hex)) = std::str::from_utf8(&line)
+                .ok()
+                .and_then(|line| line.trim_end().split_once(' '))
+            else {
                 continue;
             };
             let (Ok(new), Ok(base)) = (Hash::from_hex(new_hex), Hash::from_hex(base_hex)) else {
                 continue;
             };
             let (new, base) = (new.oid(), base.oid());
-            if new != base && present.contains(&new) && present.contains(&base) {
-                hints.insert(new, base);
+            if new == base {
+                continue;
+            }
+            if chunks.contains(&new) && chunks.contains(&base) {
+                hints.packed.insert(new, base);
+            } else if known(&new) && known(&base) {
+                hints.elsewhere.insert(new, base);
             }
         }
         Ok(hints)
     }
 
-    /// Write a pack and its index into `objects/pack`, durably.
+    /// The size of the base-hint sidecar, zero if there is none.
+    fn hints_len(&self) -> Result<u64, StoreError> {
+        match std::fs::metadata(self.sidecar_path(HINTS_FILE)) {
+            Ok(meta) => Ok(meta.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(StoreError::backend("reading base-hint log", e)),
+        }
+    }
+
+    /// Replace the first `before` bytes of the base-hint sidecar with `hints`,
+    /// so that it holds a line for each reachable chunk that has a predecessor
+    /// and not one for every chunk ever written.
+    ///
+    /// What follows was added since this run began, and may be about chunks no
+    /// ref reached when the refs were read, so it stays as it is. Two kinds of
+    /// hint are lost, which costs a larger pack and nothing else: those of a
+    /// save that had recorded them when the run began and moved its ref after
+    /// the refs were read, and, since writers take no lock, a line added in the
+    /// moment before the rename.
+    fn compact_hints(&self, hints: &Hints, before: u64) -> Result<(), StoreError> {
+        if before == 0 {
+            return Ok(());
+        }
+        let mut lines: Vec<String> = hints
+            .packed
+            .iter()
+            .chain(&hints.elsewhere)
+            .map(|(new, base)| format!("{new} {base}\n"))
+            .collect();
+        lines.sort_unstable();
+        let mut body = lines.concat().into_bytes();
+        let reading = |e| StoreError::backend("reading base-hint log", e);
+        let mut file = std::fs::File::open(self.sidecar_path(HINTS_FILE)).map_err(reading)?;
+        file.seek(SeekFrom::Start(before)).map_err(reading)?;
+        file.read_to_end(&mut body).map_err(reading)?;
+        self.replace_side_file(HINTS_FILE, &body)
+    }
+
+    /// Install the pack written at `temp`, and its index, into `objects/pack`,
+    /// durably. `temp` is already `fsync`ed.
     ///
     /// Because consolidation prunes the old (loose) representations after this
     /// returns, the new pack must survive power loss before any pruning — so
@@ -513,22 +686,17 @@ impl GitStore {
     /// index (pack ignored, loose sources still unpruned) or a complete, durable
     /// index over a complete, durable pack — never a dangling or torn index, and
     /// never a pack that can evaporate after its loose sources were deleted.
-    fn install_pack(&self, stem: &str, pack: &[u8], idx: &[u8]) -> Result<(), StoreError> {
-        let dir = self.repo().common_dir().join("objects").join("pack");
+    fn install_pack(&self, stem: &str, temp: &Path, idx: &[u8]) -> Result<(), StoreError> {
+        let dir = self.objects_dir().join("pack");
         let pack_path = dir.join(format!("{stem}.pack"));
         let idx_path = dir.join(format!("{stem}.idx"));
         let keep_path = dir.join(format!("{stem}.keep"));
         // If this exact pack is already installed, do not touch it. Still
         // ensure the `.keep` marker exists — a prior run may predate it.
-        if file_holds(&pack_path, pack)? && file_holds(&idx_path, idx)? {
+        if same_contents(&pack_path, temp)? && file_holds(&idx_path, idx)? {
             return ensure_keep(&dir, &keep_path);
         }
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| StoreError::backend("creating objects/pack", e))?;
-        let pack_tmp = dir.join(format!("{stem}.pack.tmp"));
-        write_synced(&pack_tmp, pack, "writing pack")?;
-        std::fs::rename(&pack_tmp, &pack_path)
-            .map_err(|e| StoreError::backend("publishing pack", e))?;
+        std::fs::rename(temp, &pack_path).map_err(|e| StoreError::backend("publishing pack", e))?;
         // Make the .pack directory entry durable before the .idx exists, so a
         // crash can never leave a published index over an absent pack.
         fsync_dir(&dir)?;
@@ -604,7 +772,9 @@ impl GitStore {
         // it; forgetting it would leak it permanently.
         let mut survivors: Vec<String> = Vec::new();
         let mut written: HashSet<ObjectId> = HashSet::new();
-        for stem in self.read_pack_stems()? {
+        let mut stems = self.read_pack_stems()?;
+        stems.extend(self.untracked_packs(&dir, &stems)?);
+        for stem in stems {
             if stem == new_stem {
                 continue;
             }
@@ -627,6 +797,7 @@ impl GitStore {
                 Err(e) => return Err(StoreError::backend("reading prior pack index", e)),
             };
             if retire {
+                let was_there = idx_path.exists() || pack_path.exists();
                 // The `.idx` goes first: a reader in another process that
                 // still sees the old index would find the object listed but
                 // its `.pack` gone, and miss. With the index removed first, a
@@ -640,13 +811,13 @@ impl GitStore {
                 // Retire the superseded pack's `.keep` too, so it does not
                 // outlive its pack (ADR-0053).
                 remove_if_present(&dir.join(format!("{stem}.keep")))?;
-                retired.packs += 1;
+                retired.packs += usize::from(was_there);
             } else {
                 retired.kept += 1;
                 survivors.push(stem);
             }
         }
-        retired.unpacked = written.len();
+        retired.unpacked = written;
         survivors.push(new_stem.to_owned());
         self.write_pack_stems(&survivors)?;
         Ok(retired)
@@ -666,7 +837,7 @@ impl GitStore {
         use gix::objs::Write as _;
 
         let objects_dir = self.repo().common_dir().join("objects");
-        let loose = gix::odb::loose::Store::at(&objects_dir, self.object_hash(), None);
+        let loose = gix::odb::loose::Store::at(&objects_dir, self.object_hash());
         let err = |e| StoreError::backend("syncing an unpacked object", e);
         let oids: Vec<&ObjectId> = oids.iter().filter(|oid| !written.contains(*oid)).collect();
         // Check them all before writing any: a pack that stays would otherwise
@@ -683,10 +854,7 @@ impl GitStore {
             };
             loose
                 .write_buf(kind, &data)
-                .map_err(|e| StoreError::Backend {
-                    context: "unpacking an object",
-                    cause: e,
-                })?;
+                .map_err(|e| StoreError::backend("unpacking an object", e))?;
             let path = loose.object_path(oid);
             std::fs::File::open(&path)
                 .and_then(|file| file.sync_all())
@@ -701,6 +869,24 @@ impl GitStore {
         }
         written.extend(oids);
         Ok(true)
+    }
+
+    /// Packs that carry acetone's `.keep` and are not in `tracked`: an earlier
+    /// version tracked a pack only after installing it, and could be killed in
+    /// between. Git leaves a kept pack alone, so nothing else would retire it.
+    fn untracked_packs(&self, dir: &Path, tracked: &[String]) -> Result<Vec<String>, StoreError> {
+        let mut found = Vec::new();
+        for (name, path) in files_in(dir)? {
+            if let Some(stem) = name.strip_suffix(".keep")
+                && is_valid_pack_stem(stem)
+                && !tracked.iter().any(|t| t == stem)
+                && file_holds(&path, KEEP_REASON.as_bytes())?
+            {
+                found.push(stem.to_owned());
+            }
+        }
+        found.sort_unstable();
+        Ok(found)
     }
 
     /// Append a pack stem to the sidecar list, so a later run can supersede it.
@@ -736,10 +922,7 @@ impl GitStore {
     }
 
     fn write_pack_stems(&self, stems: &[String]) -> Result<(), StoreError> {
-        let path = self.sidecar_path(PACKS_FILE);
-        let body = stems.join("\n");
-        std::fs::write(&path, body)
-            .map_err(|e| StoreError::backend("writing consolidation-pack list", e))
+        self.replace_side_file(PACKS_FILE, stems.join("\n").as_bytes())
     }
 
     fn sidecar_path(&self, name: &str) -> PathBuf {
@@ -747,82 +930,47 @@ impl GitStore {
     }
 }
 
-/// Streams objects into the pack writer in plan order, reading each object
-/// (and its base) on demand so memory stays bounded. The first read error is
-/// stashed and stops the stream; the caller surfaces it.
-struct EntryReader<'a> {
-    store: &'a GitStore,
-    order: std::slice::Iter<'a, ObjectId>,
-    base: &'a HashMap<ObjectId, ObjectId>,
-    error: &'a mut Option<StoreError>,
+/// What the base-hint sidecar says of reachable chunks: each one's predecessor.
+#[derive(Default)]
+struct Hints {
+    /// Both chunks go into this run's pack.
+    packed: HashMap<ObjectId, ObjectId>,
+    /// At least one is reached only by refs outside the graph. The file serves
+    /// the whole repository, and another graph's own run will want these.
+    elsewhere: HashMap<ObjectId, ObjectId>,
 }
 
-impl Iterator for EntryReader<'_> {
-    type Item = PackEntry;
+/// The file a pack is written to before it has a name, deleted when dropped if
+/// it was not installed. [`GitStore::clear_leftovers`] knows the name, and
+/// deletes one left by a run that was killed.
+struct TempPack(PathBuf);
 
-    fn next(&mut self) -> Option<PackEntry> {
-        if self.error.is_some() {
-            return None;
-        }
-        let oid = *self.order.next()?;
-        match self.read_entry(oid) {
-            Ok(entry) => Some(entry),
-            Err(e) => {
-                *self.error = Some(e);
-                None
-            }
-        }
+impl TempPack {
+    fn new(dir: &Path, hash_kind: gix::hash::Kind) -> Self {
+        TempPack(dir.join(format!("pack-{}.pack.tmp", ObjectId::null(hash_kind))))
     }
 }
 
-impl EntryReader<'_> {
-    fn read_entry(&self, oid: ObjectId) -> Result<PackEntry, StoreError> {
-        let (kind, data) = self
-            .store
-            .read_any_capped(&Hash::from_oid(oid))?
-            .ok_or_else(|| {
-                StoreError::corrupt(
-                    "consolidation",
-                    "reachable object vanished mid-consolidation",
-                )
-            })?;
-        let base = match self.base.get(&oid) {
-            Some(boid) => {
-                let (_, bdata) = self
-                    .store
-                    .read_any_capped(&Hash::from_oid(*boid))?
-                    .ok_or_else(|| {
-                        StoreError::corrupt("consolidation", "chosen delta base vanished")
-                    })?;
-                Some((*boid, bdata))
-            }
-            None => None,
-        };
-        Ok(PackEntry {
-            oid,
-            kind,
-            data,
-            base,
-        })
+impl Drop for TempPack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
 impl Plan {
-    /// Order `objects` so every chosen base precedes its dependents, choosing
+    /// Order `present` so every chosen base precedes its dependents, choosing
     /// each object's base from `hints` (restricted to objects present here).
     /// Cycles and chains longer than [`MAX_CHAIN`] are broken by dropping the
-    /// base (the object is then stored whole). `objects` is a set, so the
+    /// base (the object is then stored whole). `present` is a set, so the
     /// duplicate-OID hazard from the streaming spike (a chunk OID reappearing
     /// after a boundary shift) collapses to a single node here.
-    fn build(
-        objects: &[(ObjectId, gix::object::Kind)],
-        hints: &HashMap<ObjectId, ObjectId>,
-    ) -> Plan {
-        let present: HashSet<ObjectId> = objects.iter().map(|(oid, _)| *oid).collect();
+    fn build(present: &HashSet<ObjectId>, hints: &HashMap<ObjectId, ObjectId>) -> Plan {
+        let mut sorted: Vec<ObjectId> = present.iter().copied().collect();
+        sorted.sort();
 
         // Provisional base: the hint, if its endpoint is present and distinct.
         let mut base: HashMap<ObjectId, ObjectId> = HashMap::new();
-        for (oid, _) in objects {
+        for oid in &sorted {
             if let Some(b) = hints.get(oid)
                 && *b != *oid
                 && present.contains(b)
@@ -835,7 +983,7 @@ impl Plan {
         // back-edge to a node in the path drops that node's base. Iterative to
         // stay safe on long chains.
         let mut colour: HashMap<ObjectId, u8> = HashMap::new(); // 0 unseen,1 in-path,2 done
-        for (start, _) in objects {
+        for start in &sorted {
             if colour.get(start).copied().unwrap_or(0) != 0 {
                 continue;
             }
@@ -870,12 +1018,12 @@ impl Plan {
         // retained delta chain grows without bound. Deterministic over a sorted
         // view; iterative so a legitimately long single-chunk history cannot
         // overflow the stack.
-        let mut sorted: Vec<ObjectId> = present.iter().copied().collect();
-        sorted.sort();
         cap_chains(&mut base, &sorted);
 
-        // Emit bases-first: roots (no base) in sorted order, then dependents
-        // as their base becomes available (Kahn over the forest).
+        // Emit bases-first: each root (no base) in sorted order, followed at
+        // once by everything built on it, depth first. So a base is written
+        // shortly before what needs it, and the bases to hold at one moment
+        // are those on one path, at most MAX_CHAIN of them.
         let mut dependents: BTreeMap<ObjectId, Vec<ObjectId>> = BTreeMap::new();
         let mut roots: Vec<ObjectId> = Vec::new();
         for oid in &sorted {
@@ -888,13 +1036,11 @@ impl Plan {
             children.sort();
         }
         let mut order: Vec<ObjectId> = Vec::with_capacity(sorted.len());
-        let mut queue: std::collections::VecDeque<ObjectId> = roots.into_iter().collect();
-        while let Some(oid) = queue.pop_front() {
+        let mut stack: Vec<ObjectId> = roots.into_iter().rev().collect();
+        while let Some(oid) = stack.pop() {
             order.push(oid);
             if let Some(children) = dependents.get(&oid) {
-                for child in children {
-                    queue.push_back(*child);
-                }
+                stack.extend(children.iter().rev());
             }
         }
         debug_assert_eq!(order.len(), sorted.len(), "every object emitted once");
@@ -958,7 +1104,10 @@ fn cap_chains(base: &mut HashMap<ObjectId, ObjectId>, sorted: &[ObjectId]) {
 /// gate pack pruning on "every object is elsewhere". Returns a typed error on
 /// anything malformed rather than panicking (indices are untrusted on a
 /// hostile clone).
-fn idx_oids(bytes: &[u8], hash_kind: gix::hash::Kind) -> Result<Vec<ObjectId>, StoreError> {
+pub(crate) fn idx_oids(
+    bytes: &[u8],
+    hash_kind: gix::hash::Kind,
+) -> Result<Vec<ObjectId>, StoreError> {
     let corrupt = |why: &str| StoreError::corrupt("pack index", why.to_string());
     let hash_len = hash_kind.len_in_bytes();
     if bytes.len() < 8 || bytes[0..4] != [0xff, b't', b'O', b'c'] || bytes[4..8] != [0, 0, 0, 2] {
@@ -1007,7 +1156,7 @@ fn idx_oids(bytes: &[u8], hash_kind: gix::hash::Kind) -> Result<Vec<ObjectId>, S
 /// this before they are ever joined into an `objects/pack` path, so a
 /// tampered stem (`../escape`, an absolute path, a stray separator) can never
 /// name — let alone delete — a file outside the pack directory (acetone-c2a).
-fn is_valid_pack_stem(stem: &str) -> bool {
+pub(crate) fn is_valid_pack_stem(stem: &str) -> bool {
     let Some(hex) = stem.strip_prefix("pack-") else {
         return false;
     };
@@ -1017,7 +1166,7 @@ fn is_valid_pack_stem(stem: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn remove_if_present(path: &std::path::Path) -> Result<(), StoreError> {
+pub(crate) fn remove_if_present(path: &std::path::Path) -> Result<(), StoreError> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1054,33 +1203,51 @@ fn ensure_keep(dir: &std::path::Path, keep_path: &std::path::Path) -> Result<(),
 
 /// Whether the file at `path` exists and holds exactly `data`.
 fn file_holds(path: &std::path::Path, data: &[u8]) -> Result<bool, StoreError> {
-    use std::io::Read as _;
+    holds(path, data.len() as u64, data)
+}
 
+/// Whether the file at `path` exists and is the same as the one at `other`.
+fn same_contents(path: &Path, other: &Path) -> Result<bool, StoreError> {
+    let err = |e| StoreError::backend("reading a new pack", e);
+    let other = std::fs::File::open(other).map_err(err)?;
+    let len = other.metadata().map_err(err)?.len();
+    holds(path, len, other)
+}
+
+/// Whether the file at `path` exists and holds the `len` bytes `expected` gives.
+fn holds(path: &Path, len: u64, mut expected: impl Read) -> Result<bool, StoreError> {
     let err = |e| StoreError::backend("reading an installed pack", e);
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(err(e)),
     };
-    if file.metadata().map_err(err)?.len() != data.len() as u64 {
+    if file.metadata().map_err(err)?.len() != len {
         return Ok(false);
     }
-    let mut buffer = vec![0; 64 * 1024];
-    for expected in data.chunks(buffer.len()) {
-        let read = &mut buffer[..expected.len()];
-        match file.read_exact(read) {
-            Ok(()) if read == expected => {}
+    let (mut found, mut wanted) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    let mut left = len;
+    while left > 0 {
+        let step = left.min(found.len() as u64) as usize;
+        expected.read_exact(&mut wanted[..step]).map_err(err)?;
+        match file.read_exact(&mut found[..step]) {
+            Ok(()) if found[..step] == wanted[..step] => {}
             Ok(()) => return Ok(false),
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
             Err(e) => return Err(err(e)),
         }
+        left -= step as u64;
     }
     Ok(true)
 }
 
 /// Write `data` to `path` and `fsync` it, so the bytes are on stable storage
 /// before the caller relies on them (here, before pruning the loose sources).
-fn write_synced(path: &std::path::Path, data: &[u8], what: &'static str) -> Result<(), StoreError> {
+pub(crate) fn write_synced(
+    path: &std::path::Path,
+    data: &[u8],
+    what: &'static str,
+) -> Result<(), StoreError> {
     let mut file = std::fs::File::create(path).map_err(|e| StoreError::backend(what, e))?;
     file.write_all(data)
         .map_err(|e| StoreError::backend(what, e))?;
@@ -1091,15 +1258,65 @@ fn write_synced(path: &std::path::Path, data: &[u8], what: &'static str) -> Resu
 /// `fsync` a directory so a newly created or renamed entry within it survives
 /// power loss. On the Unix targets acetone supports, opening the directory and
 /// `sync_all`-ing it is the portable way to do this.
-fn fsync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
+pub(crate) fn fsync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
     std::fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| StoreError::backend("fsyncing an object directory", e))
 }
 
+/// The delta bases that [`GitStore::pack_chunks`] still needs, with their
+/// contents.
+struct Bases {
+    /// How many deltas against each base are still to be written.
+    waiting: HashMap<ObjectId, usize>,
+    held: HashMap<ObjectId, Vec<u8>>,
+}
+
+impl Bases {
+    fn new(plan: &Plan) -> Self {
+        let mut waiting: HashMap<ObjectId, usize> = HashMap::new();
+        for base in plan.base.values() {
+            *waiting.entry(*base).or_default() += 1;
+        }
+        Bases {
+            waiting,
+            held: HashMap::new(),
+        }
+    }
+
+    /// Note that `oid` has been written against `base`: let go of the base if
+    /// that was the last to need it, and hold `oid` if others need it.
+    fn written(&mut self, oid: ObjectId, base: Option<&ObjectId>, data: Vec<u8>) {
+        if let Some(base) = base
+            && let Some(left) = self.waiting.get_mut(base)
+        {
+            *left -= 1;
+            if *left == 0 {
+                self.held.remove(base);
+            }
+        }
+        if self.waiting.contains_key(&oid) {
+            self.held.insert(oid, data);
+        }
+    }
+}
+
+/// What a walk does with each object it reads whole, other than blobs.
+type Visit<'a> = &'a mut dyn FnMut(ObjectId, gix::object::Kind, &[u8]) -> Result<(), StoreError>;
+
+#[cfg(test)]
+thread_local! {
+    /// Every object whose body `read_any_capped` read, for the test that none
+    /// is read twice.
+    pub(crate) static BODIES_READ: std::cell::RefCell<Vec<Hash>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{ChunkStore as _, CommitStore as _, NewCommit, RefStore as _};
     use gix::object::Kind;
 
     /// A distinct blob OID per `n`, so tests can build hint graphs by number.
@@ -1112,8 +1329,8 @@ mod tests {
         gix::objs::compute_hash(gix::hash::Kind::Sha1, Kind::Blob, &n.to_be_bytes()).expect("hash")
     }
 
-    fn objects(ns: &[u16]) -> Vec<(ObjectId, Kind)> {
-        ns.iter().map(|n| (oid(*n), Kind::Blob)).collect()
+    fn objects(ns: &[u16]) -> HashSet<ObjectId> {
+        ns.iter().map(|n| oid(*n)).collect()
     }
 
     fn hint_map(edges: &[(u16, u16)]) -> HashMap<ObjectId, ObjectId> {
@@ -1149,16 +1366,33 @@ mod tests {
         assert!(pos(&plan.order, oid(2)) < pos(&plan.order, oid(3)));
     }
 
+    /// Every base must be in memory from when it is written until its last
+    /// dependant is. The order keeps that to the bases of one chain, however
+    /// many chains there are.
     #[test]
-    fn duplicate_oid_in_input_collapses_to_one_node() {
-        // The streaming spike could see the same chunk OID twice (a boundary
-        // shifting back); the set-based plan must still emit each once.
-        let mut objs = objects(&[1, 2]);
-        objs.push((oid(2), Kind::Blob)); // duplicate
-        let hints = hint_map(&[(2, 1)]);
-        let plan = Plan::build(&objs, &hints);
-        assert_eq!(plan.order.len(), 2, "duplicate collapses");
+    fn few_bases_are_needed_at_one_moment() {
+        // 200 chunks of 40 versions, and one that 100 others are based on.
+        let chunk = |c: u16, v: u16| c * 40 + v;
+        let mut edges: Vec<(u16, u16)> = (0..200)
+            .flat_map(|c| (1..40).map(move |v| (chunk(c, v), chunk(c, v - 1))))
+            .collect();
+        edges.extend((10_000..10_100).map(|n| (n, 9_000)));
+        let mut all: Vec<u16> = (0..8_000).chain(10_000..10_100).collect();
+        all.push(9_000);
+        let plan = Plan::build(&objects(&all), &hint_map(&edges));
+        assert_eq!(plan.order.len(), all.len());
         assert_bases_first(&plan);
+
+        let mut bases = Bases::new(&plan);
+        let mut most = 0;
+        for oid in &plan.order {
+            let base = plan.base.get(oid);
+            assert!(base.is_none_or(|base| bases.held.contains_key(base)));
+            bases.written(*oid, base, Vec::new());
+            most = most.max(bases.held.len());
+        }
+        assert!(most <= 2, "{most} bases held");
+        assert!(bases.held.is_empty());
     }
 
     #[test]
@@ -1194,7 +1428,7 @@ mod tests {
         assert_eq!(plan.order.len(), (n + 1) as usize);
         assert_bases_first(&plan);
         // Walk every object to its root; depth must never exceed MAX_CHAIN.
-        for (oid, _) in &objs {
+        for oid in &objs {
             let mut depth = 0usize;
             let mut cur = *oid;
             while let Some(b) = plan.base.get(&cur) {
@@ -1215,7 +1449,7 @@ mod tests {
         // long real history reaches here. The recursive capper overflowed the
         // stack in the low thousands; this must complete and stay capped.
         let n: u32 = 100_000;
-        let objs: Vec<(ObjectId, Kind)> = (0..n).map(|i| (oid_u32(i), Kind::Blob)).collect();
+        let objs: HashSet<ObjectId> = (0..n).map(oid_u32).collect();
         let hints: HashMap<ObjectId, ObjectId> =
             (1..n).map(|i| (oid_u32(i), oid_u32(i - 1))).collect();
         let plan = Plan::build(&objs, &hints);
@@ -1235,7 +1469,7 @@ mod tests {
             );
         }
         // No surviving delta chain exceeds the cap.
-        for (oid, _) in &objs {
+        for oid in &objs {
             let mut depth = 0usize;
             let mut cur = *oid;
             while let Some(b) = plan.base.get(&cur) {
@@ -1249,6 +1483,7 @@ mod tests {
     #[test]
     fn idx_oids_round_trips_our_own_index() {
         use crate::pack::{PackEntry, write_idx, write_pack};
+        let dir = tempfile::tempdir().expect("tempdir");
         let kind = gix::hash::Kind::Sha1;
         let datas: [&[u8]; 3] = [b"alpha", b"beta-beta", b"gamma!!"];
         let entries: Vec<PackEntry> = datas
@@ -1256,13 +1491,13 @@ mod tests {
             .map(|d| PackEntry {
                 oid: gix::objs::compute_hash(kind, Kind::Blob, d).expect("hash"),
                 kind: Kind::Blob,
-                data: d.to_vec(),
+                data: d,
                 base: None,
             })
             .collect();
         let mut expected: Vec<ObjectId> = entries.iter().map(|e| e.oid).collect();
         expected.sort();
-        let pack = write_pack(kind, entries.len(), entries).expect("pack");
+        let pack = write_pack(&dir.path().join("p"), kind, &entries);
         let idx = write_idx(kind, &pack).expect("idx");
         assert_eq!(idx_oids(&idx, kind).expect("parse"), expected);
     }
@@ -1297,5 +1532,127 @@ mod tests {
         ] {
             assert!(!is_valid_pack_stem(bad), "must reject {bad:?}");
         }
+    }
+
+    /// A store in which `main` reaches six versions of one chunk, and the
+    /// versions. The first is the predecessor of every other.
+    fn six_versions(dir: &Path) -> (GitStore, Vec<Hash>) {
+        let store = GitStore::create(&dir.join("repo.git")).expect("create");
+        let mut parents: Vec<Hash> = Vec::new();
+        let mut chunks: Vec<Hash> = Vec::new();
+        for version in 0..6u8 {
+            let mut body: Vec<u8> = (0..2000u32).map(|i| (i * i % 251) as u8).collect();
+            body[usize::from(version) * 100] ^= 0xff;
+            let chunk = store.put(&body).expect("put");
+            chunks.push(chunk);
+            if version > 0 {
+                store
+                    .record_base_hints(&[(chunk, chunks[0])])
+                    .expect("hint");
+            }
+            let mut new = NewCommit::new(b"manifest", "s", "m");
+            let anchors = [chunk];
+            (new.parents, new.anchors) = (&parents, &anchors);
+            parents = vec![store.create_commit(&new).expect("commit")];
+        }
+        store
+            .write_ref("refs/heads/main", None, &parents[0])
+            .expect("ref");
+        (store, chunks)
+    }
+
+    #[test]
+    fn a_run_reads_each_body_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, chunks) = six_versions(dir.path());
+        let run = |expire_unreachable| {
+            BODIES_READ.take();
+            let options = ConsolidateOptions {
+                expire_unreachable,
+                ..Default::default()
+            };
+            let stats = store.consolidate(options).expect("gc");
+            assert_eq!(stats.deltas, 5);
+            (stats, BODIES_READ.take())
+        };
+        let (stats, read) = run(None);
+        assert_eq!(read.len(), stats.objects);
+        assert_eq!(read.iter().collect::<HashSet<_>>().len(), read.len());
+
+        // The deletion that can follow reads commits and trees again, but no
+        // chunk, wanted or not.
+        let unwanted = store.put(b"nothing refers to this").expect("put");
+        let (_, read) = run(Some(DEFAULT_EXPIRY));
+        assert!(read.len() > stats.objects);
+        for chunk in &chunks {
+            assert_eq!(read.iter().filter(|hash| *hash == chunk).count(), 1);
+        }
+        assert!(!read.contains(&unwanted));
+    }
+
+    /// The same when something is due, and what stays is walked too: here a
+    /// chunk in a pack that acetone did not write.
+    #[test]
+    fn a_run_that_deletes_reads_no_chunk_that_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, _) = six_versions(dir.path());
+        let body = b"in a pack of git's";
+        let staying = store.put(body).expect("put");
+        let pack_dir = store.objects_dir().join("pack");
+        std::fs::create_dir_all(&pack_dir).expect("dir");
+        let kind = store.object_hash();
+        let temp = pack_dir.join("new");
+        let entry = PackEntry {
+            oid: staying.oid(),
+            kind: gix::object::Kind::Blob,
+            data: body,
+            base: None,
+        };
+        let pack = pack::write_pack(&temp, kind, &[entry]);
+        let stem = pack_dir.join(format!("pack-{}", pack.trailer));
+        std::fs::write(
+            stem.with_extension("idx"),
+            pack::write_idx(kind, &pack).expect("index"),
+        )
+        .expect("write");
+        std::fs::rename(&temp, stem.with_extension("pack")).expect("rename");
+        std::fs::remove_file(store.loose_path(&staying.oid())).expect("remove");
+        let due = store.put(b"nothing refers to this").expect("put");
+
+        BODIES_READ.take();
+        let options = ConsolidateOptions {
+            expire_unreachable: Some(Duration::ZERO),
+            ..Default::default()
+        };
+        assert_eq!(store.consolidate(options).expect("gc").expired, 1);
+        let read = BODIES_READ.take();
+        assert!(!read.contains(&staying) && !read.contains(&due));
+        assert!(store.get(&staying).expect("get").is_some());
+    }
+
+    #[test]
+    fn the_last_hint_counts_and_later_additions_stay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, chunks) = six_versions(dir.path());
+        let path = store.sidecar_path(HINTS_FILE);
+        let mut file = b"\xff not text\n".to_vec();
+        file.extend(std::fs::read(&path).expect("hints"));
+        std::fs::write(&path, file).expect("write");
+        store
+            .record_base_hints(&[(chunks[5], chunks[4])])
+            .expect("hint");
+        let all: HashSet<ObjectId> = chunks.iter().map(Hash::oid).collect();
+        let hints = store.load_hints(&all, &HashSet::new()).expect("load");
+        assert_eq!(hints.packed.len(), 5);
+        assert_eq!(hints.packed[&chunks[5].oid()], chunks[4].oid());
+
+        // Two chunks that no ref reaches yet, recorded while the run went on.
+        let before = store.hints_len().expect("length");
+        let added = (Hash::from_oid(oid(1)), Hash::from_oid(oid(2)));
+        store.record_base_hints(&[added]).expect("hint");
+        store.compact_hints(&hints, before).expect("compact");
+        let text = std::fs::read_to_string(&path).expect("hints");
+        assert_eq!(text.lines().count(), 6);
+        assert!(text.ends_with(&format!("{} {}\n", added.0, added.1)));
     }
 }

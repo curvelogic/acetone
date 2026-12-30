@@ -46,7 +46,7 @@ fn build_rich_schema(dir: &Path, repo: &Path) {
     let doc = r#"{
         "labels": [{"name": "Note", "surrogate": true, "types": {"text": "string"}}],
         "relationship_types": [
-            {"name": "CALLED", "discriminator": "at", "types": {"at": "int"}, "required": ["at"]}
+            {"name": "CALLED", "discriminator": "at", "types": {"at": "int"}}
         ]
     }"#;
     let doc_path = dir.join("surrogate.json");
@@ -153,7 +153,7 @@ fn a_refused_change_rejects_the_whole_document() {
     ));
     ok(&acetone(
         &repo,
-        &["put-node", "Host", "web", "--prop", "cores=\"many\""],
+        &["put-node", "Host", "'web'", "--prop", "cores=\"many\""],
     ));
 
     // cores:int fails the declare-time backfill check (existing string
@@ -254,7 +254,7 @@ fn apply_refuses_what_declare_label_refuses() {
         &repo,
         &["declare-label", "Host", "--key", "hostname"],
     ));
-    for host in ["web1", "web2"] {
+    for host in ["'web1'", "'web2'"] {
         ok(&acetone(
             &repo,
             &["put-node", "Host", host, "--prop", "serial=\"S1\""],

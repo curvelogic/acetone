@@ -117,6 +117,18 @@ pub enum StoreError {
         reason: &'static str,
     },
 
+    /// [`crate::GitStore::create_with`] was given a directory that already
+    /// holds something. A new repository takes the whole directory.
+    #[error("{} is not empty", path.display())]
+    DirectoryNotEmpty {
+        /// The directory.
+        path: PathBuf,
+    },
+
+    /// A commit was given a message with no text.
+    #[error("the commit message is empty")]
+    EmptyMessage,
+
     /// A commit trailer token or value that cannot be represented in the
     /// git trailer format (spec §3.5).
     #[error("invalid commit trailer {token:?}: {reason}")]
@@ -184,13 +196,32 @@ pub enum StoreError {
     /// self-contained) and therefore deliberately **not** exposed through
     /// `source()`: a chain-walking printer such as the CLI's `anyhow`
     /// `{:#}` would otherwise render the same text twice (acetone-cbl.3).
-    #[error("git backend error while {context}: {cause}")]
+    /// It is rendered through `reason`, which gives the whole chain of
+    /// causes that a plain `{}` of a `gix::Error` leaves out.
+    #[error("git backend error while {context}: {}", reason(cause))]
     Backend {
         /// What the store was doing.
         context: &'static str,
         /// The underlying error.
         cause: Box<dyn std::error::Error + Send + Sync + 'static>,
     },
+}
+
+/// The most bytes of an underlying error's text a message repeats.
+const MAX_REASON_LEN: usize = 2048;
+
+/// The text of an underlying error, for one of ours to carry.
+///
+/// `{:#}` because a `gix::Error` shows only its outermost message, not the
+/// causes, under a plain `{}`. Cut at [`MAX_REASON_LEN`] because gix repeats
+/// the input it could not parse, such as a whole damaged ref file.
+pub(crate) fn reason(error: &impl std::fmt::Display) -> String {
+    let mut text = format!("{error:#}");
+    if text.len() > MAX_REASON_LEN {
+        text.truncate(text.floor_char_boundary(MAX_REASON_LEN));
+        text.push_str("… (cut short)");
+    }
+    text
 }
 
 impl StoreError {

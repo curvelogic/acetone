@@ -107,6 +107,37 @@ fn deleting_a_node_and_its_incident_edge_together_succeeds() {
     assert!(snap.get_node(&node(2)).expect("get").is_none());
 }
 
+/// The check is on what the transaction leaves, whatever it did on the way
+/// (acetone-dxhx.14).
+#[test]
+fn only_the_last_write_of_an_edge_counts() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init(dir.path());
+    commit_two_nodes_and_edge(&repo);
+
+    // Added and deleted: neither the edge nor its end is in the result.
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(3), &record(3)).expect("put 3");
+    tx.put_edge(&edge(1, 3), &EdgeRecord::default())
+        .expect("put edge");
+    tx.delete_edge(&edge(1, 3)).expect("delete edge");
+    tx.delete_node(&node(3)).expect("delete 3");
+    tx.save().expect("nothing is left dangling");
+    let snap = repo.workspace_snapshot().expect("snap");
+    assert!(snap.get_node(&node(3)).expect("get").is_none());
+    assert_eq!(snap.edges().expect("edges").len(), 1);
+
+    // Deleted and added again: the edge is there, and its end is not.
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_edge(&edge(1, 3)).expect("delete edge");
+    tx.put_edge(&edge(1, 3), &EdgeRecord::default())
+        .expect("put edge");
+    match tx.save() {
+        Err(GraphError::DanglingEdge { role, .. }) => assert_eq!(role, "target"),
+        other => panic!("expected DanglingEdge (target), got {other:?}"),
+    }
+}
+
 #[test]
 fn completing_a_merge_whose_resolution_dangles_an_edge_is_rejected() {
     // U5 (pre-0.1 review): the transaction boundary already forbids deleting a
@@ -156,28 +187,23 @@ fn completing_a_merge_whose_resolution_dangles_an_edge_is_rejected() {
         "expected conflicts, got {outcome:?}"
     );
     // This scenario deterministically enters merge-in-progress (an edge *cell*
-    // conflict), so the transaction-boundary backstop — not an up-front graph
+    // conflict), so the check at completion — not an up-front graph
     // refusal — is what must catch the dangling resolution. Lock that coverage
     // in: were a future merge refactor to refuse up front instead, this assert
     // fails loudly rather than letting the test pass without exercising the
-    // backstop.
+    // check.
     assert!(
         repo.merge_head().expect("merge head").is_some(),
-        "expected merge-in-progress so the resolve→save backstop is exercised"
+        "expected merge-in-progress so the check at completion is exercised"
     );
     // Resolving the edge cell-conflict to `ours` restores edge 1 -> 2 over the
-    // now-absent node2; it must be rejected as a dangling edge — at the resolving
-    // save or, failing that, at commit. Either way the merge cannot complete
-    // into an invalid graph.
-    match repo.resolve_all(ResolveSide::Ours) {
-        Err(GraphError::DanglingEdge { .. }) => {}
-        Ok(_) => {
-            let tx = repo.begin_write().expect("begin");
-            match tx.commit("complete", &[], None) {
-                Err(GraphError::DanglingEdge { .. }) => {}
-                other => panic!("completing a dangling merge must be rejected, got {other:?}"),
-            }
-        }
-        Err(other) => panic!("unexpected resolve error: {other:?}"),
+    // now-absent node2. The resolution is saved, and completing the merge into
+    // an invalid graph is refused.
+    repo.resolve_all(ResolveSide::Ours).expect("resolve");
+    let tx = repo.begin_write().expect("begin");
+    match tx.commit("complete", &[], None) {
+        Err(GraphError::MergeViolations(violations)) => assert_eq!(violations.len(), 1),
+        other => panic!("completing a dangling merge must be rejected, got {other:?}"),
     }
+    assert!(repo.merge_head().expect("merge head").is_some());
 }

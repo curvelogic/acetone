@@ -1,45 +1,40 @@
-//! The `export` subcommand: dump a graph version as per-label node tables and
-//! per-type edge tables in CSV or JSON/NDJSON (spec §7, §9 — the seed of the
-//! relational projection). The inverse of `import`.
+//! The `export` subcommand: write the tables of a graph version
+//! ([`acetone_core::graph::projection`], spec §7, §9) as CSV or JSON/NDJSON.
+//! The inverse of `import`.
 //!
-//! Thin client: pure output formatting over a read snapshot, like
-//! `query --format`. Node key properties are re-exposed under their declared
-//! names (the record stores only non-key properties, spec §2/§3), so a node's
-//! full identity survives.
+//! **Round-trip fidelity.** `json`/`ndjson` are the faithful formats: every
+//! value has one JSON form (ADR-0105) that import reads back as itself, and an
+//! absent property is left out. `csv` is a **lossy** export: a cell is text,
+//! so a value comes back as its own type only if the schema declares one
+//! (`declare-label --type`), and an empty cell stands for a null as well as an
+//! absent property (the empty string is `""`, ADR-0109).
 //!
-//! **Round-trip fidelity.** `json`/`ndjson` are the faithful formats: they
-//! preserve value types and distinguish absent from present properties, so
-//! export → import into a fresh repo with the same schema reproduces identical
-//! map roots (Invariant #1) for every value type the system can store —
-//! *except* non-finite floats (NaN/±Inf are not JSON-representable and export
-//! as `null`; rare, and flagged as a limitation). `csv` is a **lossy**
-//! relational/spreadsheet export: cells are untyped (so numeric/bool values
-//! reimport as strings unless the target schema declares their types — which
-//! the CLI cannot do yet), and an empty cell cannot distinguish an absent
-//! property from a null or empty-string one. CSV therefore round-trips exactly
-//! only for a label whose nodes all carry the same, all-string, non-null
-//! property set (and edges with uniform discriminators). Use `json`/`ndjson`
-//! when a faithful round-trip matters.
-//!
-//! Whole-graph export is not yet self-describing: reimport needs the caller to
-//! supply each relationship type's endpoint labels (`--from`/`--to`) and
-//! discriminator field. A type spanning more than one endpoint label pair is
-//! rejected rather than silently mis-exported (see `edge_table`).
+//! **A whole-graph export describes itself** (ADR-0111): beside its tables is
+//! a manifest with the schema and the meaning of their columns
+//! ([`crate::manifest`]), which `import <dir>` reads, so that export then
+//! import gives identical map roots (Invariant #1).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 
+use acetone_core::graph::Snapshot;
+use acetone_core::graph::projection::{self, EdgeTable, EndpointColumns, NodeTable, Table};
 use acetone_core::model::Value;
-use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
-use acetone_core::model::records::NodeRecord;
-use acetone_core::model::schema::SchemaEntry;
+use acetone_core::model::json::to_json;
 use anyhow::{Context, Result, bail};
+use unicode_normalization::UnicodeNormalization;
 
-use crate::output::outln;
+use crate::import::{EndpointSpec, Mapping};
+use crate::manifest::{self, Manifest};
+use crate::output::{errln, outln};
+use crate::value::sanitise_identifier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
     Csv,
+    /// CSV whose text cells a spreadsheet cannot run ([`spreadsheet_text`]).
+    SpreadsheetCsv,
     Json,
     Ndjson,
 }
@@ -55,10 +50,14 @@ impl Format {
     }
     fn ext(self) -> &'static str {
         match self {
-            Format::Csv => "csv",
+            Format::Csv | Format::SpreadsheetCsv => "csv",
             Format::Json => "json",
             Format::Ndjson => "ndjson",
         }
+    }
+    /// The name `import` knows it by.
+    fn name(self) -> &'static str {
+        self.ext()
     }
 }
 
@@ -70,223 +69,448 @@ pub fn run(
     label: Option<&str>,
     edge: Option<&str>,
     out: Option<&Path>,
+    spreadsheet: bool,
 ) -> Result<()> {
-    let format = Format::parse(format)?;
+    let format = match Format::parse(format)? {
+        Format::Csv if spreadsheet => Format::SpreadsheetCsv,
+        _ if spreadsheet => bail!("--spreadsheet applies to --format csv only"),
+        format => format,
+    };
     let repo = crate::commands::open(repo_path, graph)?;
     let snapshot = repo.workspace_snapshot()?;
-    let schema = snapshot.schema_entries()?;
-    let key_names = key_names(&schema);
-    let nodes = snapshot.nodes()?;
-    let edges = snapshot.edges()?;
-
     match (label, edge) {
         (Some(_), Some(_)) => bail!("--label and --edge are mutually exclusive"),
         (Some(label), None) => {
-            let table = node_table(&nodes, &key_names, label);
+            let NodeTable { table, labels, .. } = one_label(&snapshot, label)?;
             write_table(&table, format, out)?;
-            outln!("exported {} {} node(s)", table.rows.len(), label);
+            report_one(&table, label, TableKind::Nodes, labels.as_deref(), out);
         }
         (None, Some(rtype)) => {
-            let table = edge_table(&edges, rtype)?;
+            let EdgeTable { table, .. } = one_type(&snapshot, rtype)?;
             write_table(&table, format, out)?;
-            outln!("exported {} {} edge(s)", table.rows.len(), rtype);
+            report_one(&table, rtype, TableKind::Edges, None, out);
         }
         (None, None) => {
             let dir = out.context("exporting the whole graph needs --out <dir>")?;
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating export directory {}", dir.display()))?;
-            export_all(&nodes, &edges, &schema, &key_names, format, dir)?;
+            export_all(&whole_graph(&snapshot, format)?, format, dir)?;
         }
     }
     Ok(())
 }
 
-/// Map each label to its declared key property names.
-pub(crate) fn key_names(schema: &[SchemaEntry]) -> BTreeMap<String, Vec<String>> {
-    schema
-        .iter()
-        .filter_map(|e| match e {
-            SchemaEntry::Label { name, def } => Some((name.clone(), def.key().to_vec())),
-            _ => None,
-        })
-        .collect()
+/// Say what a one-table export wrote: on stderr if the table itself went to
+/// stdout, so that stdout holds the table and nothing else.
+fn report_one(
+    table: &Table,
+    name: &str,
+    kind: TableKind,
+    labels: Option<&str>,
+    out: Option<&Path>,
+) {
+    let mut line = format!(
+        "exported {} {} {}",
+        table.rows.len(),
+        sanitise_identifier(name),
+        kind.unit()
+    );
+    // Without that option an import takes the labels for a property.
+    if let Some(column) = labels {
+        line += &format!("; to import their other labels, add --labels {column}");
+    }
+    match out {
+        Some(_) => outln!("{line}"),
+        None => errln!("{line}"),
+    }
 }
 
-/// A tabular result: ordered column names and string/typed cells per row.
-pub(crate) struct Table {
-    pub(crate) columns: Vec<String>,
-    pub(crate) rows: Vec<BTreeMap<String, Value>>,
+/// The nodes of one label, for `export --label`.
+pub(crate) fn one_label(snapshot: &Snapshot<'_>, label: &str) -> Result<NodeTable> {
+    let (schema, nodes) = (snapshot.schema_entries()?, snapshot.nodes()?);
+    projection::node_table(&schema, &nodes, label)
+        .with_context(|| format!("exporting the nodes of label {label:?}"))
 }
 
-/// A node's full property map: re-exposed key properties (in key order) plus
-/// the record's non-key properties.
-fn node_properties(
-    key: &NodeKey,
-    record: &NodeRecord,
-    key_names: &BTreeMap<String, Vec<String>>,
-) -> BTreeMap<String, Value> {
-    let mut props = record.properties().clone();
-    if let Some(names) = key_names.get(key.label()) {
-        for (name, value) in names.iter().zip(key.key()) {
-            props.entry(name.clone()).or_insert_with(|| value.clone());
+/// The relationships of one type, for `export --edge`. Nothing beside such a
+/// table says what its columns mean, so it is refused where they would not be
+/// the ones `import --from`/`--to`/`--disc` is told of by custom.
+pub(crate) fn one_type(snapshot: &Snapshot<'_>, rtype: &str) -> Result<EdgeTable> {
+    let (schema, edges) = (snapshot.schema_entries()?, snapshot.edges()?);
+    let mut tables = projection::edge_tables(&schema, &edges, rtype)
+        .with_context(|| format!("exporting the relationships of type {rtype:?}"))?;
+    if tables.len() > 1 {
+        let pairs: Vec<String> = tables
+            .iter()
+            .filter_map(|t| t.ends.as_ref())
+            .map(|(from, to)| format!("{:?} to {:?}", from.label, to.label))
+            .collect();
+        bail!(
+            "relationships of type {rtype:?} connect more than one pair of labels ({}), and \
+             one table has no place for the labels; export the whole graph (--out <dir>, no \
+             --edge), which gives each pair its own table",
+            pairs.join(", ")
+        );
+    }
+    let table = tables.pop().context("a type has a table")?;
+    // A column that had to give way to a property starts with `_`.
+    let ends = table.ends.iter().flat_map(|(from, to)| [from, to]);
+    let special = ends.flat_map(|end| &end.columns).chain(&table.disc);
+    if let Some(moved) = special.into_iter().find(|column| column.starts_with('_')) {
+        let property = moved.trim_start_matches('_');
+        bail!(
+            "relationships of type {rtype:?} have a property named {property:?}, which is also \
+             the name of a column for an endpoint or the discriminator; export the whole graph \
+             (--out <dir>, no --edge), which says which column is which"
+        );
+    }
+    Ok(table)
+}
+
+/// What a table of a whole-graph export holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TableKind {
+    Nodes,
+    Edges,
+}
+
+impl TableKind {
+    /// The directory its tables go in. Two, so that a label and a
+    /// relationship type of one name do not meet.
+    fn dir(self) -> &'static str {
+        match self {
+            TableKind::Nodes => "nodes",
+            TableKind::Edges => "relationships",
         }
     }
-    props
+    fn unit(self) -> &'static str {
+        match self {
+            TableKind::Nodes => "node(s)",
+            TableKind::Edges => "edge(s)",
+        }
+    }
 }
 
-/// Build the node table for one label: key columns first (declaration order),
-/// then the union of non-key property names, sorted.
-pub(crate) fn node_table(
-    nodes: &[(NodeKey, NodeRecord)],
-    key_names: &BTreeMap<String, Vec<String>>,
-    label: &str,
-) -> Table {
-    let key_cols = key_names.get(label).cloned().unwrap_or_default();
-    let mut non_key: BTreeSet<String> = BTreeSet::new();
-    let mut rows = Vec::new();
-    for (key, record) in nodes.iter().filter(|(k, _)| k.label() == label) {
-        let props = node_properties(key, record, key_names);
-        for name in props.keys() {
-            if !key_cols.contains(name) {
-                non_key.insert(name.clone());
+/// A whole-graph export: every table, and the manifest that says what they
+/// are.
+pub(crate) struct WholeGraph {
+    pub(crate) tables: Vec<NamedTable>,
+    manifest: String,
+}
+
+/// One table of a whole-graph export.
+pub(crate) struct NamedTable {
+    pub(crate) kind: TableKind,
+    /// The label or relationship type.
+    pub(crate) name: String,
+    /// Its place under the directory of the export, with `/` between names.
+    file: String,
+    /// What its columns mean. `None` for a type without relationships, whose
+    /// table holds nothing to read.
+    pub(crate) mapping: Option<Mapping>,
+    pub(crate) table: Table,
+}
+
+/// Every table of a whole-graph export, node tables first, for the CLI and
+/// the daemon alike. Whatever would stop the export stops it here, before
+/// either has written anything.
+pub(crate) fn whole_graph(snapshot: &Snapshot<'_>, format: Format) -> Result<WholeGraph> {
+    let schema = snapshot.schema_entries()?;
+    let (nodes, edges) = projection::project(&schema, &snapshot.nodes()?, &snapshot.edges()?)
+        .context("exporting the whole graph")?;
+    let mut tables = Vec::new();
+
+    let mut taken = BTreeMap::new();
+    for NodeTable {
+        label,
+        labels,
+        table,
+        ..
+    } in nodes
+    {
+        let file = format!("{}.{}", safe_component(&label)?, format.ext());
+        claim(&mut taken, &file, &label)?;
+        tables.push(NamedTable {
+            kind: TableKind::Nodes,
+            file: format!("{}/{file}", TableKind::Nodes.dir()),
+            mapping: Some(Mapping::Node {
+                label: label.clone(),
+                labels,
+            }),
+            name: label,
+            table,
+        });
+    }
+
+    let mut taken = BTreeMap::new();
+    let mut edges = edges.into_iter().peekable();
+    let mut last: Option<String> = None;
+    while let Some(EdgeTable {
+        rtype,
+        ends,
+        disc,
+        table,
+        ..
+    }) = edges.next()
+    {
+        // A type that connects one pair of labels is a file. One that connects
+        // more is a directory, with a file for each pair.
+        let next = edges.peek().is_some_and(|t| t.rtype == rtype);
+        let again = last.as_ref() == Some(&rtype);
+        let name = safe_component(&rtype)?;
+        let file = match &ends {
+            Some((from, to)) if next || again => {
+                if !again {
+                    claim(&mut taken, name, &rtype)?;
+                }
+                let (from, to) = (safe_component(&from.label)?, safe_component(&to.label)?);
+                format!("{name}/{from}/{to}.{}", format.ext())
+            }
+            _ => {
+                let file = format!("{name}.{}", format.ext());
+                claim(&mut taken, &file, &rtype)?;
+                file
+            }
+        };
+        last = Some(rtype.clone());
+        tables.push(NamedTable {
+            kind: TableKind::Edges,
+            file: format!("{}/{file}", TableKind::Edges.dir()),
+            mapping: ends.map(|(from, to)| Mapping::Edge {
+                rtype: rtype.clone(),
+                from: endpoint_spec(from),
+                to: endpoint_spec(to),
+                disc,
+            }),
+            name: rtype,
+            table,
+        });
+    }
+
+    let listed = |t: &NamedTable| Some((t.file.clone(), t.mapping.clone()?));
+    let manifest = Manifest {
+        format: format.name().to_owned(),
+        spreadsheet: format == Format::SpreadsheetCsv,
+        schema,
+        tables: tables.iter().filter_map(listed).collect(),
+    }
+    .render();
+    Ok(WholeGraph { tables, manifest })
+}
+
+fn endpoint_spec(end: EndpointColumns) -> EndpointSpec {
+    EndpointSpec {
+        label: end.label,
+        fields: end.columns,
+    }
+}
+
+/// Take `file` for the table of `name`, or stop the export if another has it.
+fn claim(taken: &mut BTreeMap<String, String>, file: &str, name: &str) -> Result<()> {
+    match taken.insert(file_identity(file), name.to_owned()) {
+        None => Ok(()),
+        Some(other) => bail!(
+            "cannot export the whole graph: the tables of {other:?} and {name:?} would \
+             share a file where file names ignore case or how an accent is encoded; \
+             export each on its own with --label/--edge and --out <file>"
+        ),
+    }
+}
+
+/// What a file name is to a filesystem that ignores case, or that takes a
+/// composed and a decomposed accent for one character, as macOS does. Names
+/// with different identities are different files there.
+fn file_identity(file: &str) -> String {
+    // Decomposed before and after, as Unicode's caseless match (D145) is.
+    // Lower case first: `ẞ` has no upper case, but its lower case `ß` has
+    // one, `SS`.
+    let folded = file
+        .nfd()
+        .collect::<String>()
+        .to_lowercase()
+        .to_uppercase()
+        .to_lowercase();
+    folded.nfd().collect()
+}
+
+/// Write the tables under `dir`, all of them or none.
+///
+/// They are written to a directory beside their places first, then moved in.
+/// If a move fails, those already made are undone.
+///
+/// A manifest that was there goes first and the new one comes last, so an
+/// export that is killed part way leaves none, and `import` refuses the mixed
+/// set.
+fn export_all(export: &WholeGraph, format: Format, dir: &Path) -> Result<()> {
+    // `dir` and the parents that have to be made for it, innermost first.
+    let missing: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
+    let written = std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating export directory {}", dir.display()))
+        .and_then(|()| write_all(export, format, dir));
+    if written.is_err() {
+        for made in missing {
+            // Removes it only if it is empty.
+            let _ = std::fs::remove_dir(made);
+        }
+    }
+    written?;
+    for table in &export.tables {
+        let path = dir.join(&table.file);
+        outln!(
+            "exported {} {} → {}",
+            table.table.rows.len(),
+            table.kind.unit(),
+            sanitise_identifier(&path.display().to_string())
+        );
+    }
+    outln!(
+        "exported the schema and the list of tables → {}",
+        sanitise_identifier(&dir.join(manifest::FILE).display().to_string())
+    );
+    Ok(())
+}
+
+/// The work of [`export_all`] once `dir` exists.
+fn write_all(export: &WholeGraph, format: Format, dir: &Path) -> Result<()> {
+    let tables = &export.tables;
+    // Within `dir`, so that a move never crosses filesystems. It is deleted,
+    // with what is in it, however this ends, unless a file that was here
+    // before cannot be put back from it.
+    let staging = tempfile::Builder::new()
+        .prefix(".acetone-export-")
+        .tempdir_in(dir)
+        .with_context(|| format!("creating a directory in {}", dir.display()))?;
+    let new_file = |i: usize| staging.path().join(format!("{i}.new"));
+    let old_file = |i: usize| staging.path().join(format!("{i}.old"));
+    for (i, table) in tables.iter().enumerate() {
+        std::fs::write(new_file(i), render_table(&table.table, format))
+            .with_context(|| format!("writing the table of {:?}", table.name))?;
+    }
+    let manifest = dir.join(manifest::FILE);
+    let new_manifest = staging.path().join("manifest.new");
+    let old_manifest = staging.path().join("manifest.old");
+    std::fs::write(&new_manifest, &export.manifest).context("writing the list of tables")?;
+
+    // What to undo, oldest first.
+    let mut made_dirs = Vec::new();
+    let mut moved: Vec<Move> = Vec::new();
+    let mut manifest_move: Option<Move> = None;
+    let placed = (|| -> Result<()> {
+        let manifest_context = || format!("writing export to {}", manifest.display());
+        if manifest.is_dir() {
+            bail!("{}: it is a directory", manifest_context());
+        }
+        let old = if manifest.symlink_metadata().is_ok() {
+            std::fs::rename(&manifest, &old_manifest).with_context(manifest_context)?;
+            Some(old_manifest.clone())
+        } else {
+            None
+        };
+        manifest_move = Some((manifest.clone(), old));
+        for table in tables {
+            let mut sub = dir.to_owned();
+            for name in Path::new(&table.file).parent().into_iter().flatten() {
+                sub.push(name);
+                if !sub.is_dir() {
+                    std::fs::create_dir(&sub)
+                        .with_context(|| format!("creating {}", sub.display()))?;
+                    made_dirs.push(sub.clone());
+                }
             }
         }
-        rows.push(props);
-    }
-    let mut columns = key_cols;
-    columns.extend(non_key);
-    Table { columns, rows }
+        for (i, table) in tables.iter().enumerate() {
+            let path = dir.join(&table.file);
+            let context = || format!("writing export to {}", path.display());
+            if path.is_dir() {
+                bail!("{}: it is a directory", context());
+            }
+            let old = if path.symlink_metadata().is_ok() {
+                std::fs::rename(&path, old_file(i)).with_context(context)?;
+                Some(old_file(i))
+            } else {
+                None
+            };
+            let replaced = old.is_some();
+            moved.push((path.clone(), old));
+            // Two names can still be one file, by a link or by a rule
+            // `file_identity` does not know. Then the file just moved aside
+            // is a table of this export.
+            if replaced
+                && let Some(clash) = moved[..i]
+                    .iter()
+                    .position(|(p, _)| p.symlink_metadata().is_err())
+            {
+                bail!(
+                    "{}: the table of {:?} is in the same file here",
+                    context(),
+                    tables[clash].name
+                );
+            }
+            std::fs::rename(new_file(i), &path).with_context(context)?;
+        }
+        // Only a link among the directories can have put a table there.
+        if manifest.symlink_metadata().is_ok() {
+            bail!("{}: a table is in the same file here", manifest_context());
+        }
+        std::fs::rename(&new_manifest, &manifest).with_context(manifest_context)
+    })();
+    placed.map_err(|error| {
+        // The manifest is put back last, once the tables it lists are.
+        let mut stranded = undo(&moved);
+        stranded.extend(undo(manifest_move.as_slice()));
+        for sub in made_dirs.iter().rev() {
+            let _ = std::fs::remove_dir(sub);
+        }
+        keep_stranded(error, staging, &stranded)
+    })
 }
 
-/// Build the edge table for one relationship type. v0.1 supports single-column
-/// endpoint keys: columns `src`, `dst`, an optional `disc`, then edge
-/// properties (labels are supplied at import via `--from`/`--to`). Because the
-/// table drops endpoint labels — import supplies one `--from`/`--to` pair for
-/// the whole table — a type must connect a single `(srcLabel, dstLabel)` pair,
-/// or the flat table cannot round-trip; that is rejected loudly here.
-pub(crate) fn edge_table(
-    edges: &[(EdgeKey, acetone_core::model::records::EdgeRecord)],
-    rtype: &str,
-) -> Result<Table> {
-    let mut non_key: BTreeSet<String> = BTreeSet::new();
-    let mut has_disc = false;
-    let mut endpoints: Option<(String, String)> = None;
-    let mut rows = Vec::new();
-    for (key, record) in edges.iter().filter(|(k, _)| k.rtype() == rtype) {
-        if key.src().key().len() != 1 || key.dst().key().len() != 1 {
-            bail!(
-                "exporting edges of type {rtype:?} needs single-column endpoint keys \
-                 (composite-key edge export is not yet supported)"
-            );
-        }
-        let pair = (key.src().label().to_owned(), key.dst().label().to_owned());
-        match &endpoints {
-            None => endpoints = Some(pair),
-            Some(seen) if *seen != pair => {
-                bail!(
-                    "edges of type {rtype:?} connect more than one label pair \
-                     ({}→{} and {}→{}); a flat edge table drops endpoint labels and \
-                     cannot round-trip this — export is not yet supported for it",
-                    seen.0,
-                    seen.1,
-                    pair.0,
-                    pair.1
-                );
+/// The error of an export that was undone. If files that were there before
+/// could not be put back, `staging` holds the only copy: it is kept, and the
+/// error says where each file is.
+fn keep_stranded(
+    error: anyhow::Error,
+    staging: tempfile::TempDir,
+    stranded: &[(PathBuf, PathBuf)],
+) -> anyhow::Error {
+    if stranded.is_empty() {
+        return error;
+    }
+    let _ = staging.keep();
+    let files = stranded
+        .iter()
+        .map(|(path, old)| format!("{} is now {}", path.display(), old.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    error.context(format!(
+        "the export failed, and files it had moved could not be put back: {files}"
+    ))
+}
+
+/// A file put in place, and where the file it replaced now is.
+type Move = (PathBuf, Option<PathBuf>);
+
+/// Undo `moved`, the last first. Returns the files that could not be put
+/// back, each with where it is.
+fn undo(moved: &[Move]) -> Vec<(PathBuf, PathBuf)> {
+    let mut stranded = Vec::new();
+    for (path, old) in moved.iter().rev() {
+        match old {
+            Some(old) if std::fs::rename(old, path).is_err() => {
+                stranded.push((path.clone(), old.clone()));
             }
             Some(_) => {}
-        }
-        let mut row = BTreeMap::new();
-        row.insert("src".to_owned(), key.src().key()[0].clone());
-        row.insert("dst".to_owned(), key.dst().key()[0].clone());
-        if !matches!(key.disc(), Value::Null) {
-            row.insert("disc".to_owned(), key.disc().clone());
-            has_disc = true;
-        }
-        for (name, value) in record.properties() {
-            // `src`, `dst` and `disc` are the flat edge table's reserved
-            // endpoint/discriminator columns. An edge property with one of those
-            // names would otherwise overwrite the endpoint value in the row and
-            // produce a duplicate column — silently corrupting the export and
-            // breaking round-trip. Reject it rather than emit a wrong table.
-            if matches!(name.as_str(), "src" | "dst" | "disc") {
-                bail!(
-                    "edges of type {rtype:?} have a property named {name:?}, which collides \
-                     with the reserved endpoint/discriminator column of the flat edge table; \
-                     a flat export cannot round-trip it (rename the property, or project it \
-                     under a different name) — not yet supported"
-                );
+            None => {
+                let _ = std::fs::remove_file(path);
             }
-            non_key.insert(name.clone());
-            row.insert(name.clone(), value.clone());
         }
-        rows.push(row);
     }
-    let mut columns = vec!["src".to_owned(), "dst".to_owned()];
-    if has_disc {
-        columns.push("disc".to_owned());
-    }
-    columns.extend(non_key);
-    Ok(Table { columns, rows })
+    stranded
 }
 
-/// The label and relationship-type table names a whole-graph export covers:
-/// everything declared in the schema plus anything present in the data but
-/// not declared.
-pub(crate) fn table_names(
-    schema: &[SchemaEntry],
-    nodes: &[(NodeKey, NodeRecord)],
-    edges: &[(EdgeKey, acetone_core::model::records::EdgeRecord)],
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut labels: BTreeSet<String> = BTreeSet::new();
-    let mut rtypes: BTreeSet<String> = BTreeSet::new();
-    for entry in schema {
-        match entry {
-            SchemaEntry::Label { name, .. } => {
-                labels.insert(name.clone());
-            }
-            SchemaEntry::RelType { name, .. } => {
-                rtypes.insert(name.clone());
-            }
-            SchemaEntry::Index { .. } => {}
-        }
-    }
-    labels.extend(nodes.iter().map(|(k, _)| k.label().to_owned()));
-    rtypes.extend(edges.iter().map(|(k, _)| k.rtype().to_owned()));
-    (labels, rtypes)
-}
-
-/// Export every keyed label and relationship type into `dir`.
-fn export_all(
-    nodes: &[(NodeKey, NodeRecord)],
-    edges: &[(EdgeKey, acetone_core::model::records::EdgeRecord)],
-    schema: &[SchemaEntry],
-    key_names: &BTreeMap<String, Vec<String>>,
-    format: Format,
-    dir: &Path,
-) -> Result<()> {
-    let (labels, rtypes) = table_names(schema, nodes, edges);
-
-    for label in &labels {
-        let table = node_table(nodes, key_names, label);
-        let path = dir.join(safe_filename(label, "", format)?);
-        write_table(&table, format, Some(&path))?;
-        outln!("exported {} node(s) → {}", table.rows.len(), path.display());
-    }
-    for rtype in &rtypes {
-        let table = edge_table(edges, rtype)?;
-        let path = dir.join(safe_filename(rtype, "rel-", format)?);
-        write_table(&table, format, Some(&path))?;
-        outln!("exported {} edge(s) → {}", table.rows.len(), path.display());
-    }
-    Ok(())
-}
-
-/// A filesystem-safe file name `<prefix><name>.<ext>` for a schema-declared
-/// label or relationship type. Label/type names are user-controlled, so one
-/// containing a path separator, `..`, a NUL, or a control character could
-/// escape `--out` or corrupt the write; reject it (export that table on its
-/// own with an explicit `--out <file>` instead).
-pub(crate) fn safe_filename(name: &str, prefix: &str, format: Format) -> Result<String> {
+/// `name`, a label or relationship type, as one part of a path. Such names are
+/// user-controlled, so one with a path separator, `..`, a NUL, or a control
+/// character could escape `--out` or corrupt the write; reject it (export that
+/// table on its own with an explicit `--out <file>` instead).
+fn safe_component(name: &str) -> Result<&str> {
     let unsafe_component = name.is_empty()
         || name == "."
         || name == ".."
@@ -298,7 +522,7 @@ pub(crate) fn safe_filename(name: &str, prefix: &str, format: Format) -> Result<
              with --label/--edge and --out <file>"
         );
     }
-    Ok(format!("{prefix}{name}.{}", format.ext()))
+    Ok(name)
 }
 
 /// Serialise a table to its textual form — the one rendering the CLI
@@ -306,9 +530,10 @@ pub(crate) fn safe_filename(name: &str, prefix: &str, format: Format) -> Result<
 /// frames (acetone-zavr.4), so the two surfaces cannot drift.
 pub(crate) fn render_table(table: &Table, format: Format) -> String {
     match format {
-        Format::Csv => to_csv(table),
-        Format::Json => to_json(table, false),
-        Format::Ndjson => to_json(table, true),
+        Format::Csv => to_csv(table, false),
+        Format::SpreadsheetCsv => to_csv(table, true),
+        Format::Json => json_text(table, false),
+        Format::Ndjson => json_text(table, true),
     }
 }
 
@@ -318,18 +543,44 @@ fn write_table(table: &Table, format: Format, out: Option<&Path>) -> Result<()> 
     match out {
         Some(path) => std::fs::write(path, text)
             .with_context(|| format!("writing export to {}", path.display()))?,
-        None => outln!("{}", text.trim_end()),
+        None => {
+            // `outln!` ends the last line. No more than that is cut: a blank
+            // last line can be a row.
+            let text = text.strip_suffix('\n').unwrap_or(&text);
+            // A pipe gets the exact text; a person's terminal gets what is
+            // safe to show.
+            if std::io::stdout().is_terminal() {
+                outln!("{}", for_terminal(text));
+            } else {
+                outln!("{text}");
+            }
+        }
     }
     Ok(())
 }
 
-fn to_csv(table: &Table) -> String {
+/// `text` as it may be shown on a terminal, line breaks kept.
+fn for_terminal(text: &str) -> String {
+    text.split('\n')
+        .map(crate::value::sanitise_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn to_csv(table: &Table, spreadsheet: bool) -> String {
+    let text_cell = |text: String| {
+        if spreadsheet {
+            spreadsheet_text(text)
+        } else {
+            text
+        }
+    };
     let mut out = String::new();
     out.push_str(
         &table
             .columns
             .iter()
-            .map(|c| csv_field(c))
+            .map(|c| csv_field(&text_cell(c.clone())))
             .collect::<Vec<_>>()
             .join(","),
     );
@@ -339,6 +590,9 @@ fn to_csv(table: &Table) -> String {
             .columns
             .iter()
             .map(|col| match row.get(col) {
+                // An empty cell is an absent property, and this is not.
+                Some(Value::String(s)) if s.is_empty() => "\"\"".to_owned(),
+                Some(v @ Value::String(_)) => csv_field(&text_cell(csv_cell(v))),
                 Some(v) => csv_field(&csv_cell(v)),
                 None => String::new(),
             })
@@ -350,7 +604,9 @@ fn to_csv(table: &Table) -> String {
     out
 }
 
-fn to_json(table: &Table, ndjson: bool) -> String {
+/// JSON text. Characters that would change how a terminal shows the text are
+/// written as `\uXXXX`, which a parser reads back as the same character.
+fn json_text(table: &Table, ndjson: bool) -> String {
     let objects: Vec<serde_json::Value> = table
         .rows
         .iter()
@@ -358,12 +614,12 @@ fn to_json(table: &Table, ndjson: bool) -> String {
             let map: serde_json::Map<String, serde_json::Value> = table
                 .columns
                 .iter()
-                .filter_map(|col| row.get(col).map(|v| (col.clone(), json_of(v))))
+                .filter_map(|col| row.get(col).map(|v| (col.clone(), to_json(v))))
                 .collect();
             serde_json::Value::Object(map)
         })
         .collect();
-    if ndjson {
+    let text = if ndjson {
         objects
             .iter()
             .map(|o| serde_json::to_string(o).expect("json"))
@@ -371,43 +627,40 @@ fn to_json(table: &Table, ndjson: bool) -> String {
             .join("\n")
     } else {
         serde_json::to_string_pretty(&objects).expect("json")
-    }
+    };
+    crate::json::escape_residual_controls(&text)
 }
 
-/// A CSV cell rendering of a scalar/list value (lists as JSON text). Bytes and
-/// temporal values render as strings, matching the query representation.
+/// A value as the text of a CSV cell. What has no text of its own is written
+/// as its JSON form, which a column of that declared type reads back.
 fn csv_cell(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(n) => n.to_string(),
-        Value::Float(f) => f.to_string(),
+        // With its fraction or exponent, so it never reads as an integer.
+        Value::Float(f) => format!("{f:?}"),
         Value::String(s) => s.clone(),
-        Value::Bytes(b) => hex(b),
-        Value::List(_) => serde_json::to_string(&json_of(value)).unwrap_or_default(),
-        other => format!("{other:?}"),
+        other => to_json(other).to_string(),
     }
 }
 
-/// A JSON rendering of a value (Bytes/temporal as strings; NaN as null).
-fn json_of(value: &Value) -> serde_json::Value {
-    use serde_json::Value as J;
-    match value {
-        Value::Null => J::Null,
-        Value::Bool(b) => J::Bool(*b),
-        Value::Int(n) => J::Number((*n).into()),
-        Value::Float(f) => serde_json::Number::from_f64(*f)
-            .map(J::Number)
-            .unwrap_or(J::Null),
-        Value::String(s) => J::String(s.clone()),
-        Value::Bytes(b) => J::String(hex(b)),
-        Value::List(items) => J::Array(items.iter().map(json_of).collect()),
-        other => J::String(format!("{other:?}")),
+/// `text` as a cell a spreadsheet keeps as text. Spreadsheets run a cell that
+/// starts with `=`, `+`, `-` or `@` (or their full-width forms, or a tab or
+/// line break before one) as a formula; a leading apostrophe marks it as
+/// text. A number is left as it is. This holds for a spreadsheet that splits
+/// cells at commas: one that splits at `;` makes its own cells of the text.
+pub(crate) fn spreadsheet_text(text: String) -> String {
+    let formula = text.starts_with([
+        '=', '+', '-', '@', '\t', '\r', '\n', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+    ]);
+    if formula && text.parse::<f64>().is_err() {
+        format!("'{text}")
+    } else {
+        text
     }
 }
 
 /// Quote a CSV field when it contains a comma, quote, or newline (RFC 4180).
-fn csv_field(text: &str) -> String {
+pub(crate) fn csv_field(text: &str) -> String {
     if text.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
@@ -415,160 +668,91 @@ fn csv_field(text: &str) -> String {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acetone_core::model::schema::LabelDef;
 
-    fn schema() -> Vec<SchemaEntry> {
-        vec![SchemaEntry::Label {
-            name: "Host".into(),
-            def: LabelDef::new(vec!["name".into()], BTreeMap::new(), [], []).expect("label"),
-        }]
-    }
-
-    fn host(name: &str, props: &[(&str, Value)]) -> (NodeKey, NodeRecord) {
-        (
-            NodeKey::new("Host", vec![Value::String(name.into())]).expect("key"),
-            NodeRecord::new(
-                [],
-                props
-                    .iter()
-                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
-                    .collect(),
-            ),
-        )
+    /// A table of one row, with a column for each value and one with none.
+    fn one_row(values: &[(&str, Value)]) -> Table {
+        let row = values.iter().map(|(k, v)| ((*k).to_owned(), v.clone()));
+        let mut columns: Vec<String> = values.iter().map(|(k, _)| (*k).to_owned()).collect();
+        columns.push("os".to_owned());
+        Table {
+            columns,
+            rows: vec![row.collect()],
+        }
     }
 
     #[test]
-    fn node_table_puts_key_first_then_sorted_non_key() {
-        let nodes = vec![
-            host(
-                "web1",
-                &[
-                    ("os", Value::String("linux".into())),
-                    ("cores", Value::Int(8)),
-                ],
-            ),
-            host("db1", &[("cores", Value::Int(16))]), // missing `os`
-        ];
-        let table = node_table(&nodes, &key_names(&schema()), "Host");
-        assert_eq!(table.columns, vec!["name", "cores", "os"]);
-        assert_eq!(table.rows.len(), 2);
-        // The key value is re-exposed under its declared name.
-        assert_eq!(
-            table.rows[0].get("name"),
-            Some(&Value::String("web1".into()))
-        );
+    fn a_file_that_cannot_be_put_back_is_kept_and_named() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = tempfile::tempdir_in(dir.path()).expect("tempdir");
+        let old = staging.path().join("0.old");
+        std::fs::write(&old, "mine").expect("write");
+        // Its directory has gone, so the move back fails.
+        let path = dir.path().join("gone/K.csv");
+        let stranded = undo(&[(path.clone(), Some(old.clone()))]);
+        assert_eq!(stranded, [(path.clone(), old.clone())]);
+        let error = keep_stranded(anyhow::anyhow!("disk full"), staging, &stranded);
+        assert_eq!(std::fs::read_to_string(&old).expect("kept"), "mine");
+        let text = format!("{error:#}");
+        for part in [
+            &path.display().to_string(),
+            &old.display().to_string(),
+            "disk full",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
     }
 
     #[test]
     fn csv_serialises_header_and_quotes_special_fields() {
-        let nodes = vec![host(
-            "a,b",
-            &[("note", Value::String("has \"quote\"".into()))],
-        )];
-        let table = node_table(&nodes, &key_names(&schema()), "Host");
-        let csv = to_csv(&table);
+        let table = one_row(&[
+            ("name", Value::String("a,b".into())),
+            ("note", Value::String("has \"quote\"".into())),
+        ]);
+        let csv = to_csv(&table, false);
         let lines: Vec<&str> = csv.lines().collect();
-        assert_eq!(lines[0], "name,note");
-        assert_eq!(lines[1], "\"a,b\",\"has \"\"quote\"\"\"");
+        assert_eq!(lines[0], "name,note,os");
+        assert_eq!(lines[1], "\"a,b\",\"has \"\"quote\"\"\",");
     }
 
     #[test]
-    fn safe_filename_rejects_path_traversal_and_absolute_names() {
-        assert!(safe_filename("Host", "", Format::Csv).is_ok());
+    fn safe_component_rejects_path_traversal_and_absolute_names() {
+        assert!(safe_component("Host").is_ok());
         // Absolute path (Path::join would replace the base) and traversal.
-        assert!(safe_filename("/etc/passwd", "", Format::Csv).is_err());
-        assert!(safe_filename("../../etc/x", "", Format::Csv).is_err());
-        assert!(safe_filename("a/b", "", Format::Csv).is_err());
-        assert!(safe_filename("a\\b", "", Format::Csv).is_err());
-        assert!(safe_filename("..", "", Format::Csv).is_err());
-        assert!(safe_filename("", "", Format::Csv).is_err());
-        assert!(safe_filename("a\nb", "", Format::Csv).is_err());
-    }
-
-    #[test]
-    fn edge_table_rejects_heterogeneous_endpoint_labels() {
-        use acetone_core::model::records::EdgeRecord;
-        let edge = |src_label: &str, dst_label: &str| {
-            let src = NodeKey::new(src_label, vec![Value::String("s".into())]).unwrap();
-            let dst = NodeKey::new(dst_label, vec![Value::String("d".into())]).unwrap();
-            (
-                EdgeKey::new(src, "RUNS", dst, Value::Null).unwrap(),
-                EdgeRecord::new(BTreeMap::new()),
-            )
-        };
-        // Uniform label pair: fine.
-        assert!(
-            edge_table(
-                &[edge("Host", "Software"), edge("Host", "Software")],
-                "RUNS"
-            )
-            .is_ok()
-        );
-        // A second label pair for the same type: rejected loudly.
-        assert!(
-            edge_table(
-                &[edge("Host", "Software"), edge("Container", "Software")],
-                "RUNS"
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn edge_table_rejects_a_property_colliding_with_a_reserved_column() {
-        // U10 (pre-0.1 review): an edge property named src/dst/disc would
-        // overwrite the endpoint/discriminator column and duplicate it —
-        // silent corruption. Reject it rather than emit a wrong table.
-        use acetone_core::model::records::EdgeRecord;
-        let src = NodeKey::new("Host", vec![Value::String("s".into())]).unwrap();
-        let dst = NodeKey::new("Host", vec![Value::String("d".into())]).unwrap();
-        for reserved in ["src", "dst", "disc"] {
-            let record = EdgeRecord::new(BTreeMap::from([(reserved.to_string(), Value::Int(1))]));
-            let edge = (
-                EdgeKey::new(src.clone(), "R", dst.clone(), Value::Null).unwrap(),
-                record,
-            );
-            match edge_table(&[edge], "R") {
-                Err(e) => {
-                    let msg = e.to_string();
-                    assert!(
-                        msg.contains("reserved") && msg.contains(reserved),
-                        "expected a reserved-column error naming {reserved:?}, got: {msg}"
-                    );
-                }
-                Ok(_) => panic!("expected a reserved-column error for {reserved:?}"),
-            }
-        }
-        // A non-colliding property still exports fine.
-        let ok = EdgeRecord::new(BTreeMap::from([("weight".to_string(), Value::Int(1))]));
-        let edge = (EdgeKey::new(src, "R", dst, Value::Null).unwrap(), ok);
-        assert!(edge_table(&[edge], "R").is_ok());
+        assert!(safe_component("/etc/passwd").is_err());
+        assert!(safe_component("../../etc/x").is_err());
+        assert!(safe_component("a/b").is_err());
+        assert!(safe_component("a\\b").is_err());
+        assert!(safe_component("..").is_err());
+        assert!(safe_component("").is_err());
+        assert!(safe_component("a\nb").is_err());
     }
 
     #[test]
     fn ndjson_omits_absent_properties_and_preserves_types() {
-        let nodes = vec![host(
-            "web1",
-            &[("cores", Value::Int(8)), ("up", Value::Bool(true))],
-        )];
-        let table = node_table(&nodes, &key_names(&schema()), "Host");
-        let nd = to_json(&table, true);
+        let table = one_row(&[
+            ("name", Value::String("web1".into())),
+            ("cores", Value::Int(8)),
+            ("up", Value::Bool(true)),
+        ]);
+        let nd = json_text(&table, true);
         let value: serde_json::Value = serde_json::from_str(nd.lines().next().unwrap()).unwrap();
         assert_eq!(value["cores"], serde_json::json!(8));
         assert_eq!(value["up"], serde_json::json!(true));
         assert_eq!(value["name"], serde_json::json!("web1"));
         // A property this node lacks is absent, not null.
         assert!(value.get("os").is_none());
+    }
+
+    #[test]
+    fn text_that_a_spreadsheet_would_run_is_marked() {
+        for text in ["=1", "+a", "-a", "@a", "\t=1", "\r=1", "\n=1", "\u{ff1d}1"] {
+            assert_eq!(spreadsheet_text(text.into()), format!("'{text}"));
+        }
+        for text in ["a=1", "-1.5", "+2", ""] {
+            assert_eq!(spreadsheet_text(text.into()), text);
+        }
     }
 }

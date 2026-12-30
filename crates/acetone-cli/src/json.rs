@@ -1,4 +1,4 @@
-//! Shared machine-readable (`--json`) output for the read commands.
+//! Shared machine-readable (`--json`) output.
 //!
 //! **Stability:** the JSON *shape* emitted here is deliberately NOT a
 //! stability commitment pre-1.0 and may change at any minor release, with the
@@ -18,7 +18,10 @@
 //! [`emit_json`] escapes those remaining characters to `\u…` on the way out. The escapes
 //! round-trip: a JSON parser reads `` back to the original byte.
 
+use acetone_core::cypher::exec::value::Value as QueryValue;
 use acetone_core::model::Value;
+pub use acetone_core::model::json::to_json as value_to_json;
+use acetone_core::model::json::{TYPE_MEMBER, float_to_json};
 use serde_json::{Value as Json, json};
 
 use crate::output::outln;
@@ -26,12 +29,12 @@ use crate::output::outln;
 /// Print a JSON value as pretty-printed text (one document, trailing
 /// newline), through the pipe-safe `outln!` macro.
 pub fn emit_json(value: &Json) {
-    // Our values are built from finite data and always serialise; if that
-    // ever failed we would rather emit `null` than panic a pipeline.
-    match serde_json::to_string_pretty(value) {
-        Ok(text) => outln!("{}", escape_residual_controls(&text)),
-        Err(_) => outln!("null"),
-    }
+    outln!("{}", pretty(value));
+}
+
+/// A JSON document as acetone writes it: indented, and safe to show.
+pub(crate) fn pretty(value: &Json) -> String {
+    escape_residual_controls(&format!("{value:#}"))
 }
 
 /// Whether `serde_json`'s serialiser leaves this character raw where it is
@@ -66,45 +69,83 @@ pub(crate) fn escape_residual_controls(text: &str) -> String {
     out
 }
 
-/// Lower-case hex for an opaque byte string.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// How deep a value may nest and still be written as JSON. The engine stops a
+/// query that nests lists and maps 256 deep, and a node in the innermost one
+/// adds at most what a record can hold, so no result meets this limit: it
+/// keeps the recursion here bounded whatever the engine does.
+const MAX_NESTING: usize = 512;
+
+/// A value nests too deep to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooDeep;
+
+impl std::fmt::Display for TooDeep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a value nested more than {MAX_NESTING} deep cannot be written as JSON"
+        )
+    }
 }
 
-/// Convert a graph [`Value`] to a JSON value.
-///
-/// Scalars map to their natural JSON forms (string→string, int→number,
-/// bool→bool, null→null). Non-finite floats have no JSON scalar, so they
-/// render as their string form (`"NaN"`, `"inf"`), mirroring the query
-/// engine's JSON path. Value kinds with no clean JSON scalar — bytes and the
-/// temporal types — become a tagged object `{ "$type": "…", … }` carrying
-/// their raw components, so they round-trip losslessly and are never
-/// ambiguous with a plain string.
-pub fn value_to_json(value: &Value) -> Json {
+impl std::error::Error for TooDeep {}
+
+/// Whether [`query_to_json`] can write `value`.
+pub fn check_nesting(value: &QueryValue) -> Result<(), TooDeep> {
+    fn fits(value: &QueryValue, room: usize) -> bool {
+        match value {
+            QueryValue::List(items) => room > 0 && items.iter().all(|item| fits(item, room - 1)),
+            QueryValue::Map(entries) => {
+                room > 0 && entries.values().all(|entry| fits(entry, room - 1))
+            }
+            QueryValue::Node(node) => {
+                room > 0 && node.properties.values().all(|value| fits(value, room - 1))
+            }
+            _ => true,
+        }
+    }
+    if fits(value, MAX_NESTING) {
+        Ok(())
+    } else {
+        Err(TooDeep)
+    }
+}
+
+/// A query's value as JSON. A stored value has the one form every part of
+/// acetone writes ([`value_to_json`]). A map is an object; one with a key
+/// `$type` is `{"$type": "map", "entries": {…}}`, so that no map can pass for
+/// a stored value.
+pub fn query_to_json(value: &QueryValue) -> Result<Json, TooDeep> {
+    check_nesting(value)?;
+    Ok(convert(value))
+}
+
+fn convert(value: &QueryValue) -> Json {
+    let object = |entries: &std::collections::BTreeMap<String, QueryValue>| {
+        Json::Object(
+            entries
+                .iter()
+                .map(|(name, value)| (name.clone(), convert(value)))
+                .collect(),
+        )
+    };
     match value {
-        Value::Null => Json::Null,
-        Value::Bool(b) => Json::Bool(*b),
-        Value::Int(i) => Json::from(*i),
-        Value::Float(f) => serde_json::Number::from_f64(*f)
-            .map(Json::Number)
-            // No JSON number for NaN/±Infinity: fall back to the string form.
-            .unwrap_or_else(|| Json::String(f.to_string())),
-        Value::String(s) => Json::String(s.clone()),
-        Value::Bytes(b) => json!({ "$type": "bytes", "hex": hex(b) }),
-        Value::Date(d) => json!({ "$type": "date", "days": d.days }),
-        Value::Time(t) => json!({ "$type": "time", "nanos": t.nanos }),
-        Value::DateTime(dt) => json!({
-            "$type": "datetime",
-            "epoch_nanos": dt.epoch_nanos,
-            "offset_minutes": dt.offset_minutes,
-        }),
-        Value::Duration(d) => json!({
-            "$type": "duration",
-            "months": d.months,
-            "days": d.days,
-            "nanos": d.nanos,
-        }),
-        Value::List(items) => Json::Array(items.iter().map(value_to_json).collect()),
+        QueryValue::Null => Json::Null,
+        QueryValue::Bool(b) => Json::Bool(*b),
+        QueryValue::Int(i) => Json::from(*i),
+        QueryValue::Float(f) => float_to_json(*f),
+        QueryValue::String(s) => Json::String(s.clone()),
+        QueryValue::List(items) => Json::Array(items.iter().map(convert).collect()),
+        QueryValue::Map(entries) if entries.contains_key(TYPE_MEMBER) => {
+            json!({ TYPE_MEMBER: "map", "entries": object(entries) })
+        }
+        QueryValue::Map(entries) => object(entries),
+        QueryValue::Node(node) => {
+            json!({ "labels": node.labels, "properties": object(&node.properties) })
+        }
+        QueryValue::Relationship(rel) => json!({ "type": rel.rel_type }),
+        QueryValue::Path(path) => json!({ "length": path.rels.len() }),
+        QueryValue::Stored(stored) => value_to_json(stored),
     }
 }
 
@@ -116,6 +157,49 @@ pub fn key_tuple_to_json(key: &[Value]) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acetone_core::model::Date;
+
+    #[test]
+    fn a_query_value_has_the_form_of_the_stored_value() {
+        let date = Value::Date(Date { days: 19_000 });
+        let bytes = Value::Bytes(vec![0xde, 0xad]);
+        let key = QueryValue::List(vec![
+            QueryValue::Stored(date.clone()),
+            QueryValue::Stored(bytes.clone()),
+            QueryValue::Float(1e15),
+            QueryValue::Float(f64::INFINITY),
+        ]);
+        assert_eq!(
+            query_to_json(&key),
+            Ok(key_tuple_to_json(&[
+                date,
+                bytes,
+                Value::Float(1e15),
+                Value::Float(f64::INFINITY)
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_map_never_passes_for_a_stored_value() {
+        let map = |name: &str| {
+            QueryValue::Map([(name.to_owned(), QueryValue::String("date".into()))].into())
+        };
+        assert_eq!(query_to_json(&map("type")), Ok(json!({ "type": "date" })));
+        assert_eq!(
+            query_to_json(&map("$type")),
+            Ok(json!({ "$type": "map", "entries": { "$type": "date" } }))
+        );
+    }
+
+    #[test]
+    fn a_value_nested_too_deep_is_an_error() {
+        let nested = |depth: usize| {
+            (0..depth).fold(QueryValue::Int(1), |value, _| QueryValue::List(vec![value]))
+        };
+        assert!(query_to_json(&nested(MAX_NESTING)).is_ok());
+        assert_eq!(query_to_json(&nested(MAX_NESTING + 1)), Err(TooDeep));
+    }
 
     #[test]
     fn residual_pass_escapes_c1_del_and_bidi_but_keeps_layout() {

@@ -14,6 +14,11 @@ repository.workspace = true
 getrandom = "0.4"
 acetone-prolly.workspace = true
 thiserror.workspace = true
+# serde/serde_json: the one JSON form of a value (ADR-0105), shared by
+# everything that writes or reads JSON. Already in the tree through the CLI;
+# no derives.
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 # proptest: round-trip, ordering and canonicity properties over the

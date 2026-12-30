@@ -1,12 +1,15 @@
 //! The harness must load the entire vendored corpus: every step matched
 //! against the vocabulary, every outline expanded, and the resulting
-//! report internally consistent. This is the CI gate — the pass *rate* is
-//! published, not gated, but the harness running to completion is
-//! mandatory.
+//! report internally consistent. The published conformance statement must
+//! show the figures this run gives.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
-use acetone_tck::{run, scenario};
+use acetone_tck::{Report, page, run, scenario};
+
+/// One run of the corpus, shared by the tests that read it.
+static REPORT: LazyLock<Report> = LazyLock::new(|| run(features_root()).expect("harness must run"));
 
 fn features_root() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/features"))
@@ -23,16 +26,12 @@ fn whole_corpus_loads_and_classifies() {
         plans.len()
     );
 
-    let report = run(features_root()).expect("harness must run");
+    let report = &*REPORT;
     let t = &report.totals;
     assert_eq!(t.scenarios, plans.len());
     assert_eq!(
         t.scenarios,
-        t.passed
-            + t.failed
-            + t.unsupported_executor
-            + t.unsupported_compile_classification
-            + t.unsupported_deferred_syntax,
+        t.passed + t.failed + t.unsupported_total(),
         "every scenario must land in exactly one bucket"
     );
     assert_eq!(report.failures.len(), t.failed);
@@ -45,15 +44,44 @@ fn whole_corpus_loads_and_classifies() {
 
 #[test]
 fn report_serialises_and_summarises() {
-    let report = run(features_root()).expect("harness must run");
+    let report = &*REPORT;
     assert!(report.parse.queries > 3_000, "run() must fill parse stats");
 
-    let json = serde_json::to_string_pretty(&report).expect("report must serialise");
+    let json = serde_json::to_string_pretty(report).expect("report must serialise");
     assert!(json.contains("tck_commit"));
 
     let summary = report.summary();
     assert!(summary.contains("openCypher TCK conformance"));
     assert!(summary.contains("parser over queries-under-test"));
+}
+
+fn docs(file: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../docs")
+        .join(file);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The figures in the published statement are the ones this code gives.
+#[test]
+fn the_conformance_statement_is_current() {
+    let published = docs("conformance.md");
+    let current = page::update(&published, &REPORT).expect("the page must keep its markers");
+    for (published, current) in published.lines().zip(current.lines()) {
+        assert_eq!(
+            published, current,
+            "docs/conformance.md is out of date; run: cargo run --release -p acetone-tck \
+             --bin tck_runner -- --bless-page docs/conformance.md"
+        );
+    }
+    assert_eq!(published.lines().count(), current.lines().count());
+}
+
+/// The manual shows the statement itself, not a second one that can differ.
+#[test]
+fn the_manual_includes_the_conformance_statement() {
+    let appendix = docs("manual/src/appendices/conformance.md");
+    assert_eq!(appendix.trim(), "{{#include ../../../conformance.md}}");
 }
 
 /// Pins the leading-`And` normalisation to the pinned corpus: exactly the

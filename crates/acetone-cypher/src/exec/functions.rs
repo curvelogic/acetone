@@ -503,19 +503,4 @@ fn string_fn(value: Value, span: Span, f: impl Fn(&str) -> String) -> Result<Val
     }
 }
 
-/// Float rendering matching openCypher expectations (`1.0` not `1`).
-pub fn format_float(x: f64) -> String {
-    if x.is_nan() {
-        "NaN".into()
-    } else if x.is_infinite() {
-        if x > 0.0 {
-            "Infinity".into()
-        } else {
-            "-Infinity".into()
-        }
-    } else if x == x.trunc() && x.abs() < 1e15 {
-        format!("{x:.1}")
-    } else {
-        format!("{x}")
-    }
-}
+pub use acetone_model::display::format_float;

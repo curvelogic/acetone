@@ -8,8 +8,10 @@
 //!   only those node records (the scalability win the secondary index exists
 //!   for);
 //! - `expand` reads only a node's incident edges (`edges_fwd`/`edges_rev`);
-//! - a full label scan still materialises (`all_nodes`) — inherently
-//!   O(version) — but a seek/expand-anchored query never reaches it.
+//! - a match on a label decodes only the nodes that bear it (ADR-0115), though
+//!   it passes over the stored bytes of the others;
+//! - a match on every node still reads the version, but a seek/expand-anchored
+//!   query never reaches it.
 //!
 //! ## Two correctness hazards, handled here
 //!
@@ -33,21 +35,25 @@
 //! key property's declared type (`acetone-2ck.17`) — one shared predicate,
 //! [`string_probe_is_exact`]. Until ADR-0066 made a declared type a checked
 //! constraint there was nothing for a key pin to trust, so every string key
-//! pin declined and a primary-key point lookup cost a full scan.
+//! pin declined and a primary-key point lookup cost a full scan. A lookup that
+//! finds nothing answers empty (ADR-0120), so the rule guards that too.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, OnceCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
+use std::time::Instant;
 
 use acetone_graph::GraphError;
 use acetone_graph::repo::Snapshot;
 use acetone_model::Value as ModelValue;
 use acetone_model::graph_keys::prefix_successor;
 use acetone_model::graph_keys::{NodeKey, index_value_prefix};
+use acetone_model::records::NodeRecord;
 use acetone_model::schema::{PropertyType, SchemaEntry};
 use std::ops::Bound;
 
 use crate::ast::Direction;
-use crate::exec::adapter::{node_value, rel_value};
+use crate::exec::adapter::{equal_numbers, node_value, rel_value};
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 
@@ -122,6 +128,11 @@ pub struct StoreBackedSource<'s> {
     /// to every re-anchored seek, +43% on the per-row point-seek path
     /// (PR #224 review finding 3).
     node_count: Cell<Option<usize>>,
+    /// The declared labels with a node that a key lookup may not see, read
+    /// once if a lookup finds nothing.
+    unseen: OnceCell<HashSet<String>>,
+    /// When the query runs out of time.
+    deadline: Option<Instant>,
 }
 
 impl<'s> StoreBackedSource<'s> {
@@ -216,7 +227,15 @@ impl<'s> StoreBackedSource<'s> {
             indexes,
             error: Cell::new(None),
             node_count: Cell::new(None),
+            unseen: OnceCell::new(),
+            deadline: None,
         }
+    }
+
+    /// Give up a long read at `deadline`, for the caller to report.
+    pub(crate) fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     /// Take the first store read error hit during a query, if any. The caller
@@ -228,7 +247,7 @@ impl<'s> StoreBackedSource<'s> {
 
     /// Record the first error and yield the fallback the trait method returns.
     /// A later error is a downstream symptom of the first, so the first is kept.
-    fn fail<T>(&self, error: GraphError, fallback: T) -> T {
+    pub(crate) fn fail<T>(&self, error: GraphError, fallback: T) -> T {
         let first = self.error.take().or(Some(error));
         self.error.set(first);
         fallback
@@ -249,6 +268,82 @@ impl<'s> StoreBackedSource<'s> {
             }
         };
         Some(candidate_cap(rows))
+    }
+
+    /// Whether a scan of `label` would find no node with a key that a lookup
+    /// missed. False if that cannot be told: the scan then answers, and reports
+    /// a failed read or a passed deadline itself.
+    fn a_missed_key_is_absent(&self, label: &str) -> bool {
+        if self.unseen.get().is_none()
+            && let Ok(Some(found)) = self.labels_with_unseen_nodes()
+        {
+            let _ = self.unseen.set(found);
+        }
+        self.unseen
+            .get()
+            .is_some_and(|unseen| !unseen.contains(label))
+    }
+
+    /// The declared labels with a node that a scan could match and a lookup of
+    /// its stored key would not see, or `None` if the deadline passes first.
+    ///
+    /// Such a node bears the label as a secondary one; or its key is not what
+    /// the schema says, as during a merge (ADR-0096) or where an earlier
+    /// version declared the label over data that contradicts it (ADR-0066,
+    /// ADR-0094).
+    fn labels_with_unseen_nodes(&self) -> Result<Option<HashSet<String>>, GraphError> {
+        const NODES_PER_CLOCK_READ: usize = 1024;
+        let mut unseen = HashSet::new();
+        for (at, node) in self.snapshot.scan_nodes()?.enumerate() {
+            if at % NODES_PER_CLOCK_READ == 0 && self.deadline.is_some_and(|d| Instant::now() >= d)
+            {
+                return Ok(None);
+            }
+            let (key, record) = node?;
+            for label in NodeRecord::decode_secondary_labels(&record)? {
+                if self.key_names.contains_key(&label) {
+                    unseen.insert(label);
+                }
+            }
+            let key = NodeKey::decode(&key)?;
+            if !unseen.contains(key.label()) && !self.key_is_as_declared(&key, &record)? {
+                unseen.insert(key.label().to_owned());
+            }
+        }
+        Ok(Some(unseen))
+    }
+
+    /// Whether a node reads as having the key it is stored under, and that key
+    /// is of the declared shape and types. True of an undeclared label.
+    fn key_is_as_declared(&self, key: &NodeKey, record: &[u8]) -> Result<bool, GraphError> {
+        let (Some(names), Some(types)) = (
+            self.key_names.get(key.label()),
+            self.key_types.get(key.label()),
+        ) else {
+            return Ok(true);
+        };
+        let values = key.key();
+        if values.len() != names.len()
+            || types
+                .iter()
+                .zip(values)
+                .any(|(declared, value)| declared.is_some_and(|d| !d.matches(value)))
+        {
+            return Ok(false);
+        }
+        // A key property in the record is what the node reads as. Its name is
+        // in the record's bytes, so most records need no decoding.
+        let named = |name: &String| {
+            name.is_empty() || record.windows(name.len()).any(|w| w == name.as_bytes())
+        };
+        if !names.iter().any(named) {
+            return Ok(true);
+        }
+        let record = NodeRecord::decode(record)?;
+        Ok(names
+            .iter()
+            .zip(values)
+            .all(|(name, value)| record.properties().get(name).is_none_or(|p| p == value)))
     }
 
     /// Fetch and build one node by its stored key, recording any read error.
@@ -277,29 +372,18 @@ impl<'s> StoreBackedSource<'s> {
         value: &Value,
     ) -> Option<Vec<ModelValue>> {
         match value {
-            // A null or NaN pin selects nothing (indexes are null/NaN-blind).
+            // A null pin selects nothing, nor does NaN below (indexes are
+            // null/NaN-blind).
             Value::Null => Some(Vec::new()),
-            Value::Float(f) if f.is_nan() => Some(Vec::new()),
             // A list pin needs element-wise equality no byte bucket serves.
             Value::List(_) => None,
-            // A carrier never originates in a query pin; be safe and scan.
+            // A stored date or byte string read from an earlier row equals
+            // both its own encoding and its text: scan.
             Value::Stored(_) => None,
             // A numeric pin is always safe: it can never cross-type match a
             // Bytes/temporal *rendering* (a hex/debug string), so no raw entry
             // is missed. Probe BOTH numeric encodings (3 = 3.0).
-            Value::Int(n) => Some(vec![ModelValue::Int(*n), ModelValue::Float(*n as f64)]),
-            Value::Float(f) => {
-                // An integer-valued float ≥ 2^53 has a non-unique i64 preimage,
-                // so the single `f as i64` probe would under-select — scan.
-                if f.fract() == 0.0 && f.abs() >= 9_007_199_254_740_992.0 {
-                    return None;
-                }
-                let mut values = vec![ModelValue::Float(*f)];
-                if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
-                    values.push(ModelValue::Int(*f as i64));
-                }
-                Some(values)
-            }
+            Value::Int(_) | Value::Float(_) => equal_numbers(value),
             Value::Bool(b) => Some(vec![ModelValue::Bool(*b)]),
             // A string pin could equal a Bytes/temporal value's rendering, which
             // is keyed raw — so a raw probe would miss it. Safe only when the
@@ -374,12 +458,7 @@ pub fn candidate_cap(estimated_rows: usize) -> usize {
     (estimated_rows / BREAK_EVEN_ONE_IN).max(CANDIDATE_FLOOR)
 }
 
-/// Candidates a seek may always materialise, whatever the graph's size.
-///
-/// A result this small beats a scan on any graph large enough for the
-/// question to matter, so it is served without sampling the nodes map at
-/// all — which is also what keeps the estimator off the point-lookup path.
-pub const CANDIDATE_FLOOR: usize = 32;
+pub use crate::exec::source::CANDIDATE_FLOOR;
 
 impl GraphSource for StoreBackedSource<'_> {
     fn all_nodes(&self) -> Vec<NodeValue> {
@@ -392,27 +471,54 @@ impl GraphSource for StoreBackedSource<'_> {
         }
     }
 
+    fn nodes_by_labels(&self, labels: &[String]) -> Vec<NodeValue> {
+        let mut nodes = Vec::new();
+        self.visit_nodes(labels, &mut |node| {
+            nodes.push(node);
+            ControlFlow::Continue(())
+        });
+        nodes
+    }
+
+    fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
+        let nodes = match self.snapshot.nodes_bearing(labels) {
+            Ok(nodes) => nodes,
+            Err(e) => return self.fail(e, ()),
+        };
+        for item in nodes {
+            let (key, record) = match item {
+                Ok(node) => node,
+                Err(e) => return self.fail(e, ()),
+            };
+            if f(node_value(&key, &record, &self.key_names)).is_break() {
+                return;
+            }
+        }
+    }
+
     fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {
         let tuples = self.key_probe_tuples(label, key_values)?;
         let mut out = Vec::new();
-        let mut served = false;
         for tuple in tuples {
-            let Ok(key) = acetone_model::graph_keys::NodeKey::new(label, tuple) else {
+            // What cannot be a key is the key of no node.
+            let Ok(key) = NodeKey::new(label, tuple) else {
                 continue;
             };
             match self.snapshot.get_node(&key) {
-                Ok(Some(record)) => {
-                    served = true;
-                    out.push(node_value(&key, &record, &self.key_names));
-                }
-                // A well-formed probe that finds nothing is a real answer
-                // for an exact key, but stay conservative and let the
-                // scan confirm rather than assert absence here.
+                Ok(Some(record)) => out.push(node_value(&key, &record, &self.key_names)),
                 Ok(None) => {}
                 Err(e) => return self.fail(e, None),
             }
         }
-        if served { Some(out) } else { None }
+        (!out.is_empty() || self.a_missed_key_is_absent(label)).then_some(out)
+    }
+
+    fn has_key(&self, label: &str, key: &[String]) -> bool {
+        self.key_names.get(label).is_some_and(|names| names == key)
+    }
+
+    fn key_names(&self, label: &str) -> Option<&[String]> {
+        self.key_names.get(label).map(Vec::as_slice)
     }
 
     fn nodes_by_index(
@@ -449,6 +555,10 @@ impl GraphSource for StoreBackedSource<'_> {
             }
         }
         Some(out)
+    }
+
+    fn seek_budget(&self) -> usize {
+        self.candidate_budget().unwrap_or(CANDIDATE_FLOOR)
     }
 
     fn seek_count(&self, probe: &SeekProbe) -> Option<usize> {
@@ -657,45 +767,22 @@ impl StoreBackedSource<'_> {
         // Candidate-superset semantics as everywhere else: probe both
         // numeric encodings (3 == 3.0 in openCypher but they encode
         // differently), and a probe set we cannot form means "cannot
-        // serve" — scan — never "definitively absent".
+        // serve": the caller scans.
         //
-        // Only trust the recorded key types when their arity matches the pin,
-        // so a positional type lookup is never read against a key of a
-        // different shape — a hint may have been bound against another
-        // version's catalogue (AT clauses), which the index path guards the
-        // same way (PR #206 review finding 4).
-        //
-        // Defensive, not load-bearing, and deliberately untested: a pin whose
-        // arity differs from the label's key encodes to a tuple no stored key
-        // can equal, so it finds nothing, leaves `served` false and declines
-        // whether this filter is here or not. It cannot change an answer
-        // today; it keeps the code honest if partial-key pins ever become
-        // servable.
+        // Values for a key of another shape, as a hint bound against another
+        // version's schema may carry, are not a lookup that can miss.
         let key_types = self
             .key_types
             .get(label)
-            .filter(|types| types.len() == key_values.len());
+            .filter(|types| types.len() == key_values.len())?;
         let mut per_component: Vec<Vec<ModelValue>> = Vec::with_capacity(key_values.len());
         for (component, value) in key_values.iter().enumerate() {
             let alternatives = match value {
                 // Null/NaN can never be a key value (keys are non-null),
-                // so nothing matches — but say "cannot serve" rather than
-                // asserting absence.
+                // so nothing matches; the scan says so.
                 Value::Null => return None,
                 Value::Float(f) if f.is_nan() => return None,
-                Value::Int(n) => vec![ModelValue::Int(*n), ModelValue::Float(*n as f64)],
-                Value::Float(f) => {
-                    // An integral float >= 2^53 has a non-unique i64
-                    // preimage; a single probe would under-select.
-                    if f.fract() == 0.0 && f.abs() >= 9_007_199_254_740_992.0 {
-                        return None;
-                    }
-                    let mut alts = vec![ModelValue::Float(*f)];
-                    if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
-                        alts.push(ModelValue::Int(*f as i64));
-                    }
-                    alts
-                }
+                Value::Int(_) | Value::Float(_) => equal_numbers(value)?,
                 // A STRING pin is served only when the key property's
                 // DECLARED type rules out a deferred value — the same
                 // guard, and the same shared predicate, that `probe_value`
@@ -710,10 +797,7 @@ impl StoreBackedSource<'_> {
                 // a primary-key point lookup, the most valuable seek there
                 // is, cost a full 110,200-node scan.
                 Value::String(s) => {
-                    let declared = key_types
-                        .and_then(|types| types.get(component))
-                        .copied()
-                        .flatten();
+                    let declared = key_types.get(component).copied().flatten();
                     if !string_probe_is_exact(declared) {
                         return None;
                     }
@@ -947,17 +1031,47 @@ fn probe_tuples(per_component: &[Vec<ModelValue>]) -> Option<Vec<Vec<ModelValue>
 
 #[cfg(test)]
 mod tests {
-    use super::string_probe_is_exact;
-    use acetone_model::schema::PropertyType;
+    use super::*;
+    use acetone_graph::repo::{InitOptions, Repository};
+    use acetone_model::schema::LabelDef;
+
+    /// Out of time, a missed lookup leaves the answer to the scan, which
+    /// reports the limit.
+    #[test]
+    fn a_missed_key_is_not_judged_past_the_deadline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+        let schema = [SchemaEntry::Label {
+            name: "N".into(),
+            def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+        }];
+        let mut txn = repo.begin_write().expect("begin");
+        txn.put_schema(&schema[0]).expect("schema");
+        let key = NodeKey::new("N", vec![ModelValue::Int(1)]).expect("key");
+        let record = NodeRecord::new([], BTreeMap::new());
+        txn.put_node(&key, &record).expect("node");
+        txn.save().expect("save");
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let source = |deadline| StoreBackedSource::new(&snapshot, &schema).with_deadline(deadline);
+        let found = |deadline, k| {
+            source(deadline)
+                .nodes_by_key("N", &[Value::Int(k)])
+                .map(|nodes| nodes.len())
+        };
+        assert_eq!(found(None, 2), Some(0));
+        assert_eq!(found(Some(Instant::now()), 2), None);
+        assert_eq!(found(Some(Instant::now()), 1), Some(1));
+    }
 
     /// The allow-list is what separates a sound string probe from a silent
     /// wrong answer, and it is checked here **by membership** rather than by
     /// behaviour.
     ///
-    /// A string probe that misses everything returns `None` and the scan
-    /// answers, so under-selection needs a *collision* — a `String`-keyed and
-    /// a `Bytes`-keyed node under one label, equal at runtime, distinct in
-    /// the map. Write-time enforcement stops a single branch from reaching
+    /// The wrong answer needs a node the string probe cannot see: beside one
+    /// it does see, that is a *collision* — a `String`-keyed and a
+    /// `Bytes`-keyed node under one label, equal at runtime, distinct in the
+    /// map. Write-time enforcement stops a single branch from reaching
     /// that state under a declaration, but a **conflicted merge** still does:
     /// see `a_bytes_declared_key_declines_where_declining_changes_the_answer`
     /// in `tests/store_source.rs`, which builds it from three ordinary

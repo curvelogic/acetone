@@ -18,7 +18,9 @@ as their discriminator values differ. (The glossary's
 
 This chapter works through a small standalone repository rather than the
 running registry, whose `DEPENDS_ON` has no discriminator. Every command and
-outcome shown here is exercised by the manual's verification script.
+outcome shown here is exercised by the manual's verification script, or, for
+[a relationship without its discriminator](#a-relationship-without-its-discriminator),
+which no current command can store, by the CLI's own tests.
 
 ## Declaring a discriminator
 
@@ -88,7 +90,7 @@ Two relationships now join `web` to `api`, one per source. The rules are:
   ```console
   $ acetone query "MATCH (a:Service {name: 'web'}), (b:Service {name: 'api'})
                    CREATE (a)-[:DEPENDS_ON]->(b)"
-  error: cannot persist: relationship type "DEPENDS_ON" declares discriminator property "source": a created relationship must supply it
+  error: cannot persist: relationship type "DEPENDS_ON" declares discriminator property "source": a created relationship must supply it (null counts as absent: it must supply a non-null value)
   ```
 
 `MERGE` matches on the discriminator when you give it, so it is the
@@ -192,10 +194,10 @@ The markdown change report prints it after the type, and the JSON report
 ```console
 $ acetone report HEAD~1 HEAD
 …
-+ `Service` ["api"] DEPENDS_ON ["manifest"] → `Service` ["db"]
-    - `seen`: "2026-10-30"
-+ `Service` ["api"] DEPENDS_ON ["scanner"] → `Service` ["db"]
-    - `seen`: "2026-11-01"
++ `Service` `["api"]` `DEPENDS_ON` [`"manifest"`] → `Service` `["db"]`
+    - `seen`: `"2026-10-30"`
++ `Service` `["api"]` `DEPENDS_ON` [`"scanner"`] → `Service` `["db"]`
+    - `seen`: `"2026-11-01"`
 ```
 
 An edge export of a discriminated type has a `disc` column, so the export
@@ -244,15 +246,50 @@ merge cannot be committed until each such relationship is deleted. Re-create
 them afterwards under the merged declaration, with a discriminator value
 each.
 
+## A relationship without its discriminator
+
+`CREATE`, `MERGE`, `import` and `put-edge` all refuse a relationship that lacks
+the discriminator its type declares. Versions up to 0.7.0 let the last two store
+one, and `fsck` finds it:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: relationship "Service" ["web"] -"DEPENDS_ON"-> "Service" ["db"] has no value for "source", the discriminator its type declares; delete it and create it again with one
+fsck: 0 error(s), 1 advisory(ies)
+```
+
+Between two nodes there is at most one like it: if several were written, only the
+last is left. Give it a value by making a new relationship and deleting the old
+one, in one query. Copy each property that it has:
+
+```console
+$ acetone query "MATCH (a:Service {name: 'web'})-[r:DEPENDS_ON]->(b:Service {name: 'db'})
+                 WHERE r.source IS NULL
+                 CREATE (a)-[:DEPENDS_ON {source: 'manifest', seen: r.seen}]->(b)
+                 DELETE r"
+1 relationship created, 1 relationship deleted
+```
+
+An `import` without `--disc` stored the discriminator's column, if the file had
+one, as an ordinary property. A query shows null in its place, so take the value
+from `fsck` before you delete anything. For many, `export -f json --edge
+DEPENDS_ON` gives it too, as `source`; a sound relationship has it as `disc`:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: relationship "Service" ["web"] -"DEPENDS_ON"-> "Service" ["db"] has no value for "source", the discriminator its type declares (it holds "manifest" as a property, which a query shows as null); delete it and create it again with that value
+fsck: 0 error(s), 1 advisory(ies)
+```
+
+Then `commit`. A commit that already holds the relationship keeps it, and `fsck`
+goes on naming that commit.
+
 ## Changing the discriminator later
 
 The discriminator is fixed once relationships of the type exist. Adding one
 to a declared type in use, changing it, or dropping it would silently change
 which stored relationships are distinct, so all three are refused at declare
-time while relationships of the type are stored. (One gap remains, tracked as
-`acetone-d5is.9`: a type that has relationships but was never declared can
-still be declared *with* a discriminator. Declare the discriminator before
-writing any relationships of the type.) That is also why
+time while relationships of the type are stored. That is also why
 `declare-rel-type` cannot be used on a discriminated type: it cannot express
 a discriminator, so redeclaring the type with it would drop the
 discriminator, and the CLI refuses:
@@ -266,9 +303,8 @@ To change a discriminator on a type in use, delete its relationships, change
 the declaration with `schema apply`, and re-create them. For a large set,
 export the type as JSON first (`export -f json --edge DEPENDS_ON -o
 deps.json`), edit it, and re-import it with `--disc disc`. Use JSON rather
-than CSV: CSV cannot tell an absent property from an empty string, so a CSV
-round trip turns absent properties into `""` (see
-[Importing data end to end](importing.md)).
+than CSV unless the type declares the types of its properties: a CSV cell is
+text (see [Importing data end to end](importing.md)).
 
 The [CLI reference](../reference/cli.md) documents `schema apply`,
-`import --disc` and the plumbing `put-edge` (which sets no discriminator).
+`import --disc` and the plumbing `put-edge --disc`.

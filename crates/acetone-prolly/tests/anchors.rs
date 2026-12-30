@@ -5,10 +5,11 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use acetone_prolly::{
-    BatchOp, ChunkParams, apply_batch, bulk_load, collect_reachable_chunks, empty, reachable_chunks,
+    BatchOp, ChunkParams, ChunkWalker, Root, apply_batch, bulk_load, collect_reachable_chunks,
+    empty, reachable_chunks,
 };
 use common::{MemStore, bulk_entries};
 
@@ -89,4 +90,37 @@ fn accumulator_reuse_skips_shared_subtrees() {
     }
     assert_eq!(anchors, expected);
     assert!(anchors.len() > v1_count, "v2 must contribute new chunks");
+}
+
+#[test]
+fn a_walker_gives_each_version_its_own_set_and_reads_shared_nodes_once() {
+    let store = MemStore::new();
+    let map = bulk_entries(20_000, 0xa14);
+    let v1 = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+    let key = map.keys().nth(10_000).expect("key").clone();
+    let v2 = apply_batch(&store, &v1, vec![BatchOp::Put(key, b"changed".to_vec())])
+        .expect("apply_batch");
+
+    let mut walker = ChunkWalker::default();
+    for (version, reads) in [(&v1, None), (&v2, Some(u64::from(v2.height())))] {
+        store.reset_counters();
+        let mut set = HashSet::new();
+        walker.collect(&store, version, &mut set).expect("walk");
+        if let Some(limit) = reads {
+            assert!(store.reads() <= limit, "{} reads", store.reads());
+        }
+        let expected: HashSet<_> = reachable_chunks(&store, version)
+            .expect("walk")
+            .into_iter()
+            .collect();
+        assert_eq!(set, expected);
+    }
+
+    // The same chunk claimed at another height is not the node remembered.
+    for height in [v1.height() - 1, v1.height() + 1] {
+        let wrong = Root::new(v1.hash(), height, v1.params()).expect("root");
+        walker
+            .collect(&store, &wrong, &mut HashSet::new())
+            .expect_err("wrong height");
+    }
 }

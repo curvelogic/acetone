@@ -27,10 +27,36 @@ argument.
 
 ### `--json`
 
-The read commands `status`, `log`, `branch`, `diff`, `list-nodes`, `get-node`
-and `schema` take `--json` and emit a single machine-readable JSON document.
-Property values, labels and commit text are escaped on the way out, so hostile
-graph data never reaches the terminal raw.
+Every command takes `--json` and prints a single JSON document, except
+`init`, `attach`, `import`, `export`, `query` (which has `--format json`),
+`schema apply`, `serve` and `shell`. Property values, labels and commit text
+are escaped on the way out, so hostile graph data never reaches the terminal
+raw.
+
+For `commit`, `checkout`, `discard`, `merge`, `resolve` and `fsck` the document
+is what the [daemon](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md)
+answers for the verb of that name. `fsck` adds `findings`, a list of texts, and
+`resolve` adds `violations`, what is still wrong with the resolved graph. The
+others that write print:
+
+| Command | Document |
+|---|---|
+| `declare-label`, `declare-rel-type`, `declare-index` | the declaration, as `schema --json` lists it |
+| `put-node` | the node, as `get-node --json` prints it |
+| `put-edge` | the relationship's `rel_type`, `src`, `dst` and `disc`, as in `diff --json` |
+| `rekey`, `rename-rel-type` | `commit`, `old` and `new` |
+| `reindex` | `{"reindexed": true}` |
+| `migrate` | `commits_rewritten`, `refs_updated`, `tags_rewritten`, `backup` (where the old history is kept, or null) and `recovered` (the `transform` and `backup` of an interrupted migration that was finished first, or null) |
+| `gc` | counts of what was packed, deleted and kept, and `expiry_skipped`, why nothing unreachable was deleted, or null |
+
+A `--json` command that fails prints `{"error": {"kind", "message"}}` instead.
+The message is the one on stderr. The kind is one of the daemon's
+[error kinds](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md#error-kinds),
+or `other` for an error that does not come from the graph library.
+`branch --delete` has one of its own, `branch-not-merged`, because the daemon
+does not make that check. Three failures print their usual document and no
+error: a node that `get-node` or `blame` does not find (`null`), a merge that
+stops on conflicts, and an `fsck` that finds errors. After a usage error stdout is empty.
 
 > **Stability:** the JSON *shape* is **unstable pre-1.0** and may change at any
 > minor release, with the change noted in the CHANGELOG. The CLI is its own
@@ -57,16 +83,23 @@ the file formats are `csv`, `json` and `ndjson`.
 
 ### Exit codes
 
-Verified against the binary:
+| Code | Meaning |
+|---|---|
+| 0 | Done. |
+| 1 | Any failure without a code of its own, a node that `get-node` or `blame` does not find included. |
+| 2 | A usage error: an unknown command or flag, or a missing argument. The usage text is on stderr. |
+| 3 | Conflicts are left: `merge` stopped on them, or `commit` cannot complete the merge until they are resolved. |
+| 4 | `fsck` found errors. One that could not check exits 1. |
+| 5 | Another writer was at work. Run the command again. If the message names a lock that a dead process left, remove it first. |
 
-- **0** — success.
-- **1** — an operational error; the message goes to stderr prefixed `error:`.
-  Two deliberate uses: `get-node` on a miss exits 1 (with `--json` it also
-  prints `null` to stdout, so a script can parse the result *and* detect
-  absence from the exit code), and `fsck` exits non-zero when any
-  error-severity finding exists.
-- **2** — a usage error (unknown command or flag, missing argument), with the
-  usage text on stderr.
+The message goes to stderr, prefixed `error:`. `shell` with its input from a
+pipe or a file runs every statement, says on stderr which failed, and exits 1
+at the end if any did.
+
+There is one exception. If the reader of stdout goes away before a result
+ends, as in `acetone log | head -1`, the command stops quietly and exits 0. So
+do not take the exit code of `fsck` or `merge` through a pipe that may close
+early.
 
 ### Relationship to git
 
@@ -94,7 +127,9 @@ Create a new acetone repository in `PATH` (default: `--repo`, or `.`).
 - `--co-tenant <GRAPH>` — create the graph as a **co-tenant** of an existing
   git repository, on its own ref namespace
   (`refs/heads/acetone/<GRAPH>/*`) alongside the code, instead of a
-  standalone repository. `GRAPH` names the graph.
+  standalone repository. `GRAPH` names the graph. Refused where the
+  repository already has branches of that graph, local or remote-tracking,
+  as a clone does: use `acetone attach`.
 
 ### `acetone attach`
 
@@ -103,18 +138,22 @@ graph's branches (as remote-tracking refs) but not its local-only state
 — the graph marker, the graph's `HEAD` pointer, local branches.
 `attach` recreates exactly those from `refs/remotes/…/acetone/…`,
 idempotently: an existing local branch is never moved, and a graph
-`HEAD` you have since pointed elsewhere is never reset, so re-running
-it is always safe. With several attachable graphs, pick one with the
-global `--graph` flag; with none, it refuses cleanly. `clone` +
-`attach` is the whole dance — and the blessed alternative to running
-`init` in a clone. No workspace is provisioned: the graph's committed
-state reads immediately, and the first write materialises the
+`HEAD` you have since pointed at another branch is never reset, so
+re-running it is always safe. Where no remote-tracking ref carries a
+graph, it attaches the local branches instead: that is what a `git clone
+--bare` holds. A `git clone --mirror` copies the graph's `HEAD` as a
+commit rather than a branch, and `attach` puts it back on a branch at
+that commit, `main` if it is there. With several attachable graphs, pick
+one with the global `--graph` flag; with none, it refuses cleanly.
+`clone` + `attach` is the whole dance — and the blessed alternative to
+running `init` in a clone. No workspace is provisioned: the graph's
+committed state reads immediately, and the first write materialises the
 workspace.
 
 ### `acetone status`
 
 Show the current branch, head commit and workspace state (clean, dirty or
-merging). Takes `--json`.
+merging).
 
 ### `acetone commit -m <MESSAGE> [--trailer KEY=VALUE]... [--author <AUTHOR>]`
 
@@ -125,6 +164,11 @@ commit trailer and may be repeated. During a merge, `commit` re-validates and
 completes the merge. Refused when the branch has moved off the commit the
 workspace started from, because the commit would overwrite what others changed (see
 [Several worktrees](../working/history-branch-merge.md#several-worktrees)).
+
+A message must not be empty, and its text may not set an `Acetone-…` trailer:
+acetone records where imported data came from under those names. Use
+`--trailer` to set one. The rule holds for every command that takes `-m` for
+a commit, and a refused message changes nothing.
 
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone
 uses `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` when both are set (one alone is
@@ -146,19 +190,22 @@ deterministic topological order, with a `merge: <parent> <parent>` line on
 merge commits. Takes `--json` (each entry always carries its `parents`, and
 its `author` and `committer` as `{name, email}`).
 `--oneline` prints one `<hash> <subject>` line per commit, with no
-trailers or `merge:` lines. The hash stays in full because refspecs do not
-resolve abbreviated hashes, so each line's first field can be passed to
-`--at`, `diff` or `report`. It cannot be combined with `--json`. `blame`
-takes `--oneline` too.
+trailers or `merge:` lines. The hash stays in full, so that each line's first
+field can be passed to `--at`, `diff` or `report` and go on meaning the same
+commit: a shorter one can come to begin a second commit's hash too. It cannot be
+combined with `--json`. `blame` takes `--oneline` too.
 
-### `acetone branch [NAME [REFSPEC]] [--delete NAME]`
+### `acetone branch [NAME [REFSPEC]] [--delete NAME [--force]]`
 
 With no argument, list branches. With `NAME`, create that branch — at the
 current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
-`--delete NAME` (`-d`) deletes a branch instead: ref removal only — no
-commit or graph data is deleted, so the branch's commits stay reachable by
-hash. A branch that this or another worktree has checked out is refused.
+`--delete NAME` (`-d`) deletes a branch instead. Only the ref goes at once:
+commits that nothing else reaches can still be read by hash until `acetone gc`
+deletes them, 14 days or more after a gc first finds them unreachable. A branch
+with such commits, that is, one whose last commit no other branch or tag of the
+graph reaches, is refused unless `--force` is given. So is, always, a branch
+that this or another worktree has checked out.
 Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
@@ -174,7 +221,8 @@ any ancestry suffix) — with
 `-m` for a message (default: the tag name) and `--author` for the tagger
 (the same rule as `commit`'s: the fallback is `GIT_AUTHOR_NAME`/
 `GIT_AUTHOR_EMAIL`, not git's `GIT_COMMITTER_*`). `--delete NAME` (`-d`) deletes
-a tag instead: ref removal only, the tagged commit stays reachable by hash.
+a tag instead. Only the ref goes at once; a tagged commit that nothing else
+reaches lasts as long as a deleted branch's.
 Takes `--json`.
 
 Tags are written to the graph's own namespace, so their short names resolve
@@ -186,7 +234,8 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 ### `acetone checkout <BRANCH>`
 
 Switch the checked-out branch. Refused while the workspace has uncommitted
-changes, and for a branch another worktree has checked out.
+changes or a merge is in progress, and for a branch another worktree has checked
+out.
 
 ### `acetone discard`
 
@@ -209,7 +258,7 @@ Merge another version into the current branch. The workspace must be clean
 and a branch checked out; fast-forwards when possible, otherwise a clean
 three-way merge writes a two-parent merge commit. Conflicts — cell-level (a
 key edited incompatibly) or graph-level (a dangling edge or broken schema
-constraint) — enter a merge-in-progress state: resolve cell conflicts with
+constraint) — enter a merge-in-progress state and exit 3: resolve cell conflicts with
 `acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each
 conflicted property (a write resolves only the properties it names), repair
 graph violations by editing the graph, then `acetone commit` to complete (it
@@ -224,7 +273,8 @@ merge that stops on conflicts is completed by `commit`, with its own
 Resolve the cell conflicts of a merge in progress by taking every conflicted
 value from one side, then `commit` to complete the merge. Cell conflicts
 only — graph-level violations are repaired by editing the graph, and `commit`
-re-validates before completing.
+re-validates before completing. Taking a side can itself leave one, such as a
+relationship to a node that side deleted: `resolve` then names it.
 
 ## Schema commands
 
@@ -239,7 +289,9 @@ identity is `(primary label, key tuple)` — Invariant #3).
 one of `bool`, `int`, `float`, `string`, `bytes`, `date`, `time`, `datetime`,
 `duration`, `list`. Naming the same property twice is an error rather than
 last-wins. `--require` adds an existence constraint; `--unique` adds a
-uniqueness constraint on a non-key property. All three may be repeated.
+uniqueness constraint on a non-key property. Null is no value: it does not
+satisfy `--require`, and never collides under `--unique`, where `1` and `1.0` are one value. All three may be
+repeated.
 
 Declared types and constraints are enforced at write time; a property that is
 absent or null satisfies any declared type (presence is `--require`'s
@@ -262,11 +314,17 @@ merge (acetone-7qw.12). Unlike node types, no seek relies on them — indexes
 are node-only — so they guard the declaration's honesty rather than query
 results, and declared types do not close the shape (ADR-0070).
 
-Redeclaring a relationship type **replaces its whole definition**, and the
-CLI cannot express a discriminator or existence constraint — so redeclaring a
-type that was given a discriminator through the library would drop it, and is
-therefore **refused while relationships of that type exist** (change it with
-an explicit `migrate`).
+A relationship type cannot have a required property: nothing enforces one, so
+`schema apply` refuses it (ADR-0121). Earlier versions took it; `acetone schema`
+shows one that is stored as `(not enforced)`, in a note on stderr under
+`--json`. To take it away, apply the definition again without `required`.
+
+Redeclaring a relationship type **replaces its whole definition**, and this
+command cannot express a discriminator — so redeclaring a
+type that was given one with `schema apply` would drop it, and is
+therefore **refused while relationships of that type exist**. To change it,
+[delete them, change the declaration with `schema apply`, and create them
+again](../working/parallel-relationships.md#changing-the-discriminator-later).
 
 ### `acetone schema apply <FILE> [--dry-run]`
 
@@ -291,9 +349,11 @@ surface for surrogate declaration. Creating a node of a surrogate label
 through Cypher mints its `_id` — a ULID (spec §2): time-ordered to
 millisecond granularity, 26 characters — visible to the creating
 query's own `RETURN`; an explicit
-`_id` in the property map is respected. Minting is non-deterministic by
+`_id` in the property map is respected. `import` does the same for a row
+with no `_id`. Minting is non-deterministic by
 design (like a commit timestamp), so concurrent creation on two
-branches merges as distinct nodes.
+branches merges as distinct nodes. See
+[surrogate keys](../working/schema-and-indexes.md#surrogate-keys).
 
 **Within an entry the document is desired state**: an entry named in
 the document *wholly replaces* the repository's definition, so omitting
@@ -338,8 +398,10 @@ NaN-blind. A node whose indexed value no entry can hold (a list nested about
 Rebuild the workspace's derived maps from their sources: every declared index
 from the nodes map, and the reverse edge map from the forward one. A no-op
 when they are already right. Repairs an index or reverse edge map that `fsck`
-reports in the workspace; commit the result. For one in a committed version,
-run [`acetone migrate`](#acetone-migrate---min-bytes-n---mask-bits-n---max-bytes-n).
+reports in the workspace; commit the result. It also anchors the workspace's
+chunks afresh, for one that `fsck` reports as not anchored. For any of these in
+a committed version, run
+[`acetone migrate`](#acetone-migrate---min-bytes-n---mask-bits-n---max-bytes-n).
 Refused during a merge.
 
 ### `acetone schema [--at <REF>]`
@@ -351,7 +413,7 @@ Read-only; `--at` inspects any version without checking it out. Takes
 
 ## Data & query commands
 
-### `acetone import -f <csv|json|ndjson> <SOURCE> ...`
+### `acetone import -f <csv|json|ndjson> <SOURCE> ...`, `acetone import <DIR>`
 
 Import a source file, recording provenance trailers
 (`Acetone-Source`/`-Extractor`/`-Source-Hash`) and detecting a no-op when the
@@ -359,10 +421,20 @@ source is unchanged. Requires a clean workspace — declare and `commit` the
 target label's schema (and any relationship type) first. Declared
 constraints (`--require`, `--unique`) are enforced over the imported rows
 exactly as on the Cypher write path: any violation fails the whole import
-atomically, with the violations listed.
+atomically, with the violations listed. Each value is read as the type its
+property declares (see
+[how a value gets its type](../working/importing.md#how-a-value-gets-its-type));
+one that cannot be fails the import, and the error names its row, its column
+and the value.
 
 - **Node mode**: `--label <LABEL>` maps each row to a node; the label's
-  declared key selects which fields form the node key.
+  declared key selects which fields form the node key. A label with a
+  [surrogate key](../working/schema-and-indexes.md#surrogate-keys) gives a row
+  that has no `_id` a new one, and the summary says how many. `--labels <FIELD>`
+  names the field with the list of a node's secondary labels, in a CSV the text
+  of a JSON list. A node imported without it has none, even if it had some.
+  Check the spelling: a CSV whose header lacks FIELD is refused, but JSON and
+  NDJSON rows may leave it out, so there a wrong name imports no labels.
 - **Edge mode**: `--edge <RTYPE>` maps each row to a relationship; requires
   `--from LABEL=field[,field...]` and `--to LABEL=field[,field...]` (the
   fields carry each endpoint's key, in key order), with `--disc <FIELD>`
@@ -371,23 +443,59 @@ atomically, with the violations listed.
   and a non-null value in every row, and its declared property may not
   also arrive as an ordinary field; a type that declares none refuses
   `--disc`. A discriminator must be a boolean, integer, float or string; an
-  empty string is a value like any other, so a blank `--disc` cell imports
-  as `""` (and two blank rows for one pair are one relationship, the last
-  row winning, as for node rows sharing a key). A refused row fails the
-  whole import and leaves the graph as it was.
+  empty string is a value like any other, written `""` in a CSV cell. An empty
+  CSV cell is no value, so where the type declares a discriminator the row is
+  refused. Two rows with one pair and one discriminator are one relationship,
+  the last row winning, as for node rows sharing a key. A refused row
+  fails the whole import and leaves the graph as it was.
+- **A whole-graph export**: if the source is a directory that `export --out`
+  wrote, its `acetone-export.json` says what every table is, so `--format`,
+  `--label` and `--edge` are refused. The import declares what the schema lacks
+  and brings in every table, in one commit, so it needs no schema beforehand.
+  A definition that differs from the repository's is refused.
+- Rows that share a key are allowed: the last is used, and the summary counts
+  the others. A repeated CSV column or JSON key is refused.
+- `--batch-size <N>` sets how many rows are held in memory at a time. It does
+  not change the result: constraints are checked on the state that the whole
+  source leaves.
 - `--branch <BRANCH>` imports onto that branch in isolation, leaving the
   current branch unchanged (created if absent, appended to if present).
 - `-m/--message` overrides the synthesised commit message.
 - `--author 'Name <email>'` authors the import commit (the same rule as
   `commit`'s).
 
-### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>]`
+### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>] [--spreadsheet]`
 
 Export node tables per label and edge tables per type — the inverse of
-`import`: exporting then importing into a fresh repository with the same
-schema reproduces identical map roots. With `--label` or `--edge`, export a
+`import`. With `--label` or `--edge`, export a
 single table (to stdout, or to `-o <file>`); with neither, `-o` names the
-directory to write one table per label and type into.
+directory to write one table per label and type into, as `nodes/<label>.<ext>`
+and `relationships/<type>.<ext>`. A type that connects more than one pair of
+labels has a table for each, `relationships/<type>/<from>/<to>.<ext>`. Beside
+them goes `acetone-export.json`, which holds the schema and says what each
+table's columns are: `acetone import <dir>` rebuilds the graph from it, and from
+JSON or NDJSON to identical map roots. That writes every table or none. Two labels,
+or two types, whose names differ only in case, or only in how an accent is
+encoded, stop it, because some filesystems would keep only one of the files;
+export those one at a time. A file already at a table's place is replaced; if
+it is a symbolic link, the link is replaced, not the file it points to.
+
+An edge table has the columns `src` and `dst`, or `src.<property>` and
+`dst.<property>` for each part of a composite key, and `disc` if a relationship
+has a discriminator. A node table has `labels` if a node has secondary labels.
+Where a property has one of those names, the export's own column gets `_` in
+front. `--edge` refuses such a table, and a type that connects more than one pair
+of labels, because nothing beside a single table says what its columns are.
+
+The line that says what was exported goes to stderr when the table goes to
+stdout.
+
+CSV cells hold the exact text by default. An absent property is an empty
+cell, and the empty string is `""`. `--spreadsheet` makes a CSV for a
+spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or
+`@`) gets a leading apostrophe, so such a file does not import back exactly.
+Open it with the comma as the only separator: a spreadsheet that splits at
+another, such as `;`, can still make a formula out of part of a text.
 
 ### `acetone query <CYPHER> [--at <REF>] [-f table|json|csv] [--param KEY=VALUE]... [--timeout <SECONDS>] [--autodeclare]`
 
@@ -401,7 +509,8 @@ never silently a string; see the
 with or without the `$` sigil; a `--param` the query never uses is accepted
 silently, as in Neo4j. Advisories (non-error
 diagnostics, e.g. a match on an undeclared label) go to stderr and never
-affect rows or exit status.
+affect rows or exit status. So does the summary of a write (`1 node created`)
+with `--format json` or `csv`; the `table` format prints it on stdout.
 
 `--timeout <SECONDS>` sets the query's wall-clock budget — **60 seconds by
 default**, `0` disables it. It covers the whole statement, up to the moment a
@@ -416,7 +525,8 @@ data as parameters. And the query's rows and values may hold at most 4 GiB at
 once, by acetone's own estimate. A query that fails with `query exceeded the
 memory resource limit` is usually collecting or returning whole nodes where a
 few properties would do, or creating too much in one statement: return less,
-or do it in batches.
+or do it in batches. `acetone serve` allows each query 1 GiB, because several run
+at once.
 
 `--autodeclare` opts this invocation into **relationship-type autodeclare**
 (ADR-0060, off by default): a write may use a relationship type the schema
@@ -444,17 +554,20 @@ and stdout carries nothing but frames. The protocol is length-prefixed
 JSON frames (4-byte big-endian length, 16 MiB cap): a versioned hello
 both ways, then requests (`{"id", "verb", "params"}`) answered by
 streamed `row`/`chunk`/`advisory` frames and one terminal `ok`/`error`
-frame. Verbs: `query` (read and write), `status`, `schema-apply`,
-`import`, `commit`, `branch`, `checkout`, `merge`, `resolve`, `export`,
-`fsck` and `report`. `--max-concurrent` (default 4) bounds
+frame. Verbs: `query` (read and write), `status`, `schema`, `schema-apply`,
+`import`, `commit`, `branch`, `checkout`, `merge`, `resolve`, `discard`,
+`export`, `fsck` and `report`. `--max-concurrent` (default 4) bounds
 simultaneously executing queries — each already carries the CLI's
-per-query budgets; this bounds their sum. **One daemon per worktree**,
+per-query budgets, with 1 GiB of memory where the CLI allows 4; this bounds
+their sum. **One daemon per worktree**,
 enforced by a kernel lock released on process death (ADR-0077): a
 second `serve` on the same worktree is refused at startup, naming the
-running holder. A socket daemon refuses a socket path that already
-exists (no silent takeover), prints one readiness line to stdout,
+running holder. In a repository that holds several graphs, the global
+`--graph` says which one is served. A socket daemon replaces a dead daemon's leftover socket
+and refuses a path that holds anything else, prints one readiness line to stdout,
 unlinks its socket on clean exit, and drains gracefully on SIGTERM
-(stop accepting, finish in-flight requests, exit 0; a second SIGTERM
+(stop accepting, close idle connections, finish requests in progress, exit
+0; a second SIGTERM
 forces an immediate exit). A stdio daemon's shutdown is the parent
 closing stdin.
 
@@ -485,7 +598,8 @@ workspace (commit separately with `acetone commit`). Conveniences:
 lists, `:param-clear` drops), `:autodeclare on|off` (let writes coin
 relationship types for the rest of the session — ADR-0060, off by default;
 bare `:autodeclare` shows the state; the toggle is session-scoped and
-survives `:checkout`), `:quit`. Each statement runs under the same
+survives `:checkout`), `:quit`. With its input from a pipe or a file, the shell
+runs every statement and [exits 1](#exit-codes) at the end if any failed. Each statement runs under the same
 default 60-second wall-clock budget as `acetone query`; start the shell with
 `--timeout <SECONDS>` to change it (`0` disables).
 
@@ -493,23 +607,34 @@ default 60-second wall-clock budget as `acetone query`; start the shell with
 
 ### `acetone fsck`
 
-Verify repository integrity: that every object read hashes to its name,
-manifest decode, chunk reachability and prolly-tree structure for every
-version reachable from workspaces, branches and tags; that every record
-decodes; that the reverse edge map and every index are exactly what the edges
-and nodes imply; and that the node, edge, reverse edge and index maps are
-stored in canonical form. All of those are errors. Declared-constraint
-breaches are advisories. Exits non-zero when any error-severity finding
-exists. See the [recovery runbook](../recovery/runbook.md).
+Verify repository integrity: that every pack file and its index match their
+checksums; that every object read hashes to its name, manifest decode, chunk
+reachability and prolly-tree structure for every version reachable from
+workspaces, branches, tags and a detached `HEAD`; that every record decodes;
+that the reverse edge map and every index are exactly what the edges and nodes
+imply; and that the node, edge, reverse edge and index maps are stored in
+canonical form. All of those are errors. Declared-constraint breaches, nodes that
+contradict their label's key, and relationships
+[without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
+their type declares are advisories, and so are
+[integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
+keeps from running is named, as an advisory; one that fails for another reason
+is an error. The first 20 findings of a kind in a map are listed and the rest
+counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1
+when there is no graph to check: in a repository that holds none, or with a
+`--graph` it does not have. See the [recovery runbook](../recovery/runbook.md).
 
-### `acetone gc`
+### `acetone gc [--grace-days DAYS] [--keep-unreachable]`
 
 Consolidate the object store into a self-contained packfile: delta-rewrite
 chunks against their predecessors and prune the loose copies and earlier packs
-it replaces. Representation-only — preserves every object exactly: one that
-nothing reaches is left as a loose object. Each object is compared with its
-hash first: if a reachable one is damaged, gc names it and stops, with no pack
-written and no object deleted. Run periodically after churn to
+it replaces. Every object still in use is preserved exactly. An object of
+acetone's that nothing reaches is deleted once `DAYS` (14 by default) have
+passed since a run first saw it unreachable and since it was last written;
+`--keep-unreachable` deletes none. `--grace-days 0` deletes at once, and is only
+safe while nothing else uses the repository. Each object of the graph's is
+compared with its hash: if a reachable one is damaged, gc names it and stops,
+with no pack left behind and no object deleted. Run periodically after churn to
 reclaim space.
 
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`
@@ -518,39 +643,63 @@ Rewrite all history under new chunk parameters, producing new hashes
 (ADR-0025). A version-preserving re-chunk — `format_version` is unchanged —
 that re-encodes every version, rebuilding its indexes and reverse edge map
 from the nodes and edges, and rebuilds the commit graph, preserving each
-commit's message, author and committer. Each flag defaults to the
+commit's message, `README.md`, author and committer. Each flag defaults to the
 repository's current value, so a no-flag `migrate` re-chunks under the same
 parameters (a repair: hashes come out unchanged, by history-independence,
 except where a map was
-[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form)
-or [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map)).
+[not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
+[an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
+or a commit did not anchor all its chunks).
 Requires a clean, non-merging workspace, which it resets to the rewritten
-head. If an object it reads does not match its hash, it names the object and
+head, and refuses while another worktree has a workspace. It keeps each branch
+and tag it moves under `refs/acetone/migrate-backups/<n>/`
+([going back](../working/maintenance-and-migration.md#going-back-and-letting-go)),
+and reports only what changed. If an object it reads does not match its hash, it names the object and
 stops, and no branch or tag moves. (If an earlier `migrate` was interrupted, it
 finishes moving that run's branches and tags first.)
 
 ## Plumbing commands
 
 Low-level single-entity tools, useful for scripting and repair. They
-deliberately cover less than Cypher does: `put-node`, `get-node` and `rekey`
-handle single-column keys only, and `put-edge` sets no properties and no
-discriminator. Key arguments are parsed as an integer if they look like one,
-else as a string.
+deliberately cover less than Cypher does: `put-edge` sets no properties but a
+discriminator.
+
+Keys and `--prop` values are Cypher literals, the same as `--param`'s
+([cookbook](../working/query-cookbook.md#parameters)): `7`, `1.5`, `true`,
+`[1, 2]`, and text in quotes, `'"web1"'`. A bare word is an error, never text.
+`blame` reads its key in the same way.
+
+- **A key of several properties** is a list with a value for each, in the
+  declared order: `acetone get-node Port '["web1", 8080]'`. For a key of one
+  property the list may be left out.
+- **A declared type** then reads the value as `import` does (see
+  [how a value gets its type](../working/importing.md#how-a-value-gets-its-type)),
+  so a date is the text of its JSON form.
+- **A key names the node that has it exactly as written**, if there is one, and
+  otherwise the one that the declared types make of it. Under a `float` key,
+  `8` and `8.0` find the same node, unless an earlier version left both.
+- **A negative number** looks like an option, so put `--` before the arguments
+  or the number in a list: `acetone get-node Reading '[-7]'`.
 
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 
 Insert or replace a node. `--prop` sets a non-key property and may be
-repeated. Declared constraints (`--require`, `--unique`) are enforced as on
-the Cypher write path; a write to an undeclared label stays raw.
+repeated. A null property is left out, as in Cypher. The label must be declared, and
+`--prop` cannot give a key property a second value. Declared
+constraints (`--require`, `--unique`) are enforced as on the Cypher write
+path.
 
 ### `acetone get-node <LABEL> <KEY>`
 
 Look up a node by label and key. With `--json`, prints the node object — or
 `null` on a miss, with a non-zero exit.
 
-### `acetone put-edge <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY>`
+### `acetone put-edge <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY> [--disc VALUE]`
 
-Insert or replace an edge between two existing nodes.
+Insert or replace an edge between two existing nodes. A relationship type that
+[declares a discriminator](../working/parallel-relationships.md) needs its value,
+with `--disc`; any other type refuses one. The value is a literal, as a node's
+key is.
 
 ### `acetone list-nodes [-l <LABEL>]`
 
@@ -561,4 +710,7 @@ List nodes in key order, optionally restricted to one primary label. Takes
 
 Change a node's key. A key change is modelled as delete-plus-create in one
 commit (Invariant #3: `SET` can never change a key); incident edges are
-rewritten onto the new key.
+rewritten onto the new key. The new key is read as the declared type, so
+`rekey Sensor 1 1` makes the key of a node that an earlier version stored under
+an integer the float `1.0`. The commit holds the rekey alone, so it is refused
+while the workspace has uncommitted changes or a merge is in progress.

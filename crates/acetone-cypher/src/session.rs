@@ -22,16 +22,19 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use acetone_graph::repo::{Repository, Snapshot};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::schema::SchemaEntry;
 
 use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
 use crate::exec::value::Value;
+use crate::exec::write_source::WriteSource;
 use crate::exec::{
-    Governor, GraphSnapshot, GraphSource, NoProcedures, ProcedureProvider, QueryLimits,
-    QueryResult, StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
+    Governor, GraphSnapshot, GraphSource, ProcedureProvider, QueryLimits, QueryResult,
+    StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
     key_names_from_schema, virtual_diff_node,
 };
 
@@ -74,6 +77,10 @@ pub enum QueryError {
     Graph(#[from] acetone_graph::GraphError),
     #[error("cannot write with a version pin: writes target the workspace, not a past version")]
     WriteAtVersion,
+    /// The caller's own check refused a write's result, so nothing was saved
+    /// ([`Session::run_checked`]). The text is the check's.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// A limit met while saving is the same error as one met while running.
@@ -154,11 +161,27 @@ impl<'r> Session<'r> {
         parameters: &BTreeMap<String, Value>,
         limits: &QueryLimits,
     ) -> Result<Outcome, QueryError> {
+        self.run_checked(cypher, parameters, limits, &|_| Ok(()))
+    }
+
+    /// As [`Session::run_with`], but a write is saved only if `check` accepts
+    /// its result (ADR-0117). For a caller that may be unable to hand the
+    /// result on: once a write is saved it is too late to refuse it. The
+    /// result is whole, advisories and counts included. A refusal is
+    /// [`QueryError::Refused`] and leaves the workspace as it was. A read
+    /// changes nothing, so `check` does not see it.
+    pub fn run_checked(
+        &self,
+        cypher: &str,
+        parameters: &BTreeMap<String, Value>,
+        limits: &QueryLimits,
+        check: &dyn Fn(&QueryResult) -> Result<(), String>,
+    ) -> Result<Outcome, QueryError> {
         // Made first, so the time limit covers the whole statement.
         let governor = Governor::new(*limits);
         let parsed = crate::parse(cypher)?;
         if is_write(&parsed) {
-            self.run_write(&parsed, cypher, parameters, &governor)
+            self.run_write(&parsed, cypher, parameters, &governor, check)
                 .map(Outcome::Write)
         } else {
             let snapshot = self.repo.workspace_snapshot()?;
@@ -210,14 +233,9 @@ impl<'r> Session<'r> {
         governor: &Governor,
     ) -> Result<QueryResult, QueryError> {
         let schema = snapshot.schema_entries()?;
-        let catalogue = catalogue_from_schema(schema.clone());
-        let mode = if catalogue.is_empty() {
-            BindMode::Lenient
-        } else {
-            BindMode::Strict
-        };
+        let (catalogue, mode) = catalogue_and_mode(&schema);
         let bound = bind(cypher, parsed, &catalogue, mode)?;
-        let base = StoreBackedSource::new(snapshot, &schema);
+        let base = StoreBackedSource::new(snapshot, &schema).with_deadline(governor.deadline());
         let resolver = StoreResolver {
             repo: self.repo,
             base: &base,
@@ -247,11 +265,13 @@ impl<'r> Session<'r> {
         cypher: &str,
         parameters: &BTreeMap<String, Value>,
         governor: &Governor,
+        check: &dyn Fn(&QueryResult) -> Result<(), String>,
     ) -> Result<QueryResult, QueryError> {
         let mut txn = self.repo.begin_write()?;
         // Read the workspace the transaction locked, and run the query over it.
         let snapshot = self.repo.workspace_snapshot()?;
-        let (base, catalogue, mode) = build_base(&snapshot)?;
+        let schema = snapshot.schema_entries()?;
+        let (catalogue, mode) = catalogue_and_mode(&schema);
         let bound = crate::bind::bind_with(cypher, parsed, &catalogue, mode, self.autodeclare)?;
         // A conflicted schema entry is ABSENT from the merged schema map,
         // so mid-merge the binder would see the type as unknown and coin
@@ -272,19 +292,22 @@ impl<'r> Session<'r> {
                 def,
             })?;
         }
-        let resolver = RepoResolver {
+        let base = WriteSource::new(&snapshot, &schema, governor.deadline());
+        let resolver = StoreResolver {
             repo: self.repo,
-            base,
+            base: &base,
         };
+        let procedures = RepoProcedures { repo: self.repo };
         let (mut result, changes) =
-            execute_with_governor(&bound, &resolver, &NoProcedures, parameters, governor)?;
+            execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?;
+        // A failed read answered as if nothing were there: save nothing.
+        if let Some(error) = base.take_error() {
+            return Err(QueryError::Graph(error));
+        }
         crate::persist::persist_changes_within(
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
         drop(changes);
-        // The last check: saving is one step that either happens or does not.
-        governor.poll_clock()?;
-        txn.save()?;
         // A typo'd label guard on a write silently no-ops (or, negated,
         // hits everything) — the advisory matters at least as much here
         // as on reads.
@@ -298,6 +321,10 @@ impl<'r> Session<'r> {
                 acetone_model::display::format_label(name)
             ));
         }
+        check(&result).map_err(QueryError::Refused)?;
+        // The last check: saving is one step that either happens or does not.
+        governor.poll_clock()?;
+        txn.save()?;
         Ok(result)
     }
 }
@@ -317,7 +344,7 @@ fn is_write(parsed: &Query) -> bool {
 /// changes the result.
 ///
 /// The label is checked against the graph with the executor's own
-/// [`GraphSource::nodes_by_labels`], so the note fires only for a genuinely
+/// [`GraphSource::visit_nodes`], so the note fires only for a genuinely
 /// absent label — never for a real, populated label whose `WHERE` filtered the
 /// result to empty (which would make "check for a typo" misleading). This check
 /// runs only on the narrow schema-free-and-empty-result path.
@@ -343,9 +370,12 @@ fn undeclared_label_advisories(
     // Keep only labels that match no node at all — a genuinely absent (typo'd or
     // never-populated) label, not a real label a `WHERE` filtered to empty.
     labels.retain(|label| {
-        graph
-            .nodes_by_labels(std::slice::from_ref(label))
-            .is_empty()
+        let mut absent = true;
+        graph.visit_nodes(std::slice::from_ref(label), &mut |_| {
+            absent = false;
+            ControlFlow::Break(())
+        });
+        absent
     });
     if labels.is_empty() {
         return Vec::new();
@@ -436,49 +466,28 @@ fn collect_pattern_labels(path: &PathPattern, out: &mut Vec<String>) {
     }
 }
 
-/// Build the executor's in-memory graph source, the binder catalogue and the
-/// bind mode from a stored snapshot. Strict binding when the schema declares
-/// structure; a schema-free repository (raw Phase 1 data) stays queryable under
-/// openCypher's permissive read semantics (recorded decision `acetone-yzc.6`).
-fn build_base(snapshot: &Snapshot<'_>) -> Result<(GraphSnapshot, Catalogue, BindMode), QueryError> {
-    let nodes = snapshot.nodes()?;
-    let edges = snapshot.edges()?;
-    let schema = snapshot.schema_entries()?;
-    let base = GraphSnapshot::from_records_with_schema(&nodes, &edges, &schema);
-    let catalogue = catalogue_from_schema(schema);
+/// The binder catalogue and the bind mode of a schema. Strict binding when the
+/// schema declares structure; a schema-free repository (raw Phase 1 data) stays
+/// queryable under openCypher's permissive read semantics (recorded decision
+/// `acetone-yzc.6`).
+fn catalogue_and_mode(schema: &[SchemaEntry]) -> (Catalogue, BindMode) {
+    let catalogue = catalogue_from_schema(schema.to_vec());
     let mode = if catalogue.is_empty() {
         BindMode::Lenient
     } else {
         BindMode::Strict
     };
-    Ok((base, catalogue, mode))
+    (catalogue, mode)
 }
 
-/// A version resolver backed by the open repository: clause-group `AT <ref>`
-/// reads the graph at that commit. The base version is the snapshot the query
-/// runs against (the workspace, or the `AT`/`query_at` version).
-struct RepoResolver<'r> {
-    repo: &'r Repository,
-    base: GraphSnapshot,
-}
-
-impl VersionResolver for RepoResolver<'_> {
-    fn base(&self) -> &dyn GraphSource {
-        &self.base
-    }
-
-    fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String> {
-        materialise_at(self.repo, refspec)
-    }
-}
-
-/// A version resolver whose base is the lazy [`StoreBackedSource`] (the read
-/// path, ADR-0040). Clause-group `AT <ref>` still materialises a
+/// A version resolver whose base reads the store lazily: a
+/// [`StoreBackedSource`] for a read (ADR-0040), a [`WriteSource`] for a write
+/// (ADR-0123). Clause-group `AT <ref>` still materialises a
 /// [`GraphSnapshot`]: a boxed `GraphSource` must own its data, so it cannot
 /// borrow a per-call snapshot.
 struct StoreResolver<'r, 's> {
     repo: &'r Repository,
-    base: &'s StoreBackedSource<'s>,
+    base: &'s dyn GraphSource,
 }
 
 impl VersionResolver for StoreResolver<'_, '_> {
@@ -572,6 +581,7 @@ impl ProcedureProvider for RepoProcedures<'_> {
                         Value::String(change.key.label().to_string()),
                         Value::String(acetone_model::display::format_node_key(&change.key)),
                         node,
+                        node_entity(&change.key),
                     ]);
                 }
                 for change in &diff.edges {
@@ -579,38 +589,59 @@ impl ProcedureProvider for RepoProcedures<'_> {
                         Value::String(change_kind(change.kind).to_string()),
                         Value::String(change.key.rtype().to_string()),
                         Value::String(format_edge_key(&change.key)),
-                        // Virtual relationships for edge changes are a follow-up.
+                        // `node` holds nodes only; `entity` names this.
                         Value::Null,
+                        edge_entity(&change.key),
                     ]);
                 }
                 Ok(rows)
             }
             "acetone.blame" => {
                 let label = as_string(&args[0], "acetone.blame", "label")?;
-                // The key is a single-column value: a string (int-or-string
-                // heuristic, matching the CLI's put-node/get-node argument
-                // parsing) or an integer literal.
-                let key_value = match &args[1] {
-                    Value::String(s) => parse_scalar(s),
-                    Value::Int(n) => acetone_model::Value::Int(*n),
-                    other => {
-                        return Err(format!(
-                            "acetone.blame key must be a string or integer, got {}",
-                            other.type_name()
-                        ));
+                // The key is of the type it is given as, so '7' and 7 name two
+                // nodes. A list gives one value for each key property.
+                let given = match &args[1] {
+                    Value::List(items) => items.as_slice(),
+                    value => std::slice::from_ref(value),
+                };
+                let given = given
+                    .iter()
+                    .map(crate::persist::convert_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                let mut node_key = NodeKey::new(label.as_str(), given)
+                    .map_err(|e| format!("acetone.blame argument key: {e}"))?;
+                // A float key holds the float, or the integer if an earlier
+                // version wrote it (ADR-0116). The node that is there now
+                // comes first: a rekey leaves the other number a history.
+                let snapshot = self.repo.workspace_snapshot().map_err(|e| e.to_string())?;
+                let names = snapshot
+                    .node_key_spellings(&node_key)
+                    .map_err(|e| e.to_string())?;
+                let mut there = None;
+                for key in &names {
+                    if there.is_none()
+                        && snapshot.get_node(key).map_err(|e| e.to_string())?.is_some()
+                    {
+                        there = Some(key.clone());
                     }
+                }
+                let mut commits = Vec::new();
+                for key in there.map_or(names, |key| vec![key]) {
+                    commits = self.repo.blame(&key).map_err(|e| e.to_string())?;
+                    if !commits.is_empty() {
+                        node_key = key;
+                        break;
+                    }
+                }
+                // Echo the key that was looked up, not the raw argument.
+                let key_display = match (&args[1], node_key.key()) {
+                    (Value::List(_), values) => acetone_model::display::format_value(
+                        &acetone_model::Value::List(values.to_vec()),
+                    ),
+                    (_, [acetone_model::Value::String(s)]) => s.clone(),
+                    (_, values) => acetone_model::display::format_value(&values[0]),
                 };
-                // Echo the key column from the value actually looked up, not
-                // the raw argument: a string the heuristic reinterpreted
-                // ('007' -> Int(7)) must not echo a key that was never probed.
-                let key_display = match &key_value {
-                    acetone_model::Value::Int(n) => n.to_string(),
-                    acetone_model::Value::String(s) => s.clone(),
-                    other => acetone_model::display::format_value(other),
-                };
-                let node_key =
-                    NodeKey::new(label.as_str(), vec![key_value]).map_err(|e| e.to_string())?;
-                let commits = self.repo.blame(&node_key).map_err(|e| e.to_string())?;
                 // Subjects come from the same first-parent walk blame
                 // performed (both are newest-first over the identical
                 // chain), so "why is this fact here" is one call
@@ -645,14 +676,10 @@ impl ProcedureProvider for RepoProcedures<'_> {
                     return Ok(Vec::new());
                 };
                 let conflicts = self.repo.conflicts().map_err(|e| e.to_string())?;
-                // `ours` is the branch tip during a merge; `theirs` is
-                // MERGE_HEAD. The `_Conflict` node shows the ours-side value,
-                // falling back to theirs' only when ours deleted the node.
-                let ours = self
-                    .repo
-                    .head_commit()
-                    .map_err(|e| e.to_string())?
-                    .ok_or("merge in progress but the branch is unborn")?;
+                // `theirs` is MERGE_HEAD. The `_Conflict` node shows the
+                // ours-side value, falling back to theirs' only when ours
+                // deleted the node.
+                let ours = self.repo.merge_ours().map_err(|e| e.to_string())?;
                 let ours_snap = self
                     .repo
                     .snapshot(&ours.to_hex())
@@ -672,31 +699,40 @@ impl ProcedureProvider for RepoProcedures<'_> {
                 // merge base + the two tips, so a user sees all three sides in one
                 // call rather than three hand-written `AT` queries. Unrelated
                 // histories (no base) surface base values as null.
-                let base_snap = match self
+                // Branches that merged each other have several common ancestors,
+                // and a value those disagree on is null too (ADR-0107).
+                let base = self
                     .repo
-                    .merge_base(&ours, &theirs)
-                    .map_err(|e| e.to_string())?
-                {
-                    Some(base) => Some(
-                        self.repo
-                            .snapshot(&base.to_hex())
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    None => None,
+                    .conflict_base(&ours, &theirs)
+                    .map_err(|e| e.to_string())?;
+                let or_null = |value: Option<&acetone_model::Value>| {
+                    value.map_or(Value::Null, crate::exec::adapter::convert_value)
+                };
+                let base_prop = |key: &NodeKey, property: &str| {
+                    let value = match &base {
+                        Some(base) => base.node_property(key, property),
+                        None => Ok(None),
+                    };
+                    Ok::<Value, String>(or_null(value.map_err(|e| e.to_string())?.as_ref()))
+                };
+                let base_edge_prop = |key: &EdgeKey, property: &str| {
+                    let value = match &base {
+                        Some(base) => base.edge_property(key, property),
+                        None => Ok(None),
+                    };
+                    Ok::<Value, String>(or_null(value.map_err(|e| e.to_string())?.as_ref()))
                 };
                 // A node's value for `property` on one side, as an exec value
                 // (null when the node or the property is absent there).
-                let node_prop = |snap: Option<&Snapshot<'_>>, key: &NodeKey, property: &str| {
-                    let Some(snap) = snap else {
-                        return Ok::<Value, String>(Value::Null);
-                    };
-                    Ok(snap
-                        .get_node(key)
-                        .map_err(|e| e.to_string())?
-                        .as_ref()
-                        .and_then(|r| r.properties().get(property))
-                        .map(crate::exec::adapter::convert_value)
-                        .unwrap_or(Value::Null))
+                let node_prop = |snap: &Snapshot<'_>, key: &NodeKey, property: &str| {
+                    let record = snap.get_node(key).map_err(|e| e.to_string())?;
+                    let value = record.as_ref().and_then(|r| r.properties().get(property));
+                    Ok::<Value, String>(or_null(value))
+                };
+                let edge_prop = |snap: &Snapshot<'_>, key: &EdgeKey, property: &str| {
+                    let record = snap.get_edge(key).map_err(|e| e.to_string())?;
+                    let value = record.as_ref().and_then(|r| r.properties().get(property));
+                    Ok::<Value, String>(or_null(value))
                 };
 
                 // Graph-level violations name entities of the *workspace*
@@ -861,6 +897,39 @@ impl ProcedureProvider for RepoProcedures<'_> {
                                         edge_entity(&edge_key),
                                     ]);
                                 }
+                                GraphViolation::StaleKey {
+                                    node,
+                                    declared,
+                                    minted,
+                                } => {
+                                    // The node counterpart (ADR-0096). A key
+                                    // may have several properties, so
+                                    // `property` is null and `base`/`ours`
+                                    // hold lists of names: declared, and
+                                    // written under. Null for no declaration.
+                                    let node_key =
+                                        NodeKey::decode(&node).map_err(|e| e.to_string())?;
+                                    let node_col = workspace_node(&node_key)?;
+                                    let names = |key: Option<Vec<String>>| match key {
+                                        Some(names) => Value::List(
+                                            names.into_iter().map(Value::String).collect(),
+                                        ),
+                                        None => Value::Null,
+                                    };
+                                    rows.push(vec![
+                                        Value::String("stale-key".into()),
+                                        Value::String(node_key.label().to_string()),
+                                        Value::String(acetone_model::display::format_node_key(
+                                            &node_key,
+                                        )),
+                                        Value::Null,
+                                        names(declared),
+                                        names(minted),
+                                        Value::Null,
+                                        node_col,
+                                        node_entity(&node_key),
+                                    ]);
+                                }
                                 GraphViolation::UniqueViolation {
                                     label,
                                     property,
@@ -922,9 +991,9 @@ impl ProcedureProvider for RepoProcedures<'_> {
                             // a whole-record conflict (no single property).
                             let (base_v, ours_v, theirs_v) = match &property {
                                 Some(p) => (
-                                    node_prop(base_snap.as_ref(), &node_key, p)?,
-                                    node_prop(Some(&ours_snap), &node_key, p)?,
-                                    node_prop(Some(&theirs_snap), &node_key, p)?,
+                                    base_prop(&node_key, p)?,
+                                    node_prop(&ours_snap, &node_key, p)?,
+                                    node_prop(&theirs_snap, &node_key, p)?,
                                 ),
                                 None => (Value::Null, Value::Null, Value::Null),
                             };
@@ -942,16 +1011,22 @@ impl ProcedureProvider for RepoProcedures<'_> {
                         }
                         ConflictMap::Edges => {
                             let edge_key = EdgeKey::decode_fwd(&key).map_err(|e| e.to_string())?;
-                            // Edge per-property three-way values need a snapshot
-                            // edge-record accessor (follow-up); null for now.
+                            let (base_v, ours_v, theirs_v) = match &property {
+                                Some(p) => (
+                                    base_edge_prop(&edge_key, p)?,
+                                    edge_prop(&ours_snap, &edge_key, p)?,
+                                    edge_prop(&theirs_snap, &edge_key, p)?,
+                                ),
+                                None => (Value::Null, Value::Null, Value::Null),
+                            };
                             vec![
                                 Value::String("cell".into()),
                                 Value::String(edge_key.rtype().to_string()),
                                 Value::String(format_edge_key(&edge_key)),
                                 property_col,
-                                Value::Null,
-                                Value::Null,
-                                Value::Null,
+                                base_v,
+                                ours_v,
+                                theirs_v,
                                 Value::Null,
                                 edge_entity(&edge_key),
                             ]
@@ -985,16 +1060,6 @@ fn as_string(value: &Value, procedure: &str, arg: &str) -> Result<String, String
             "{procedure} argument {arg} must be a string, got {}",
             other.type_name()
         )),
-    }
-}
-
-/// The int-or-string heuristic the CLI applies to a single-column key argument:
-/// a bare integer parses as [`acetone_model::Value::Int`], anything else stays a
-/// string.
-fn parse_scalar(raw: &str) -> acetone_model::Value {
-    match raw.parse::<i64>() {
-        Ok(i) => acetone_model::Value::Int(i),
-        Err(_) => acetone_model::Value::String(raw.to_owned()),
     }
 }
 

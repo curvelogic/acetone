@@ -123,6 +123,11 @@ fn failure_output_snapshot() {
             .success(),
         "seed node"
     );
+    // Committed, so that the rekey case reaches the missing node.
+    assert!(
+        acetone(repo, &["commit", "-m", "seed"]).status.success(),
+        "commit seed"
+    );
 
     // Each case: a short label and the argv (after the implicit --repo) to run.
     let cases: &[(&str, &[&str])] = &[
@@ -170,11 +175,11 @@ fn failure_output_snapshot() {
                 "CREATE (:Topic {name: 'y'}) CREATE (:Topic {name: 'y'});",
             ],
         ),
-        ("get-node-not-found", &["get-node", "Topic", "missing"]),
+        ("get-node-not-found", &["get-node", "Topic", "'missing'"]),
         // NoSuchNode via the graph layer's key renderer (rekey a missing node).
         (
             "rekey-missing-node",
-            &["rekey", "Topic", "absent", "present", "-m", "r"],
+            &["rekey", "Topic", "'absent'", "'present'", "-m", "r"],
         ),
         // A mistyped label suggests the closest declared one (7bn.4).
         ("label-did-you-mean", &["query", "MATCH (n:Hsot) RETURN n"]),

@@ -69,15 +69,76 @@ A few rules shape everything below:
   key, like `put_node`: the source file is the source of truth for the
   records it carries. Properties the file does not carry are dropped from
   re-imported records — the consequences of that are the subject of the
-  [curation section](#import-as-curation-the-mirror-branch) below.
+  [curation section](#import-as-curation-the-mirror-branch) below. If two rows
+  have one key, the last is used, and the summary says how many rows repeated
+  a key.
+- **A column has one name.** A CSV header that repeats a name, even an empty
+  one, is refused, and so is a JSON object that repeats a key.
 - **Every import that changes the graph is one commit**, stamped with
   provenance trailers. An import that changes nothing writes no commit.
 
-Supported formats: `csv` (header row; every cell is a **string**), `json`
+Supported formats: `csv` (header row; every cell is **text**), `json`
 (an array of flat objects, values keeping their JSON types) and `ndjson`
-(one flat object per line). Nested JSON objects and nested lists are
-rejected — the v0.1 data model is flat property bags of scalars and lists
-of scalars.
+(one flat object per line). A property is a plain value or a list; a nested
+JSON object is rejected, unless it is one of the
+[values JSON has no form for](#values-json-has-no-form-for).
+
+### An empty CSV cell
+
+A cell with nothing in it means that the row has no such property. A cell that
+holds `""` is the empty string. `export` writes them that way, so a sparse
+table reads back as it was. A row whose key cell is empty is refused (unless
+the label has a [surrogate key](schema-and-indexes.md#surrogate-keys), when the
+row makes a new node), and so is one that leaves a required property empty. In JSON, `null`
+means the same: the property is left out.
+
+Many programs write `""` and nothing alike, as nothing. If your source means
+the empty string by that, put it in the file before the import.
+
+### How a value gets its type
+
+A CSV cell is text. A JSON value has the type it is written with: a number
+with a fraction or an exponent is a float, and any other number is an
+integer. If the schema declares a type for the property (`declare-label
+--type cores:int`), import then makes the value that type:
+
+| declared | takes |
+|---|---|
+| none | any value, as it is |
+| `string` | a string |
+| `int` | an integer, or text of one |
+| `float` | a float, an integer that a float holds exactly, or text of either |
+| `bool` | a boolean, or the text `true` or `false` |
+| any other | a value of that type, or the text of its JSON form |
+
+Nothing is rounded to make an integer fit. An integer outside the 64-bit
+range is refused, and so is one that a `float` property would round, because
+two different keys could then become one node. A number past the largest
+float, such as `1e999`, is refused too. A number written with a fraction or an
+exponent becomes the nearest float, as in any program, so
+`9007199254740993.0` and `9007199254740992.0` are one value: write a large key
+as an integer or as text. To import such a number as text, quote
+it in the JSON, or declare the property a string for a CSV.
+
+### Values JSON has no form for
+
+Everything acetone writes as JSON (`export`, `query --format json`, `--json`,
+`report` and the daemon) gives a value one form, and import reads it back as the
+same value. Most are plain JSON. A float always has a fraction or an exponent,
+so `8.0` is a float and `8` an integer. The rest are objects with a `$type`:
+
+| value | JSON |
+|---|---|
+| bytes | `{"$type": "bytes", "hex": "00ff"}` |
+| date | `{"$type": "date", "days": 20000}` (since 1970-01-01) |
+| time | `{"$type": "time", "nanos": 1}` (since midnight) |
+| datetime | `{"$type": "datetime", "epoch_nanos": 1, "offset_minutes": 60}` |
+| duration | `{"$type": "duration", "months": 1, "days": 2, "nanos": 3}` |
+| a float that is no number | `{"$type": "float", "value": "NaN"}`, or `"Infinity"` or `"-Infinity"` |
+
+`export --format csv` writes the bytes, date, time, datetime, duration and list
+values as the text of the same JSON. Declare the property's type to read them
+back; without one the cell is text.
 
 ## Nodes from CSV
 
@@ -105,8 +166,8 @@ e5e2b918a7ef20cab50df2df5d3b29f06c5578b7 Import 7 node(s) and 0 edge(s) from ../
 `Acetone-Source-Hash` is the SHA-256 of the raw source bytes — months later
 you can prove exactly which file produced which commit.
 
-Note the count: **7 nodes imported**, because the file has seven rows and
-import processes them all. But five of those rows carried exactly the values
+Note the count: **7 nodes imported**, because the file holds seven nodes and
+import writes them all. But five of those rows carried exactly the values
 the graph already had, so replacing those records changed nothing. `diff`
 tells the truth about what actually changed:
 
@@ -116,7 +177,7 @@ $ acetone diff 8297c9d970393c59de9f005c92b915d369ff03a2 main
 + node "Host" ["db3"]
 ```
 
-The imported count is rows processed; the diff is the graph-level change.
+The imported count is the nodes in the file; the diff is the graph-level change.
 And the graph now has all seven hosts:
 
 ```console
@@ -135,10 +196,10 @@ $ acetone query 'MATCH (h:Host) RETURN h.name, h.region, h.os ORDER BY h.name'
 7 rows
 ```
 
-One thing to know about CSV: it has no types, so **every imported cell is a
-string**. That is fine here — `region` and `os` are strings anyway — but a
-numeric column imported from CSV is a string property, not a number. Use
-JSON when types matter (below).
+One thing to know about CSV: it has no types, so **a cell is a string unless
+the schema declares otherwise**. That is fine here — `region` and `os` are
+strings anyway — but a numeric column needs a declared type to become numbers.
+Declare one, or use JSON (below).
 
 ## Re-importing an unchanged source is a no-op
 
@@ -155,12 +216,18 @@ the workspace still matches HEAD, so there is nothing to commit. A scheduled
 nightly import therefore leaves no trail of empty commits on the nights when
 nothing changed; commits appear exactly when the data moved.
 
+Rows of a label with a [surrogate key](schema-and-indexes.md#surrogate-keys)
+that have no `_id` are the exception. Nothing says which node such a row is, so
+each run makes new ones, and the summary says how many. To import such a source
+again and again, give it an `_id` column.
+
 ## Relationships from CSV
 
 Edge mode maps each row to one relationship. You name the relationship type
 with `--edge`, and tell import which columns identify the two endpoints with
 `--from` and `--to`, each as `LABEL=field` (comma-separate several fields
-when the endpoint label has a composite key, in key order):
+when the endpoint label has a composite key, in key order). One column may
+name both endpoints:
 
 ```console
 $ acetone import --format csv ../runs_on.csv --edge RUNS_ON --from Service=service --to Host=host -m "placement: the new hosts take billing and postgres"
@@ -255,7 +322,7 @@ edge2,eu-central,freebsd
 
 ```console
 $ acetone import --format csv ../hosts-nokey.csv --label Host
-error: importing: import mapping: record for "Host" is missing key property "name"
+error: importing: import mapping: row 1 (line 2): record for "Host" is missing key property "name"
 ```
 
 (Import maps columns to properties by name, and there is no renaming flag —
@@ -266,7 +333,16 @@ the command says `--from Service=service`:
 
 ```console
 $ acetone import --format csv ../runs_on-badcol.csv --edge RUNS_ON --from Service=service --to Host=host
-error: importing: import mapping: edge row is missing endpoint key field "service" for label "Service"
+error: importing: import mapping: row 1 (line 2): edge row is missing endpoint key field "service" for label "Service"
+```
+
+**A value that is not of the declared type.** Had `Host` declared
+`--type cores:int`, a row with `many` in that column would stop the import.
+The error counts rows after the header, and gives the line where the row
+starts:
+
+```text
+error: importing: import mapping: row 1 (line 2): column "cores": "many" is not a valid int
 ```
 
 **An edge to a node that does not exist.** A placement row naming a host
@@ -306,7 +382,8 @@ error: importing: import violates declared constraints — 1 constraint violatio
 ```
 
 `--unique` constraints are enforced the same way, both against data already
-in the graph and between rows of the same file. Every violation is listed
+in the graph and between rows of the same file. What counts is the state that
+the whole file leaves, so rows may swap two unique values. Every violation is listed
 (the first twenty, plus a count of the rest), so one failed run names
 everything to fix in the source. Fix the source and re-run — import is
 all-or-nothing, so there is never a half-landed file to clean up.
@@ -481,18 +558,26 @@ edge2,,freebsd,eu-central
 exported 8 Host node(s)
 ```
 
+The last line is on stderr, so `> hosts.csv` keeps the table and nothing else.
+
 With no `--label` or `--edge`, `-o` names a directory and the whole graph is
-written, one file per table (edge tables carry `src` and `dst` key columns):
+written, one file per table, node tables under `nodes/` and edge tables (which
+carry `src` and `dst` key columns) under `relationships/`:
 
 ```console
 $ acetone export --format json -o ../tables
-exported 8 node(s) → ../tables/Host.json
-exported 4 node(s) → ../tables/Service.json
-exported 3 node(s) → ../tables/Team.json
-exported 5 edge(s) → ../tables/rel-DEPENDS_ON.json
-exported 4 edge(s) → ../tables/rel-OWNS.json
-exported 8 edge(s) → ../tables/rel-RUNS_ON.json
+exported 8 node(s) → ../tables/nodes/Host.json
+exported 4 node(s) → ../tables/nodes/Service.json
+exported 3 node(s) → ../tables/nodes/Team.json
+exported 5 edge(s) → ../tables/relationships/DEPENDS_ON.json
+exported 4 edge(s) → ../tables/relationships/OWNS.json
+exported 8 edge(s) → ../tables/relationships/RUNS_ON.json
+exported the schema and the list of tables → ../tables/acetone-export.json
 ```
+
+The export is all or nothing: if any table cannot be written, none is. It
+replaces the files it writes and leaves the rest of the directory alone, so
+use an empty directory for a set with nothing old in it.
 
 **JSON round-trips faithfully.** Export a label and import the file straight
 back, and import recognises there is nothing to do:
@@ -504,8 +589,9 @@ $ acetone import --format json ../service-export.json --label Service
 import produced no graph changes; nothing to commit
 ```
 
-**CSV does not**, because CSV has no types: the services' integer ports
-export as text and come back as strings, which is a different value. Probe
+**CSV does not** here, because CSV has no types and `Service` declares none:
+the integer ports export as text and come back as strings, which is a
+different value. Probe
 it safely on a scratch branch:
 
 ```console
@@ -527,31 +613,15 @@ Every service shows as modified — that is `port: 5432` becoming
 humans, JSON (or NDJSON) for round trips and backups.**
 
 A full JSON export is enough to rebuild the graph's current state from
-nothing: initialise a fresh repository, declare the same schema, import the
-node tables and then the edge tables (nodes first — dangling edges are
-refused):
+nothing. `acetone-export.json` holds the schema and says what each table is, so
+give `import` the directory and no options:
 
 ```console
 $ cd .. && mkdir rebuild && cd rebuild
 $ acetone init
 Initialized empty acetone repository in .
-$ acetone declare-label Team --key name
-declared label "Team" key ["name"]
-...remaining schema declarations as in asset-registry.sh...
-$ acetone commit -m "schema"
-committed 11e18c8ca4b501c4e935fa11abef22f5b965b3bc
-$ acetone import --format json ../tables/Team.json --label Team
-imported 3 node(s) and 0 edge(s) onto the current branch; commit 6a205f02ae3e87ec6462483d26a4b5e00f59ab4d
-$ acetone import --format json ../tables/Host.json --label Host
-imported 8 node(s) and 0 edge(s) onto the current branch; commit 2eff3daf900246b3d415293f1fb0b56e9eaebe22
-$ acetone import --format json ../tables/Service.json --label Service
-imported 4 node(s) and 0 edge(s) onto the current branch; commit a49844045ba753b085da065ed03fb24b975837a4
-$ acetone import --format json ../tables/rel-OWNS.json --edge OWNS --from Team=src --to Service=dst
-imported 0 node(s) and 4 edge(s) onto the current branch; commit fc850ddabb7a5c07d24bc9799b4b99ecf66812ef
-$ acetone import --format json ../tables/rel-RUNS_ON.json --edge RUNS_ON --from Service=src --to Host=dst
-imported 0 node(s) and 8 edge(s) onto the current branch; commit 0a42ff5bd91f04a8426a7723f5c82c6eae9bbfab
-$ acetone import --format json ../tables/rel-DEPENDS_ON.json --edge DEPENDS_ON --from Service=src --to Service=dst
-imported 0 node(s) and 5 edge(s) onto the current branch; commit affcc45fef49177eaff3d074e686784c7553be30
+$ acetone import ../tables
+imported 15 node(s) and 17 edge(s) onto the current branch; commit affcc45fef49177eaff3d074e686784c7553be30
 $ acetone status
 On branch main
 HEAD: affcc45fef49177eaff3d074e686784c7553be30

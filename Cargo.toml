@@ -39,7 +39,10 @@ repository = "https://github.com/curvelogic/acetone"
 # Gate A). >= 0.85 required (RUSTSEC-2025-0140 in older gix-date).
 # Feature-minimised: object/ref plumbing only — no network transports, no
 # attributes/filters, no `command` support, so gix cannot spawn processes.
-gix = { version = "0.85", default-features = false, features = [
+# `auto-chain-error` only changes how gix's errors print: `{:#}` gives the whole
+# chain of causes on one line, which acetone-store's error messages rely on.
+gix = { version = "0.90", default-features = false, features = [
+    "auto-chain-error",
     "sha1",
     "sha256",
 ] }
@@ -47,7 +50,8 @@ gix = { version = "0.85", default-features = false, features = [
 # ChunkStore::get — the prolly layer caches and shares chunks without copying.
 # MIT, maintained by the tokio team.
 bytes = "1"
-# tempfile (dev): temporary repositories in tests. MIT/Apache-2.0.
+# tempfile: temporary repositories in tests, and the CLI's staged export
+# (ADR-0102). MIT/Apache-2.0.
 tempfile = "3"
 # insta (dev): snapshot testing for user-facing text — Cypher error messages
 # and CLI help/failure output — so wording changes surface as reviewable diffs
@@ -84,11 +88,13 @@ crc32fast = "1"
 # csv: the de-facto Rust CSV reader (BurntSushi), for the built-in CSV import
 # extractor (ADR-0021). Battle-tested, MIT/Unlicense, confined to acetone-cli.
 csv = "1"
-# serde_json: the de-facto JSON parser, for the built-in JSON/NDJSON import
-# extractor (ADR-0021). MIT/Apache-2.0, confined to acetone-cli. Used with its
+# serde_json: the de-facto JSON parser, for the JSON form of a value in
+# acetone-model (ADR-0105) and the CLI's JSON (ADR-0021). MIT/Apache-2.0. Used with its
 # own value model only (no serde derives), so no `serde` derive dependency.
+# `raw_value` keeps a number's text, so import can tell an integer that is too
+# large from a float (ADR-0101).
 serde = "1"
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # sha2: RustCrypto SHA-256, for the git-object-format-independent
 # `Acetone-Source-Hash` import provenance (ADR-0021). MIT/Apache-2.0, confined
 # to acetone-cli.

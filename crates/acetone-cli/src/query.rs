@@ -9,9 +9,13 @@ use acetone_core::cypher::exec::value::{NodeValue, RelValue, Value};
 use acetone_core::cypher::exec::{QueryLimits, QueryResult};
 use acetone_core::cypher::session::{Outcome as QueryOutcome, Session};
 use anyhow::{Context, Result, anyhow};
+use serde_json::Value as Json;
 
 use unicode_width::UnicodeWidthStr;
 
+use crate::export::{csv_field, spreadsheet_text};
+use crate::failure::Failure;
+use crate::json::{TooDeep, check_nesting, query_to_json};
 use crate::output::{errln, outln};
 use crate::value::{sanitise_identifier, sanitise_line};
 
@@ -77,7 +81,7 @@ pub fn run(
                 .map_err(|e| at_error(e, cypher, timeout_secs))?;
             // One-shot command: never cap (a scripted `query --format table`
             // piped to a file must get every row).
-            render(&result, format, None);
+            render(&result, format, None)?;
             // Advisories travel with versioned reads too (PR #216 review;
             // previously dropped only on this path).
             for note in &result.advisories {
@@ -87,8 +91,8 @@ pub fn run(
         None => {
             let outcome = session
                 .run_with(cypher, &params, &limits)
-                .map_err(|e| anyhow!("{}", render_query_error(&e, cypher, timeout_secs)))?;
-            render_outcome(&outcome, format, None);
+                .map_err(|e| query_failure(&e, cypher, timeout_secs))?;
+            render_outcome(&outcome, format, None)?;
         }
     }
     Ok(())
@@ -133,16 +137,20 @@ fn parse_params(specs: &[String]) -> Result<BTreeMap<String, Value>> {
 }
 
 /// Render a query outcome: the rows, plus a write summary when a write ran.
-fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize>) {
+fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize>) -> Result<()> {
     // A write-only statement (no RETURN) has no columns; its table output is
     // the mutation summary alone — a "(no columns)" placeholder above it is
     // noise (acetone-cbl.3). The machine formats stay as they are: their
     // consumers expect a result document even when it is empty.
     let write_only = outcome.is_write() && outcome.result().columns.is_empty();
     if !(write_only && format == Format::Table) {
-        render(outcome.result(), format, max_rows);
+        render(outcome.result(), format, max_rows)?;
     }
     if outcome.is_write() {
+        // The table is for a person, and says how many rows it has in the
+        // same way. JSON and CSV are for a program, which must not meet a
+        // line that is not part of the document.
+        let to_stdout = format == Format::Table;
         // A coining write may mutate the schema while writing no data
         // (bind-time coinage, e.g. a CREATE whose MATCH found nothing) —
         // "(no changes)" would be false then. The advisory prefix is the
@@ -154,9 +162,9 @@ fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize
             .iter()
             .any(|a| a.starts_with("autodeclared relationship type"));
         if outcome.result().stats.is_empty() && coined {
-            outln!("(no data changes; schema changed)");
+            status_line("(no data changes; schema changed)", to_stdout);
         } else {
-            render_write_summary(&outcome.result().stats);
+            status_line(&write_summary(&outcome.result().stats), to_stdout);
         }
     }
     // Non-error advisories (e.g. a schema-free MATCH on an undeclared label that
@@ -166,6 +174,7 @@ fn render_outcome(outcome: &QueryOutcome, format: Format, max_rows: Option<usize
     for note in &outcome.result().advisories {
         errln!("{}", sanitise_line(note));
     }
+    Ok(())
 }
 
 /// Map a `--at` query error, giving the flag-specific hint for a write attempt.
@@ -178,8 +187,17 @@ fn at_error(
         acetone_core::cypher::session::QueryError::WriteAtVersion => {
             anyhow!("cannot write with --at: writes target the workspace, not a past version")
         }
-        other => anyhow!("{}", render_query_error(&other, cypher, timeout_secs)),
+        other => query_failure(&other, cypher, timeout_secs),
     }
+}
+
+/// A session error as text, with the exit code it had before.
+fn query_failure(
+    error: &acetone_core::cypher::session::QueryError,
+    cypher: &str,
+    timeout_secs: u64,
+) -> anyhow::Error {
+    Failure::of_query(error, render_query_error(error, cypher, timeout_secs)).into()
 }
 
 /// Render a session error, appending an actionable hint when what tripped is
@@ -209,10 +227,9 @@ fn render_query_error(
 }
 
 /// A one-line summary of a write's side effects (openCypher counts).
-fn render_write_summary(stats: &acetone_core::cypher::exec::WriteSummary) {
+fn write_summary(stats: &acetone_core::cypher::exec::WriteSummary) -> String {
     if stats.is_empty() {
-        outln!("(no changes)");
-        return;
+        return "(no changes)".to_owned();
     }
     let mut parts = Vec::new();
     let mut add = |n: u64, singular: &str, plural: &str| {
@@ -240,7 +257,17 @@ fn render_write_summary(stats: &acetone_core::cypher::exec::WriteSummary) {
         "relationship deleted",
         "relationships deleted",
     );
-    outln!("{}", parts.join(", "));
+    parts.join(", ")
+}
+
+/// Print a line about a result, on stdout only where it cannot be taken for
+/// part of one.
+fn status_line(line: &str, to_stdout: bool) {
+    if to_stdout {
+        outln!("{line}");
+    } else {
+        errln!("{line}");
+    }
 }
 
 // --- Rendering ---------------------------------------------------------------
@@ -248,12 +275,13 @@ fn render_write_summary(stats: &acetone_core::cypher::exec::WriteSummary) {
 /// Render a result. `max_rows` caps how many rows the table renderer prints
 /// (with a notice for the remainder); `None` means "all rows". Only the
 /// interactive shell passes `Some(_)` — one-shot `acetone query` never caps.
-fn render(result: &QueryResult, format: Format, max_rows: Option<usize>) {
+fn render(result: &QueryResult, format: Format, max_rows: Option<usize>) -> Result<()> {
     match format {
         Format::Table => render_table(result, max_rows),
-        Format::Json => render_json(result),
+        Format::Json => render_json(result)?,
         Format::Csv => render_csv(result),
     }
+    Ok(())
 }
 
 fn render_table(result: &QueryResult, max_rows: Option<usize>) {
@@ -275,11 +303,15 @@ fn render_table(result: &QueryResult, max_rows: Option<usize>) {
     // `N row(s)` line and the "more rows" notice.
     let total = cells.len();
     let shown = max_rows.map_or(total, |cap| total.min(cap));
+    let headers: Vec<String> = result
+        .columns
+        .iter()
+        .map(|name| sanitise_identifier(name))
+        .collect();
     // Column width is the maximum *display* width (Unicode TR#11) over the
     // header and the visible cells — char count is wrong for CJK/emoji (2
     // cells) and combining marks (0), which would misalign the borders.
-    let widths: Vec<usize> = result
-        .columns
+    let widths: Vec<usize> = headers
         .iter()
         .enumerate()
         .map(|(col, name)| {
@@ -306,7 +338,7 @@ fn render_table(result: &QueryResult, max_rows: Option<usize>) {
     };
 
     outln!("{}", separator("┌", "┬", "┐"));
-    outln!("{}", format_row(&result.columns, &widths));
+    outln!("{}", format_row(&headers, &widths));
     outln!("{}", separator("├", "┼", "┤"));
     for row in &cells[..shown] {
         outln!("{}", format_row(row, &widths));
@@ -337,13 +369,16 @@ fn format_row(cells: &[String], widths: &[usize]) -> String {
     line
 }
 
+/// CSV for reading and for spreadsheets: cells are escaped as the table's
+/// are, and text a spreadsheet would run as a formula is marked as text
+/// ([`crate::export::spreadsheet_text`]).
 fn render_csv(result: &QueryResult) {
     outln!(
         "{}",
         result
             .columns
             .iter()
-            .map(|c| csv_field(c))
+            .map(|c| csv_field(&spreadsheet_text(sanitise_identifier(c))))
             .collect::<Vec<_>>()
             .join(",")
     );
@@ -351,30 +386,35 @@ fn render_csv(result: &QueryResult) {
         let line = row
             .iter()
             .enumerate()
-            .map(|(column, v)| csv_field(&render_cell(v, result, column)))
+            .map(|(column, v)| {
+                let cell = render_cell(v, result, column);
+                csv_field(&match v {
+                    Value::String(_) => spreadsheet_text(cell),
+                    _ => cell,
+                })
+            })
             .collect::<Vec<_>>()
             .join(",");
         outln!("{line}");
     }
 }
 
-fn csv_field(text: &str) -> String {
-    if text.contains([',', '"', '\n']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text.to_string()
+fn render_json(result: &QueryResult) -> Result<()> {
+    // Before anything is printed, so that no reader gets half a document.
+    for value in result.rows.iter().flatten() {
+        check_nesting(value)?;
     }
-}
-
-fn render_json(result: &QueryResult) {
     outln!("[");
     for (index, row) in result.rows.iter().enumerate() {
         let fields: Vec<String> = result
             .columns
             .iter()
             .zip(row)
-            .map(|(col, value)| format!("{}: {}", json_string(col), json_value(value)))
-            .collect();
+            .map(|(col, value)| {
+                let value = json_text(&query_to_json(value)?);
+                Ok(format!("{}: {value}", json_string(col)))
+            })
+            .collect::<Result<_, TooDeep>>()?;
         let comma = if index + 1 == result.rows.len() {
             ""
         } else {
@@ -383,6 +423,7 @@ fn render_json(result: &QueryResult) {
         outln!("  {{{}}}{comma}", fields.join(", "));
     }
     outln!("]");
+    Ok(())
 }
 
 // --- Value rendering ---------------------------------------------------------
@@ -402,8 +443,7 @@ const DEPTH_ELISION: &str = "\u{2026}";
 /// One table/CSV cell: columns the executor flagged as identifier-shaped
 /// (`labels(n)`, `keys(n)`, `type(r)`, procedure identifier yields —
 /// acetone-0ds) take the stricter identifier escaping; everything else takes
-/// the ordinary value rendering. JSON output ignores the flag ([`json_value`]
-/// keeps the raw round-trip).
+/// the ordinary value rendering. JSON output ignores the flag.
 fn render_cell(value: &Value, result: &QueryResult, column: usize) -> String {
     if result
         .identifier_columns
@@ -462,7 +502,7 @@ fn render_value_at(value: &Value, depth: usize) -> String {
         // whose contents are "null" (which renders as itself). Trade-off: a
         // string literally spelled "NULL" still collides with this marker —
         // acceptable, and only in table/CSV; `--format json` uses unambiguous
-        // JSON `null` via `json_value` and is unaffected.
+        // JSON `null` and is unaffected.
         Value::Null => "NULL".to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Int(n) => n.to_string(),
@@ -530,65 +570,22 @@ fn render_rel(rel: &RelValue) -> String {
     format!("[:{}]", sanitise_identifier(&rel.rel_type))
 }
 
-/// JSON rendering (a minimal, dependency-free serialiser). Nesting past
-/// [`MAX_RENDER_DEPTH`] is elided as the JSON string `"…"`, like the
-/// table/CSV renderer.
-pub(crate) fn json_value(value: &Value) -> String {
-    json_value_at(value, 0)
-}
-
-fn json_value_at(value: &Value, depth: usize) -> String {
-    if depth >= MAX_RENDER_DEPTH {
-        return json_string(DEPTH_ELISION);
-    }
+/// Write JSON on one line, spaced as the rows are.
+fn json_text(value: &Json) -> String {
     match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(n) => n.to_string(),
-        Value::Float(x) => {
-            if x.is_finite() {
-                acetone_core::cypher::exec::functions::format_float(*x)
-            } else {
-                // JSON has no NaN/Infinity; render as strings.
-                json_string(&acetone_core::cypher::exec::functions::format_float(*x))
-            }
+        Json::String(s) => json_string(s),
+        Json::Array(items) => {
+            let inner: Vec<String> = items.iter().map(json_text).collect();
+            format!("[{}]", inner.join(", "))
         }
-        Value::String(s) => json_string(s),
-        Value::List(items) => {
-            let inner = items
+        Json::Object(entries) => {
+            let inner: Vec<String> = entries
                 .iter()
-                .map(|item| json_value_at(item, depth + 1))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{inner}]")
+                .map(|(name, value)| format!("{}: {}", json_string(name), json_text(value)))
+                .collect();
+            format!("{{{}}}", inner.join(", "))
         }
-        Value::Map(entries) => {
-            let inner = entries
-                .iter()
-                .map(|(k, v)| format!("{}: {}", json_string(k), json_value_at(v, depth + 1)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{{{inner}}}")
-        }
-        Value::Node(node) => {
-            let labels = node
-                .labels
-                .iter()
-                .map(|l| json_string(l))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let props = node
-                .properties
-                .iter()
-                .map(|(k, v)| format!("{}: {}", json_string(k), json_value_at(v, depth + 1)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{{\"labels\": [{labels}], \"properties\": {{{props}}}}}")
-        }
-        Value::Relationship(rel) => format!("{{\"type\": {}}}", json_string(&rel.rel_type)),
-        Value::Path(path) => format!("{{\"length\": {}}}", path.rels.len()),
-        // Carried as its string rendering, JSON-escaped like any string (ADR-0038).
-        Value::Stored(mv) => json_string(&acetone_core::cypher::exec::value::render_stored(mv)),
+        scalar => scalar.to_string(),
     }
 }
 
@@ -618,10 +615,13 @@ fn json_string(text: &str) -> String {
 
 // --- Shell REPL --------------------------------------------------------------
 
-/// Whether processing an input line should end the session.
+/// What came of an input line.
 enum Outcome {
+    /// It ends the session.
     Quit,
     Continue,
+    /// It completed a statement or command that failed, which it has said.
+    Failed,
 }
 
 /// The interactive Cypher REPL. When stdin is a terminal it uses `rustyline`
@@ -643,11 +643,12 @@ pub fn shell(repo_path: &std::path::Path, graph: Option<&str>, timeout_secs: u64
         // Non-interactive: read lines plainly, no editing/history/prompts.
         let stdin = io::stdin();
         let mut line = String::new();
+        let mut failed = 0_usize;
         loop {
             line.clear();
             if stdin.read_line(&mut line).context("reading input")? == 0 {
                 // Run an unterminated final statement.
-                flush_pending(
+                let last = flush_pending(
                     repo_path,
                     graph,
                     &mut buffer,
@@ -656,9 +657,10 @@ pub fn shell(repo_path: &std::path::Path, graph: Option<&str>, timeout_secs: u64
                     timeout_secs,
                     &mut autodeclare,
                 );
+                failed += usize::from(matches!(last, Outcome::Failed));
                 break; // EOF
             }
-            if let Outcome::Quit = process_shell_line(
+            match process_shell_line(
                 repo_path,
                 graph,
                 &mut buffer,
@@ -668,8 +670,14 @@ pub fn shell(repo_path: &std::path::Path, graph: Option<&str>, timeout_secs: u64
                 timeout_secs,
                 &mut autodeclare,
             ) {
-                break;
+                Outcome::Quit => break,
+                Outcome::Continue => {}
+                Outcome::Failed => failed += 1,
             }
+        }
+        // A script has no one to read its errors as they come.
+        if failed > 0 {
+            anyhow::bail!("{failed} statement(s) or command(s) failed");
         }
         return Ok(());
     }
@@ -810,7 +818,10 @@ fn process_shell_line(
                 Ok(false) => {}
                 // Errors go to stderr so they never interleave with result
                 // output on stdout (informational meta output stays on stdout).
-                Err(e) => errln!("error: {e:#}"),
+                Err(e) => {
+                    errln!("error: {e:#}");
+                    return Outcome::Failed;
+                }
             }
             return Outcome::Continue;
         }
@@ -845,6 +856,7 @@ fn process_shell_line(
     ) {
         // Query errors go to stderr, keeping stdout as the pure result stream.
         errln!("error: {e:#}");
+        return Outcome::Failed;
     }
     Outcome::Continue
 }
@@ -860,20 +872,21 @@ fn flush_pending(
     params: &mut BTreeMap<String, Value>,
     timeout_secs: u64,
     autodeclare: &mut bool,
-) {
-    if !buffer.trim().is_empty() {
-        // A blank line is already a statement terminator; reuse that path.
-        let _ = process_shell_line(
-            repo_path,
-            graph,
-            buffer,
-            format,
-            params,
-            "",
-            timeout_secs,
-            autodeclare,
-        );
+) -> Outcome {
+    if buffer.trim().is_empty() {
+        return Outcome::Continue;
     }
+    // A blank line is already a statement terminator; reuse that path.
+    process_shell_line(
+        repo_path,
+        graph,
+        buffer,
+        format,
+        params,
+        "",
+        timeout_secs,
+        autodeclare,
+    )
 }
 
 fn run_in_shell(
@@ -893,9 +906,8 @@ fn run_in_shell(
     let outcome = Session::new(&repo)
         .autodeclare(autodeclare)
         .run_with(cypher, params, &cli_limits(timeout_secs))
-        .map_err(|e| anyhow!("{}", render_query_error(&e, cypher, timeout_secs)))?;
-    render_outcome(&outcome, format, Some(SHELL_ROW_CAP));
-    Ok(())
+        .map_err(|e| query_failure(&e, cypher, timeout_secs))?;
+    render_outcome(&outcome, format, Some(SHELL_ROW_CAP))
 }
 
 /// Split a meta-command's argument string into leading positionals and
@@ -1026,7 +1038,7 @@ fn handle_meta(
             }
             // No `--author` in the shell: the GIT_AUTHOR_* fallback applies,
             // exactly as for a bare `acetone commit`.
-            crate::commands::commit(repo_path, graph, rest, &[], false, None)?;
+            crate::commands::commit(repo_path, graph, rest, &[], false, None, false)?;
         }
         "schema" => {
             let (_pos, flags) = parse_meta_args(rest);
@@ -1047,9 +1059,13 @@ fn handle_meta(
             let types = flags.get("type").cloned().unwrap_or_default();
             let require = flags.get("require").cloned().unwrap_or_default();
             let unique = flags.get("unique").cloned().unwrap_or_default();
-            crate::commands::declare_label(
-                repo_path, graph, label, &key, &types, &require, &unique,
-            )?;
+            let flags = crate::commands::LabelFlags {
+                key: &key,
+                types: &types,
+                require: &require,
+                unique: &unique,
+            };
+            crate::commands::declare_label(repo_path, graph, label, flags, false)?;
         }
         "declare-rel-type" => {
             let (pos, flags) = parse_meta_args(rest);
@@ -1057,7 +1073,7 @@ fn handle_meta(
                 anyhow!("usage: :declare-rel-type <TYPE> [--type P:T ...] [--type P:T ...]")
             })?;
             let types = flags.get("type").cloned().unwrap_or_default();
-            crate::commands::declare_rel_type(repo_path, graph, rtype, &types)?;
+            crate::commands::declare_rel_type(repo_path, graph, rtype, &types, false)?;
         }
         "declare-index" => {
             let (pos, flags) = parse_meta_args(rest);
@@ -1072,7 +1088,7 @@ fn handle_meta(
             if props.is_empty() {
                 anyhow::bail!("usage: :declare-index <name> --label <L> --property <p>...");
             }
-            crate::commands::declare_index(repo_path, graph, name, label, &props)?;
+            crate::commands::declare_index(repo_path, graph, name, label, &props, false)?;
         }
         "checkout" => {
             let refspec = rest
@@ -1100,7 +1116,7 @@ fn handle_meta(
 
 #[cfg(test)]
 mod tests {
-    use super::{DEPTH_ELISION, Value, json_string, json_value, render_value};
+    use super::{DEPTH_ELISION, Value, json_string, json_text, render_value};
 
     #[test]
     fn renderers_bound_recursion_over_deep_nesting() {
@@ -1114,8 +1130,7 @@ mod tests {
         }
         let text = render_value(&value);
         assert!(text.contains(DEPTH_ELISION));
-        let json = json_value(&value);
-        assert!(json.contains(DEPTH_ELISION));
+        assert!(super::query_to_json(&value).is_err());
         // Tear the fixture down iteratively so its drop glue cannot recurse
         // off the stack either.
         let mut stack = vec![value];
@@ -1134,7 +1149,8 @@ mod tests {
             Value::List(vec![Value::String("a".into())]),
         ]);
         assert_eq!(render_value(&value), "[1, [a]]");
-        assert_eq!(json_value(&value), "[1, [\"a\"]]");
+        let json = super::query_to_json(&value).expect("shallow");
+        assert_eq!(json_text(&json), "[1, [\"a\"]]");
     }
 
     #[test]

@@ -18,14 +18,19 @@
 //! - [`manifest`] — the record of map roots that constitutes one graph
 //!   version, carrying [`manifest::FORMAT_VERSION`].
 //!
-//! Every encoding in this crate is **normative**: any change is a
+//! [`json`] is the form values take in JSON output and import (ADR-0105); it
+//! is not stored.
+//!
+//! Every encoding above it is **normative**: any change is a
 //! `format_version` bump in the manifest header (spec §10).
 
 #![forbid(unsafe_code)]
 
 pub(crate) mod cbor;
+pub mod coerce;
 pub mod display;
 pub mod graph_keys;
+pub mod json;
 pub mod keys;
 pub mod manifest;
 pub mod records;

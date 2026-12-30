@@ -31,8 +31,8 @@ and `git log`, `git push`, `git clone` all work on it.
 
 ## Declare a schema
 
-Node identity is `(primary label, key tuple)` — natural keys are mandatory and
-declared before Cypher can persist nodes of a label (Invariant #3):
+Node identity is `(primary label, key tuple)` — every label has a key,
+declared before Cypher can persist its nodes (Invariant #3):
 
 ```sh
 acetone declare-label Host --key name
@@ -63,21 +63,27 @@ acetone query 'MATCH (h:Host) WHERE h.os = "bsd" SET h.os = "freebsd"'
 Cypher REPL with `:checkout`, `:log`, `:diff` conveniences.
 
 Plumbing commands (`put-node`, `put-edge`, `get-node`, `list-nodes`, `rekey`)
-manipulate single entities without Cypher — handy in scripts.
+manipulate single entities without Cypher — handy in scripts. Their keys and
+values are Cypher literals, as `--param`'s are, so text is in quotes:
+`acetone put-node Host '"web1"' --prop 'os="linux"' --prop cores=8`.
 
 ## Machine-readable output
 
-The read commands take a `--json` flag for scripting: `status`, `log`,
-`branch`, `diff`, `list-nodes`, `get-node` and `schema`. Each prints a single
-JSON document (property values, labels and commit text are escaped, so hostile
-data never reaches the terminal raw). `get-node` prints `null` and exits
-non-zero on a miss, so a script can both parse the result and detect absence by
-exit code. `acetone query --format json` remains the way to shape arbitrary
-Cypher results.
+Nearly every command takes a `--json` flag for scripting, those that write
+included. Each prints a single JSON document (property values, labels and commit
+text are escaped, so hostile data never reaches the terminal raw), or, if it
+fails, `{"error": {"kind", "message"}}`. `get-node` prints `null` and exits 1 on
+a miss. `acetone query --format json` remains the way to shape arbitrary Cypher
+results.
+
+The exit code says what kind of failure it was: 1 in general, 2 for a usage
+error, 3 for conflicts left by a merge, 4 for damage that `fsck` found, and 5
+when another writer was at work and the command can be run again. The manual's
+[CLI reference](manual/src/reference/cli.md#exit-codes) has the details.
 
 ```sh
 acetone status --json
-acetone get-node Host web1 --json
+acetone get-node Host '"web1"' --json
 acetone schema --json | jq '.labels[].name'
 ```
 

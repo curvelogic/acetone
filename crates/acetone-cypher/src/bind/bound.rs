@@ -206,6 +206,10 @@ pub struct BoundPathPattern {
     pub path_var: Option<VarId>,
     pub start: BoundNodePattern,
     pub steps: Vec<(BoundRelPattern, BoundNodePattern)>,
+    /// The variables its property maps read that the pattern itself names.
+    /// Until they are all bound, it is matched from its leftmost node; `None`
+    /// means it always is.
+    pub own_reads: Option<Vec<VarId>>,
     pub span: Span,
 }
 
@@ -219,61 +223,57 @@ pub struct BoundNodePattern {
     /// executor mints a ULID at creation so the row (and any RETURN)
     /// sees the key the node persists under. Match positions ignore it.
     pub mint_surrogate: bool,
-    /// Planner hint: an equality the primary key map can seek on
-    /// (`label` key-prefix property equated to a literal/parameter in the
-    /// pattern's property map), or a declared secondary index.
-    /// Ordered seek candidates. The executor tries each in turn and falls
-    /// through when one declines, so a hint the cost model rejects at
-    /// runtime does not discard a usable alternative (acetone-2ck.2).
+    /// The lookups that could find this node's candidates (ADR-0100). The
+    /// executor sizes them and takes the cheapest (ADR-0065).
     pub index_hints: Vec<IndexHint>,
     pub span: Span,
 }
 
+/// A lookup that pins on a node's properties make possible. `pins` holds, for
+/// each property in declared order, the places that pin it; any one will do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IndexHint {
-    /// The pattern pins the leading key property of `label`. `key` is the
-    /// label's full declared key tuple, so the executor can point-look-up
-    /// the primary map when every key property is pinned
-    /// (acetone-6g5.3.3) and fall back to a scan otherwise.
+    /// Every key property of `label` is pinned: a point lookup.
     KeySeek {
         label: String,
         key: Vec<String>,
-        /// Pinned key values when the equality came from a `WHERE`
-        /// clause; `None` means read them from the pattern map
-        /// (acetone-7qw.9).
-        values: Option<Vec<RangeBound>>,
+        pins: Vec<Vec<Pin>>,
     },
-    /// A declared index `name` on `(label, properties)` covers an
-    /// equality on every indexed property (single or composite,
-    /// ADR-0027/acetone-0c7). `properties` is the index's declared order.
+    /// Every property of the declared index `name` is pinned.
     IndexSeek {
         name: String,
         label: String,
         properties: Vec<String>,
-        /// Pinned values when the equality came from a `WHERE` clause
-        /// rather than the pattern's inline property map (acetone-7qw.9).
-        /// `None` keeps the original behaviour: the executor reads the
-        /// values out of the pattern map.
-        values: Option<Vec<RangeBound>>,
+        pins: Vec<Vec<Pin>>,
     },
-    /// A declared index `name` on `(label, property)` covers WHERE-level
-    /// range predicate(s) on the anchor variable (acetone-6g5.3.3). Each
-    /// bound is `(endpoint, inclusive)`; `None` is an open end. The
-    /// WHERE still evaluates afterwards — the hint only prunes anchors.
+    /// The property of the declared index `name` has bounds. Each is a pin
+    /// and whether the bound includes it; an empty list is an open end.
     IndexRange {
         name: String,
         label: String,
         property: String,
-        lower: Option<(RangeBound, bool)>,
-        upper: Option<(RangeBound, bool)>,
+        lower: Vec<(Pin, bool)>,
+        upper: Vec<(Pin, bool)>,
     },
 }
 
-/// A constant-ish range endpoint, resolvable without a row.
+/// Where a value that a property must match is written.
 #[derive(Debug, Clone, PartialEq)]
-pub enum RangeBound {
-    Literal(Literal),
-    Parameter(String),
+pub struct Pin {
+    pub place: PinPlace,
+    /// The value is a list, and the property must match one of its items.
+    pub list: bool,
+    /// The variables the value reads: it can be used once all are bound.
+    pub reads: Vec<VarId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PinPlace {
+    /// This entry of the node's own property map.
+    Inline(usize),
+    /// One side of this conjunct of the clause's `WHERE`, counted in written
+    /// order.
+    Where { conjunct: usize, on_left: bool },
 }
 
 #[derive(Debug)]
@@ -649,9 +649,9 @@ pub const PROCEDURES: &[ProcedureDef] = &[
         // `node` is the diff virtual graph (acetone-14c.1): a changed *node*
         // as a virtual value labelled `_Added`/`_Removed`/`_Modified`, so
         // `YIELD node WHERE node:_Added` queries the diff as a graph. It is
-        // null for a relationship change (virtual relationships are a
-        // follow-up).
-        yields: &["kind", "label", "key", "node"],
+        // null for a relationship change. `entity` names the changed node or
+        // relationship as typed data, in the shape `acetone.conflicts` gives.
+        yields: &["kind", "label", "key", "node", "entity"],
         identifier_yields: &["label"],
     },
     ProcedureDef {
@@ -680,7 +680,10 @@ pub const PROCEDURES: &[ProcedureDef] = &[
         // discriminator than the merged schema declares, acetone-7qw.26 —
         // `label` is the relationship type, `property` and `base` the
         // declared discriminator, `ours` the one it was written under, null
-        // for none), `unique` — re-derived live over the workspace
+        // for none), `stale-key` (a node written under another key than the
+        // merged schema declares, ADR-0096 — `property` is null, and `base`
+        // and `ours` hold the declared key and the one it was written under,
+        // each a list of property names or null), `unique` — re-derived live over the workspace
         // graph once every cell conflict is resolved (ADR-0058), so a
         // violation the merge composed or a resolution introduced is visible
         // before `commit` refuses it. A UNIQUE collision yields one row per
@@ -691,8 +694,7 @@ pub const PROCEDURES: &[ProcedureDef] = &[
         // relationship is absent (`src`/`dst`). `base`/`ours`/`theirs` are a
         // cell conflict's property value on each side of the merge
         // (acetone-s7d), so the three-way is visible in one call; null for a
-        // whole-record conflict, a relationship (edge three-way values are a
-        // follow-up), a schema key, or a graph violation. `node` is the
+        // whole-record conflict, a schema key, or a graph violation. `node` is the
         // `_Conflict` virtual subgraph (acetone-14c.4b): the conflicting node
         // as a value labelled `_Conflict`, so `YIELD node WHERE '_Conflict' IN
         // labels(node)` queries the merge's conflicts as a graph. Null for a
@@ -707,9 +709,8 @@ pub const PROCEDURES: &[ProcedureDef] = &[
             "kind", "label", "key", "property", "base", "ours", "theirs", "node", "entity",
         ],
         // `kind` is a fixed vocabulary (cell / dangling-edge / missing-required
-        // / wrong-type / rel-wrong-type / rel-stale-discriminator / unique),
-        // not repository text, so it
-        // is not an identifier yield.
+        // / wrong-type / rel-wrong-type / rel-stale-discriminator / stale-key
+        // / unique), not repository text, so it is not an identifier yield.
         identifier_yields: &["label", "property"],
     },
 ];

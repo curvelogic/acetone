@@ -67,7 +67,7 @@ fn override_is_escaped_on_every_output_path() {
 
     // 3. Read-command JSON path (emit_json residual pass): escaped, re-parses
     //    back to the original bytes.
-    let gjson = stdout(&acetone(dir, &["get-node", "Host", "h1", "--json"]));
+    let gjson = stdout(&acetone(dir, &["get-node", "Host", "'h1'", "--json"]));
     assert!(
         !gjson.contains('\u{202e}'),
         "get-node --json leaked a raw override:\n{gjson}"

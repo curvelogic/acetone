@@ -252,7 +252,7 @@ fn hop_charges_are_exact_and_cache_oblivious() {
 
 #[test]
 fn var_length_expansion_probes_are_memoised() {
-    // The DFS path (expand_var_length) consults the memo inside a stack
+    // The DFS path consults the memo inside a stack
     // walk — the site most exposed to the shared-Rc change and previously
     // uncovered (PR #239 review). Distinct probes on this fixture: the 3
     // anchors, plus the walk from n0's neighbour n1 — all cached across the

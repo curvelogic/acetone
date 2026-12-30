@@ -179,8 +179,11 @@ fn cases() -> impl Iterator<Item = (MapId, FindingKind, Fault, &'static str)> {
     })
 }
 
+/// The one fault. A map that does not decode keeps other checks from running,
+/// and fsck says so too.
 fn only_finding(repo: &Repository) -> Finding {
     let mut findings = fsck::check(repo).expect("fsck").findings;
+    findings.retain(|f| f.kind != FindingKind::Unverified);
     assert_eq!(findings.len(), 1, "{findings:?}");
     findings.remove(0)
 }

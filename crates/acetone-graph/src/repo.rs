@@ -49,9 +49,10 @@
 
 use crate::conflicts::{NamedProperties, WrittenKeys};
 use crate::diff::{EdgeChange, GraphDiff, NodeChange};
-use crate::error::GraphError;
+use crate::error::{DirectoryContents, GraphError};
 use crate::lock::WriteLock;
-use crate::merge::{ConflictMap, ManifestMerge, MergeOutcome, merge_manifests};
+use crate::merge::{ConflictMap, ManifestMerge, MergeOutcome, merge_over};
+use crate::merge_base::{ConflictBase, History};
 use crate::names::{check_new_ref_name, is_full_hash, reserved_graph_name};
 use crate::refns::GraphRefNamespace;
 use acetone_model::Value;
@@ -59,13 +60,13 @@ use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use acetone_prolly::{BatchOp, ChunkParams, Root, collect_reachable_chunks};
+use acetone_prolly::{BatchOp, ChunkParams, Root, chunk_set_change, collect_reachable_chunks};
 use acetone_store::{
-    ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats, GitStore,
+    AnchorTree, ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats, GitStore,
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::Path;
 
@@ -159,7 +160,7 @@ impl Default for InitOptions {
 /// Which side to take when bulk-resolving a merge's conflicts (spec §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveSide {
-    /// The current branch's value (`--all-ours`).
+    /// The value on the branch the merge began on (`--all-ours`).
     Ours,
     /// The merged-in version's value (`--all-theirs`).
     Theirs,
@@ -184,14 +185,15 @@ pub struct LogEntry {
 pub struct AttachOutcome {
     /// The graph that was attached.
     pub graph: String,
-    /// The remote whose view was attached (`None` on an already-attached
-    /// no-op where no remote carries the graph any more).
+    /// The remote whose view was attached (`None` where no remote carries the
+    /// graph: its branches were already here).
     pub remote: Option<String>,
     /// Local branch short names created from remote-tracking refs.
     pub branches_created: Vec<String>,
     /// Whether the graph marker was written (false: already present).
     pub marker_written: bool,
-    /// Whether the graph `HEAD` was created (false: already present).
+    /// Whether the graph `HEAD` was put on a branch: created, or moved off the
+    /// commit it held (false: already on one).
     pub head_set: bool,
 }
 
@@ -211,11 +213,17 @@ impl Repository {
     /// Create a new acetone repository at `path`: a bare git repository
     /// with an empty graph in the default workspace and the checked-out
     /// ref pointing at the (unborn) default branch. No commit is created
-    /// — like Dolt, history starts with the first `commit`.
+    /// — like Dolt, history starts with the first `commit`. A directory that
+    /// holds anything is refused ([`GraphError::DirectoryNotEmpty`]).
     pub fn init(path: &Path, options: InitOptions) -> Result<Repository, GraphError> {
         let mut store_options = GitStoreOptions::default();
         store_options.object_format = options.object_format;
-        let store = GitStore::create_with(path, store_options)?;
+        let store = GitStore::create_with(path, store_options).map_err(|e| match e {
+            StoreError::DirectoryNotEmpty { .. } => GraphError::DirectoryNotEmpty {
+                found: contents_of(path),
+            },
+            other => other.into(),
+        })?;
 
         provision_empty_workspace(&store, options.chunk_params, WORKTREE_WORKSPACE_REF)?;
         let namespace = GraphRefNamespace::standalone();
@@ -242,7 +250,9 @@ impl Repository {
     ///
     /// Errors with [`GraphError::InvalidGraphName`] if `graph` is not a valid
     /// single ref-path component, [`GraphError::GraphExists`] if the repository
-    /// already hosts a graph (0.3 is single-graph), and
+    /// already hosts a graph of that name,
+    /// [`GraphError::GraphBranchesExist`] if it holds branches of one that is
+    /// not attached yet (ADR-0092), and
     /// [`GraphError::ExistingAcetoneWorkspace`] if it already contains a
     /// standalone acetone workspace.
     pub fn init_co_tenant(
@@ -268,6 +278,26 @@ impl Repository {
         {
             return Err(GraphError::GraphExists {
                 name: graph.to_owned(),
+            });
+        }
+        //     Nor may its branches: in a clone they are there without the
+        //     marker, and an empty workspace beside them would show the graph
+        //     as empty (ADR-0092).
+        let namespace = GraphRefNamespace::co_tenant(graph);
+        let local = store.list_refs(namespace.branch_prefix())?;
+        let branch = match local.into_iter().next() {
+            Some((name, _)) => Some(name),
+            None => remote_graph_branches(&store)?
+                .iter()
+                .find_map(|(remote, graphs)| {
+                    let (branch, _) = graphs.get(graph)?.first()?;
+                    Some(format!("refs/remotes/{remote}/acetone/{graph}/{branch}"))
+                }),
+        };
+        if let Some(branch) = branch {
+            return Err(GraphError::GraphBranchesExist {
+                name: graph.to_owned(),
+                branch,
             });
         }
         // (2) A co-tenant graph must not be layered onto a *standalone*
@@ -318,7 +348,6 @@ impl Repository {
         let marker = format!("{GRAPHS_REF_PREFIX}{graph}");
         store.write_ref(&marker, None, &filler)?;
 
-        let namespace = GraphRefNamespace::co_tenant(graph);
         // Seed this graph's OWN per-worktree workspace ref (acetone-j6ui),
         // not the shared global one — so a second co-tenant graph does not
         // find an existing workspace on the global ref and refuse.
@@ -349,15 +378,21 @@ impl Repository {
     /// with [`GraphError::AmbiguousAttach`] naming them; a sole candidate
     /// whose name ADR-0085 reserves attaches only when `graph` names it, or
     /// when it is already attached; none — or a named
-    /// graph with no remote-tracking branches — refuses with
+    /// graph with no branches — refuses with
     /// [`GraphError::NoAttachableGraph`]. Candidate names are the
-    /// union across remotes; the chosen graph's branches come from
+    /// union across remotes, or, when no remote carries a graph, the graphs
+    /// with local branches, which is what a bare or mirror clone holds
+    /// (ADR-0092). The chosen graph's branches come from
     /// `origin` where it carries the graph (**origin takes precedence**,
     /// even over a disagreeing second remote — git's own centre of
     /// gravity), else from the sole carrying remote, else from several
     /// remotes only when they agree byte-for-byte — disagreement without
     /// an origin refuses ([`GraphError::DisagreeingRemotes`]) rather than
     /// guessing.
+    ///
+    /// A `HEAD` that holds a commit instead of a branch, as a mirror clone
+    /// copies it, moves to a branch at that commit; with no such branch, or
+    /// several and none the default, attach refuses.
     ///
     /// Deliberately does NOT provision a workspace ref: the graph's
     /// committed state reads through the virtual-workspace fallback, and
@@ -366,33 +401,7 @@ impl Repository {
     /// history.
     pub fn attach_co_tenant(path: &Path, graph: Option<&str>) -> Result<AttachOutcome, GraphError> {
         let store = GitStore::open_discovering(path)?;
-        // Candidate branches by (remote, graph, branch short name).
-        let remote_refs = store.list_refs("refs/remotes/")?;
-        let mut by_remote: BTreeMap<String, BTreeMap<String, Vec<(String, Hash)>>> =
-            BTreeMap::new();
-        for (name, hash) in &remote_refs {
-            let Some(rest) = name.strip_prefix("refs/remotes/") else {
-                continue;
-            };
-            let Some((remote, rest)) = rest.split_once('/') else {
-                continue;
-            };
-            let Some(rest) = rest.strip_prefix("acetone/") else {
-                continue;
-            };
-            let Some((g, branch)) = rest.split_once('/') else {
-                continue;
-            };
-            if validate_graph_name(g).is_err() || branch.is_empty() {
-                continue;
-            }
-            by_remote
-                .entry(remote.to_owned())
-                .or_default()
-                .entry(g.to_owned())
-                .or_default()
-                .push((branch.to_owned(), *hash));
-        }
+        let by_remote = remote_graph_branches(&store)?;
         // Attach must not layer a graph onto a STANDALONE acetone
         // repository — init's ExistingAcetoneWorkspace guard, mirrored
         // (PR #285 review F1): the co-tenant legacy fallback would read the
@@ -411,10 +420,21 @@ impl Repository {
         // Choose the graph NAME first — the union of names across remotes —
         // then the remote view of that graph, so `--graph` works in every
         // remote configuration (PR #285 review F3b).
-        let all_graphs: std::collections::BTreeSet<String> = by_remote
+        // With no remote view of any graph, the candidates are the graphs with
+        // branches here already: a bare or mirror clone copies a graph's
+        // branches as local ones (ADR-0092).
+        let mut all_graphs: BTreeSet<String> = by_remote
             .values()
             .flat_map(|graphs| graphs.keys().cloned())
             .collect();
+        if all_graphs.is_empty() {
+            all_graphs = store
+                .list_refs("refs/heads/acetone/")?
+                .iter()
+                .filter_map(|(name, _)| split_graph_branch(name.strip_prefix("refs/heads/")?))
+                .map(|(graph, _)| graph.to_owned())
+                .collect();
+        }
         let graph = match graph {
             Some(name) => {
                 validate_graph_name(name)?;
@@ -425,7 +445,7 @@ impl Repository {
                 match names.as_slice() {
                     [] => {
                         return Err(GraphError::NoAttachableGraph {
-                            reason: "no remote-tracking acetone branches were found \
+                            reason: "no acetone graph branches were found \
                                      (clone a repository that carries a co-tenant \
                                      graph, or fetch one first)"
                                 .to_owned(),
@@ -458,6 +478,13 @@ impl Repository {
         };
         let namespace = GraphRefNamespace::co_tenant(&graph);
         let marker = format!("{GRAPHS_REF_PREFIX}{graph}");
+        let marker_missing = store.read_ref(&marker)?.is_none();
+        let head = store.read_head(namespace.head_ref())?;
+        let local: GraphBranches = store
+            .list_refs(namespace.branch_prefix())?
+            .into_iter()
+            .filter_map(|(name, tip)| Some((namespace.branch_name(&name)?.to_owned(), tip)))
+            .collect();
 
         // The remote view of the chosen graph: `origin` wins where it
         // carries the graph (documented precedence — git's own centre of
@@ -475,33 +502,26 @@ impl Repository {
             })
             .collect();
         let (remote_used, branches) = if views.is_empty() {
-            // Fully attached locally already? Then the remote no longer
-            // carrying the graph is not an error — narrate the no-op.
-            let locally_complete = store.read_ref(&marker)?.is_some()
-                && store.read_head(namespace.head_ref())?.is_some()
-                && store
-                    .read_ref(&namespace.branch_ref(DEFAULT_BRANCH))?
-                    .is_some();
-            if locally_complete {
-                return Ok(AttachOutcome {
-                    graph,
-                    remote: None,
-                    branches_created: Vec::new(),
-                    marker_written: false,
-                    head_set: false,
+            // No remote carries the graph: attach the branches already here.
+            if local.is_empty() {
+                return Err(GraphError::NoAttachableGraph {
+                    reason: format!(
+                        "graph {graph:?} has no branches here, neither local nor remote-tracking"
+                    ),
                 });
             }
-            return Err(GraphError::NoAttachableGraph {
-                reason: format!("graph {graph:?} has no remote-tracking branches"),
-            });
+            (None, Vec::new())
         } else if let Some(pos) = views.iter().position(|(r, _)| r == "origin") {
-            views.swap_remove(pos)
+            let (remote, branches) = views.swap_remove(pos);
+            (Some(remote), branches)
         } else if views.len() == 1 {
-            views.pop().expect("len 1")
+            let (remote, branches) = views.pop().expect("len 1");
+            (Some(remote), branches)
         } else if views.windows(2).all(|w| w[0].1 == w[1].1) {
             // Several non-origin remotes in byte-for-byte agreement: any
             // view will do; name the first for the record.
-            views.swap_remove(0)
+            let (remote, branches) = views.swap_remove(0);
+            (Some(remote), branches)
         } else {
             return Err(GraphError::DisagreeingRemotes {
                 graph,
@@ -511,14 +531,32 @@ impl Repository {
 
         // The default branch must exist on the chosen remote — it is what
         // the graph HEAD will point at.
-        if !branches.iter().any(|(b, _)| b == DEFAULT_BRANCH) {
+        if let Some(remote) = &remote_used
+            && !branches.iter().any(|(b, _)| b == DEFAULT_BRANCH)
+        {
             return Err(GraphError::NoAttachableGraph {
                 reason: format!(
                     "graph {graph:?} lacks the default branch \
-                     {DEFAULT_BRANCH:?} on remote {remote_used:?}"
+                     {DEFAULT_BRANCH:?} on remote {remote:?}"
                 ),
             });
         }
+
+        // Where the graph HEAD is to point, if it is not on a branch already;
+        // settled before any write.
+        let head_branch = match head {
+            Some(_) => None,
+            None => {
+                let mut tips = local.clone();
+                for (branch, tip) in &branches {
+                    if !local.iter().any(|(b, _)| b == branch) {
+                        tips.push((branch.clone(), *tip));
+                    }
+                }
+                let at = store.head_commit_id(namespace.head_ref())?;
+                Some(choose_head_branch(&graph, &tips, at)?)
+            }
+        };
 
         // Before this attach makes the repository multi-graph, migrate a
         // sole existing graph's workspace off the pre-split shared ref —
@@ -537,13 +575,10 @@ impl Repository {
         // marker's existence onward the repository opens co-tenant and every
         // later step touches only the graph's own namespace. A crash after
         // the marker leaves a partial state a re-run heals (tested).
-        let marker_written = if store.read_ref(&marker)?.is_none() {
+        if marker_missing {
             let filler = store.put(b"")?;
             store.write_ref(&marker, None, &filler)?;
-            true
-        } else {
-            false
-        };
+        }
 
         // Local branches from their remote-tracking values — never moving
         // one that already exists (idempotence; the user's local state
@@ -560,20 +595,18 @@ impl Repository {
         }
         branches_created.sort();
 
-        // The graph HEAD, iff none exists — a re-attach never resets a
-        // pointer the user has since moved.
-        let head_set = if store.read_head(namespace.head_ref())?.is_none() {
-            store.set_head(namespace.head_ref(), &namespace.branch_ref(DEFAULT_BRANCH))?;
-            true
-        } else {
-            false
-        };
+        // The graph HEAD, unless it is on a branch — a re-attach never resets
+        // a pointer the user has since moved.
+        let head_set = head_branch.is_some();
+        if let Some(branch) = head_branch {
+            store.set_head(namespace.head_ref(), &namespace.branch_ref(&branch))?;
+        }
 
         Ok(AttachOutcome {
             graph,
-            remote: Some(remote_used),
+            remote: remote_used,
             branches_created,
-            marker_written,
+            marker_written: marker_missing,
             head_set,
         })
     }
@@ -664,16 +697,19 @@ impl Repository {
         start: Option<&WorkspaceStart>,
     ) -> Result<Hash, GraphError> {
         let manifest = read_manifest_chunk(&self.store, manifest_hash)?;
-        let anchors = manifest_chunk_set(&self.store, &manifest)?;
+        let base = start_commit(start);
+        let anchors = anchor_tree_for(&self.store, manifest_hash, &manifest, base)?;
         Ok(self
             .store
-            .write_workspace_tree_from(&manifest.encode(), &anchors, start)?)
+            .write_workspace_tree_over(&manifest.encode(), anchors, start)?)
     }
 
     /// The workspace's manifest blob and what it started from (ADR-0089).
     ///
     /// A workspace equal to the checked-out commit holds no changes, so it
-    /// starts from that commit whatever it recorded. Any other workspace
+    /// starts from that commit whatever it recorded, except in a merge: settled
+    /// for `theirs`, it can equal the tip of the merged branch, which another
+    /// worktree of a co-tenant graph may have checked out. Any other workspace
     /// starts from what it recorded. `None`, not known, comes only from a
     /// stored workspace written before the record existed: `commit` lets that
     /// one through, so nothing else may produce it.
@@ -685,9 +721,17 @@ impl Repository {
             return Ok((manifest_hash, Some(WorkspaceStart::Commit(commit))));
         };
         let manifest_hash = self.store.workspace_manifest_hash(&target)?;
-        let start = match self.store.head_commit_id(self.namespace.head_ref())? {
+        let start = match self.head_commit()? {
             Some(tip) if self.commit_manifest_hash(&tip)? == manifest_hash => {
-                Some(WorkspaceStart::Commit(tip))
+                let merging = match self.merge_head()? {
+                    Some(theirs) => !self.is_merge_committed(&theirs)?,
+                    None => false,
+                };
+                let recorded = match merging {
+                    true => self.store.workspace_start(&target)?,
+                    false => None,
+                };
+                Some(recorded.unwrap_or(WorkspaceStart::Commit(tip)))
             }
             None if is_blank(
                 &self.store,
@@ -705,13 +749,17 @@ impl Repository {
     /// [`workspace_manifest_hash`](Self::workspace_manifest_hash)) stands for:
     /// the checked-out commit and its manifest blob.
     fn virtual_workspace(&self) -> Result<(Hash, Hash), GraphError> {
-        let commit = self
-            .store
-            .head_commit_id(self.namespace.head_ref())?
-            .ok_or_else(|| GraphError::NoWorkspace {
+        let commit = self.head_commit()?.ok_or_else(|| GraphError::NoWorkspace {
+            name: self.workspace.clone(),
+        })?;
+        match self.commit_manifest_hash(&commit) {
+            Ok(manifest) => Ok((commit, manifest)),
+            // Somebody's code, not a damaged graph.
+            Err(_) if self.store.is_commit_without_graph(&commit) => Err(GraphError::NoWorkspace {
                 name: self.workspace.clone(),
-            })?;
-        Ok((commit, self.commit_manifest_hash(&commit)?))
+            }),
+            Err(err) => Err(err),
+        }
     }
 
     /// Record that the workspace, whose content is already right, now starts
@@ -806,7 +854,7 @@ impl Repository {
     /// condition under which a pre-split shared worktree ref is
     /// unambiguously this graph's (acetone-j6ui). Standalone repositories
     /// have no markers and never take the shared-global fallback anyway.
-    fn is_sole_graph(&self) -> Result<bool, GraphError> {
+    pub(crate) fn is_sole_graph(&self) -> Result<bool, GraphError> {
         Ok(self.store.list_refs(GRAPHS_REF_PREFIX)?.len() <= 1)
     }
 
@@ -877,13 +925,37 @@ impl Repository {
             .filter(|name| self.namespace.branch_name(name).is_some()))
     }
 
-    /// The commit the checked-out branch points at (`None` while the
-    /// branch is unborn).
+    /// The checked-out commit: the tip of the checked-out branch, or the
+    /// commit a detached `HEAD` names. `None` only while the branch is unborn.
+    /// Whether a branch is checked out is [`Self::current_branch`]'s question.
     pub fn head_commit(&self) -> Result<Option<Hash>, GraphError> {
-        match self.current_branch()? {
-            None => Ok(None),
-            Some(branch) => Ok(self.store.read_ref(&branch)?),
+        Ok(self.store.head_commit_id(self.namespace.head_ref())?)
+    }
+
+    /// The commit a merge in progress takes as `ours`: the one its workspace
+    /// started from (ADR-0089). `HEAD` need not be there: it may be detached,
+    /// or another worktree of a co-tenant graph may have moved it. A workspace
+    /// that records none takes the tip of the checked-out branch, and
+    /// [`GraphError::MergeState`] if there is no branch.
+    pub fn merge_ours(&self) -> Result<Hash, GraphError> {
+        match self.workspace_state()?.1 {
+            Some(WorkspaceStart::Commit(ours)) => Ok(ours),
+            _ => self.merge_branch_tip(),
         }
+    }
+
+    /// The tip of the branch a merge in progress will advance, for what
+    /// finishes or drops the merge. Refused with no branch checked out.
+    fn merge_branch_tip(&self) -> Result<Hash, GraphError> {
+        if self.current_branch()?.is_none() {
+            return Err(GraphError::MergeState(
+                "merge in progress but no branch is checked out; point HEAD back \
+                 at the branch the merge was started on",
+            ));
+        }
+        self.head_commit()?.ok_or(GraphError::MergeState(
+            "merge in progress but the branch is unborn",
+        ))
     }
 
     /// Whether the workspace differs from the checked-out commit's committed
@@ -895,7 +967,7 @@ impl Repository {
     /// graph, acetone-cm9), and a pristine detached bootstrap reads as clean.
     pub fn is_dirty(&self) -> Result<bool, GraphError> {
         let workspace = self.workspace_manifest_hash()?;
-        match self.store.head_commit_id(self.namespace.head_ref())? {
+        match self.head_commit()? {
             None => {
                 // Unborn HEAD (no commit): dirty iff the workspace has left its
                 // init state (an empty graph under the manifest's own
@@ -938,7 +1010,7 @@ impl Repository {
     pub fn create_branch(&self, name: &str, refspec: Option<&str>) -> Result<Hash, GraphError> {
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
-            None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
+            None => self.head_commit()?.ok_or(GraphError::NoCommits)?,
         };
         let full = self.namespace.branch_ref(name);
         // Existence first: a caller may treat "already there" as success,
@@ -966,11 +1038,73 @@ impl Repository {
     /// the commit it returns: a branch that moves meanwhile is left alone
     /// ([`GraphError::BranchConflict`]).
     ///
-    /// Deletion is ref plumbing only: no object is removed, so the deleted
-    /// branch's commits remain reachable by hash (and recoverable by
-    /// re-creating a branch there) until an aggressive **git** gc expires
-    /// them — `acetone gc` is representation-only and never deletes.
+    /// Only the ref goes at once. The deleted branch's commits can still be
+    /// read by hash, and recovered by re-creating a branch there, until a `gc`
+    /// deletes them: acetone's does once its grace period (14 days by default)
+    /// has passed since a run first found them unreachable (ADR-0095).
+    ///
+    /// Whether anything else reaches those commits is not asked:
+    /// [`Self::delete_merged_branch`] does.
     pub fn delete_branch(&self, name: &str) -> Result<Hash, GraphError> {
+        self.delete_branch_if(name, |_, _| Ok(()))
+    }
+
+    /// [`Self::delete_branch`], refusing a branch with a commit that no other
+    /// branch or tag of the graph reaches ([`GraphError::BranchNotMerged`]).
+    ///
+    /// A branch that points at no commit in the store has none to lose, so it
+    /// goes. Another branch or tag whose history cannot be read all the way
+    /// counts for the part that can. One that is deleted at the same moment
+    /// may still have counted.
+    pub fn delete_merged_branch(&self, name: &str) -> Result<Hash, GraphError> {
+        self.delete_branch_if(name, |full, tip| {
+            if self.is_lost_without(full, tip)? {
+                return Err(GraphError::BranchNotMerged {
+                    name: name.to_owned(),
+                    tip: *tip,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether `tip` is a commit that no branch or tag but `branch` reaches.
+    fn is_lost_without(&self, branch: &str, tip: &Hash) -> Result<bool, GraphError> {
+        if matches!(
+            self.store.read_commit(tip),
+            Ok(None) | Err(StoreError::WrongObjectKind { .. })
+        ) {
+            return Ok(false);
+        }
+        let mut refs = self.store.list_refs(self.namespace.branch_prefix())?;
+        refs.extend(self.store.list_refs(self.namespace.tag_prefix())?);
+        let mut pending: Vec<Hash> = refs
+            .into_iter()
+            .filter(|(name, _)| name != branch)
+            .filter_map(|(_, target)| self.store.peel_tag(&target).ok())
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if id == *tip {
+                return Ok(false);
+            }
+            // A tag may name a blob, and a damaged history stops somewhere.
+            if seen.insert(id)
+                && let Ok(Some(commit)) = self.store.read_commit(&id)
+            {
+                pending.extend(commit.parents);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Delete branch `name` if `check`, given its full name and its tip,
+    /// agrees.
+    fn delete_branch_if(
+        &self,
+        name: &str,
+        check: impl FnOnce(&str, &Hash) -> Result<(), GraphError>,
+    ) -> Result<Hash, GraphError> {
         let full = self.namespace.branch_ref(name);
         if self.current_branch()?.as_deref() == Some(full.as_str()) {
             return Err(GraphError::BranchCheckedOut {
@@ -984,6 +1118,7 @@ impl Repository {
                 name: name.to_owned(),
             })?;
         self.check_branch_not_held(&full)?;
+        check(&full, &target)?;
         match self.store.delete_ref_at(&full, &target) {
             Ok(()) => Ok(target),
             Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchConflict {
@@ -1059,7 +1194,7 @@ impl Repository {
         check_new_ref_name("tag", name, taken.iter().map(|(n, _)| n.as_str()))?;
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
-            None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
+            None => self.head_commit()?.ok_or(GraphError::NoCommits)?,
         };
         let message = message.unwrap_or(name);
         if message.trim().is_empty() {
@@ -1077,8 +1212,8 @@ impl Repository {
 
     /// Delete tag `name`, returning the ref's former target (for an
     /// annotated tag, the tag object — exactly what `git tag -d` reports).
-    /// Ref plumbing only, like [`Self::delete_branch`]: no object is
-    /// removed, so the tagged commit stays reachable by hash. There is no
+    /// Only the ref goes at once, as with [`Self::delete_branch`]: the tagged
+    /// commit can still be read by hash until a `gc` deletes it. There is no
     /// checked-out guard — tags are never checked out.
     pub fn delete_tag(&self, name: &str) -> Result<Hash, GraphError> {
         let full = self.namespace.tag_ref(name);
@@ -1131,7 +1266,18 @@ impl Repository {
     /// the wrong history. Neither order can wedge the repository now, but
     /// only workspace-first keeps every escape hatch safe.
     pub fn checkout_branch(&self, name: &str) -> Result<(), GraphError> {
+        self.checkout_branch_with(name, || Ok(()))
+    }
+
+    /// [`Self::checkout_branch`], with `between` run after the workspace has
+    /// moved and before the checked-out ref does. A test stops there.
+    fn checkout_branch_with(
+        &self,
+        name: &str,
+        between: impl FnOnce() -> Result<(), GraphError>,
+    ) -> Result<(), GraphError> {
         let _lock = WriteLock::acquire(self.store.git_dir())?;
+        self.check_no_merge_in_progress()?;
         let full = self.namespace.branch_ref(name);
         let target = self.store.read_ref(&full)?;
         // Two worktrees on one branch overwrite each other's commits
@@ -1155,6 +1301,7 @@ impl Repository {
         if let Some(target) = &target {
             let manifest_hash = self.commit_manifest_hash(target)?;
             if current == Some(manifest_hash) {
+                self.delete_merge_head()?;
                 self.store.set_head(self.namespace.head_ref(), &full)?;
                 self.restart_workspace_at(target);
                 return Ok(());
@@ -1184,10 +1331,44 @@ impl Repository {
         // ref against its own current value (None when this is the first
         // write after an ADR-0014 migration or in a fresh worktree reading a
         // virtual workspace — the CAS then creates it).
+        //
+        // What a completed merge left behind must not pass for a merge into
+        // the other branch.
+        self.delete_merge_head()?;
         let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         self.cas_workspace(expected.as_ref(), &tree)?;
+        between()?;
         self.store.set_head(self.namespace.head_ref(), &full)?;
         Ok(())
+    }
+
+    /// The commit the workspace is at, when that is not the checked-out one:
+    /// it holds exactly that commit's graph and no change of its own.
+    ///
+    /// This is what an interrupted [`Self::checkout_branch`] or
+    /// [`Self::merge`] leaves, and running it again finishes it. A branch
+    /// moved by something other than acetone looks the same. Either way
+    /// [`Self::is_dirty`] says there are changes and `commit` refuses them
+    /// ([`GraphError::BranchMoved`]), and since there are none
+    /// [`Self::discard_workspace`] loses nothing. `None` whenever a merge head
+    /// is recorded, or the workspace holds a conflicts map: the state is then a
+    /// merge's.
+    pub fn workspace_commit(&self) -> Result<Option<Hash>, GraphError> {
+        if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
+            return Ok(None);
+        }
+        let (manifest_hash, start) = self.workspace_state()?;
+        let Some(WorkspaceStart::Commit(commit)) = start else {
+            return Ok(None);
+        };
+        if self.store.head_commit_id(self.namespace.head_ref())? == Some(commit) {
+            return Ok(None);
+        }
+        // The record does not keep the commit alive, so it may be gone.
+        Ok(match self.store.commit_manifest_id(&commit) {
+            Ok(Some(held)) if held == manifest_hash => Some(commit),
+            _ => None,
+        })
     }
 
     /// Whether the workspace holds changes to `commit` that the current branch
@@ -1198,58 +1379,134 @@ impl Repository {
             return Ok(false);
         }
         let (_, start) = self.workspace_state()?;
-        let tip = self.store.head_commit_id(self.namespace.head_ref())?;
+        let tip = self.head_commit()?;
         Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
+    }
+
+    /// Refuse to start what a merge in progress would be lost to or mixed
+    /// with. Its workspace need not differ from the checked-out commit's: every
+    /// conflict may have been settled for `ours`. Only the `MERGE_HEAD` that an
+    /// interrupted `commit` left of the merge it completed refuses nothing.
+    pub(crate) fn check_no_merge_in_progress(&self) -> Result<(), GraphError> {
+        if self.workspace_manifest()?.conflicts.is_some() {
+            return Err(GraphError::MergeInProgress);
+        }
+        match self.merge_head()? {
+            Some(theirs) if !self.is_merge_committed(&theirs)? => Err(GraphError::MergeInProgress),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the checked-out commit is the one that completes the workspace's
+    /// merge of `theirs`: it has the workspace's graph, and as parents the
+    /// commit the workspace records it started from and `theirs`.
+    ///
+    /// That `theirs` is in the history is not enough. The worktrees of a
+    /// co-tenant graph share one `HEAD`, so another may have checked out a
+    /// branch that has it while the merge is unfinished here.
+    fn is_merge_committed(&self, theirs: &Hash) -> Result<bool, GraphError> {
+        let (Some(head), Some(workspace)) = (self.head_commit()?, self.workspace_ref_target()?)
+        else {
+            return Ok(false);
+        };
+        let Some(WorkspaceStart::Commit(ours)) = self.store.workspace_start(&workspace)? else {
+            return Ok(false);
+        };
+        let Some(commit) = self.store.read_commit(&head)? else {
+            return Ok(false);
+        };
+        Ok(commit.parents == [ours, *theirs]
+            && self.commit_manifest_hash(&head)?
+                == self.store.workspace_manifest_hash(&workspace)?)
+    }
+
+    /// Refuse an operation that rewrites the graph and commits, unless a commit
+    /// would hold that rewrite alone: on a branch, with no merge in progress
+    /// and no uncommitted changes. Call it under the write lock, before staging
+    /// anything.
+    fn check_ready_to_rewrite(&self) -> Result<(), GraphError> {
+        if self.current_branch()?.is_none() {
+            return Err(GraphError::NoCurrentBranch);
+        }
+        if self.merge_head()?.is_some() || self.workspace_manifest()?.conflicts.is_some() {
+            return Err(GraphError::MergeInProgress);
+        }
+        if self.is_dirty()? {
+            return Err(GraphError::DirtyWorkspace);
+        }
+        Ok(())
     }
 
     /// Rekey a node: change its identity from `old` to `new`. A key change
     /// is modelled as delete-plus-create (Invariant #3, spec §5.9): in one
     /// transaction the old node and its incident edges are removed and
-    /// recreated under the new key with the same records, then committed —
-    /// a single commit whose diff shows the transition. Errors if `old` is
-    /// absent, if `new` already exists, or if `old == new`.
+    /// recreated under the new key with the same records, less any key
+    /// property the node's record repeats (ADR-0094), then committed — a
+    /// single commit whose diff shows the transition.
+    ///
+    /// Refuses, before writing anything: the same key
+    /// ([`GraphError::RekeySameKey`]); another label
+    /// ([`GraphError::RekeyAcrossLabels`]), since that changes what the node
+    /// is, not only its name; a merge in progress or uncommitted changes, which
+    /// the commit would take in; a key of another length than the label's
+    /// ([`GraphError::KeyLengthMismatch`]); an absent `old`; and a taken `new`.
     pub fn rekey(&self, old: &NodeKey, new: &NodeKey, message: &str) -> Result<Hash, GraphError> {
         if old == new {
-            return Err(GraphError::RekeyConflict {
+            return Err(GraphError::RekeySameKey {
                 label: new.label().to_string(),
                 key: render_node_key(new),
+            });
+        }
+        // Collapsing one entity into another across labels is `identify`
+        // (ADR-0071), which can share `move_node` but not this rule.
+        if old.label() != new.label() {
+            return Err(GraphError::RekeyAcrossLabels {
+                old: old.label().to_string(),
+                new: new.label().to_string(),
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         // Read the workspace this transaction locked.
         let snapshot = self.workspace_snapshot()?;
-        let record = snapshot
-            .get_node(old)?
-            .ok_or_else(|| GraphError::NoSuchNode {
-                label: old.label().to_string(),
-                key: render_node_key(old),
-            })?;
-        if snapshot.get_node(new)?.is_some() {
-            return Err(GraphError::RekeyConflict {
-                label: new.label().to_string(),
-                key: render_node_key(new),
+        let declared = snapshot
+            .schema_entries()?
+            .into_iter()
+            .find_map(|entry| match entry {
+                SchemaEntry::Label { name, def } if name == old.label() => Some(def),
+                _ => None,
             });
-        }
-        // Rewrite every incident edge onto the new endpoint (delete old,
-        // put new) so no edge is left dangling.
-        for (edge, edge_record) in snapshot.edges()? {
-            let touches_src = edge.src() == old;
-            let touches_dst = edge.dst() == old;
-            if !touches_src && !touches_dst {
-                continue;
+        if let Some(names) = declared.as_ref().map(LabelDef::key) {
+            for key in [old, new] {
+                if key.key().len() != names.len() {
+                    return Err(GraphError::KeyLengthMismatch {
+                        label: old.label().to_string(),
+                        key: names.to_vec(),
+                        got: key.key().len(),
+                    });
+                }
             }
-            let src = if touches_src { new } else { edge.src() };
-            let dst = if touches_dst { new } else { edge.dst() };
-            let rekeyed =
-                EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
-            txn.delete_edge(&edge)?;
-            txn.put_edge(&rekeyed, &edge_record)?;
         }
-        // Delete the old node before creating the new one (ordering per
-        // map): a same-label rekey shares neither key, so this is a plain
-        // move, but the delete-before-put discipline keeps it robust.
-        txn.delete_node(old)?;
-        txn.put_node(new, &record)?;
+        let mut new = new.clone();
+        if let Some(def) = &declared {
+            new = crate::floats::new_node_key(&new, def)?;
+            if new == *old {
+                return Err(GraphError::RekeySameKey {
+                    label: new.label().to_string(),
+                    key: render_node_key(&new),
+                });
+            }
+            // The equal integer is the same key, unless it is the one leaving.
+            let taken = snapshot.stored_node_keys(&new, def)?;
+            if let Some(taken) = taken.iter().find(|key| *key != old && **key != new) {
+                return Err(GraphError::RekeyConflict {
+                    label: taken.label().to_string(),
+                    key: render_node_key(taken),
+                });
+            }
+        }
+        let names = declared.as_ref().map_or(&[][..], LabelDef::key);
+        move_node(&mut txn, &snapshot, names, old, &new)?;
         txn.commit(message, &[], None)
     }
 
@@ -1274,6 +1531,9 @@ impl Repository {
     ///   discriminator properties (the discriminator is part of the key, so
     ///   two regimes cannot be reconciled) or conflicting property types.
     ///
+    /// Refuses a merge in progress or uncommitted changes, before writing
+    /// anything: the commit would take them in.
+    ///
     /// Workspace-level: it rewrites the current workspace and commits, so
     /// queries at *past* versions still see `old`. A history-rewriting
     /// variant (a `FormatTransform`) is future work.
@@ -1290,6 +1550,7 @@ impl Repository {
             });
         }
         let mut txn = self.begin_write()?;
+        self.check_ready_to_rewrite()?;
         let snapshot = self.workspace_snapshot()?;
 
         // Partition edges: those to rename (type == old), and the encoded
@@ -1381,14 +1642,14 @@ impl Repository {
                 Some(existing) => merge_edge_records(old, new, edge, record, existing)?,
                 None => (*record).clone(),
             };
-            txn.put_edge(&renamed, &record)?;
+            txn.put_moved_edge(&renamed, &record)?;
         }
 
         // Move/merge the schema entry: delete the old rtype entry, and put
         // the (possibly reconciled) entry under the new name.
         txn.delete_schema_entry(&SchemaEntry::rel_type_key(old));
         if let Some(entry) = merged_entry {
-            txn.put_schema(&entry)?;
+            txn.put_stored_schema(&entry);
         }
         txn.commit(message, &[], None)
     }
@@ -1436,6 +1697,9 @@ impl Repository {
     /// [`Repository::conflicts`] (ADR-0058) and gated by completion
     /// re-validation at `commit`.
     ///
+    /// A merge that was interrupted after it moved the workspace and before it
+    /// moved the branch is finished by merging the same version again.
+    ///
     /// The merge is a pure function of the three commit manifests (Invariant
     /// #4): `merge_manifests` depends only on their contents, and `edges_rev`
     /// is rebuilt from the merged forward map (Invariant #5). The merge
@@ -1461,15 +1725,29 @@ impl Repository {
     /// [`Transaction::commit`], which takes its own author. The library never
     /// reads an ambient identity (acetone-gid); an identity git cannot store
     /// faithfully is refused with [`StoreError::InvalidSignature`] before the
-    /// merge starts.
+    /// merge starts, and so is a message a commit cannot carry (empty, or
+    /// setting an `Acetone-…` trailer).
     pub fn merge_with_author(
         &self,
         theirs: &str,
         message: &str,
         author: Option<Signature>,
     ) -> Result<MergeOutcome, GraphError> {
+        self.merge_with(theirs, message, author, || Ok(()))
+    }
+
+    /// [`Self::merge_with_author`], with `between` run after the workspace has
+    /// moved and before the branch does. A test stops there.
+    fn merge_with(
+        &self,
+        theirs: &str,
+        message: &str,
+        author: Option<Signature>,
+        between: impl FnOnce() -> Result<(), GraphError>,
+    ) -> Result<MergeOutcome, GraphError> {
         let author = author.unwrap_or_default();
         author.validate()?;
+        acetone_store::validate_message(message, &[])?;
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         // On-a-branch first: merge advances the current branch, so a detached
         // HEAD is unmergeable regardless of workspace state. Reporting
@@ -1477,7 +1755,8 @@ impl Repository {
         // detached workspace also differs from its checked-out commit
         // (acetone-060).
         let branch = self.current_branch()?.ok_or(GraphError::NoCurrentBranch)?;
-        if self.is_dirty()? {
+        self.check_no_merge_in_progress()?;
+        if self.is_dirty()? && !self.is_merge_interrupted(theirs)? {
             return Err(GraphError::DirtyWorkspace);
         }
         let theirs = self.resolve_commit(theirs)?;
@@ -1486,7 +1765,7 @@ impl Repository {
         // wholesale (a degenerate fast-forward that creates the branch ref).
         let Some(ours) = self.head_commit()? else {
             return self
-                .fast_forward(&branch, None, &theirs)
+                .fast_forward(&branch, None, &theirs, between)
                 .map(MergeOutcome::FastForward);
         };
 
@@ -1497,28 +1776,27 @@ impl Repository {
         // Our head is an ancestor of `theirs`: fast-forward, no merge commit.
         if self.is_ancestor(&ours, &theirs)? {
             return self
-                .fast_forward(&branch, Some(&ours), &theirs)
+                .fast_forward(&branch, Some(&ours), &theirs, between)
                 .map(MergeOutcome::FastForward);
         }
 
-        // Genuine divergence: three-way merge over the merge base.
-        let base = self
-            .merge_base(&ours, &theirs)?
-            .ok_or_else(|| GraphError::NoMergeBase {
+        // Genuine divergence: three-way merge over the merge base,
+        // or over several merged, where the two have merged each other.
+        let history = History::of(self);
+        let ancestors = history.merge_bases(&[ours], &theirs)?;
+        let Some(first) = ancestors.first() else {
+            return Err(GraphError::NoMergeBase {
                 ours: ours.to_hex(),
                 theirs: theirs.to_hex(),
-            })?;
-        let base_manifest = self.manifest_at_commit(&base)?;
+            });
+        };
+        let valid = self.manifest_at_commit(first)?;
+        let base = history.merge_base_of(&self.store, &ancestors)?;
         let ours_manifest = self.manifest_at_commit(&ours)?;
         let theirs_manifest = self.manifest_at_commit(&theirs)?;
         let start = WorkspaceStart::Commit(ours);
 
-        match merge_manifests(
-            &self.store,
-            &base_manifest,
-            &ours_manifest,
-            &theirs_manifest,
-        )? {
+        match merge_over(&self.store, &base, &valid, &ours_manifest, &theirs_manifest)? {
             // A conflicted merge enters merge-in-progress state: the workspace
             // becomes the partial merge with a populated `conflicts` map, and
             // MERGE_HEAD names `theirs` for the later completion (spec §6,
@@ -1562,33 +1840,40 @@ impl Repository {
                 Ok(MergeOutcome::Conflicts(conflicts))
             }
             ManifestMerge::Clean(manifest) => {
-                // Reset the workspace to the merged manifest, then write the
-                // two-parent merge commit and advance the branch — the same
-                // workspace-then-branch order as `Transaction::commit`.
-                let manifest_hash = self.store.put(&manifest.encode())?;
-                let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
-                let expected = self.workspace_ref_value()?;
-                self.cas_workspace(expected.as_ref(), &tree)?;
-
+                // Write the two-parent merge commit, then fast-forward to it.
+                // The workspace starts from the merge commit itself, not from
+                // `ours`: a crash before the branch moves then leaves a
+                // workspace `commit` refuses, where one that started from
+                // `ours` would be committed with one parent (ADR-0103).
                 let commit =
                     self.write_merge_commit(&manifest, &[ours, theirs], message, author)?;
-                match self.store.write_ref(&branch, Some(&ours), &commit) {
-                    Ok(()) => {
-                        // A clean merge consumes no MERGE_HEAD, but clear any
-                        // stale one (e.g. a prior completion whose delete failed,
-                        // acetone-mws) so a later ordinary commit is not turned
-                        // into a spurious merge commit.
-                        self.delete_merge_head()?;
-                        self.restart_workspace_at(&commit);
-                        Ok(MergeOutcome::Merged(commit))
-                    }
-                    Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchConflict {
-                        name: branch.clone(),
-                    }),
-                    Err(e) => Err(e.into()),
-                }
+                self.fast_forward(&branch, Some(&ours), &commit, between)?;
+                Ok(MergeOutcome::Merged(commit))
             }
         }
+    }
+
+    /// Whether the workspace is where an interrupted merge of `theirs` left
+    /// it, so that the merge can run again: at `theirs` itself, which a
+    /// fast-forward was taking, or at a clean merge's commit. Neither is
+    /// uncommitted work.
+    fn is_merge_interrupted(&self, theirs: &str) -> Result<bool, GraphError> {
+        let Some(at) = self.workspace_commit()? else {
+            return Ok(false);
+        };
+        let theirs = self.resolve_commit(theirs)?;
+        let ours = self.store.head_commit_id(self.namespace.head_ref())?;
+        if let Some(ours) = ours
+            && self.is_ancestor(&theirs, &ours)?
+        {
+            // Nothing to merge, so nothing would bring the workspace back.
+            return Ok(false);
+        }
+        let merged = || -> Result<bool, GraphError> {
+            let commit = self.store.read_commit(&at)?;
+            Ok(commit.is_some_and(|c| ours.is_some_and(|ours| c.parents == [ours, theirs])))
+        };
+        Ok(at == theirs || merged()?)
     }
 
     /// Abandon a merge in progress: discard the partial merge and its
@@ -1610,9 +1895,7 @@ impl Repository {
         if !has_merge_head && !has_conflicts {
             return Err(GraphError::MergeState("no merge in progress to abort"));
         }
-        let ours = self.head_commit()?.ok_or(GraphError::MergeState(
-            "merge in progress but the branch is unborn",
-        ))?;
+        let ours = self.merge_branch_tip()?;
         // Three steps, ordered so that a crash between any two leaves either
         // the merge still in progress (as if the abort had not started) or a
         // half-aborted state that `commit` refuses and a re-run abort
@@ -1699,7 +1982,7 @@ impl Repository {
     /// [`Repository::is_dirty`] resolves it, so a detached worktree resets
     /// to its checked-out commit rather than to the empty graph.
     fn reset_workspace_to_head_locked(&self) -> Result<(), GraphError> {
-        let head = self.store.head_commit_id(self.namespace.head_ref())?;
+        let head = self.head_commit()?;
         let start = head.map_or(WorkspaceStart::Unborn, WorkspaceStart::Commit);
         let manifest = match head {
             Some(head) => self.manifest_at_commit(&head)?,
@@ -1745,8 +2028,7 @@ impl Repository {
     pub fn blame(&self, key: &NodeKey) -> Result<Vec<Hash>, GraphError> {
         // Guard the key arity against the label's declared key tuple
         // (acetone-596): probing a composite-key label with a single value
-        // (the CLI's single-column key plumbing) would otherwise silently
-        // find nothing — a wrong answer, not an empty history. An
+        // would otherwise silently find nothing — a wrong answer, not an empty history. An
         // *undeclared* label stays schema-free: raw-plumbing graphs and
         // labels dropped from the current schema still blame by probing.
         let declared = self
@@ -1878,9 +2160,7 @@ impl Repository {
         // any violation as a conflict. A completing merge always has a branch
         // tip and a base (the branch is frozen at `ours` for the whole merge);
         // their absence means a corrupt or injected MERGE_HEAD.
-        let tip = self.head_commit()?.ok_or(GraphError::MergeState(
-            "merge in progress but the branch is unborn",
-        ))?;
+        let tip = self.merge_ours()?;
         // Defensive (acetone-mws, m2 — the same guard `commit` applies): a
         // MERGE_HEAD already in the branch tip's history is stale, a prior
         // completion whose `delete_ref` failed. There is no live merge to
@@ -1915,8 +2195,8 @@ impl Repository {
     }
 
     /// Resolve every cell conflict of a merge in progress by taking each
-    /// conflicted key's value from one side — `ours` (the current branch) or
-    /// `theirs` (`MERGE_HEAD`) — clearing the conflicts map (spec §6,
+    /// conflicted key's value from one side — `ours` (the branch the merge
+    /// began on) or `theirs` (`MERGE_HEAD`) — clearing the conflicts map (spec §6,
     /// `acetone resolve --all-ours|--all-theirs`). Returns the number
     /// resolved. `acetone commit` then completes the merge. Graph-level
     /// violations cannot be picked a side; resolve those by editing the graph
@@ -1929,9 +2209,9 @@ impl Repository {
         let theirs = self
             .merge_head()?
             .ok_or(GraphError::MergeState("no merge in progress"))?;
-        let ours = self.head_commit()?.ok_or(GraphError::MergeState(
-            "merge in progress but the branch is unborn",
-        ))?;
+        // Refused with no branch checked out, as the commit will be.
+        self.merge_branch_tip()?;
+        let ours = self.merge_ours()?;
         let source = self.manifest_at_commit(&match side {
             ResolveSide::Ours => ours,
             ResolveSide::Theirs => theirs,
@@ -2075,6 +2355,9 @@ impl Repository {
             edges_fwd: Vec::new(),
             edges_rev: Vec::new(),
             named: Vec::new(),
+            nulled: Vec::new(),
+            moved: HashSet::new(),
+            takes_a_side: false,
         })
     }
 
@@ -2088,13 +2371,19 @@ impl Repository {
 
     /// Consolidate the object store into a self-contained packfile, deltaing
     /// rewritten chunks against the predecessors chosen at write time (ADR-0011,
-    /// spec §3.1) and pruning the superseded loose objects and packs. An object
-    /// in a superseded pack that nothing reaches is kept, loose (ADR-0093).
-    /// This is acetone's own periodic maintenance — representation-only,
-    /// preserving every object's bytes and address exactly. Takes the single-writer lock
-    /// so a concurrent write's fresh loose object cannot be pruned mid-run.
+    /// spec §3.1) and pruning the superseded loose objects and packs. This is
+    /// acetone's own periodic maintenance: it preserves the bytes and address of
+    /// every object it packs. acetone's unreachable objects are deleted once
+    /// their grace period is over (ADR-0095). Takes the single-writer lock so a
+    /// concurrent write's fresh loose object cannot be pruned mid-run.
     pub fn gc(&self) -> Result<ConsolidateStats, GraphError> {
-        self.gc_with_hooks(|| {}, || {})
+        self.gc_with(ConsolidateOptions::default())
+    }
+
+    /// [`gc`](Self::gc) with other options, such as another grace period for
+    /// unreachable objects. `whole_repository` is set from the graph's layout.
+    pub fn gc_with(&self, options: ConsolidateOptions) -> Result<ConsolidateStats, GraphError> {
+        self.gc_with_hooks(options, || {}, || {})
     }
 
     /// [`gc`](Self::gc)'s body, with two test seams (acetone-dfh):
@@ -2106,6 +2395,7 @@ impl Repository {
     #[doc(hidden)]
     pub fn gc_with_hooks(
         &self,
+        mut options: ConsolidateOptions,
         after_lock: impl FnOnce(),
         after_recheck: impl FnOnce(),
     ) -> Result<ConsolidateStats, GraphError> {
@@ -2116,13 +2406,14 @@ impl Repository {
         // them by ownership — the graph's own become pack roots, foreign
         // ones join ADR-0051's prune guard — so the old blanket refusal
         // (GcWithLinkedWorktrees) is gone. The enumeration is a
-        // completeness improvement, not the safety floor: the floor is
-        // that pruning only ever removes loose copies of objects in the
+        // completeness improvement, not the safety floor. For pruning the
+        // floor is that it only ever removes loose copies of objects in the
         // freshly installed pack, and an earlier pack only once what else
-        // it held is loose (ADR-0093), so any root it misses (`refs/bisect/*`,
-        // a worktree added mid-gc, chunks a late save writes) keeps its
-        // objects loose and untouched — acetone-dfh's residual analysis,
-        // pinned by the gc tripwire test.
+        // it held is loose (ADR-0093), so any root it misses (a worktree
+        // added mid-gc, chunks a late save writes) keeps its objects —
+        // acetone-dfh's residual analysis, pinned by the gc tripwire test.
+        // Deleting unreachable objects looks further for names than this,
+        // and waits out the grace period (ADR-0095).
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         after_lock();
         after_recheck();
@@ -2159,16 +2450,14 @@ impl Repository {
         // A worktree appearing during consolidation itself loses nothing:
         // pruning only ever removes a loose copy of an object already in the
         // durably installed pack, and a prior pack only once every object it
-        // indexes is in the new pack or written out loose (ADR-0093) — so no
-        // step here deletes the last copy of anything a late worktree
-        // references. Chunks it writes are new
-        // loose objects outside the packed set, untouched by pruning.
+        // indexes is in the new pack or written out loose (ADR-0093). What it
+        // writes or finds stored has a fresh modification time, so expiry
+        // leaves that alone too (ADR-0095).
         let namespace = &self.namespace;
+        options.whole_repository = namespace.owns_whole_repo();
         Ok(self
             .store
-            .consolidate_scoped(ConsolidateOptions::default(), &|name| {
-                namespace.owns_ref(name)
-            })?)
+            .consolidate_scoped(options, &|name| namespace.owns_ref(name))?)
     }
 
     /// Resolve a refspec — full ref name, tag or branch short name, hex
@@ -2194,6 +2483,11 @@ impl Repository {
     /// is peeled through any annotated-tag indirection
     /// ([`GitStore::peel_tag`]) to the commit underneath, so annotated tags
     /// address their target commit just as lightweight tags do.
+    ///
+    /// Four or more hex digits that name no tag or branch are a short hash:
+    /// the one commit whose hash they begin (ADR-0119). If they begin several,
+    /// that is [`GraphError::AmbiguousHash`]. A tag or branch added later can
+    /// take the name, so what is kept should be the full hash.
     ///
     /// A refspec that names nothing (no such ref, not a valid ref name, a
     /// hash of nothing or of a non-commit object) is
@@ -2309,7 +2603,17 @@ impl Repository {
                 });
             }
             (Some(hash), None) | (None, Some(hash)) => hash,
-            (None, None) => return Err(unresolved()),
+            (None, None) => {
+                let mut commits = self.store.commits_with_prefix(refspec)?;
+                return match commits.len() {
+                    0 => Err(unresolved()),
+                    1 => Ok(commits.remove(0)),
+                    _ => Err(GraphError::AmbiguousHash {
+                        prefix: refspec.to_owned(),
+                        commits,
+                    }),
+                };
+            }
         };
         Ok(self.store.peel_tag(&hash)?)
     }
@@ -2328,25 +2632,34 @@ impl Repository {
     }
 
     /// The manifest of the version at `commit` (its manifest blob, decoded).
-    fn manifest_at_commit(&self, commit: &Hash) -> Result<Manifest, GraphError> {
+    pub(crate) fn manifest_at_commit(&self, commit: &Hash) -> Result<Manifest, GraphError> {
         read_manifest_chunk(&self.store, &self.commit_manifest_hash(commit)?)
     }
 
     /// Advance `branch` to `target` and reset the workspace to match — the
     /// fast-forward path (and the unborn-branch adoption, with
     /// `expected = None`). No merge commit is created; `target` already
-    /// contains our history.
+    /// contains our history. A crash between the two, where `between` runs,
+    /// leaves the workspace at `target` ([`Self::workspace_commit`]).
     fn fast_forward(
         &self,
         branch: &str,
         expected: Option<&Hash>,
         target: &Hash,
+        between: impl FnOnce() -> Result<(), GraphError>,
     ) -> Result<Hash, GraphError> {
         let manifest_hash = self.commit_manifest_hash(target)?;
         let start = WorkspaceStart::Commit(*target);
         let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
+        // This consumes no MERGE_HEAD, but clear any stale one (e.g. a prior
+        // completion whose delete failed, acetone-mws) so a later ordinary
+        // commit is not turned into a spurious merge commit. Before the
+        // workspace moves, or a crash in between would read as the old merge
+        // and not as this one.
+        self.delete_merge_head()?;
         let ws_expected = self.workspace_ref_value()?;
         self.cas_workspace(ws_expected.as_ref(), &tree)?;
+        between()?;
         match self.store.write_ref(branch, expected, target) {
             Ok(()) => Ok(*target),
             Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchConflict {
@@ -2369,32 +2682,13 @@ impl Repository {
         author: Signature,
     ) -> Result<Hash, GraphError> {
         let manifest_bytes = manifest.encode();
-        let anchors = manifest_chunk_set(&self.store, manifest)?;
-        let summary = summarise(&self.store, manifest)?;
-        let mut new_commit = NewCommit::new(&manifest_bytes, &summary, message);
+        let manifest_hash = self.store.put(&manifest_bytes)?;
+        let anchors = anchor_tree_for(&self.store, &manifest_hash, manifest, parents.first())?;
+        let mut new_commit = NewCommit::new(&manifest_bytes, COMMIT_README, message);
         new_commit.parents = parents;
-        new_commit.anchors = &anchors;
+        new_commit.anchor_tree = anchors;
         new_commit.author = author;
         Ok(self.store.create_commit(&new_commit)?)
-    }
-
-    /// Every commit reachable from `start` by following parents, `start`
-    /// included. Bounded by history size; valid git data has no cycles, and
-    /// the visited set makes a corrupt one terminate rather than loop.
-    fn ancestors(&self, start: &Hash) -> Result<BTreeSet<Hash>, GraphError> {
-        let mut seen = BTreeSet::new();
-        let mut stack = vec![*start];
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let commit = self
-                .store
-                .read_commit(&id)?
-                .ok_or_else(|| GraphError::NotACommit { name: id.to_hex() })?;
-            stack.extend(commit.parents);
-        }
-        Ok(seen)
     }
 
     /// Whether `anc` is an ancestor of `desc` (reflexive: true when equal).
@@ -2421,65 +2715,27 @@ impl Repository {
     /// A merge base (lowest common ancestor) of `a` and `b` over the commit
     /// DAG, or `None` when they share no ancestor (unrelated histories).
     ///
-    /// Computed as the maximal elements of the common-ancestor set: a common
-    /// ancestor that is itself a proper ancestor of another common ancestor
-    /// is not lowest and is dropped. For the ordinary (non-criss-cross)
-    /// topology this leaves exactly one commit. On a criss-cross history
-    /// several maximal common ancestors can remain; any is a valid base and
-    /// the three-way merge over it is deterministic, so the smallest by hash
-    /// is chosen for a stable choice. This keeps the merge reproducible
-    /// *within a repository* (which is all Invariant #4 requires — merge is a
-    /// pure function of the chosen base); note the tie-break is over the
-    /// commit hash, which embeds a wall-clock timestamp, so two repositories
-    /// built from the same logical criss-cross history could pick different
-    /// bases. This is not git's recursive-merge "virtual base" — a documented
-    /// simplification for v0.1 (spec §7).
-    ///
-    /// Public so a merge inspector can re-derive the three-way base of an
-    /// in-progress merge (`acetone.conflicts`, acetone-s7d): the base's values
-    /// are recomputed from `merge_base(ours, MERGE_HEAD)`, not persisted.
+    /// Two branches that have merged each other (a criss-cross history) can
+    /// have several. This is then the one with the smallest manifest address:
+    /// a choice made on content, because a commit's hash holds the time
+    /// (ADR-0106). It is a graph that was committed, so what a merge breaks is
+    /// judged against it. It is *not* what a merge of such branches compares
+    /// its sides with: that is all of the ancestors, merged (ADR-0107,
+    /// [`conflict_base`](Self::conflict_base)).
     pub fn merge_base(&self, a: &Hash, b: &Hash) -> Result<Option<Hash>, GraphError> {
-        // Two O(V + E) walks (acetone-vgt, fixing the Phase 4 L1
-        // finding: the old per-pair `is_ancestor` cross-check over the
-        // common-ancestor set was worst-case ~O(V^2 E) on a hostile
-        // shared history). The common set is ancestor-closed (a common
-        // commit's parents are common), so its *maximal* elements — the
-        // candidate bases — are exactly the common commits that are a
-        // strict ancestor of no other common commit. One multi-source
-        // parentward sweep from every common commit marks the dominated
-        // (strict-ancestor) subset; maximal = common − dominated.
-        let anc_a = self.ancestors(a)?;
-        let anc_b = self.ancestors(b)?;
-        let common: BTreeSet<Hash> = anc_a.intersection(&anc_b).copied().collect();
-        if common.is_empty() {
-            return Ok(None);
-        }
-        let mut dominated: BTreeSet<Hash> = BTreeSet::new();
-        let mut stack: Vec<Hash> = Vec::new();
-        for c in &common {
-            let commit = self
-                .store
-                .read_commit(c)?
-                .ok_or_else(|| GraphError::NotACommit { name: c.to_hex() })?;
-            // Parents of a common commit are strict ancestors of it —
-            // dominated. (Parents outside `common` are irrelevant, but a
-            // common commit's parents are common by closure.)
-            stack.extend(commit.parents);
-        }
-        while let Some(id) = stack.pop() {
-            if !dominated.insert(id) {
-                continue;
-            }
-            let commit = self
-                .store
-                .read_commit(&id)?
-                .ok_or_else(|| GraphError::NotACommit { name: id.to_hex() })?;
-            stack.extend(commit.parents);
-        }
-        // A finite non-empty DAG always has a maximal element, so the
-        // difference is non-empty here; `min` is a total, deterministic
-        // tie-break (unchanged from the old implementation).
-        Ok(common.difference(&dominated).min().copied())
+        Ok(History::of(self).merge_bases(&[*a], b)?.first().copied())
+    }
+
+    /// What the merge of `ours` and `theirs` compares them with, or `None` when
+    /// they share no ancestor. For a merge inspector, which shows its values
+    /// beside those of the two sides (`acetone.conflicts`, acetone-s7d). They
+    /// are worked out again, not persisted, and nothing is written.
+    pub fn conflict_base(
+        &self,
+        ours: &Hash,
+        theirs: &Hash,
+    ) -> Result<Option<ConflictBase<'_>>, GraphError> {
+        ConflictBase::new(self, ours, theirs)
     }
 
     /// Compare-and-swap the per-worktree workspace ref. `expected` is its
@@ -2543,7 +2799,7 @@ impl Repository {
     /// worktree's foreign-gc durability. (The narrower "id is not valid UTF-8"
     /// case is caught here; a UTF-8 id that still fails git's ref-name rules is
     /// caught downstream by `overwrite_ref`'s `validated_ref_name`.)
-    fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
+    pub(crate) fn worktree_anchor_ref(&self) -> Result<Option<String>, GraphError> {
         let git_dir = self.store.git_dir();
         if git_dir == self.store.common_dir() {
             return Ok(None); // main worktree — no anchor needed
@@ -2559,6 +2815,62 @@ impl Repository {
             }),
         }
     }
+}
+
+/// Stage moving the node at `old`, with its record and every incident edge, to
+/// `new`. `names` are the key properties `old`'s label declares. A record may
+/// repeat one of them (ADR-0094): the repeat goes with the old key, and any
+/// other value there is left for the save to refuse. Errors if `old` is absent
+/// or `new` is taken.
+fn move_node(
+    txn: &mut Transaction<'_>,
+    snapshot: &Snapshot<'_>,
+    names: &[String],
+    old: &NodeKey,
+    new: &NodeKey,
+) -> Result<(), GraphError> {
+    let record = snapshot
+        .get_node(old)?
+        .ok_or_else(|| GraphError::NoSuchNode {
+            label: old.label().to_string(),
+            key: render_node_key(old),
+        })?;
+    if snapshot.get_node(new)?.is_some() {
+        return Err(GraphError::RekeyConflict {
+            label: new.label().to_string(),
+            key: render_node_key(new),
+        });
+    }
+    let mut properties = record.properties().clone();
+    for (name, value) in names.iter().zip(old.key()) {
+        // A stored null reads as absent, so it says nothing against the key.
+        if matches!(properties.get(name), Some(held) if held == value || *held == Value::Null) {
+            properties.remove(name);
+        }
+    }
+    let record = NodeRecord::new(record.secondary_labels().iter().cloned(), properties);
+    // Rewrite every incident edge onto the new endpoint (delete old, put new)
+    // so no edge is left dangling. An edge from the node to itself leads both
+    // ways: it is taken once, among those leading out.
+    let mut incident = snapshot.out_edges(old)?;
+    incident.extend(
+        snapshot
+            .in_edges(old)?
+            .into_iter()
+            .filter(|(edge, _)| edge.src() != old),
+    );
+    for (edge, record) in incident {
+        let src = if edge.src() == old { new } else { edge.src() };
+        let dst = if edge.dst() == old { new } else { edge.dst() };
+        let moved = EdgeKey::new(src.clone(), edge.rtype(), dst.clone(), edge.disc().clone())?;
+        txn.delete_edge(&edge)?;
+        txn.put_moved_edge(&moved, &record)?;
+    }
+    // Delete the old node before creating the new one (ordering per map): a
+    // same-label move shares neither key, so this is a plain move, but the
+    // delete-before-put discipline keeps it robust.
+    txn.delete_node(old)?;
+    txn.put_node(new, &record)
 }
 
 /// Render a node key's values for an error message (`[a, 1]`-style),
@@ -2581,8 +2893,9 @@ fn check_label_key_stability(
 ) -> Result<(), GraphError> {
     let root = base_nodes.to_root(params)?;
     for (label, new_key) in new_keys {
-        // A label absent from the old schema is a fresh declaration, not a
-        // change; an unchanged key tuple is fine.
+        // A label absent from the old schema is a first declaration, which
+        // `check_first_key_declarations` judges; an unchanged key tuple is
+        // fine.
         match old_keys.get(label) {
             Some(old_key) if old_key != new_key => {}
             _ => continue,
@@ -2609,6 +2922,70 @@ fn check_label_key_stability(
     Ok(())
 }
 
+/// A label's first key declaration must agree with the nodes already stored
+/// under it (ADR-0094). It gives their key values names, so a record that
+/// holds another value under one of those names, or a key with another number
+/// of values, would leave two answers to what the property is. Refuses, naming
+/// the nodes; `nodes` is the map this transaction is about to save, so it may
+/// carry the repair as well.
+///
+/// Returns the newly declared labels that `base_nodes` holds nodes of. Those
+/// nodes now draw the key properties from the key, so an index on one of them
+/// is out of date for every such node, not only those this transaction wrote.
+///
+/// Cost: a scan of each newly declared label's nodes.
+fn check_first_key_declarations(
+    store: &GitStore,
+    params: ChunkParams,
+    base_nodes: &MapRoot,
+    nodes: &MapRoot,
+    old_keys: &BTreeMap<String, Vec<String>>,
+    new_entries: &[SchemaEntry],
+) -> Result<BTreeSet<String>, GraphError> {
+    let base_root = base_nodes.to_root(params)?;
+    let root = nodes.to_root(params)?;
+    let mut populated = BTreeSet::new();
+    for entry in new_entries {
+        let SchemaEntry::Label { name, def } = entry else {
+            continue;
+        };
+        if old_keys.contains_key(name) {
+            continue;
+        }
+        let prefix = acetone_model::graph_keys::node_label_prefix(name);
+        let from = (Bound::Included(prefix.as_slice()), Bound::Unbounded);
+        if let Some(first) = acetone_prolly::scan(store, &base_root, from)?.next()
+            && first?.0.starts_with(&prefix)
+        {
+            populated.insert(name.clone());
+        }
+        let mut found = Vec::new();
+        let mut total = 0;
+        for item in acetone_prolly::scan(store, &root, from)? {
+            let (key, value) = item?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            let node = NodeKey::decode(&key)?;
+            let record = NodeRecord::decode(&value)?;
+            if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                total += 1;
+                if found.len() < crate::constraints::REPORT_LIMIT {
+                    found.push(why);
+                }
+            }
+        }
+        if total > 0 {
+            return Err(GraphError::KeyDeclarationContradicted {
+                label: name.clone(),
+                nodes: found,
+                total,
+            });
+        }
+    }
+    Ok(populated)
+}
+
 /// The relationship counterpart of [`check_label_key_stability`]
 /// (acetone-7qw.12, PR #243 review blocker 1): a schema change must not
 /// alter a relationship type's DISCRIMINATOR while edges of that type
@@ -2617,8 +2994,8 @@ fn check_label_key_stability(
 /// parallel edges are distinct — so a silent change (including the wipe
 /// `declare-rel-type` performs by construction, since the CLI cannot
 /// express a discriminator) would falsify declarations and violate spec
-/// §2's parallel-edge rule without any writer noticing. Such a change needs
-/// an explicit `migrate`.
+/// §2's parallel-edge rule without any writer noticing. Such a change
+/// needs the relationships deleted first and created again after it.
 ///
 /// The judgement is by provenance, as at merge time (ADR-0082): a type's
 /// discriminator *changes* when its effective declaration differs between
@@ -3079,10 +3456,10 @@ fn merge_edge_records(
     old_rec: &EdgeRecord,
     existing: &EdgeRecord,
 ) -> Result<EdgeRecord, GraphError> {
-    let mut merged = existing.properties().clone();
-    for (prop, value) in old_rec.properties() {
-        if let Some(current) = merged.get(prop)
-            && current != value
+    let mut merged = crate::constraints::without_nulls(existing.properties().clone());
+    for (prop, value) in crate::constraints::without_nulls(old_rec.properties().clone()) {
+        if let Some(current) = merged.get(&prop)
+            && *current != value
         {
             return Err(GraphError::RelTypeRenameConflict {
                 reason: format!(
@@ -3093,7 +3470,7 @@ fn merge_edge_records(
                 ),
             });
         }
-        merged.insert(prop.clone(), value.clone());
+        merged.insert(prop, value);
     }
     Ok(EdgeRecord::new(merged))
 }
@@ -3167,7 +3544,7 @@ fn provision_empty_workspace(
 /// The names of every co-tenant graph marker in `store`, stripped and
 /// sorted (acetone-j6ui). `list_refs` returns direct refs sorted by full
 /// name, and the prefix is common, so the stripped names are sorted too.
-fn list_graph_names(store: &GitStore) -> Result<Vec<String>, GraphError> {
+pub(crate) fn list_graph_names(store: &GitStore) -> Result<Vec<String>, GraphError> {
     Ok(store
         .list_refs(GRAPHS_REF_PREFIX)?
         .into_iter()
@@ -3274,6 +3651,101 @@ fn batch_op_key(op: &BatchOp) -> &[u8] {
     }
 }
 
+/// The graph and branch short name in `acetone/<graph>/<branch>`, or `None`
+/// if `name` has another shape or the graph name is not a valid one.
+fn split_graph_branch(name: &str) -> Option<(&str, &str)> {
+    let (graph, branch) = name.strip_prefix("acetone/")?.split_once('/')?;
+    (validate_graph_name(graph).is_ok() && !branch.is_empty()).then_some((graph, branch))
+}
+
+/// A graph's branches, as short names and tips.
+type GraphBranches = Vec<(String, Hash)>;
+
+/// The co-tenant branches the remote-tracking refs hold: by remote, then by
+/// graph. The remote is the longest configured name that leaves a graph's
+/// branch, since a name may contain `/`; for refs no configured remote owns, it is the first
+/// component.
+fn remote_graph_branches(
+    store: &GitStore,
+) -> Result<BTreeMap<String, BTreeMap<String, GraphBranches>>, GraphError> {
+    let mut configured = store.remote_names();
+    configured.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    let mut by_remote: BTreeMap<String, BTreeMap<String, GraphBranches>> = BTreeMap::new();
+    for (name, hash) in store.list_refs("refs/remotes/")? {
+        let Some(tracked) = name.strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        let owned = configured.iter().find_map(|remote| {
+            let rest = tracked.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+            Some((remote.as_str(), split_graph_branch(rest)?))
+        });
+        let split = owned.or_else(|| {
+            let (remote, rest) = tracked.split_once('/')?;
+            Some((remote, split_graph_branch(rest)?))
+        });
+        let Some((remote, (graph, branch))) = split else {
+            continue;
+        };
+        by_remote
+            .entry(remote.to_owned())
+            .or_default()
+            .entry(graph.to_owned())
+            .or_default()
+            .push((branch.to_owned(), hash));
+    }
+    Ok(by_remote)
+}
+
+/// The branch `attach` points a graph's `HEAD` at when it is on none.
+///
+/// `at` is the commit a detached `HEAD` holds: a mirror clone copies the
+/// pointer as the commit it stood for, not as a branch. The branch is then one
+/// whose tip is that commit, so that nothing the graph shows changes.
+fn choose_head_branch(
+    graph: &str,
+    tips: &[(String, Hash)],
+    at: Option<Hash>,
+) -> Result<String, GraphError> {
+    let default_tip = tips.iter().find(|(b, _)| b == DEFAULT_BRANCH);
+    let Some(at) = at else {
+        return match default_tip {
+            Some(_) => Ok(DEFAULT_BRANCH.to_owned()),
+            None => Err(GraphError::NoAttachableGraph {
+                reason: format!("graph {graph:?} lacks the default branch {DEFAULT_BRANCH:?}"),
+            }),
+        };
+    };
+    if default_tip.is_some_and(|(_, tip)| *tip == at) {
+        return Ok(DEFAULT_BRANCH.to_owned());
+    }
+    let mut here = tips.iter().filter(|(_, tip)| *tip == at);
+    match (here.next(), here.next()) {
+        (Some((branch, _)), None) => Ok(branch.clone()),
+        (first, _) => Err(GraphError::NoAttachableGraph {
+            reason: format!(
+                "graph {graph:?} has commit {at} checked out, and {} at it; \
+                 choose a branch with `acetone --graph=<NAME> checkout <branch>`",
+                if first.is_some() {
+                    "several branches are"
+                } else {
+                    "no branch is"
+                }
+            ),
+        }),
+    }
+}
+
+/// What the directory at `path`, which is not empty, holds.
+fn contents_of(path: &Path) -> DirectoryContents {
+    match GitStore::open(path) {
+        Ok(store) if matches!(crate::fsck::holds_no_graph(&store), Ok(true)) => {
+            DirectoryContents::GitRepository
+        }
+        Ok(_) => DirectoryContents::AcetoneRepository,
+        Err(_) => DirectoryContents::Files,
+    }
+}
+
 /// Read a ref for refspec resolution: a name that is not a valid direct
 /// ref (invalid format, symbolic) reads as absent rather than an error,
 /// so resolution can fall through to the next interpretation.
@@ -3303,6 +3775,17 @@ pub(crate) fn read_manifest_chunk(store: &GitStore, hash: &Hash) -> Result<Manif
     Ok(Manifest::decode(&bytes)?)
 }
 
+/// The span of node keys whose primary label is `label`: from its prefix up to,
+/// but not including, the first key past it.
+fn label_range(label: &str) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    let prefix = acetone_model::graph_keys::node_label_prefix(label);
+    let end = match acetone_model::graph_keys::prefix_successor(&prefix) {
+        Some(end) => Bound::Excluded(end),
+        None => Bound::Unbounded,
+    };
+    (Bound::Included(prefix), end)
+}
+
 /// A write transaction: staged mutations against the workspace, applied
 /// atomically by [`Transaction::save`] (or [`Transaction::commit`]).
 /// Holds the single-writer lock for its lifetime.
@@ -3330,6 +3813,16 @@ pub struct Transaction<'r> {
     /// Properties named by [`Transaction::resolve_node`] and
     /// [`Transaction::resolve_edge`], by encoded key.
     named: Vec<(ConflictMap, Vec<u8>, NamedProperties)>,
+    /// The nulls that [`Transaction::put_node`] was given and left out, so that
+    /// saving can refuse one for a key property.
+    nulled: Vec<(NodeKey, NodeRecord)>,
+    /// The relationships that a rekey or a rename puts at a new key, whose
+    /// discriminators stay as they are stored.
+    moved: HashSet<Vec<u8>>,
+    /// Whether this transaction takes one side of every conflict, which may
+    /// leave a dangling edge for the merge's completion to refuse
+    /// (ADR-0028, amended).
+    takes_a_side: bool,
 }
 
 impl<'r> Transaction<'r> {
@@ -3339,10 +3832,33 @@ impl<'r> Transaction<'r> {
     /// `record` carries a value for, and no others: a property that is
     /// conflicted and absent from `record` stays conflicted. To resolve one by
     /// removing it, name it with [`resolve_node`](Self::resolve_node).
+    ///
+    /// A property that `record` gives as null is left out (ADR-0112), and named
+    /// as `resolve_node` would name it.
+    ///
+    /// Saving stores an integer as a float where the label declares `float`,
+    /// in the key too (ADR-0116). If the node is already stored under the
+    /// number's other form, this replaces that node.
     pub fn put_node(&mut self, key: &NodeKey, record: &NodeRecord) -> Result<(), GraphError> {
-        self.nodes
-            .push(BatchOp::Put(key.encode()?, record.encode()?));
+        let Some((values, nulls)) = split_nulls(record.properties()) else {
+            self.nodes
+                .push(BatchOp::Put(key.encode()?, record.encode()?));
+            return Ok(());
+        };
+        let labels = record.secondary_labels().iter().cloned();
+        self.nodes.push(BatchOp::Put(
+            key.encode()?,
+            NodeRecord::new(labels, values).encode()?,
+        ));
+        self.resolve_node(key, NamedProperties::Only(nulls.keys().cloned().collect()))?;
+        self.nulled.push((key.clone(), NodeRecord::new([], nulls)));
         Ok(())
+    }
+
+    /// Put a relationship that a rekey or a rename moves.
+    fn put_moved_edge(&mut self, key: &EdgeKey, record: &EdgeRecord) -> Result<(), GraphError> {
+        self.moved.insert(key.encode_fwd()?);
+        self.put_edge(key, record)
     }
 
     /// Delete a node if present. (Plumbing: does not touch edges — the
@@ -3378,10 +3894,18 @@ impl<'r> Transaction<'r> {
     }
 
     /// Insert or replace an edge, maintaining both edge maps. During a merge
-    /// it resolves conflicts as [`put_node`](Self::put_node) does.
+    /// it resolves conflicts as [`put_node`](Self::put_node) does, and it
+    /// leaves out a null as that does.
     pub fn put_edge(&mut self, key: &EdgeKey, record: &EdgeRecord) -> Result<(), GraphError> {
+        let encoded = match split_nulls(record.properties()) {
+            None => record.encode()?,
+            Some((values, nulls)) => {
+                self.resolve_edge(key, NamedProperties::Only(nulls.into_keys().collect()))?;
+                EdgeRecord::new(values).encode()?
+            }
+        };
         self.edges_fwd
-            .push(BatchOp::Put(key.encode_fwd()?, record.encode()?));
+            .push(BatchOp::Put(key.encode_fwd()?, encoded));
         self.edges_rev
             .push(BatchOp::Put(key.encode_rev()?, Vec::new()));
         Ok(())
@@ -3394,11 +3918,21 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
-    /// Insert or replace a schema entry.
+    /// Insert or replace a schema entry. A relationship type with a required
+    /// property is refused, since nothing enforces one (ADR-0121).
     pub fn put_schema(&mut self, entry: &SchemaEntry) -> Result<(), GraphError> {
+        if let SchemaEntry::RelType { name, def } = entry {
+            crate::constraints::check_rel_type_def(name, def)?;
+        }
+        self.put_stored_schema(entry);
+        Ok(())
+    }
+
+    /// As [`put_schema`](Self::put_schema), for a definition made from stored
+    /// ones, which may have a required property on a relationship type.
+    fn put_stored_schema(&mut self, entry: &SchemaEntry) {
         self.schema
             .push(BatchOp::Put(entry.map_key(), entry.encode_value()));
-        Ok(())
     }
 
     /// Stage removal of the schema entry with map key `map_key` (e.g.
@@ -3418,8 +3952,8 @@ impl<'r> Transaction<'r> {
             && self.named.is_empty())
     }
 
-    /// Enforce declared property types over the node records staged in this
-    /// transaction (spec §2, ADR-0066).
+    /// Enforce declared keys (ADR-0094) and property types (spec §2,
+    /// ADR-0066) over the node records staged in this transaction.
     ///
     /// This is the universal chokepoint: `cypher/persist.rs` enforces the same
     /// rule earlier and with a friendlier message for Cypher writes, but
@@ -3438,33 +3972,43 @@ impl<'r> Transaction<'r> {
         params: ChunkParams,
         schema: &MapRoot,
         staged: &[BatchOp],
+        nulled: &[(NodeKey, NodeRecord)],
     ) -> Result<(), GraphError> {
         if staged.iter().all(|op| matches!(op, BatchOp::Delete(_))) {
             return Ok(());
         }
-        let mut typed_labels: BTreeMap<String, LabelDef> = BTreeMap::new();
+        let mut labels: BTreeMap<String, LabelDef> = BTreeMap::new();
         let schema_root = schema.to_root(params)?;
         for item in acetone_prolly::scan(store, &schema_root, ..)? {
             let (key, value) = item?;
-            if let SchemaEntry::Label { name, def } = SchemaEntry::decode(&key, &value)?
-                && !def.types().is_empty()
-            {
-                typed_labels.insert(name, def);
+            if let SchemaEntry::Label { name, def } = SchemaEntry::decode(&key, &value)? {
+                labels.insert(name, def);
             }
         }
-        // No label declares a type: nothing to enforce, and no record decoding.
-        if typed_labels.is_empty() {
+        // No label is declared: nothing to enforce, and no record decoding.
+        if labels.is_empty() {
             return Ok(());
+        }
+        // A null removes a property, and a key property cannot be removed.
+        for (node, nulls) in nulled {
+            if let Some(def) = labels.get(node.label())
+                && let Some(why) = crate::constraints::key_contradiction(node, nulls, def)
+            {
+                return Err(GraphError::NodeContradictsKey(why));
+            }
         }
         for op in staged {
             let BatchOp::Put(key, value) = op else {
                 continue;
             };
             let node = NodeKey::decode(key)?;
-            let Some(def) = typed_labels.get(node.label()) else {
+            let Some(def) = labels.get(node.label()) else {
                 continue;
             };
             let record = NodeRecord::decode(value)?;
+            if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                return Err(GraphError::NodeContradictsKey(why));
+            }
             // Shared with the declare-time and merge-time checks, so all
             // three agree by construction — and so key properties, whose
             // values live in the node key rather than the record, are covered
@@ -3537,6 +4081,76 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
+    /// Store floats where `schema` declares them: put every staged integer in a
+    /// float property or key column in its stored form (ADR-0116).
+    ///
+    /// Taking a side of a conflict is left alone: it restores what a branch
+    /// holds, under the keys that branch gave.
+    fn settle_floats(&mut self, schema: &MapRoot) -> Result<(), GraphError> {
+        if self.takes_a_side || (self.nodes.is_empty() && self.edges_fwd.is_empty()) {
+            return Ok(());
+        }
+        let store = &self.repo.store;
+        let params = self.manifest.chunk_params;
+        let mut entries = Vec::new();
+        for item in acetone_prolly::scan(store, &schema.to_root(params)?, ..)? {
+            let (key, value) = item?;
+            entries.push(SchemaEntry::decode(&key, &value)?);
+        }
+        let Some(declared) = crate::floats::Declared::of(entries) else {
+            return Ok(());
+        };
+        let nodes_root = self.manifest.nodes.to_root(params)?;
+        let edges_root = self.manifest.edges_fwd.to_root(params)?;
+        let node_stored = |key: &[u8]| Ok(acetone_prolly::get(store, &nodes_root, key)?.is_some());
+        let edge_stored = |key: &[u8]| Ok(acetone_prolly::get(store, &edges_root, key)?.is_some());
+
+        let nodes = crate::floats::settle_nodes(&declared, &node_stored, &mut self.nodes)?;
+        let after: HashMap<&[u8], bool> = self
+            .nodes
+            .iter()
+            .map(|op| (batch_op_key(op), matches!(op, BatchOp::Put(..))))
+            .collect();
+        let there = crate::floats::NodeThere {
+            after: &|key| match after.get(key) {
+                Some(there) => Ok(*there),
+                None => node_stored(key),
+            },
+            before: &|key| Ok(after.contains_key(key) || node_stored(key)?),
+        };
+        let edges = crate::floats::settle_edges(
+            &declared,
+            &edge_stored,
+            &there,
+            &self.moved,
+            &mut self.edges_fwd,
+        )?;
+        if !edges.is_empty() {
+            self.edges_rev = self
+                .edges_fwd
+                .iter()
+                .map(|op| {
+                    let rev = EdgeKey::decode_fwd(batch_op_key(op))?.encode_rev()?;
+                    Ok(match op {
+                        BatchOp::Put(..) => BatchOp::Put(rev, Vec::new()),
+                        BatchOp::Delete(_) => BatchOp::Delete(rev),
+                    })
+                })
+                .collect::<Result<_, GraphError>>()?;
+        }
+        for (map, key, _) in &mut self.named {
+            let renamed = match map {
+                ConflictMap::Nodes => &nodes,
+                ConflictMap::Edges => &edges,
+                ConflictMap::Schema => continue,
+            };
+            if let Some(settled) = renamed.get(key) {
+                *key = settled.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// Apply staged ops to one map, returning the new root and the
     /// `(new_chunk, predecessor)` base hints the splice discovered — recorded
     /// for a later `gc` so rewritten chunks delta against their predecessors
@@ -3598,6 +4212,14 @@ impl<'r> Transaction<'r> {
         }
         let store = &self.repo.store;
         let params = self.manifest.chunk_params;
+        // The schema map is applied first and on its own, so that what follows
+        // sees THIS transaction's schema changes (declaring a type and writing
+        // conforming values in one save must succeed).
+        let schema_changed = !self.schema.is_empty();
+        let schema_ops = std::mem::take(&mut self.schema);
+        let new_schema = Self::apply_map(store, params, &self.manifest.schema, schema_ops.clone())?;
+        // Before anything reads the staged keys: this may change them.
+        self.settle_floats(&new_schema)?;
         // Captured before the staged node ops are consumed below, for derived
         // index maintenance (spec §3.3): the pre-transaction `nodes` root, the
         // node keys written this save, the pre-transaction index roots, and
@@ -3615,7 +4237,6 @@ impl<'r> Transaction<'r> {
             .iter()
             .map(|op| batch_op_key(op).to_vec())
             .collect();
-        let schema_changed = !self.schema.is_empty();
         // By-write conflict resolution (spec §6, acetone-14c.4c): while a merge
         // is in progress, writing a conflicted property resolves it. Collect
         // what this save writes (before the ops are consumed) so the
@@ -3623,7 +4244,7 @@ impl<'r> Transaction<'r> {
         let named = std::mem::take(&mut self.named);
         let mut written = WrittenKeys::default();
         if self.manifest.conflicts.is_some() {
-            written.add_ops(ConflictMap::Schema, &self.schema)?;
+            written.add_ops(ConflictMap::Schema, &schema_ops)?;
             written.add_ops(ConflictMap::Nodes, &self.nodes)?;
             written.add_ops(ConflictMap::Edges, &self.edges_fwd)?;
             for (map, key, properties) in &named {
@@ -3639,13 +4260,22 @@ impl<'r> Transaction<'r> {
         };
         // For the referential-integrity check (ADR-0028), captured before the
         // staged ops are consumed below: forward-edge keys added, and node keys
-        // deleted, this transaction.
+        // deleted, this transaction. An edge deleted again after it was added
+        // is not in the result, so only a key whose last op is a put counts.
+        let last_op: HashMap<&[u8], bool> = self
+            .edges_fwd
+            .iter()
+            .map(|op| match op {
+                BatchOp::Put(k, _) => (k.as_slice(), true),
+                BatchOp::Delete(k) => (k.as_slice(), false),
+            })
+            .collect();
         let put_edge_keys: Vec<Vec<u8>> = self
             .edges_fwd
             .iter()
             .filter_map(|op| match op {
-                BatchOp::Put(k, _) => Some(k.clone()),
-                BatchOp::Delete(_) => None,
+                BatchOp::Put(k, _) if last_op[k.as_slice()] => Some(k.clone()),
+                _ => None,
             })
             .collect();
         let deleted_node_keys: Vec<Vec<u8>> = self
@@ -3656,15 +4286,6 @@ impl<'r> Transaction<'r> {
                 BatchOp::Put(..) => None,
             })
             .collect();
-        // The schema map is applied first and on its own, so the declared-type
-        // check below sees THIS transaction's schema changes (declaring a type
-        // and writing conforming values in one save must succeed).
-        let new_schema = Self::apply_map(
-            store,
-            params,
-            &self.manifest.schema,
-            std::mem::take(&mut self.schema),
-        )?;
         // Declared property types are enforced HERE — at the one chokepoint
         // every writer passes through — rather than only in the Cypher write
         // path (ADR-0066). `cypher/persist.rs` checks them too, earlier and
@@ -3679,7 +4300,7 @@ impl<'r> Transaction<'r> {
         //
         // Staged ops are validated by reference before they are consumed, so
         // this costs no extra allocation on a large batched import.
-        Self::check_staged_node_types(store, params, &new_schema, &self.nodes)?;
+        Self::check_staged_node_types(store, params, &new_schema, &self.nodes, &self.nulled)?;
         // The edge counterpart (acetone-7qw.12): relationship property
         // types were declarable-but-inert — stored, round-tripped, and
         // enforced nowhere. Same chokepoint argument; the one difference
@@ -3715,12 +4336,21 @@ impl<'r> Transaction<'r> {
         // label's key tuple while nodes bearing that label already exist — that
         // would orphan every existing node's key from the schema. Such a change
         // needs an explicit `migrate`, not a redeclare.
+        let mut first_declared = BTreeSet::new();
         if schema_changed {
             let old_entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
             let new_entries = Snapshot::new(store, manifest.clone()).schema_entries()?;
             let old_keys = crate::index::schema_index_info(&old_entries).1;
             let new_keys = crate::index::schema_index_info(&new_entries).1;
             check_label_key_stability(store, params, &base_nodes, &old_keys, &new_keys)?;
+            first_declared = check_first_key_declarations(
+                store,
+                params,
+                &base_nodes,
+                &manifest.nodes,
+                &old_keys,
+                &new_entries,
+            )?;
             check_rel_disc_stability(
                 store,
                 params,
@@ -3765,9 +4395,11 @@ impl<'r> Transaction<'r> {
             // definition onto the map built for the old one leaves stale/wrong
             // entries, so a redefined index must be rebuilt from scratch: drop
             // its base root, which sends `maintain` down the full-build path.
-            // Indexes whose definition is unchanged keep their base root and stay
-            // cheap-incremental. (Only possible on a schema change, so the common
-            // path is untouched.)
+            // So must an index on a property that a first key declaration moved
+            // from the record to the key, for nodes this save did not touch.
+            // Other indexes keep their base root and stay cheap-incremental.
+            // (Only possible on a schema change, so the common path is
+            // untouched.)
             let base_for_maintain = if schema_changed {
                 let old_entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
                 let old_defs: BTreeMap<String, IndexDef> =
@@ -3776,9 +4408,19 @@ impl<'r> Transaction<'r> {
                         .into_iter()
                         .collect();
                 let new_defs: BTreeMap<String, IndexDef> = index_defs.iter().cloned().collect();
+                let rekeyed: BTreeSet<&String> = first_declared
+                    .iter()
+                    .filter_map(|label| label_keys.get(label))
+                    .flatten()
+                    .collect();
                 base_indexes
                     .iter()
                     .filter(|(name, _)| old_defs.get(*name) == new_defs.get(*name))
+                    .filter(|(name, _)| {
+                        old_defs.get(*name).is_some_and(|def| {
+                            !def.properties().iter().any(|p| rekeyed.contains(p))
+                        })
+                    })
                     .map(|(k, v)| (k.clone(), *v))
                     .collect()
             } else {
@@ -3798,8 +4440,10 @@ impl<'r> Transaction<'r> {
         // Referential integrity (ADR-0028): reject before the workspace CAS
         // advances if this transaction would leave any edge without an endpoint
         // node — an edge put whose endpoint is absent, or a node deleted while
-        // an edge still references it.
-        if !put_edge_keys.is_empty() || !deleted_node_keys.is_empty() {
+        // an edge still references it. Taking a side of every conflict is let
+        // through: the merge is still in progress, `Repository::conflicts` lists
+        // the edge, and completion refuses it.
+        if !self.takes_a_side && !(put_edge_keys.is_empty() && deleted_node_keys.is_empty()) {
             check_referential_integrity(
                 store,
                 params,
@@ -3831,9 +4475,13 @@ impl<'r> Transaction<'r> {
         // manifest is unchanged *and* the ref already exists as a tree
         // (i.e. not a pending pre-huo/migration write).
         if new_manifest_hash != self.base_hash || self.base_ref_value.is_none() {
-            let anchors = manifest_chunk_set(store, &manifest)?;
+            let base = self
+                .base_ref_value
+                .as_ref()
+                .or(start_commit(self.start.as_ref()));
+            let anchors = anchor_tree_for(store, &new_manifest_hash, &manifest, base)?;
             let tree =
-                store.write_workspace_tree_from(&manifest_bytes, &anchors, self.start.as_ref())?;
+                store.write_workspace_tree_over(&manifest_bytes, anchors, self.start.as_ref())?;
             self.repo
                 .cas_workspace(self.base_ref_value.as_ref(), &tree)?;
             self.base_ref_value = Some(tree);
@@ -3848,6 +4496,8 @@ impl<'r> Transaction<'r> {
     /// (spec §3.3, Invariant #5: `reindex` reproduces identical roots). A
     /// no-op — same manifest hash — when they are already right.
     ///
+    /// Also anchors the workspace's chunks afresh (ADR-0099).
+    ///
     /// Refuses with [`GraphError::MergeInProgress`] while a merge is in
     /// progress.
     pub fn reindex(mut self) -> Result<(), GraphError> {
@@ -3855,7 +4505,26 @@ impl<'r> Transaction<'r> {
             return Err(GraphError::MergeInProgress);
         }
         let manifest = crate::index::rebuild_derived(&self.repo.store, self.manifest.clone())?;
-        self.persist_manifest(manifest)
+        self.persist_manifest(manifest)?;
+        self.rebuild_anchors()
+    }
+
+    /// Anchor the workspace's chunks afresh. A save changes the anchors it
+    /// finds, so one that began with an incomplete set would keep it.
+    fn rebuild_anchors(&mut self) -> Result<(), GraphError> {
+        let store = &self.repo.store;
+        let anchors = store.write_anchor_tree(&manifest_chunk_set(store, &self.manifest)?)?;
+        let tree = store.write_workspace_tree_over(
+            &self.manifest.encode(),
+            anchors,
+            self.start.as_ref(),
+        )?;
+        if self.base_ref_value != Some(tree) {
+            self.repo
+                .cas_workspace(self.base_ref_value.as_ref(), &tree)?;
+            self.base_ref_value = Some(tree);
+        }
+        Ok(())
     }
 
     /// Save any staged mutations, then turn the workspace manifest into a
@@ -3882,7 +4551,8 @@ impl<'r> Transaction<'r> {
     /// An identity git cannot store faithfully (empty name, angle brackets,
     /// control characters) fails with `StoreError::InvalidSignature`
     /// (wrapped in [`GraphError::Store`]) **before** any staged write is
-    /// applied, so a refused commit leaves the workspace as it was.
+    /// applied, so a refused commit leaves the workspace as it was. So does
+    /// a message that is empty or sets an `Acetone-…` trailer.
     pub fn commit(
         self,
         message: &str,
@@ -3922,6 +4592,8 @@ impl<'r> Transaction<'r> {
         if let Some(author) = &author {
             author.validate()?;
         }
+        // So is a message or trailer the commit cannot carry.
+        acetone_store::validate_message(message, trailers)?;
         // Committing advances a branch, so a detached-HEAD worktree cannot
         // commit. Resolve the branch *before* applying staged writes, so a
         // detached commit fails cleanly (`NoCurrentBranch`) without partially
@@ -3974,8 +4646,10 @@ impl<'r> Transaction<'r> {
         self.save_in_place()?;
 
         // Defensive (acetone-mws, m2): a MERGE_HEAD already in the branch tip's
-        // history is stale — a prior completion whose `delete_ref` failed. Do
-        // not add it as a second parent; clear it and commit as an ordinary
+        // history is stale — a prior completion whose `delete_ref` failed. (The
+        // tip is what the workspace started from, or this refused above, and no
+        // merge starts from a commit that has `theirs` already.) Do not add it
+        // as a second parent; clear it and commit as an ordinary
         // single-parent commit.
         let merge_head = match (merge_head, parent) {
             (Some(theirs), Some(tip)) if repo.is_ancestor(&theirs, &tip)? => {
@@ -4068,18 +4742,20 @@ impl<'r> Transaction<'r> {
         }
 
         let manifest_bytes = self.manifest.encode();
-        let anchors = manifest_chunk_set(&repo.store, &self.manifest)?;
-        let summary = summarise(&repo.store, &self.manifest)?;
+        // The workspace anchors this very manifest, unless there is none yet
+        // and the workspace is the branch tip.
+        let base = self.base_ref_value.as_ref().or(parent.as_ref());
+        let anchors = anchor_tree_for(&repo.store, &self.base_hash, &self.manifest, base)?;
         // `ours` (the branch tip) first; a completing merge adds `theirs`.
         let mut parents: Vec<Hash> = parent.into_iter().collect();
         if let Some(theirs) = merge_head {
             parents.push(theirs);
         }
 
-        let mut new_commit = NewCommit::new(&manifest_bytes, &summary, message);
+        let mut new_commit = NewCommit::new(&manifest_bytes, COMMIT_README, message);
         new_commit.trailers = trailers;
         new_commit.parents = &parents;
-        new_commit.anchors = &anchors;
+        new_commit.anchor_tree = anchors;
         if let Some(author) = author {
             new_commit.author = author;
         }
@@ -4174,6 +4850,7 @@ impl<'r> Transaction<'r> {
             "resolving conflicts must stage a write so `conflicts = None` persists"
         );
         self.manifest.conflicts = None;
+        self.takes_a_side = true;
         Ok(count)
     }
 
@@ -4234,7 +4911,10 @@ impl<'r> Transaction<'r> {
                 let labels: Vec<String> = merged.secondary_labels().to_vec();
                 let mut properties: BTreeMap<String, Value> = merged.properties().clone();
                 for name in names {
-                    match source.as_ref().and_then(|s| s.properties().get(*name)) {
+                    match source
+                        .as_ref()
+                        .and_then(|s| crate::constraints::held(s.properties(), name))
+                    {
                         Some(v) => {
                             properties.insert((*name).to_owned(), v.clone());
                         }
@@ -4262,7 +4942,10 @@ impl<'r> Transaction<'r> {
                 };
                 let mut properties: BTreeMap<String, Value> = merged.properties().clone();
                 for name in names {
-                    match source.as_ref().and_then(|s| s.properties().get(*name)) {
+                    match source
+                        .as_ref()
+                        .and_then(|s| crate::constraints::held(s.properties(), name))
+                    {
                         Some(v) => {
                             properties.insert((*name).to_owned(), v.clone());
                         }
@@ -4285,6 +4968,22 @@ impl<'r> Transaction<'r> {
         }
         Ok(())
     }
+}
+
+/// `properties` parted into those with a value and those given as null, or
+/// `None` if none is null.
+fn split_nulls(
+    properties: &BTreeMap<String, Value>,
+) -> Option<(BTreeMap<String, Value>, BTreeMap<String, Value>)> {
+    if !properties.values().any(|value| *value == Value::Null) {
+        return None;
+    }
+    Some(
+        properties
+            .clone()
+            .into_iter()
+            .partition(|(_, value)| *value != Value::Null),
+    )
 }
 
 /// The byte string a bound constrains against, for the inverted-range
@@ -4322,26 +5021,78 @@ pub(crate) fn manifest_chunk_set(
     Ok(set.into_iter().collect())
 }
 
-/// The human-readable summary stored as `README.md` in the commit tree.
-pub(crate) fn summarise(store: &GitStore, manifest: &Manifest) -> Result<String, GraphError> {
-    let snapshot = Snapshot {
-        store,
-        manifest: manifest.clone(),
-        // `summarise` never calls `merge_in_progress`; these are unused
-        // placeholders here.
-        merge_head_ref: WORKTREE_MERGE_HEAD_REF.to_owned(),
-        legacy_merge_head_ref: None,
-    };
-    let nodes = snapshot.count(&manifest.nodes)?;
-    let edges = snapshot.count(&manifest.edges_fwd)?;
-    let labels = snapshot.schema_entries()?.len();
-    Ok(format!(
-        "# acetone graph\n\nThis commit is an [acetone](https://github.com/curvelogic/acetone) \
-         graph version: {nodes} node(s), {edges} relationship(s), {labels} schema entr(y/ies). \
-         The `manifest` file is the machine-readable version record; `chunks/` anchors the \
-         version's data.\n"
-    ))
+/// The anchor tree for `manifest`, whose blob is `manifest_hash`: the tree that
+/// anchors its complete chunk set.
+///
+/// `base` is a commit or workspace tree with most of the same chunks. Its
+/// anchors are changed by what differs between the two manifests, so the cost
+/// follows the size of the change and not that of the graph (ADR-0099). Without
+/// a base, or with one that turns out to be damaged or to anchor something
+/// other than its manifest's chunks, the whole graph is walked.
+fn anchor_tree_for(
+    store: &GitStore,
+    manifest_hash: &Hash,
+    manifest: &Manifest,
+    base: Option<&Hash>,
+) -> Result<Option<AnchorTree>, GraphError> {
+    if let Some(base) = base
+        && let Ok(Some(tree)) = anchor_tree_from(store, manifest_hash, manifest, base)
+    {
+        return Ok(Some(tree));
+    }
+    let anchors = manifest_chunk_set(store, manifest)?;
+    Ok(store.write_anchor_tree(&anchors)?)
 }
+
+/// [`anchor_tree_for`] from the anchors of `base`; `None` if they are not what
+/// they should be.
+fn anchor_tree_from(
+    store: &GitStore,
+    manifest_hash: &Hash,
+    manifest: &Manifest,
+    base: &Hash,
+) -> Result<Option<AnchorTree>, GraphError> {
+    let Some((old_hash, tree)) = store.version_anchors(base)? else {
+        return Ok(None);
+    };
+    if old_hash == *manifest_hash {
+        return Ok(Some(tree));
+    }
+    let old = read_manifest_chunk(store, &old_hash)?;
+    let pair = |a: Option<&MapRoot>, b: Option<&MapRoot>| -> Result<_, GraphError> {
+        let old_root = a.map(|a| a.to_root(old.chunk_params)).transpose()?;
+        let new_root = b.map(|b| b.to_root(manifest.chunk_params)).transpose()?;
+        Ok((old_root, new_root))
+    };
+    let mut maps = vec![
+        pair(Some(&old.schema), Some(&manifest.schema))?,
+        pair(Some(&old.nodes), Some(&manifest.nodes))?,
+        pair(Some(&old.edges_fwd), Some(&manifest.edges_fwd))?,
+        pair(Some(&old.edges_rev), Some(&manifest.edges_rev))?,
+        pair(old.conflicts.as_ref(), manifest.conflicts.as_ref())?,
+    ];
+    let names: BTreeSet<_> = old.indexes.keys().chain(manifest.indexes.keys()).collect();
+    for name in names {
+        maps.push(pair(old.indexes.get(name), manifest.indexes.get(name))?);
+    }
+    let change = chunk_set_change(store, &maps)?;
+    Ok(store.change_anchor_tree(tree, &change.removed, &change.added)?)
+}
+
+fn start_commit(start: Option<&WorkspaceStart>) -> Option<&Hash> {
+    match start {
+        Some(WorkspaceStart::Commit(commit)) => Some(commit),
+        _ => None,
+    }
+}
+
+/// The `README.md` at the root of every commit tree, for whoever browses the
+/// repository with a git tool. It says nothing about this one version: counting
+/// nodes would read the whole graph on every commit (ADR-0099).
+pub(crate) const COMMIT_README: &str = "# acetone graph\n\n\
+    This commit is a version of an [acetone](https://github.com/curvelogic/acetone) graph. \
+    `.acetone/manifest` is its machine-readable record, and `.acetone/chunks/` anchors its \
+    data. Read it with acetone, not by hand: `acetone log`, `acetone query`.\n";
 
 /// A read-only view of one graph version, pinned to its manifest.
 /// Snapshots never observe later writes (MVCC, spec §4).
@@ -4358,7 +5109,7 @@ pub struct Snapshot<'s> {
     /// soundness contract in `exec::store_source`, PR #228 blocker 1). So
     /// the merge-head read is load-bearing, and it must fall back exactly
     /// as [`Repository::merge_head`] does. The repo-less constructors that
-    /// never call `merge_in_progress` (`summarise`, fsck's `new`) pass the
+    /// never call `merge_in_progress` (fsck's `new`) pass the
     /// standalone global name and `None`.
     merge_head_ref: String,
     legacy_merge_head_ref: Option<String>,
@@ -4480,6 +5231,66 @@ impl<'s> Snapshot<'s> {
         }
     }
 
+    /// Point lookup of a relationship.
+    pub fn get_edge(&self, key: &EdgeKey) -> Result<Option<EdgeRecord>, GraphError> {
+        let root = self.root(&self.manifest.edges_fwd)?;
+        match acetone_prolly::get(self.store, &root, &key.encode_fwd()?)? {
+            None => Ok(None),
+            Some(bytes) => Ok(Some(EdgeRecord::decode(&bytes)?)),
+        }
+    }
+
+    /// The keys under which the node that `key` names is stored: `key` itself,
+    /// and any that differ from it only in holding the equal integer or float
+    /// where `def`, its label's definition, declares a `float` key column. More
+    /// than one, or one other than `key` with its floats, dates from before
+    /// writes stored the float (ADR-0116).
+    pub fn stored_node_keys(
+        &self,
+        key: &NodeKey,
+        def: &LabelDef,
+    ) -> Result<Vec<NodeKey>, GraphError> {
+        let mut stored = Vec::new();
+        for spelling in crate::floats::node_spellings(key, def)? {
+            if self.get_node(&spelling)?.is_some() {
+                stored.push(spelling);
+            }
+        }
+        Ok(stored)
+    }
+
+    /// The keys that may name the node that `key` names, stored or not, `key`
+    /// itself first. The others hold the equal integer or float where the label
+    /// declares a `float` key column (ADR-0116); a label that declares none, or
+    /// is not declared, has only `key`.
+    pub fn node_key_spellings(&self, key: &NodeKey) -> Result<Vec<NodeKey>, GraphError> {
+        for entry in self.schema_entries()? {
+            if let SchemaEntry::Label { name, def } = entry
+                && name == key.label()
+            {
+                return crate::floats::node_spellings(key, &def);
+            }
+        }
+        Ok(vec![key.clone()])
+    }
+
+    /// The keys under which the relationship that `key` names is stored, as
+    /// [`Self::stored_node_keys`] is for a node: its discriminator may be the
+    /// equal integer or float where `def` declares it a `float`.
+    pub fn stored_edge_keys(
+        &self,
+        key: &EdgeKey,
+        def: &RelTypeDef,
+    ) -> Result<Vec<EdgeKey>, GraphError> {
+        let mut stored = Vec::new();
+        for spelling in crate::floats::edge_spellings(key, def)? {
+            if self.get_edge(&spelling)?.is_some() {
+                stored.push(spelling);
+            }
+        }
+        Ok(stored)
+    }
+
     /// Stream the raw node-map entries in key order without decoding —
     /// callers decode lazily (e.g. the streaming UNIQUE seed skips
     /// non-unique labels before touching record bytes, ADR-0062).
@@ -4513,13 +5324,116 @@ impl<'s> Snapshot<'s> {
 
     /// All nodes, in key order.
     pub fn nodes(&self) -> Result<Vec<(NodeKey, NodeRecord)>, GraphError> {
-        let root = self.root(&self.manifest.nodes)?;
-        let mut out = Vec::new();
-        for item in acetone_prolly::scan(self.store, &root, ..)? {
+        self.nodes_in_order()?.collect()
+    }
+
+    /// The nodes in key order, each read as it is asked for.
+    pub fn nodes_in_order(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        self.decoded_nodes((Bound::Unbounded, Bound::Unbounded))
+    }
+
+    /// The nodes whose primary label is `label`, in key order, each read as it
+    /// is asked for. A node's key begins with that label, so nothing else is
+    /// read. A node that bears `label` as a secondary one is not among them:
+    /// see [`Self::nodes_bearing`].
+    pub fn nodes_of_label(
+        &self,
+        label: &str,
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        self.decoded_nodes(label_range(label))
+    }
+
+    /// The nodes that bear every one of `labels`, as the primary label or a
+    /// secondary one, each read as it is asked for. No labels means every node.
+    ///
+    /// First come those whose primary label is the first of `labels`, then the
+    /// others, each part in key order. Only a node's record says which
+    /// secondary labels it bears, so the second part passes over every other
+    /// node, but reads no further into its record than those labels
+    /// (ADR-0115). A caller that stops within the first part never starts it.
+    pub fn nodes_bearing<'a>(
+        &'a self,
+        labels: &'a [String],
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + 'a, GraphError>
+    {
+        let bears_all = move |key: &NodeKey, record: &NodeRecord| {
+            labels
+                .iter()
+                .all(|label| label == key.label() || record.secondary_labels().contains(label))
+        };
+        let first = labels.first();
+        let own = match first {
+            Some(first) => label_range(first),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        let before = match &own.0 {
+            Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from.clone()))),
+            _ => None,
+        };
+        let after = match &own.1 {
+            Bound::Excluded(to) => Some((Bound::Included(to.clone()), Bound::Unbounded)),
+            _ => None,
+        };
+        let own = self.decoded_nodes(own)?.filter(move |item| match item {
+            Ok((key, record)) => bears_all(key, record),
+            Err(_) => true,
+        });
+        let others = before
+            .into_iter()
+            .chain(after)
+            // Opened only when the part before it has been read.
+            .flat_map(move |range| {
+                let (entries, failed) = match self.raw_nodes(range) {
+                    Ok(entries) => (Some(entries), None),
+                    Err(e) => (None, Some(Err(e))),
+                };
+                failed.into_iter().chain(entries.into_iter().flatten())
+            })
+            .filter_map(move |item| {
+                let read = |(key, value): (acetone_prolly::Bytes, acetone_prolly::Bytes)| {
+                    let secondary = NodeRecord::decode_secondary_labels(&value)?;
+                    if !first.is_some_and(|first| secondary.contains(first)) {
+                        return Ok(None);
+                    }
+                    let node = (NodeKey::decode(&key)?, NodeRecord::decode(&value)?);
+                    Ok(bears_all(&node.0, &node.1).then_some(node))
+                };
+                item.and_then(read).transpose()
+            });
+        Ok(own.chain(others))
+    }
+
+    /// The nodes with keys in `range`, decoded.
+    fn decoded_nodes(
+        &self,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        Ok(self.raw_nodes(range)?.map(|item| {
             let (key, value) = item?;
-            out.push((NodeKey::decode(&key)?, NodeRecord::decode(&value)?));
-        }
-        Ok(out)
+            Ok((NodeKey::decode(&key)?, NodeRecord::decode(&value)?))
+        }))
+    }
+
+    /// The node-map entries with keys in `range`, as stored.
+    fn raw_nodes(
+        &self,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> Result<
+        impl Iterator<Item = Result<(acetone_prolly::Bytes, acetone_prolly::Bytes), GraphError>> + '_,
+        GraphError,
+    > {
+        let root = self.root(&self.manifest.nodes)?;
+        let range = (
+            range.0.as_ref().map(Vec::as_slice),
+            range.1.as_ref().map(Vec::as_slice),
+        );
+        Ok(acetone_prolly::scan(self.store, &root, range)?
+            .map(|item| item.map_err(GraphError::from)))
     }
 
     /// All edges (from the forward map), in key order.
@@ -4560,6 +5474,12 @@ impl<'s> Snapshot<'s> {
     /// correctness input: a wrong estimate can only pick a slower plan.
     pub fn estimate_nodes(&self) -> Option<usize> {
         let root = self.root(&self.manifest.nodes).ok()?;
+        acetone_prolly::estimate_entries(self.store, &root).ok()
+    }
+
+    /// Roughly how many relationships there are, as [`Self::estimate_nodes`].
+    pub fn estimate_edges(&self) -> Option<usize> {
+        let root = self.root(&self.manifest.edges_fwd).ok()?;
         acetone_prolly::estimate_entries(self.store, &root).ok()
     }
 
@@ -4830,7 +5750,7 @@ mod tests {
     /// main and resolved to theirs: a merge in progress with no conflicts
     /// map and a workspace that differs from the branch tip. Returns
     /// (repo dir guard, repo, main tip, theirs).
-    fn resolved_merge() -> (tempfile::TempDir, Repository, Hash, Hash) {
+    fn conflicted_merge() -> (tempfile::TempDir, Repository, Hash, Hash) {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo =
             Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
@@ -4857,10 +5777,331 @@ mod tests {
             repo.merge("other", "m").expect("merge"),
             crate::merge::MergeOutcome::Conflicts(_)
         ));
+        (dir, repo, ours, theirs)
+    }
+
+    /// [`conflicted_merge`], resolved for `other` and not committed.
+    fn resolved_merge() -> (tempfile::TempDir, Repository, Hash, Hash) {
+        let (dir, repo, ours, theirs) = conflicted_merge();
         repo.resolve_all(ResolveSide::Theirs).expect("resolve");
         assert!(repo.workspace_manifest().expect("ws").conflicts.is_none());
         assert!(repo.is_dirty().expect("dirty"));
         (dir, repo, ours, theirs)
+    }
+
+    /// acetone-rrbj.7: what a merge in progress stands in the way of says so.
+    /// A merge settled for `ours` leaves the workspace as the branch has it,
+    /// so it does not look like uncommitted changes.
+    #[test]
+    fn nothing_starts_over_a_merge_in_progress() {
+        for side in [ResolveSide::Theirs, ResolveSide::Ours] {
+            let (_dir, repo, ours, theirs) = conflicted_merge();
+            repo.create_branch("third", None).expect("branch");
+            let refuses = |when: &str| {
+                for (what, result) in [
+                    ("merge", repo.merge("third", "m").map(|_| ())),
+                    ("merge again", repo.merge("other", "m").map(|_| ())),
+                    ("checkout", repo.checkout_branch("third")),
+                    ("checkout main", repo.checkout_branch("main")),
+                    ("checkout nowhere", repo.checkout_branch("nowhere")),
+                ] {
+                    assert!(
+                        matches!(result, Err(GraphError::MergeInProgress)),
+                        "{what}, {when}: {result:?}"
+                    );
+                }
+                assert_eq!(repo.merge_head().expect("merge head"), Some(theirs));
+            };
+            refuses("in conflict");
+            repo.resolve_all(side).expect("resolve");
+            refuses("resolved");
+            let tx = repo.begin_write().expect("begin");
+            let merged = tx.commit("merged", &[], None).expect("commit");
+            let commit = repo.store.read_commit(&merged).expect("read");
+            assert_eq!(commit.expect("a commit").parents, [ours, theirs]);
+
+            // A commit stopped after it moved the branch leaves the merge head
+            // and the old start behind, and no merge.
+            repo.restart_workspace_at(&ours);
+            repo.store
+                .write_ref(repo.namespace.merge_head_ref(), None, &theirs)
+                .expect("stale");
+            assert!(matches!(
+                repo.checkout_branch("nowhere"),
+                Err(GraphError::NoSuchBranch { .. })
+            ));
+            assert_eq!(repo.merge_head().expect("merge head"), Some(theirs));
+            repo.checkout_branch("third").expect("checkout");
+            assert_eq!(repo.merge_head().expect("merge head"), None);
+            repo.checkout_branch("main").expect("back");
+            repo.merge("third", "m").expect("merge");
+        }
+    }
+
+    /// The merge head of a merge whose commit stopped after it moved the branch
+    /// is cleared by the next commit, an ordinary one: with the write in it, or
+    /// saved before.
+    #[test]
+    fn a_finished_merges_head_is_cleared_by_the_next_commit() {
+        for side in [ResolveSide::Theirs, ResolveSide::Ours] {
+            for save_first in [false, true] {
+                let (_dir, repo, ours, theirs) = conflicted_merge();
+                repo.resolve_all(side).expect("resolve");
+                let tx = repo.begin_write().expect("begin");
+                let merged = tx.commit("merged", &[], None).expect("commit");
+                repo.restart_workspace_at(&ours);
+                repo.store
+                    .write_ref(repo.namespace.merge_head_ref(), None, &theirs)
+                    .expect("stale");
+
+                assert_eq!(repo.merge_ours().expect("ours"), merged);
+                assert!(repo.conflicts().expect("conflicts").is_empty());
+                let mut tx = repo.begin_write().expect("begin");
+                tx.put_node(&node("web9"), &NodeRecord::new([], Default::default()))
+                    .expect("put");
+                if save_first {
+                    tx.save().expect("save");
+                    tx = repo.begin_write().expect("begin");
+                }
+                let next = tx.commit("next", &[], None).expect("commit");
+                let commit = repo.store.read_commit(&next).expect("read");
+                assert_eq!(commit.expect("a commit").parents, [merged]);
+                assert_eq!(repo.merge_head().expect("merge head"), None);
+            }
+        }
+    }
+
+    /// `main` and `other` at a common base, with a node of its own on each
+    /// side when `diverged`, else on `other` alone. `main` is checked out.
+    /// Returns (repo dir guard, repo, main tip, other's tip).
+    fn two_branches(diverged: bool) -> (tempfile::TempDir, Repository, Hash, Hash) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+        let add = |key: &str| {
+            let mut tx = repo.begin_write().expect("begin");
+            tx.put_node(
+                &node(key),
+                &NodeRecord::new([], std::collections::BTreeMap::new()),
+            )
+            .expect("put");
+            tx.commit(key, &[], None).expect("commit")
+        };
+        let base = add("base");
+        repo.create_branch("other", None).expect("branch");
+        repo.checkout_branch("other").expect("checkout");
+        let theirs = add("theirs");
+        repo.checkout_branch("main").expect("checkout");
+        let ours = if diverged { add("ours") } else { base };
+        (dir, repo, ours, theirs)
+    }
+
+    fn crash() -> Result<(), GraphError> {
+        Err(GraphError::MergeState("the test's crash"))
+    }
+
+    /// What every interrupted move must be: named, refused by `commit`, and
+    /// free to discard.
+    fn assert_interrupted(repo: &Repository, head: Hash, at: Hash) {
+        assert_eq!(repo.head_commit().expect("head"), Some(head));
+        assert_eq!(repo.workspace_commit().expect("at"), Some(at));
+        assert!(repo.is_dirty().expect("dirty"));
+        assert!(repo.merge_head().expect("merge head").is_none());
+        let tx = repo.begin_write().expect("begin");
+        assert!(matches!(
+            tx.commit("after a crash", &[], None),
+            Err(GraphError::BranchMoved { .. })
+        ));
+        assert_eq!(repo.head_commit().expect("head"), Some(head));
+    }
+
+    /// acetone-dxhx.8: a clean merge stopped between its two steps must not
+    /// become an ordinary commit that has lost a parent.
+    #[test]
+    fn an_interrupted_clean_merge_is_refused_by_commit_and_finished_by_merging_again() {
+        let (_dir, repo, ours, theirs) = two_branches(true);
+        repo.create_branch("third", None).expect("branch");
+        repo.checkout_branch("third").expect("checkout");
+        let mut tx = repo.begin_write().expect("begin");
+        tx.delete_node(&node("base")).expect("delete");
+        tx.commit("third", &[], None).expect("commit");
+        repo.checkout_branch("main").expect("checkout");
+        repo.merge_with("other", "m", None, crash)
+            .expect_err("crashed");
+        let at = repo.workspace_commit().expect("at").expect("a commit");
+        assert_interrupted(&repo, ours, at);
+        let parents = |id: &Hash| {
+            repo.store
+                .read_commit(id)
+                .expect("read")
+                .expect("c")
+                .parents
+        };
+        assert_eq!(parents(&at), [ours, theirs]);
+
+        // No other version may be merged over it, nor checked out.
+        for refused in [
+            repo.merge("third", "m").map(drop),
+            repo.checkout_branch("other"),
+        ] {
+            assert!(matches!(refused, Err(GraphError::DirtyWorkspace)));
+        }
+
+        let MergeOutcome::Merged(merged) = repo.merge("other", "m").expect("again") else {
+            panic!("a clean merge");
+        };
+        assert_eq!(parents(&merged), [ours, theirs]);
+        assert_eq!(repo.head_commit().expect("head"), Some(merged));
+        assert_eq!(repo.workspace_commit().expect("at"), None);
+        assert!(!repo.is_dirty().expect("dirty"));
+        for key in ["base", "ours", "theirs"] {
+            let snap = repo.snapshot("main").expect("snapshot");
+            assert!(snap.get_node(&node(key)).expect("get").is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn an_interrupted_fast_forward_is_finished_by_merging_again() {
+        let (_dir, repo, ours, theirs) = two_branches(false);
+        repo.merge_with("other", "m", None, crash)
+            .expect_err("crashed");
+        assert_interrupted(&repo, ours, theirs);
+        assert!(matches!(
+            repo.merge("other", "m").expect("again"),
+            MergeOutcome::FastForward(at) if at == theirs
+        ));
+        assert_eq!(repo.head_commit().expect("head"), Some(theirs));
+        assert!(!repo.is_dirty().expect("dirty"));
+    }
+
+    /// A merge head that a finished merge left behind does not hide the state.
+    #[test]
+    fn an_interrupted_merge_after_a_stale_merge_head_is_still_finished() {
+        for diverged in [true, false] {
+            // `main` is at a finished merge of `first`, and `other` is ahead of
+            // it.
+            let (_dir, repo, before, first) = two_branches(true);
+            let merged = match repo.merge("other", "first").expect("merge") {
+                MergeOutcome::Merged(commit) => commit,
+                other => panic!("{other:?}"),
+            };
+            let add = |key: &str| {
+                let mut tx = repo.begin_write().expect("begin");
+                let record = NodeRecord::new([], std::collections::BTreeMap::new());
+                tx.put_node(&node(key), &record).expect("put");
+                tx.commit(key, &[], None).expect("commit")
+            };
+            repo.checkout_branch("other").expect("checkout");
+            repo.merge("main", "level").expect("fast-forward");
+            let theirs = add("ahead");
+            repo.checkout_branch("main").expect("checkout");
+            let ours = if diverged {
+                // Another finished merge of `first`, on a commit of its own.
+                let mine = add("mine");
+                let manifest = repo.manifest_at_commit(&mine).expect("manifest");
+                let again = repo
+                    .write_merge_commit(&manifest, &[mine, first], "again", Signature::default())
+                    .expect("merge commit");
+                repo.store
+                    .write_ref("refs/heads/main", Some(&mine), &again)
+                    .expect("main");
+                repo.restart_workspace_at(&mine);
+                again
+            } else {
+                repo.restart_workspace_at(&before);
+                merged
+            };
+            // What a commit leaves that stops once it has moved the branch.
+            repo.store
+                .write_ref(repo.namespace.merge_head_ref(), None, &first)
+                .expect("a stale merge head");
+            repo.merge_with("other", "m", None, crash)
+                .expect_err("crashed");
+            let at = repo.workspace_commit().expect("at").expect("a commit");
+            assert_eq!(at == theirs, !diverged, "a fast-forward goes to theirs");
+            assert_interrupted(&repo, ours, at);
+            repo.merge("other", "m").expect("again");
+            assert!(!repo.is_dirty().expect("dirty"));
+        }
+    }
+
+    #[test]
+    fn an_interrupted_merge_into_a_branch_with_no_commits_is_finished_by_merging_again() {
+        let (_dir, repo, _, theirs) = two_branches(false);
+        repo.store
+            .set_head("HEAD", "refs/heads/new")
+            .expect("unborn");
+        repo.discard_workspace().expect("the empty graph");
+        repo.merge_with("other", "m", None, crash)
+            .expect_err("crashed");
+        assert_eq!(repo.head_commit().expect("head"), None);
+        assert_eq!(repo.workspace_commit().expect("at"), Some(theirs));
+        let tx = repo.begin_write().expect("begin");
+        assert!(matches!(
+            tx.commit("after a crash", &[], None),
+            Err(GraphError::BranchMoved { .. })
+        ));
+        repo.merge("other", "m").expect("again");
+        assert_eq!(repo.head_commit().expect("head"), Some(theirs));
+        assert!(!repo.is_dirty().expect("dirty"));
+    }
+
+    #[test]
+    fn an_interrupted_checkout_is_finished_by_checking_out_again() {
+        let (_dir, repo, ours, theirs) = two_branches(true);
+        repo.checkout_branch_with("other", crash)
+            .expect_err("crashed");
+        assert_interrupted(&repo, ours, theirs);
+        repo.checkout_branch("other").expect("again");
+        assert_eq!(repo.head_commit().expect("head"), Some(theirs));
+        assert_eq!(repo.workspace_commit().expect("at"), None);
+    }
+
+    /// Any interrupted move can be given up instead; and work written on top of
+    /// one is uncommitted work, which nothing takes for an interrupted move.
+    #[test]
+    fn an_interrupted_merge_can_be_discarded_and_a_write_over_it_is_kept() {
+        let (_dir, repo, ours, _) = two_branches(true);
+        repo.merge_with("other", "m", None, crash)
+            .expect_err("crashed");
+        assert!(repo.discard_workspace().expect("discard"));
+        assert_eq!(repo.head_commit().expect("head"), Some(ours));
+        assert!(!repo.is_dirty().expect("dirty"));
+
+        repo.merge_with("other", "m", None, crash)
+            .expect_err("crashed");
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(
+            &node("mine"),
+            &NodeRecord::new([], std::collections::BTreeMap::new()),
+        )
+        .expect("put");
+        tx.save().expect("save");
+        assert_eq!(repo.workspace_commit().expect("at"), None);
+        assert!(matches!(
+            repo.merge("other", "m"),
+            Err(GraphError::DirtyWorkspace)
+        ));
+        let snap = repo.workspace_snapshot().expect("snapshot");
+        assert!(snap.get_node(&node("mine")).expect("get").is_some());
+    }
+
+    /// A branch moved forward under an unchanged workspace is not a merge to
+    /// finish: merging what the branch already has would leave the workspace
+    /// behind.
+    #[test]
+    fn a_workspace_behind_its_branch_is_not_an_interrupted_merge() {
+        let (_dir, repo, ours, theirs) = two_branches(false);
+        repo.store
+            .write_ref("refs/heads/main", Some(&ours), &theirs)
+            .expect("move the branch");
+        assert_eq!(repo.workspace_commit().expect("at"), Some(ours));
+        assert!(matches!(
+            repo.merge(&ours.to_hex(), "m"),
+            Err(GraphError::DirtyWorkspace)
+        ));
+        repo.discard_workspace().expect("discard");
+        assert_eq!(repo.workspace_commit().expect("at"), None);
     }
 
     /// acetone-d5is.11: a crash after `abort_merge`'s first two steps over
@@ -4882,6 +6123,15 @@ mod tests {
             Err(GraphError::MergeInProgress)
         ));
         assert_eq!(repo.head_commit().expect("head"), Some(ours));
+        for refused in [
+            repo.checkout_branch("other"),
+            repo.merge("other", "m").map(|_| ()),
+        ] {
+            assert!(
+                matches!(refused, Err(GraphError::MergeInProgress)),
+                "{refused:?}"
+            );
+        }
 
         repo.abort_merge().expect("abort finishes");
         assert!(!repo.is_dirty().expect("dirty"));

@@ -28,6 +28,8 @@
 //! child's actual content on every read ([`Located::read`]), so a
 //! wrong-but-well-formed node yields `Corrupt`, not a wrong answer.
 
+use std::ops::Range;
+
 use acetone_store::{Bytes, ChunkStore, Hash};
 
 use crate::Root;
@@ -78,33 +80,56 @@ fn corrupt(reason: impl Into<String>) -> ProllyError {
     ProllyError::corrupt("tree node", reason)
 }
 
-/// Slice `n` bytes off the front of the chunk at `*pos`, zero-copy.
-/// Allocation-free and bounded by the actual input, whatever lengths the
-/// chunk declares.
-fn take(data: &Bytes, pos: &mut usize, n: usize) -> Result<Bytes, ProllyError> {
-    let end = pos
-        .checked_add(n)
-        .ok_or_else(|| corrupt("length overflow"))?;
-    if end > data.len() {
-        return Err(corrupt("truncated node"));
+/// Step over the next `n` bytes of the chunk at `*pos`, returning where they
+/// are. Bounded by the actual input, whatever lengths the chunk declares.
+#[inline]
+fn advance(data: &[u8], pos: &mut usize, n: usize) -> Result<Range<usize>, ProllyError> {
+    let start = *pos;
+    match start.checked_add(n) {
+        Some(end) if end <= data.len() => {
+            *pos = end;
+            Ok(start..end)
+        }
+        Some(_) => Err(corrupt("truncated node")),
+        None => Err(corrupt("length overflow")),
     }
-    let slice = data.slice(*pos..end);
-    *pos = end;
-    Ok(slice)
 }
 
-fn take_u8(data: &Bytes, pos: &mut usize) -> Result<u8, ProllyError> {
-    Ok(take(data, pos, 1)?[0])
+#[inline]
+fn take_u8(data: &[u8], pos: &mut usize) -> Result<u8, ProllyError> {
+    Ok(data[advance(data, pos, 1)?][0])
 }
 
-fn take_u32(data: &Bytes, pos: &mut usize) -> Result<u32, ProllyError> {
-    let b = take(data, pos, 4)?;
-    Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+#[inline]
+fn take_u32(data: &[u8], pos: &mut usize) -> Result<u32, ProllyError> {
+    match data[*pos..].first_chunk() {
+        Some(bytes) => {
+            *pos += bytes.len();
+            Ok(u32::from_be_bytes(*bytes))
+        }
+        None => Err(corrupt("truncated node")),
+    }
 }
 
-/// Decode one node, validating that its level tag equals `expect_level`
-/// (the level the parent — or the root descriptor — says it is at).
-pub(crate) fn decode_node(data: &Bytes, expect_level: u8) -> Result<Node, ProllyError> {
+/// Where one entry of a node lies in its chunk.
+struct EntryAt {
+    key: Range<usize>,
+    /// A leaf entry's value, or the bytes of an inner entry's child hash.
+    rest: Range<usize>,
+}
+
+/// Step through every entry of a node, validating the whole of it: that its
+/// level tag equals `expect_level` (the level the parent, or the root
+/// descriptor, says it is at), its framing, and that its keys ascend.
+///
+/// `each` may stop the walk only by failing, so whoever returns `Ok` has seen
+/// a sound node.
+#[inline]
+fn walk_node(
+    data: &[u8],
+    expect_level: u8,
+    mut each: impl FnMut(EntryAt) -> Result<(), ProllyError>,
+) -> Result<(), ProllyError> {
     let mut pos = 0usize;
     let level = take_u8(data, &mut pos)?;
     if level != expect_level {
@@ -113,46 +138,66 @@ pub(crate) fn decode_node(data: &Bytes, expect_level: u8) -> Result<Node, Prolly
         )));
     }
     let count = take_u32(data, &mut pos)? as usize;
-    let node = if level == 0 {
-        let mut entries: Vec<(Bytes, Bytes)> = Vec::new();
-        for _ in 0..count {
-            let klen = take_u32(data, &mut pos)? as usize;
-            let key = take(data, &mut pos, klen)?;
-            let vlen = take_u32(data, &mut pos)? as usize;
-            let value = take(data, &mut pos, vlen)?;
-            if let Some((prev, _)) = entries.last()
-                && prev.as_ref() >= key.as_ref()
-            {
-                return Err(corrupt("leaf keys not strictly ascending"));
-            }
-            entries.push((key, value));
+    if level > 0 && count == 0 {
+        return Err(corrupt("empty inner node"));
+    }
+    let mut before: Option<Range<usize>> = None;
+    for _ in 0..count {
+        let klen = take_u32(data, &mut pos)? as usize;
+        let key = advance(data, &mut pos, klen)?;
+        let len = match level {
+            0 => take_u32(data, &mut pos)? as usize,
+            _ => take_u8(data, &mut pos)? as usize,
+        };
+        let rest = advance(data, &mut pos, len)?;
+        if before.is_some_and(|before| data[before] >= data[key.clone()]) {
+            return Err(corrupt(match level {
+                0 => "leaf keys not strictly ascending",
+                _ => "inner keys not strictly ascending",
+            }));
         }
-        Node::Leaf(entries)
-    } else {
-        if count == 0 {
-            return Err(corrupt("empty inner node"));
-        }
-        let mut refs: Vec<NodeRef> = Vec::new();
-        for _ in 0..count {
-            let klen = take_u32(data, &mut pos)? as usize;
-            let last_key = take(data, &mut pos, klen)?;
-            let hlen = take_u8(data, &mut pos)? as usize;
-            let hash_bytes = take(data, &mut pos, hlen)?;
-            let hash = Hash::from_bytes(&hash_bytes)
-                .map_err(|e| corrupt(format!("bad child hash: {e}")))?;
-            if let Some(prev) = refs.last()
-                && prev.last_key.as_ref() >= last_key.as_ref()
-            {
-                return Err(corrupt("inner keys not strictly ascending"));
-            }
-            refs.push(NodeRef { last_key, hash });
-        }
-        Node::Inner(refs)
-    };
+        before = Some(key.clone());
+        each(EntryAt { key, rest })?;
+    }
     if pos != data.len() {
         return Err(corrupt("trailing bytes after declared entries"));
     }
-    Ok(node)
+    Ok(())
+}
+
+fn child_hash(bytes: &[u8]) -> Result<Hash, ProllyError> {
+    Hash::from_bytes(bytes).map_err(|e| corrupt(format!("bad child hash: {e}")))
+}
+
+/// Decode one node, validating it as [`walk_node`] does.
+pub(crate) fn decode_node(data: &Bytes, expect_level: u8) -> Result<Node, ProllyError> {
+    if expect_level == 0 {
+        let mut entries: Vec<(Bytes, Bytes)> = Vec::new();
+        walk_node(data, 0, |at| {
+            entries.push((data.slice(at.key), data.slice(at.rest)));
+            Ok(())
+        })?;
+        return Ok(Node::Leaf(entries));
+    }
+    let mut refs: Vec<NodeRef> = Vec::new();
+    walk_node(data, expect_level, |at| {
+        refs.push(NodeRef {
+            last_key: data.slice(at.key),
+            hash: child_hash(&data[at.rest])?,
+        });
+        Ok(())
+    })?;
+    Ok(Node::Inner(refs))
+}
+
+/// What a node says about one key.
+pub(crate) enum Found {
+    /// The key's value, from a leaf.
+    Value(Bytes),
+    /// The child whose range holds the key.
+    Child(Located),
+    /// The key is not in this tree.
+    Nothing,
 }
 
 /// Decode a chunk against its *own* level tag, with no claim about where
@@ -219,14 +264,76 @@ impl Located {
     ///   dangling reference is detected, never followed silently);
     /// - it lies where the tree says ([`Located::position_fault`]).
     pub(crate) fn read<S: ChunkStore>(&self, store: &S) -> Result<Node, ProllyError> {
-        let hash = self.hash;
-        let data = store
-            .get(&hash)?
-            .ok_or(ProllyError::MissingChunk { hash })?;
+        let data = self.fetch(store)?;
         let node = decode_node(&data, self.level)?;
-        match self.position_fault(self.level, node.first_key(), node.last_key()) {
-            None => Ok(node),
-            Some(fault) => Err(corrupt(format!("chunk {hash} {fault}"))),
+        self.check_position(node.first_key(), node.last_key())?;
+        Ok(node)
+    }
+
+    /// Look `key` up in the node, making every check [`Located::read`] makes
+    /// but keeping only the entry asked for. Decoding a node whole costs
+    /// several times as much, which a point lookup pays at every level.
+    pub(crate) fn find<S: ChunkStore>(&self, store: &S, key: &[u8]) -> Result<Found, ProllyError> {
+        let data = self.fetch(store)?;
+        let mut first: Option<Range<usize>> = None;
+        let mut last: Option<Range<usize>> = None;
+        // The entry sought: in a leaf the one with this key, in an inner node
+        // the first that ends at it or later. And the key before that entry.
+        let mut hit: Option<EntryAt> = None;
+        let mut before_hit: Option<Range<usize>> = None;
+        // Whether bytes are a hash turns on how many there are, so one check
+        // does for all of that length.
+        let mut hash_len = None;
+        walk_node(&data, self.level, |at| {
+            if self.level > 0 && hash_len != Some(at.rest.len()) {
+                child_hash(&data[at.rest.clone()])?;
+                hash_len = Some(at.rest.len());
+            }
+            if first.is_none() {
+                first = Some(at.key.clone());
+            }
+            let before = last.replace(at.key.clone());
+            if hit.is_none() && data[at.key.clone()] >= *key {
+                before_hit = before;
+                hit = Some(at);
+            }
+            Ok(())
+        })?;
+        let bytes = |at: Option<Range<usize>>| at.map(|at| &data[at]);
+        self.check_position(bytes(first), bytes(last))?;
+        let Some(hit) = hit else {
+            return Ok(Found::Nothing);
+        };
+        if self.level == 0 {
+            return Ok(match data[hit.key] == *key {
+                true => Found::Value(data.slice(hit.rest)),
+                false => Found::Nothing,
+            });
+        }
+        Ok(Found::Child(Located {
+            hash: child_hash(&data[hit.rest])?,
+            level: self.level - 1,
+            last_key: Some(data.slice(hit.key)),
+            min_key: match before_hit {
+                Some(before) => Some(data.slice(before)),
+                None => self.min_key.clone(),
+            },
+        }))
+    }
+
+    fn fetch<S: ChunkStore>(&self, store: &S) -> Result<Bytes, ProllyError> {
+        let hash = self.hash;
+        store.get(&hash)?.ok_or(ProllyError::MissingChunk { hash })
+    }
+
+    fn check_position(
+        &self,
+        first_key: Option<&[u8]>,
+        last_key: Option<&[u8]>,
+    ) -> Result<(), ProllyError> {
+        match self.position_fault(self.level, first_key, last_key) {
+            None => Ok(()),
+            Some(fault) => Err(corrupt(format!("chunk {} {fault}", self.hash))),
         }
     }
 
@@ -309,6 +416,8 @@ pub(crate) fn encode_inner_entry(
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     fn hash(byte: u8) -> Hash {
@@ -443,5 +552,92 @@ mod tests {
         chunk.push(5); // hlen: not a valid digest width
         chunk.extend_from_slice(&[0xaa; 5]);
         assert!(decode_node(&Bytes::from(chunk), 1).is_err());
+    }
+
+    /// A store of one chunk.
+    struct One(Bytes);
+
+    impl ChunkStore for One {
+        fn put(&self, _: &[u8]) -> Result<Hash, acetone_store::StoreError> {
+            unreachable!("nothing is written")
+        }
+        fn get(&self, _: &Hash) -> Result<Option<Bytes>, acetone_store::StoreError> {
+            Ok(Some(self.0.clone()))
+        }
+        fn max_chunk_size(&self) -> u64 {
+            u64::MAX
+        }
+    }
+
+    /// What `find` should say of `key`, from the node decoded whole.
+    fn found_by_reading(at: &Located, node: &Node, key: &[u8]) -> String {
+        match node {
+            Node::Leaf(entries) => match entries.iter().find(|(k, _)| k == key) {
+                Some((_, value)) => format!("value {value:?}"),
+                None => "nothing".to_owned(),
+            },
+            Node::Inner(refs) => match refs.iter().position(|r| r.last_key >= key) {
+                Some(index) => format!("child {:?}", at.child(refs, index)),
+                None => "nothing".to_owned(),
+            },
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2048))]
+
+        /// `find` refuses exactly the chunks `read` refuses, for the same
+        /// reason, and otherwise says what the whole node says.
+        #[test]
+        fn find_agrees_with_read(
+            level in 0u8..3,
+            keys in proptest::collection::btree_set(proptest::collection::vec(0u8..4, 0..4), 0..12),
+            damage in proptest::option::of((any::<proptest::sample::Index>(), any::<u8>())),
+            cut in proptest::option::weighted(0.1, any::<proptest::sample::Index>()),
+            swap in proptest::bool::weighted(0.1),
+            last_key in proptest::option::weighted(0.2, proptest::collection::vec(0u8..4, 0..4)),
+            min_key in proptest::option::weighted(0.2, proptest::collection::vec(0u8..4, 0..4)),
+            expect_level in proptest::option::weighted(0.1, 0u8..3),
+            sought in proptest::collection::vec(0u8..4, 0..4),
+        ) {
+            let mut keys: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+            if swap {
+                keys.reverse();
+            }
+            let mut chunk = match level {
+                0 => leaf_chunk(&keys.iter().map(|k| (*k, &b"value"[..])).collect::<Vec<_>>()),
+                _ => {
+                    let refs: Vec<_> = (1..).zip(&keys).map(|(n, k)| (*k, hash(n))).collect();
+                    inner_chunk(level, &refs)
+                }
+            };
+            if let Some((at, byte)) = damage {
+                let at = at.index(chunk.len());
+                chunk[at] = byte;
+            }
+            if let Some(cut) = cut {
+                chunk.truncate(cut.index(chunk.len()));
+            }
+            let store = One(Bytes::from(chunk));
+            let at = Located {
+                hash: hash(9),
+                level: expect_level.unwrap_or(level),
+                last_key: last_key.map(Bytes::from),
+                min_key: min_key.map(Bytes::from),
+            };
+            let read = at
+                .read(&store)
+                .map(|node| found_by_reading(&at, &node, &sought))
+                .map_err(|e| e.to_string());
+            let found = at
+                .find(&store, &sought)
+                .map(|found| match found {
+                    Found::Value(value) => format!("value {value:?}"),
+                    Found::Child(child) => format!("child {child:?}"),
+                    Found::Nothing => "nothing".to_owned(),
+                })
+                .map_err(|e| e.to_string());
+            prop_assert_eq!(read, found);
+        }
     }
 }

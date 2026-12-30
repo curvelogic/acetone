@@ -332,6 +332,23 @@ fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
                     }
                     push_field(&mut key, edge)?;
                 }
+                GraphViolation::StaleKey { node, declared, .. } => {
+                    // 6: a node written under a different key declaration
+                    // from the merged one (ADR-0096). Shaped like tag 5, and
+                    // a marker only: `format_version` stays 1.
+                    key.push(6);
+                    match declared {
+                        Some(names) => {
+                            key.push(1);
+                            push_field(&mut key, &(names.len() as u64).to_be_bytes())?;
+                            for name in names {
+                                push_field(&mut key, name.as_bytes())?;
+                            }
+                        }
+                        None => key.push(0),
+                    }
+                    push_field(&mut key, node)?;
+                }
                 GraphViolation::UniqueViolation {
                     label,
                     property,
@@ -506,6 +523,23 @@ mod tests {
             property: "name".into(),
         });
         assert_ne!(entry_key(&a), entry_key(&b));
+
+        // Stale keys differ by the declared key, however its names split.
+        let stale = |declared: Option<&[&str]>| {
+            entry_key(&MergeConflict::Graph(GraphViolation::StaleKey {
+                node: vec![7],
+                declared: declared.map(|names| names.iter().map(|n| (*n).to_owned()).collect()),
+                minted: None,
+            }))
+        };
+        let keys = [
+            stale(None),
+            stale(Some(&["ab"])),
+            stale(Some(&["a", "b"])),
+            stale(Some(&["b", "a"])),
+        ];
+        let distinct: std::collections::BTreeSet<_> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len());
     }
 
     /// A cell conflict and a graph violation on the same key stay distinct,

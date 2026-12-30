@@ -44,6 +44,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod chunk_change;
 mod chunker;
 mod diff;
 mod error;
@@ -56,6 +57,7 @@ mod walk;
 
 pub use acetone_store::{Bytes, Hash};
 
+pub use chunk_change::{ChunkSetChange, chunk_set_change};
 pub use chunker::{ChunkParams, MAX_CHUNK_MAX_BYTES};
 pub use diff::{Diff, DiffEntry, diff};
 pub use error::ProllyError;
@@ -63,7 +65,7 @@ pub use merge::{Conflict, MergeOutcome, merge};
 pub use scan::{Scan, scan, scan_rev};
 pub use tree::{apply_batch, apply_batch_recording, build_sorted, bulk_load, empty, get};
 pub use verify::{ChunkFault, ChunkFaultKind, verify_reachable};
-pub use walk::{collect_reachable_chunks, estimate_entries, reachable_chunks};
+pub use walk::{ChunkWalker, collect_reachable_chunks, estimate_entries, reachable_chunks};
 
 /// Maximum tree height (levels). Fan-out keeps real trees in single
 /// digits; the bound exists so descents over hostile roots terminate.

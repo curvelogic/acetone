@@ -3,7 +3,10 @@
 *Status: accepted (agent decision per the mid-phase decision rule; the
 security-model principles were discussed with Greg in-session 2026-08-06
 and are recorded on `acetone-pz0k`; flagged for Phase 11 boundary review)
-· Date: 2026-08-06 · Bead: acetone-pz0k*
+· Date: 2026-08-06 · Bead: acetone-pz0k ·
+Amended by: ADR-0105 (the JSON form of values in rows), ADR-0108 (memory
+per query), ADR-0113 (what a request may say), ADR-0117 (a write that cannot
+be answered; the drain)*
 
 ## Context
 
@@ -59,8 +62,9 @@ already have as a process, and removes the temptation to add any.*
    `fsck`, `export` (streamed out). The CLI's one-process-per-command
    behaviours (advisories, typed errors, exit-status semantics) map
    1:1; nothing exists over the wire that the CLI cannot do.
-6. **Concurrency and budgets.** Each request runs under the per-query
-   budgets the CLI applies (deterministic caps + wall-clock; daemon
+6. **Concurrency and budgets.** *(Amended by ADR-0090, which adds bounds on
+   payloads, large frames and slow peers.)* Each request runs under the
+   per-query budgets the CLI applies (deterministic caps + wall-clock; daemon
    wall-clock default matches the CLI's 60 s). **Two independent
    bounds**: `--max-concurrent` (default **4**) bounds simultaneous
    query *execution*, and a fixed connection cap (256) bounds *open
@@ -72,7 +76,9 @@ already have as a process, and removes the temptation to add any.*
    long-lived process does not return that peak to the OS the way
    process-per-command does — so the worst case at `--max-concurrent`
    is that peak *summed*. The daemon therefore caps result rows at
-   **100,000** (well below the library default of 1,000,000); the host,
+   **100,000** (well below the library default of 1,000,000) *(ADR-0104:
+   that counts the rows returned; a memory limit bounds the rest, 1 GiB for
+   each query by ADR-0108)*; the host,
    which owns admission, sets the concurrency. A truly incremental
    (non-materialising) result path is future work if the ceiling binds.
 7. **Lifecycle.** The host starts and stops the daemon. On start: bind
@@ -89,10 +95,10 @@ already have as a process, and removes the temptation to add any.*
    under `SIGKILL` the leftover is reclaimed on the next start. A
    graceful `SIGTERM` drain (stop accepting, finish in-flight, unlink)
    is a refinement for a later unit, not relied on for correctness. The
-   host owns the socket path, so a *non-socket* file left there is the
-   host's mistake; reclaim only unlinks an endpoint no live process is
-   serving. Both read and write on a connection carry the same idle
-   timeout (default 30 s, overridable by `ACETONE_SERVE_IO_TIMEOUT_SECS`)
+   host owns the socket path; a file there that is not a socket is
+   refused and kept (ADR-0090), and reclaim only unlinks an endpoint no
+   live process is serving. Both read and write on a connection carry the
+   same idle timeout (default 30 s, overridable by `ACETONE_SERVE_IO_TIMEOUT_SECS`)
    — the write half is what stops a slow *reader* from starving a query
    permit while its result streams out.
 8. **Stale writer-lock recovery — deliberate, narrow (future unit).**

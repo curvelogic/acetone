@@ -18,14 +18,15 @@ A quick index:
 
 | Symptom | Section |
 |---|---|
-| Writes fail with a lock error; reads fine | [Stale writer lock](#a-stale-writer-lock) |
+| Writes fail with a lock error; reads work | [Stale writer lock](#a-stale-writer-lock) |
 | A query fails with an object-store error | [Corrupt object](#a-corrupt-object) |
+| `fsck` names a file under `objects/pack` | [Damaged pack file](#a-damaged-pack-file) |
 | `fsck` says a chunk is absent from the store | [Missing object](#a-missing-object) |
 | `fsck` says a map is not the canonical tree | [Map not in canonical form](#a-map-not-in-canonical-form) |
 | `fsck` says an index or `edges_rev` disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
 | `fsck` reports a ref/commit error or advisory | [Damaged refs](#damaged-refs) |
 | `status` suddenly says `(no commits yet)` | [HEAD names a missing branch](#head-names-a-branch-that-does-not-exist) |
-| Dirty with changes you never made, after a crash | [Interrupted checkout](#an-interrupted-checkout) |
+| `status` says the workspace is at another commit | [Interrupted checkout or merge](#an-interrupted-checkout-or-merge) |
 | You committed (or wrote) something you regret | [Undoing changes](#undoing-changes-the-happy-side-of-the-runbook) |
 | `gc` refuses to run | [gc refuses while worktrees exist](#gc-refuses-while-linked-worktrees-exist) |
 | Preparing for all of the above | [Backup and restore](#backup-and-restore) |
@@ -34,7 +35,7 @@ A quick index:
 
 Three rules before touching a repository you suspect is damaged:
 
-1. **Stop the writers.** acetone is single-writer per repository; most of the
+1. **Stop the writers**, in every worktree; most of the
    states below are made worse only by more writes. Reads are almost never
    dangerous — diagnose freely.
 2. **Copy the repository first.** An acetone repository is one directory.
@@ -52,14 +53,24 @@ valid, and the repository's consistency properties hold. Findings come in two
 severities:
 
 - **`[error]`** — the version is damaged: some data cannot be read back
-  faithfully. `fsck` exits non-zero.
+  faithfully. `fsck` exits 4.
 - **`[advisory]`** — a consistency property is violated but the data is
-  structurally intact (for example, a node breaching a declared constraint,
+  structurally intact (for example, a node breaching a declared constraint
+  or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
   or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
+
+A check that needs a damaged map does not run, and an advisory names it. Once
+the damage is repaired, run `fsck` again: there may be more to find. A check
+that fails to run for any other reason is an error.
+
+`fsck` lists the first 20 findings of a kind in a map and counts the rest in one
+line, which names the first version it leaves out. The totals at the end include
+those it counted.
 
 Error findings you may meet, and where this chapter handles them: a manifest
 that is missing or does not decode, a ref whose target is not a readable
-acetone commit ([damaged refs](#damaged-refs)), a chunk that is absent
+acetone commit ([damaged refs](#damaged-refs)), a
+[damaged pack file](#a-damaged-pack-file), a chunk that is absent
 ([missing object](#a-missing-object)) or unreadable
 ([corrupt object](#a-corrupt-object)), a map whose stored tree is not the
 canonical tree for its contents
@@ -68,69 +79,123 @@ canonical tree for its contents
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
-The advisory kinds are constraint breaches and "nothing to verify" refs.
+So is a chunk that its version does not anchor (*incomplete anchor tree*): it is
+still there, but a `git gc` could delete it. Run `acetone reindex` for one in the
+workspace, `acetone migrate` for one in a commit.
+The advisory kinds are constraint breaches, nodes that contradict their label's
+key, relationships
+[without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
+their type declares, and "nothing to verify" refs.
 
 ## A stale writer lock
 
-**Symptom.** Every write fails after a ~5 second pause; reads work
+**Symptom.** Commands that write fail at once, and go on failing; reads work
 normally:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-error: git backend error while locking refs for compare-and-swap: The lock for resource '/srv/registry/acetone-refs' could not be obtained after 5.00s after 26 attempt(s). The lockfile at '/srv/registry/acetone-refs.lock' might need manual deletion.
+error: repository is locked by another writer (pid=15145 unix-time=1798600556 start=31071); if that process is dead, remove /srv/registry/acetone-writer.lock manually
 ```
 
-**What happened.** All acetone writers on a repository are serialised
-through one lock file, `acetone-refs.lock`, in the repository's git
-directory. It is held only for the duration of one ref update and removed
-when the writer finishes — unless the writer was killed while holding it
-(SIGKILL, power loss, a container evicted mid-write). The stale file then
-makes every subsequent write back off for about five seconds and fail,
-rather than hang or corrupt anything.
+**What happened.** A command that writes holds a lock file,
+`acetone-writer.lock`, in its worktree's git directory until it finishes
+([The writer lock](../working/maintenance-and-migration.md#the-writer-lock)).
+If it is stopped first (Ctrl-C, a kill, power loss, a container evicted
+mid-write), the file stays. Here an `import` was killed.
 
-**Diagnosis.** Reads are never blocked by this lock, so the repository is
-fully inspectable:
+**Diagnosis.** The error names the holder. `pid` is its process id, and
+`unix-time` is when it took the lock, in seconds since 1970. See when the lock
+was taken, and whether that process exists and when it started:
 
 ```console
-$ acetone query 'MATCH (s:Service {name: "billing"}) RETURN s.version'
-┌───────────┐
-│ s.version │
-├───────────┤
-│ 7.0.2     │
-└───────────┘
-1 row
-$ acetone status
-On branch main
-HEAD: 26405c52d75030aa4c20b862af6f12aa0f354eb3
-workspace: clean
-nodes: 12, edges: 15, schema entries: 7
+$ date -u -d @1798600556
+Wed Dec 30 03:15:56 UTC 2026
+$ TZ=UTC ps -o pid,lstart,args -p 15145
+  PID                  STARTED COMMAND
 ```
 
-Confirm the lock file exists and that **no acetone process is still
-running** against this repository (`ps` / your process supervisor). A live
-writer legitimately holds the lock for milliseconds; the stale case is a
-lock file with no living owner.
+(On macOS, the first is `date -u -r 1798600556`.)
 
-**Recovery.** Once you are sure no acetone process is running against the
-repository, delete the file and retry:
+- **No such process**, as here: the lock is stale, if you looked in the right
+  place. A process id means something only on the machine, and inside the
+  container, that gave it out. If the repository is shared with another
+  container or another machine, look there too: a writer that is alive in one
+  container is invisible from the next.
+- **A process that started after the lock was taken**: the writer died and its
+  id was given out again, whatever the new process is. The lock is stale.
+- **A process that started before**, and is acetone or a program that uses it:
+  it is a live writer. Wait for it and try again. A large `import`, a `gc` or a
+  `migrate` can take minutes.
+- **A process that started before, and is something else**: the id was given out
+  somewhere else, by another container or another machine. Look for the writer
+  there.
+
+`status`, `fsck` and queries take no lock, so you can look at the graph
+meanwhile.
+
+**Recovery.** When you are sure that the writer is dead, delete the file the
+error names:
 
 ```console
-$ rm /srv/registry/acetone-refs.lock
-$ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-1 property set
+$ rm /srv/registry/acetone-writer.lock
 ```
 
-This is safe because the lock only serialises writers; it protects no data
-itself. Ref updates are atomic compare-and-swap operations underneath, so
-even the killed writer left either the old state or the new state — never
-half of each.
+Never do this while the writer may be alive: the next command would write
+beside it, and the workspace would keep the changes of only one of them.
 
-For a repository operated through linked git worktrees, the lock lives in
-the **common** (main) git directory, not the per-worktree one.
+The file protects the graph but holds none of it, and every step a writer takes
+is a single update that either happened or did not, so nothing is left half
+written. What the stopped command had finished is still there. Look at
+`status`, then:
 
-**Prevention.** None needed in normal operation — the lock cannot go stale
-without a killed process or power loss. If a supervisor regularly SIGKILLs
-acetone mid-write, give it a grace period.
+- **`import`** stores its rows in batches and commits at the end, so `status`
+  may say `workspace: dirty`, with part of the rows. `acetone discard` removes
+  them. After `import --branch X`, look at the branch too, even if the workspace
+  is clean: the import works with X checked out, so you may still be on it. Once
+  the workspace is clean, `acetone checkout` the branch you were on. Then run the
+  import again.
+- **`rekey` and `rename-rel-type`** also change the workspace before they commit.
+  If it is dirty, `acetone discard`, and run the command again.
+- **`checkout` and `merge`** may have stopped halfway: see
+  [an interrupted checkout or merge](#an-interrupted-checkout-or-merge). A merge
+  that met conflicts can stop between storing them and recording the merge. Then
+  `status` says only `workspace: dirty`, and `acetone discard` refuses because a
+  merge is in progress. `acetone merge --abort` goes back to where the merge
+  started, and you can merge again.
+- **`migrate`** is finished by running it again, in the same worktree.
+- **Anything else**: run the command again if its change is not there.
+
+`import`, `rekey`, `rename-rel-type` and `merge` start only from a clean
+workspace, so what `discard` or `merge --abort` throws away is their own work,
+unless somebody has written since.
+
+**In a linked worktree** the file is in that worktree's own git directory, and
+stops writers there only. The error gives the full path; so does
+`git rev-parse --git-path acetone-writer.lock`, run in the worktree.
+
+**If you run `acetone serve`**, its own writes recover by themselves: a daemon
+that meets the lock of a dead process removes it. It judges by the process id
+it can see, so do not let a daemon and a command in different containers write
+to one worktree.
+
+**The other lock.** A process killed during a ref update, which takes
+milliseconds, can leave `acetone-refs.lock` as well or instead. Commands then
+fail after a five second wait, in every worktree, with an error that ends:
+
+```console
+The lockfile at "/srv/registry/acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
+```
+
+That file is empty, so it cannot say who made it. Check that **no** acetone
+process is running against the repository, in any worktree or container, and
+delete it.
+
+**Prevention.** Let a write finish: a command stops at once on Ctrl-C or
+SIGTERM, and leaves its lock. So does `acetone serve --stdio`: stop it by closing
+its standard input. `acetone serve --socket` finishes the requests it is serving
+when it gets SIGTERM, for up to 30 seconds by default
+(`ACETONE_SERVE_DRAIN_GRACE_SECS`), so its supervisor should wait at least as
+long before it kills it.
 
 ## A corrupt object
 
@@ -139,7 +204,7 @@ error:
 
 ```console
 $ acetone query 'MATCH (s:Service) RETURN s.name, s.version ORDER BY s.name'
-error: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
+error: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
 ```
 
 This is what disk-level damage looks like: a graph chunk is stored as a git
@@ -151,9 +216,11 @@ depends on it:
 
 ```console
 $ acetone fsck
-[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
-[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object header: An error occurred while obtaining an object from the loose object store
-fsck: 2 error(s), 0 advisory(ies)
+[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
+[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
+fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
 
@@ -171,8 +238,8 @@ An object can also be well formed but wrong: it inflates, but its contents
 are not the ones its name is the hash of. Queries do not check for this, so
 they answer from it without an error. `fsck` hashes every object it reads and
 reports `object <id> is damaged: its stored contents hash to <other id>`.
-`acetone gc` checks too, and stops with the same message before it writes a
-pack or deletes any object. `acetone migrate` stops with it before it moves any
+`acetone gc` checks every object of the graph's too, and stops with the same
+message, leaving no pack behind and deleting no object. `acetone migrate` stops with it before it moves any
 branch or tag.
 
 **Recovery.** Corruption cannot be repaired in place — the bytes are gone.
@@ -207,6 +274,31 @@ the disk.
 cheap on repositories of this scale and turns silent damage into a named,
 dated finding.
 
+## A damaged pack file
+
+**Symptom.** `fsck` starts with an error about a file:
+
+```text
+[error] file /srv/registry/objects/pack/pack-….idx: the file does not match its checksum: it was cut short or changed; objects in this pack may be reported missing or corrupt below
+```
+
+`acetone gc` and git keep many objects in one pack, and find them through the
+`.idx` file beside it. When either is damaged, objects that may be sound look
+missing or corrupt one by one. Deal with the file first.
+
+**Recovery.** Copy the repository, then:
+
+- **The `.idx` is damaged, and nothing is said about its `.pack`:** delete the
+  `.idx` and make it again from the pack with
+  `git index-pack objects/pack/pack-….pack`.
+- **`multi-pack-index` is damaged:** delete it. It only speeds git up.
+- **The `.pack` is damaged or absent:** what it held is lost here. Re-clone from
+  the backup as in the [next section](#a-missing-object).
+
+An advisory that a pack has no index is usually the remains of a `gc` or fetch
+that was killed, and harmless. If chunks are missing too, `git index-pack` on it
+may bring them back.
+
 ## A missing object
 
 **Symptom / diagnosis.** As above, but the object file is gone entirely
@@ -215,8 +307,10 @@ rather than unreadable — `fsck` distinguishes the two:
 ```console
 $ acetone fsck
 [error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
 [error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
-fsck: 2 error(s), 0 advisory(ies)
+[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
+fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
 
@@ -387,7 +481,7 @@ verify behind it, and the sin fsck avoids is silence:
 
 ```console
 $ acetone fsck
-[advisory] ref refs/heads/spare: symbolic ref (-> refs/heads/decommissioned) resolves to no object (dangling or unborn), so there is nothing to verify
+[advisory] ref refs/heads/spare: symbolic ref (-> "refs/heads/decommissioned") resolves to no object (dangling or unborn), so there is nothing to verify
 fsck: 0 error(s), 1 advisory(ies)
 ```
 
@@ -424,6 +518,7 @@ $ acetone status
 On branch mian
 HEAD: (no commits yet)
 workspace: dirty
+  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. HEAD names a branch with no commits. If a merge into it was interrupted, run it again to finish it; if not, check out the branch you meant
 nodes: 12, edges: 15, schema entries: 7
 ```
 
@@ -454,52 +549,30 @@ keeps them, because `main` is still at the commit they started from. If `main`
 has moved since, see
 [Several worktrees](../working/history-branch-merge.md#several-worktrees).
 
-## An interrupted checkout
+## An interrupted checkout or merge
 
-**Symptom.** A `checkout` was interrupted (crash, kill, power loss).
-`status` reports the *old* branch, dirty, with "uncommitted changes" you do
-not remember making — and checking out any *other* branch refuses:
+**Symptom.** A `checkout` or a `merge` was interrupted (crash, kill, power
+loss). `status` reports a dirty workspace, and says which commit it is really
+at:
 
 ```console
 $ acetone status
 On branch audit
 HEAD: 18ce05c10ca544fa65718ef15ada5d115fa538a6
 workspace: dirty
+  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. If a checkout or a merge was interrupted, run it again to finish it. `acetone discard` goes back to HEAD
 nodes: 12, edges: 15, schema entries: 7
-$ acetone checkout audit
-error: checking out branch "audit": workspace has uncommitted changes; commit them first
 ```
 
-**What happened.** `checkout` makes two ref updates: first it resets the
-workspace to the target branch's committed state, then it moves HEAD. An
-interruption between the two leaves the workspace holding the *target*
-branch's content while HEAD still names the *old* branch — which reads as
-"dirty on the old branch". (We constructed this state deliberately — a full
-`checkout main` from `audit`, then winding HEAD back — which is exactly the
-state a kill between the two updates leaves.)
+**What happened.** Both commands move the workspace first, and then HEAD (a
+checkout) or the branch (a merge). An interruption between the two leaves the
+workspace at the commit it was going to, while HEAD still says where it was.
+Here a `checkout main` stopped halfway. Nothing is lost, and there is no
+uncommitted work: if `status` does not have that extra line, you are not in
+this scenario, and the changes are real ones.
 
-**Diagnosis.** The fingerprint is that the "uncommitted changes" are
-precisely the checkout target's committed state. Here HEAD claims `audit`
-(whose commit set `edge1.audited`), but the workspace shows `main`'s
-content:
-
-```console
-$ acetone query 'MATCH (h:Host {name: "edge1"}) RETURN h.audited'
-┌───────────┐
-│ h.audited │
-├───────────┤
-│ NULL      │
-└───────────┘
-1 row
-```
-
-If instead the workspace holds real uncommitted work you recognise, you are
-not in this scenario — you are just dirty; commit and carry on.
-
-**Recovery.** Run the same checkout again. Because the workspace already
-holds exactly the target's committed content, nothing can be discarded — the
-dirty guard measures content, not the flag — so the re-run simply completes
-the interrupted move of HEAD:
+**Recovery.** Run the same command again. It sees that the workspace holds
+nothing that could be lost, and finishes:
 
 ```console
 $ acetone checkout main
@@ -513,11 +586,16 @@ $ acetone fsck
 fsck: clean
 ```
 
-Checking out any branch whose content differs still refuses, as the symptom
-showed — the guard narrows only when it can prove nothing is lost.
+For a merge, `acetone merge` of the same branch, with the message you want. To
+give the checkout or merge up instead, `acetone discard`.
 
-Nor can a `commit` do harm from the interrupted state: it refuses, because the
-workspace started from the target's commit and not from the old branch's.
+Any other `checkout` or `merge` is refused until you do one of these, and so is
+`commit`: the workspace did not start from the commit HEAD is at.
+
+If nothing was interrupted, something other than acetone moved the branch; see
+[Several worktrees](../working/history-branch-merge.md#several-worktrees). (A
+merge that stopped on conflicts was not interrupted: `status` shows a `merge:`
+line, and [A merge gone wrong](#a-merge-gone-wrong) applies.)
 
 ## Undoing changes: the happy side of the runbook
 
@@ -601,23 +679,10 @@ $ acetone query --at e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc 'MATCH (s:Service 
 ```
 
 That is the *discarded* commit, still perfectly readable by hash. How long
-does it stay recoverable? `acetone gc` is **representation-only** — it
-repacks, it never deletes objects — so even after:
-
-```console
-$ acetone gc
-gc: packed 24 object(s) (1 delta, 23 whole) into 3228 bytes; pruned 24 loose object(s), 0 superseded pack(s)
-$ acetone query --at e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc 'MATCH (s:Service {name: "billing"}) RETURN s.version'
-┌───────────┐
-│ s.version │
-├───────────┤
-│ 7.0.3     │
-└───────────┘
-1 row
-```
-
-…the commit is still there. Only stock **git** gc expires unreachable
-objects:
+does it stay recoverable? Until its grace period is over. The first `acetone
+gc` that finds it unreachable notes the date, and a run 14 days or more after
+that deletes it (unless a reflog names it). Stock **git** gc deletes
+unreachable objects too, at once if you ask it to:
 
 ```console
 $ git gc --prune=now

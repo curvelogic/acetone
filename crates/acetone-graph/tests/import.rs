@@ -8,7 +8,7 @@ use std::path::Path;
 
 use acetone_graph::import::{
     EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,
-    SourceExtractor,
+    SourceExtractor, VecExtractor,
 };
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_graph::{GraphError, import};
@@ -96,13 +96,15 @@ fn opts(branch: Option<&str>) -> ImportOptions {
         message: None,
         provenance: provenance(),
         author: None,
-        batch_size: None,
+        batch_size: BATCH_SIZE.get(),
+        schema: Vec::new(),
     }
 }
 
 fn node_record(label: &str, props: &[(&str, Value)]) -> ImportRecord {
     ImportRecord::Node {
         label: label.into(),
+        labels: Vec::new(),
         properties: props
             .iter()
             .map(|(k, v)| ((*k).to_owned(), v.clone()))
@@ -110,7 +112,6 @@ fn node_record(label: &str, props: &[(&str, Value)]) -> ImportRecord {
     }
 }
 
-#[test]
 fn imports_nodes_with_provenance_trailers() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -163,7 +164,6 @@ fn imports_nodes_with_provenance_trailers() {
     assert!(rec.properties().get("name").is_none());
 }
 
-#[test]
 fn unchanged_reimport_is_a_detected_noop() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -190,11 +190,10 @@ fn unchanged_reimport_is_a_detected_noop() {
         records,
     };
     let outcome = import(&repo, &mut again, opts(None)).expect("reimport");
-    assert_eq!(outcome, ImportOutcome::NoChange);
+    assert_eq!(outcome, ImportOutcome::NoChange { repeated: 0 });
     assert_eq!(repo.head_commit().expect("head"), head_after_first);
 }
 
-#[test]
 fn imports_edges_maintaining_both_edge_maps() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -255,7 +254,6 @@ fn imports_edges_maintaining_both_edge_maps() {
     assert_eq!(snapshot.reverse_edge_keys().expect("rev"), vec![expected]);
 }
 
-#[test]
 fn branch_import_isolates_and_returns_to_original() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -307,7 +305,6 @@ fn branch_import_isolates_and_returns_to_original() {
     );
 }
 
-#[test]
 fn dirty_workspace_is_refused() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -338,7 +335,6 @@ fn dirty_workspace_is_refused() {
     }
 }
 
-#[test]
 fn extractor_failure_leaves_repo_untouched() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -353,7 +349,6 @@ fn extractor_failure_leaves_repo_untouched() {
     assert!(!repo.is_dirty().expect("clean"));
 }
 
-#[test]
 fn invalid_provenance_fails_before_staging_leaving_workspace_clean() {
     // A source string unsuitable as a trailer value (trailing whitespace) is
     // rejected up front, so the workspace is never advanced — even under a
@@ -380,6 +375,7 @@ fn invalid_provenance_fails_before_staging_leaving_workspace_clean() {
         },
         author: None,
         batch_size: None,
+        schema: Vec::new(),
     };
     assert!(import(&repo, &mut mock, bad).is_err());
     // Workspace untouched, still on the original branch.
@@ -399,7 +395,6 @@ fn invalid_provenance_fails_before_staging_leaving_workspace_clean() {
     );
 }
 
-#[test]
 fn branch_equal_to_current_is_rejected() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -420,7 +415,6 @@ fn branch_equal_to_current_is_rejected() {
     assert!(!repo.is_dirty().expect("clean"));
 }
 
-#[test]
 fn unknown_label_is_a_mapping_error() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -436,7 +430,6 @@ fn unknown_label_is_a_mapping_error() {
     }
 }
 
-#[test]
 fn importing_an_edge_to_a_missing_node_is_rejected_and_leaves_no_commit() {
     // U6 (pre-0.1 review / ADR-0028): import must not commit a dangling edge.
     // web1 exists; db1 is never imported, so the PEERS_WITH edge has no target.
@@ -496,7 +489,6 @@ fn importing_an_edge_to_a_missing_node_is_rejected_and_leaves_no_commit() {
 /// A record violating a `--require` constraint must fail the whole import
 /// atomically: no commit, clean workspace, nothing persisted — matching what
 /// the Cypher write path would have rejected.
-#[test]
 fn require_violating_import_fails_atomically() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -540,7 +532,6 @@ fn require_violating_import_fails_atomically() {
 
 /// Import must enforce UNIQUE against committed data — this proves the bead's
 /// "likely applies to UNIQUE (untested)" suspicion either way.
-#[test]
 fn unique_violating_import_against_base_fails_atomically() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -590,7 +581,6 @@ fn unique_violating_import_against_base_fails_atomically() {
 
 /// Two rows inside one import colliding on a UNIQUE property must also fail —
 /// the write path's known same-statement gap must not be replicated here.
-#[test]
 fn unique_collision_between_two_imported_rows_fails() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -628,7 +618,6 @@ fn unique_collision_between_two_imported_rows_fails() {
 
 /// Valid data against a constrained label still imports; re-importing the
 /// same key with the same unique value is not a self-collision.
-#[test]
 fn valid_import_against_constrained_label_commits() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -666,12 +655,11 @@ fn valid_import_against_constrained_label_commits() {
         records,
     };
     let outcome = import(&repo, &mut again, opts(None)).expect("reimport");
-    assert_eq!(outcome, ImportOutcome::NoChange);
+    assert_eq!(outcome, ImportOutcome::NoChange { repeated: 0 });
 }
 
 /// Within one import the last record for a key wins (put_node replace
 /// semantics), so constraints are judged against the surviving record.
-#[test]
 fn last_record_for_a_key_wins_before_constraint_checks() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -698,7 +686,6 @@ fn last_record_for_a_key_wins_before_constraint_checks() {
 
 /// A violating `--branch` import must restore the caller's branch and leave
 /// nothing committed anywhere.
-#[test]
 fn violating_branch_import_restores_original_branch() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -726,7 +713,6 @@ fn violating_branch_import_restores_original_branch() {
 
 /// Violation reporting is deterministic (sorted by node key) and bounded:
 /// many violations render as the first 20 plus a remainder count.
-#[test]
 fn violation_report_is_sorted_and_bounded() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -761,7 +747,6 @@ fn violation_report_is_sorted_and_bounded() {
 
 /// A pre-existing violation in base data that the import does not touch must
 /// not fail the import (fsck's advisory owns pre-fix damage, not import).
-#[test]
 fn untouched_pre_existing_violation_does_not_fail_import() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -841,7 +826,6 @@ fn declare_peers(repo: &Repository) {
 /// The final graph is batch-size independent: the same source at batch
 /// sizes 1, 3 and whole-source yields byte-identical committed manifests
 /// (history independence, Load-Bearing Invariant #1; derived maps, #5).
-#[test]
 fn streamed_batches_yield_identical_manifests() {
     let mut source: Vec<ImportRecord> = Vec::new();
     for i in 0..10 {
@@ -890,7 +874,6 @@ fn streamed_batches_yield_identical_manifests() {
 /// extractor contract (nodes before the edges that reference them) and
 /// fails at that batch's transaction boundary — leaving the workspace
 /// clean, not partially imported.
-#[test]
 fn forward_reference_across_batches_errors_and_cleans_up() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -918,7 +901,6 @@ fn forward_reference_across_batches_errors_and_cleans_up() {
 /// UNIQUE is enforced across batches: a value already claimed in an
 /// earlier batch collides, while a re-imported key un-claims its old
 /// value first (replace semantics).
-#[test]
 fn unique_constraints_hold_across_batches() {
     // Collision across batches.
     let dir = tempfile::tempdir().expect("tmp");
@@ -1001,7 +983,6 @@ fn unique_constraints_hold_across_batches() {
 
 /// A mid-stream extractor failure after earlier batches have saved resets
 /// the workspace: nothing committed, nothing left staged.
-#[test]
 fn mid_stream_failure_resets_the_workspace() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -1029,7 +1010,6 @@ fn mid_stream_failure_resets_the_workspace() {
 /// An import that *shrinks* a pre-existing UNIQUE breach (replacing one
 /// colliding node's value) must succeed: the residual breach involves no
 /// imported record and stays fsck's business (PR #205 review finding 3).
-#[test]
 fn import_shrinking_a_pre_existing_breach_succeeds() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -1087,9 +1067,7 @@ fn import_shrinking_a_pre_existing_breach_succeeds() {
 }
 
 /// The library-convenience `VecExtractor` drives a whole import.
-#[test]
 fn vec_extractor_imports() {
-    use acetone_graph::import::VecExtractor;
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
     declare_host(&repo);
@@ -1105,7 +1083,6 @@ fn vec_extractor_imports() {
 }
 
 /// A failed `--branch` import removes the side branch it created.
-#[test]
 fn failed_branch_import_removes_created_branch() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -1204,7 +1181,6 @@ fn host_edge(rtype: &str, disc: Value, props: &[(&str, Value)]) -> ImportRecord 
 /// default identity; a discriminator on a type that declares none is
 /// refused; the declared name may not also arrive as an ordinary field.
 /// Each refusal leaves the graph untouched.
-#[test]
 fn edge_import_enforces_the_declared_discriminator() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -1296,7 +1272,6 @@ fn edge_import_enforces_the_declared_discriminator() {
 /// `""`, and two blank rows for one pair are one identity, last row wins,
 /// exactly as two node rows with one key are (PR #307 review B1, rebutted:
 /// refusing `""` here alone would diverge from the Cypher write path).
-#[test]
 fn an_empty_discriminator_is_a_value() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = init_repo(dir.path());
@@ -1335,4 +1310,197 @@ fn an_empty_discriminator_is_a_value() {
     assert_eq!(noted.len(), 1, "one identity: {noted:?}");
     assert_eq!(noted[0].0.disc(), &Value::String(String::new()));
     assert_eq!(noted[0].1.properties().get("n"), Some(&Value::Int(2)));
+}
+
+/// A source may pass through states that break a constraint: only the state
+/// it leaves counts (ADR-0110).
+fn a_source_is_judged_by_the_state_it_leaves() {
+    let service = |name: &str, ip: Option<&str>, tier: Option<&str>| {
+        let mut props = vec![("name", Value::String(name.into()))];
+        props.extend(ip.map(|ip| ("ip", Value::String(ip.into()))));
+        props.extend(tier.map(|tier| ("tier", Value::String(tier.into()))));
+        node_record("Service", &props)
+    };
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    declare_service(&repo);
+    let gold = Some("gold");
+    let base = vec![
+        service("a", Some("1"), gold),
+        service("b", Some("2"), gold),
+        service("c", Some("3"), gold),
+    ];
+    import(&repo, &mut VecExtractor::new("t", base), opts(None)).expect("base");
+
+    // Three nodes pass their UNIQUE values round, with other rows between, and
+    // a row without its required property is put right much later.
+    let mut source = vec![service("a", Some("2"), gold), service("late", None, None)];
+    source.extend((0..5).map(|i| service(&format!("x{i}"), None, gold)));
+    source.push(service("b", Some("3"), gold));
+    source.extend((5..10).map(|i| service(&format!("x{i}"), None, gold)));
+    source.extend([service("c", Some("1"), gold), service("late", None, gold)]);
+    let outcome = import(&repo, &mut VecExtractor::new("t", source), opts(None)).expect("import");
+    assert!(matches!(
+        outcome,
+        ImportOutcome::Committed {
+            nodes: 14,
+            edges: 0,
+            repeated: 1,
+            ..
+        }
+    ));
+
+    // The other way round, a later row breaks what an earlier one had right.
+    let mut source = vec![service("late", None, gold)];
+    source.extend((0..5).map(|i| service(&format!("x{i}"), None, gold)));
+    source.push(service("late", None, None));
+    let refused = import(&repo, &mut VecExtractor::new("t", source), opts(None));
+    let error = refused.expect_err("a required property is missing");
+    assert!(error.to_string().contains("\"late\""), "{error}");
+    assert!(!repo.is_dirty().expect("dirty"));
+}
+
+/// The report lists every violation, in an order that the source does not set.
+fn a_violation_reads_the_same_at_every_batch_size() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    declare_service(&repo);
+    let service = |name: &str, ip: &str, tier: bool| {
+        let mut props = vec![
+            ("name", Value::String(name.into())),
+            ("ip", Value::String(ip.into())),
+        ];
+        props.extend(tier.then(|| ("tier", Value::String("gold".into()))));
+        node_record("Service", &props)
+    };
+    let source = vec![
+        service("d", "9", true),
+        service("c", "9", true),
+        service("z", "8", false),
+        service("b", "1", true),
+        service("a", "1", false),
+    ];
+    let refused = import(&repo, &mut VecExtractor::new("t", source), opts(None));
+    let Err(GraphError::Import(ImportError::Constraints(violations))) = refused else {
+        panic!("expected violations, got {refused:?}");
+    };
+    let text = violations.to_string();
+    let places: Vec<usize> = ["[\"a\"]", "[\"z\"]", "\"1\"", "\"9\""]
+        .iter()
+        .map(|part| {
+            text.find(part)
+                .unwrap_or_else(|| panic!("{part} in {text}"))
+        })
+        .collect();
+    assert_eq!(violations.0.len(), 4, "{text}");
+    assert!(places.is_sorted(), "{text}");
+}
+
+/// A record that repeats the key of an earlier one is counted, for nodes and
+/// for relationships, whether or not the graph held the key before.
+fn repeated_keys_are_counted() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    declare_host(&repo);
+    declare_peers(&repo);
+    let host = |name: &str, cores| {
+        let name = ("name", Value::String(name.into()));
+        node_record("Host", &[name, ("cores", Value::Int(cores))])
+    };
+    let source = vec![
+        host("a", 1),
+        host("b", 1),
+        host("a", 2),
+        host("a", 3),
+        peers_edge("a", "b"),
+        peers_edge("b", "a"),
+        peers_edge("a", "b"),
+    ];
+    let outcome = import(
+        &repo,
+        &mut VecExtractor::new("t", source.clone()),
+        opts(None),
+    );
+    assert!(matches!(
+        outcome.expect("import"),
+        ImportOutcome::Committed {
+            nodes: 2,
+            edges: 2,
+            repeated: 3,
+            ..
+        }
+    ));
+    let key = NodeKey::new("Host", vec![Value::String("a".into())]).expect("key");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let node = snapshot.get_node(&key).expect("get").expect("node");
+    assert_eq!(node.properties().get("cores"), Some(&Value::Int(3)));
+
+    let again = import(&repo, &mut VecExtractor::new("t", source), opts(None));
+    assert_eq!(
+        again.expect("import"),
+        ImportOutcome::NoChange { repeated: 3 }
+    );
+}
+
+thread_local! {
+    /// The batch size that [`opts`] gives, set by the test that runs.
+    static BATCH_SIZE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run each test at batch sizes 1 and 3, and with the whole source in one.
+macro_rules! at_every_batch_size {
+    ($($name:ident,)*) => {
+        $(mod $name {
+            #[test]
+            fn batch_of_1() {
+                super::BATCH_SIZE.set(Some(1));
+                super::$name();
+            }
+
+            #[test]
+            fn batch_of_3() {
+                super::BATCH_SIZE.set(Some(3));
+                super::$name();
+            }
+
+            #[test]
+            fn one_batch() {
+                super::BATCH_SIZE.set(Some(usize::MAX));
+                super::$name();
+            }
+        })*
+    };
+}
+
+at_every_batch_size! {
+    imports_nodes_with_provenance_trailers,
+    unchanged_reimport_is_a_detected_noop,
+    imports_edges_maintaining_both_edge_maps,
+    branch_import_isolates_and_returns_to_original,
+    dirty_workspace_is_refused,
+    extractor_failure_leaves_repo_untouched,
+    invalid_provenance_fails_before_staging_leaving_workspace_clean,
+    branch_equal_to_current_is_rejected,
+    unknown_label_is_a_mapping_error,
+    importing_an_edge_to_a_missing_node_is_rejected_and_leaves_no_commit,
+    require_violating_import_fails_atomically,
+    unique_violating_import_against_base_fails_atomically,
+    unique_collision_between_two_imported_rows_fails,
+    valid_import_against_constrained_label_commits,
+    last_record_for_a_key_wins_before_constraint_checks,
+    violating_branch_import_restores_original_branch,
+    violation_report_is_sorted_and_bounded,
+    untouched_pre_existing_violation_does_not_fail_import,
+    streamed_batches_yield_identical_manifests,
+    forward_reference_across_batches_errors_and_cleans_up,
+    unique_constraints_hold_across_batches,
+    mid_stream_failure_resets_the_workspace,
+    import_shrinking_a_pre_existing_breach_succeeds,
+    vec_extractor_imports,
+    failed_branch_import_removes_created_branch,
+    edge_import_enforces_the_declared_discriminator,
+    an_empty_discriminator_is_a_value,
+    a_source_is_judged_by_the_state_it_leaves,
+    a_violation_reads_the_same_at_every_batch_size,
+    repeated_keys_are_counted,
 }

@@ -136,8 +136,7 @@ fn blame_rejects_wrong_key_arity_for_a_declared_label() {
     declare(&repo, "Pair", &["a", "b"]);
     declare(&repo, "Single", &["id"]);
 
-    // A composite-key label probed with a single value (the CLI's
-    // single-column plumbing does exactly this).
+    // A composite-key label probed with a single value.
     let one = NodeKey::new("Pair", vec![Value::Int(1)]).expect("key");
     match repo.blame(&one) {
         Err(GraphError::KeyArityMismatch { expected, got, .. }) => {

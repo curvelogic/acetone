@@ -3,13 +3,16 @@
 //! locking, commits with complete chunk anchoring (verified against a
 //! real `git gc --prune=now`), branches, checkout and log.
 
+mod common;
+
 use acetone_graph::repo::{DEFAULT_BRANCH, InitOptions, Repository, WORKTREE_WORKSPACE_REF};
 use acetone_graph::{GraphError, WriteLock};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, SchemaEntry};
-use acetone_store::RefStore;
+use acetone_store::{ChunkStore, GitStore, Hash, RefStore};
+use common::assert_sound;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -863,22 +866,21 @@ fn rekey_moves_a_node_and_its_edges_in_one_commit() {
     assert_eq!(snapshot.reverse_edge_keys().expect("rev").len(), 1);
 
     // fsck stays clean (no dangling edge, edges_rev consistent).
-    let report = acetone_graph::fsck::check(&repo).expect("fsck");
-    assert!(report.is_clean(), "fsck: {report:?}");
+    assert_sound(&repo);
 
     // Rekey to an existing key, to the same key, or of an absent node all
     // error cleanly.
     let other = node("Host", "other");
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(&other, &record(&[])).expect("node");
-    tx.save().expect("save");
+    tx.commit("other", &[], None).expect("commit");
     assert!(matches!(
         repo.rekey(&new, &other, "clash"),
         Err(GraphError::RekeyConflict { .. })
     ));
     assert!(matches!(
         repo.rekey(&new, &new, "self"),
-        Err(GraphError::RekeyConflict { .. })
+        Err(GraphError::RekeySameKey { .. })
     ));
     assert!(matches!(
         repo.rekey(&node("Host", "ghost"), &node("Host", "z"), "absent"),
@@ -1334,6 +1336,97 @@ fn delete_branch_refuses_the_checked_out_branch() {
     );
 }
 
+/// acetone-rrbj.7: `delete_merged_branch` keeps the only way to a commit.
+#[test]
+fn delete_merged_branch_refuses_to_lose_a_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let commit = |key: &str| {
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(&node("Host", key), &record(&[])).expect("put");
+        tx.commit(key, &[], None).expect("commit")
+    };
+    let base = commit("base");
+    repo.create_branch("side", None).expect("branch");
+    repo.checkout_branch("side").expect("checkout");
+    commit("one");
+    let tip = commit("two");
+    repo.checkout_branch(DEFAULT_BRANCH).expect("checkout");
+    let refused = |repo: &Repository| match repo.delete_merged_branch("side") {
+        Err(GraphError::BranchNotMerged { name, tip: at }) => {
+            assert_eq!((name.as_str(), at), ("side", tip));
+        }
+        other => panic!("expected BranchNotMerged, got {other:?}"),
+    };
+    refused(&repo);
+    // Neither a ref to an earlier commit, nor one that names no commit, nor
+    // one whose history is damaged keeps it.
+    repo.create_tag("early", Some(&base.to_hex()), None)
+        .expect("tag");
+    let blob = repo.store().put(b"no commit").expect("put");
+    let absent = Hash::from_bytes(&[0xAB; 20]).expect("hash");
+    for (name, target) in [("blob", blob), ("absent", absent)] {
+        repo.store()
+            .write_ref(&format!("refs/tags/{name}"), None, &target)
+            .expect("ref");
+    }
+    refused(&repo);
+
+    // A tag does, from the tip or from after it.
+    let again = |keeper: &str| {
+        assert_eq!(
+            repo.delete_merged_branch("side").expect(keeper),
+            tip,
+            "{keeper}"
+        );
+        repo.create_branch("side", Some(&tip.to_hex()))
+            .expect("branch");
+    };
+    repo.create_tag("kept", Some("side"), None).expect("tag");
+    again("a tag");
+    repo.delete_tag("kept").expect("delete");
+    refused(&repo);
+    commit("ours");
+    repo.merge("side", "merge").expect("merge");
+    commit("after");
+    again("a branch that merged it");
+
+    // The checked-out branch is refused as such.
+    assert!(matches!(
+        repo.delete_merged_branch(DEFAULT_BRANCH),
+        Err(GraphError::BranchCheckedOut { .. })
+    ));
+    // A branch at nothing has nothing to lose.
+    repo.store()
+        .write_ref("refs/heads/ghost", None, &absent)
+        .expect("ref");
+    assert_eq!(repo.delete_merged_branch("ghost").expect("ghost"), absent);
+}
+
+/// Another graph's branches and tags do not keep this graph's commits.
+#[test]
+fn a_branch_is_merged_within_its_own_graph() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    GitStore::create(dir.path()).expect("store");
+    let repo = Repository::init_co_tenant(dir.path(), "g", InitOptions::default()).expect("init");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node("Host", "a"), &record(&[])).expect("put");
+    tx.commit("base", &[], None).expect("commit");
+    repo.create_branch("side", None).expect("branch");
+    repo.checkout_branch("side").expect("checkout");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node("Host", "b"), &record(&[])).expect("put");
+    let tip = tx.commit("side", &[], None).expect("commit");
+    repo.checkout_branch(DEFAULT_BRANCH).expect("checkout");
+    repo.store()
+        .write_ref("refs/heads/code", None, &tip)
+        .expect("ref");
+    assert!(matches!(
+        repo.delete_merged_branch("side"),
+        Err(GraphError::BranchNotMerged { .. })
+    ));
+}
+
 #[test]
 fn delete_branch_reports_a_missing_branch() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1412,8 +1505,7 @@ fn rename_rel_type_moves_edges_and_schema_in_one_commit() {
     );
 
     // edges_rev stays consistent (Invariant #5): fsck clean.
-    let report = acetone_graph::fsck::check(&repo).expect("fsck");
-    assert!(report.is_clean(), "fsck: {report:?}");
+    assert_sound(&repo);
 }
 
 #[test]
@@ -1456,7 +1548,7 @@ fn rename_into_existing_type_refuses_a_collision_then_merges() {
         Some(&Value::Int(1)),
         "the merged record carries OLD's property"
     );
-    assert!(acetone_graph::fsck::check(&repo).expect("fsck").is_clean());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -1560,7 +1652,7 @@ fn rename_of_a_parallel_edge_type_preserves_distinct_discriminators() {
         discs.contains(&Value::Int(1)) && discs.contains(&Value::Int(2)),
         "{discs:?}"
     );
-    assert!(acetone_graph::fsck::check(&repo).expect("fsck").is_clean());
+    assert_sound(&repo);
 }
 
 #[test]

@@ -2,6 +2,9 @@
 //! consolidates the loose objects into a packfile (deltaing rewritten chunks
 //! against their write-time predecessors) and reclaims space.
 
+mod common;
+
+use common::assert_sound;
 use std::path::Path;
 
 use acetone_graph::repo::{InitOptions, Repository};
@@ -9,7 +12,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{LabelDef, SchemaEntry};
-use acetone_store::{CommitStore, RefStore};
+use acetone_store::{CommitStore, ConsolidateOptions, RefStore};
 use std::collections::BTreeMap;
 
 fn init_repo(dir: &Path) -> Repository {
@@ -88,12 +91,7 @@ fn gc_reclaims_space_after_churn() {
     );
 
     // The repository is still fully readable and intact after consolidation.
-    let report = acetone_graph::fsck(&repo).expect("fsck");
-    assert!(
-        !report.has_errors(),
-        "fsck errors after gc: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
     let snapshot = repo.workspace_snapshot().expect("snap");
     assert_eq!(snapshot.nodes().expect("nodes").len(), 500);
 }
@@ -151,7 +149,7 @@ fn repeated_gc_keeps_one_pack_and_does_not_grow_the_store() {
     for tree in old_workspaces {
         assert!(repo.store().contains_object(&tree).expect("lookup"));
     }
-    assert!(acetone_graph::fsck(&repo).expect("fsck").is_clean());
+    assert_sound(&repo);
 }
 
 #[test]
@@ -188,12 +186,7 @@ fn gc_preserves_uncommitted_workspace_state() {
 
     // Consolidate + prune, then confirm the uncommitted nodes survive intact.
     repo.gc().expect("gc");
-    let report = acetone_graph::fsck(&repo).expect("fsck");
-    assert!(
-        !report.has_errors(),
-        "gc pruned live workspace objects: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
     let snapshot = repo.workspace_snapshot().expect("snap");
     assert_eq!(
         snapshot.nodes().expect("nodes").len(),
@@ -256,12 +249,7 @@ fn gc_with_linked_worktrees_packs_their_private_state() {
         100,
         "linked-worktree uncommitted nodes were lost by gc"
     );
-    let report = acetone_graph::fsck(&repo).expect("fsck");
-    assert!(
-        !report.has_errors(),
-        "gc broke the store: {:?}",
-        report.findings
-    );
+    assert_sound(&repo);
 }
 
 #[test]
@@ -418,6 +406,7 @@ fn gc_keeps_a_worktree_that_appears_in_the_residual_window() {
     let wt = dir.path().join("wt-late");
     let stats = repo
         .gc_with_hooks(
+            ConsolidateOptions::default(),
             || {},
             // The residual window: a real worktree add plus an acetone save
             // (which writes the worktree's durability anchor), after the
@@ -472,12 +461,7 @@ fn gc_keeps_a_worktree_that_appears_in_the_residual_window() {
         150,
         "the late worktree's saved workspace must survive gc in full"
     );
-    let report = acetone_graph::fsck(&wt_repo).expect("fsck");
-    assert!(
-        !report.has_errors(),
-        "fsck errors in the late worktree after gc: {:?}",
-        report.findings
-    );
+    assert_sound(&wt_repo);
 }
 
 #[test]

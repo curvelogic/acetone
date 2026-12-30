@@ -310,3 +310,95 @@ fn surfaced_violations_are_deterministic() {
     assert_eq!(first, second, "conflicts() must be deterministic");
     assert!(!first.is_empty());
 }
+
+/// Taking the side that deleted a node the merge still links to is saved like
+/// any other resolution: the edge is listed, completion refuses it, and
+/// deleting it completes the merge (acetone-dxhx.15).
+#[test]
+fn taking_the_side_that_deleted_a_linked_node_is_a_listed_violation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    let mut tx = repo.begin_write().expect("begin");
+    for id in [1, 2] {
+        tx.put_node(&node(id), &record(&[("v", Value::Int(0))]))
+            .expect("put");
+    }
+    tx.commit("base", &[], None).expect("commit");
+    repo.create_branch("other", None).expect("branch");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(2), &record(&[("v", Value::Int(1))]))
+        .expect("put");
+    tx.put_edge(&edge(1, 2), &EdgeRecord::default())
+        .expect("edge");
+    tx.commit("ours changes 2, adds 1->2", &[], None)
+        .expect("commit");
+    repo.checkout_branch("other").expect("checkout");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_node(&node(2)).expect("delete");
+    tx.commit("theirs deletes 2", &[], None).expect("commit");
+    repo.checkout_branch("main").expect("checkout");
+    assert!(matches!(
+        repo.merge("other", "merge other").expect("merge"),
+        MergeOutcome::Conflicts(_)
+    ));
+
+    assert_eq!(repo.resolve_all(ResolveSide::Theirs).expect("resolve"), 1);
+    assert_eq!(
+        repo.conflicts().expect("conflicts"),
+        vec![WorkspaceConflict::Graph(dangling_1_2())]
+    );
+    let snap = repo.workspace_snapshot().expect("snapshot");
+    assert!(snap.get_node(&node(2)).expect("get").is_none());
+
+    let commit = |repo: &Repository| {
+        let tx = repo.begin_write().expect("begin");
+        tx.commit("merge other", &[], None)
+    };
+    match commit(&repo) {
+        Err(GraphError::MergeViolations(violations)) => {
+            assert_eq!(violations, vec![dangling_1_2()]);
+        }
+        other => panic!("expected MergeViolations, got {other:?}"),
+    }
+    // Only the resolution is let through: another write is judged as ever.
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_edge(&edge(1, 3), &EdgeRecord::default())
+        .expect("edge");
+    assert!(matches!(tx.save(), Err(GraphError::DanglingEdge { .. })));
+
+    let mut tx = repo.begin_write().expect("begin");
+    tx.delete_edge(&edge(1, 2)).expect("delete edge");
+    tx.save().expect("save");
+    assert_eq!(repo.conflicts().expect("conflicts"), Vec::new());
+    commit(&repo).expect("the merge completes");
+}
+
+/// A merge is finished or given up on the branch it was started on: with
+/// `HEAD` detached, the checked-out commit need not be the merge's.
+#[test]
+fn a_merge_is_not_resolved_or_aborted_on_a_detached_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    mixed_merge_in_progress(&repo);
+    let head = repo.store().git_dir().join("HEAD");
+    let on_branch = std::fs::read(&head).expect("HEAD");
+    let ours = repo.head_commit().expect("head").expect("a commit");
+    std::fs::write(&head, format!("{ours}\n")).expect("detach");
+
+    assert_eq!(repo.head_commit().expect("head"), Some(ours));
+    let conflicts = repo.conflicts().expect("still listed");
+    assert!(!conflicts.is_empty());
+    for refused in [
+        repo.resolve_all(ResolveSide::Ours).map(drop),
+        repo.abort_merge(),
+    ] {
+        let err = refused.expect_err("no branch").to_string();
+        assert!(err.contains("no branch is checked out"), "{err}");
+    }
+    assert!(repo.merge_head().expect("merge head").is_some());
+
+    std::fs::write(&head, on_branch).expect("back on the branch");
+    assert_eq!(repo.conflicts().expect("conflicts"), conflicts);
+    repo.abort_merge().expect("abort");
+    assert!(!repo.is_dirty().expect("dirty"));
+}

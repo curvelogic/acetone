@@ -175,6 +175,8 @@ fn rechunk_migration_rewrites_history_preserving_data_and_metadata() {
             commits_rewritten: 3,
             refs_updated: 3,
             tags_rewritten: 0,
+            backup_prefix: Some("refs/acetone/migrate-backups/1/".into()),
+            recovered: None,
         }
     );
 
@@ -217,9 +219,121 @@ fn rechunk_migration_rewrites_history_preserving_data_and_metadata() {
     // Idempotent: re-running the same migration is a no-op (deterministic
     // hashes; refs already point at the rewritten commits).
     let again = rewrite_history(&repo, &Rechunk::new(new_params)).expect("migrate again");
-    assert_eq!(again.commits_rewritten, 3);
+    assert_eq!(
+        again,
+        MigrateReport {
+            commits_rewritten: 0,
+            refs_updated: 0,
+            tags_rewritten: 0,
+            backup_prefix: None,
+            recovered: None,
+        },
+        "nothing changed, so nothing is counted or backed up"
+    );
     assert_eq!(target(&repo, "refs/heads/main"), Some(new_main));
     assert_eq!(target(&repo, "refs/heads/feature"), Some(new_feature));
+}
+
+/// Earlier releases wrote another `README.md`, with counts. A `migrate` with
+/// nothing to repair must leave such commits alone, and one that rewrites them
+/// must keep their text.
+#[test]
+fn migrate_keeps_each_commits_own_readme() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let graph = dir.path().join("graph.git");
+    let line = |args: &[&str]| git(&graph, args).trim().to_owned();
+    let c1 = put_range(&repo, 0, 100, "first");
+    let c2 = put_range(&repo, 100, 200, "second");
+
+    // The same two versions as an earlier release would have written them.
+    let mut old: Vec<String> = Vec::new();
+    for (commit, nodes) in [(c1, 100), (c2, 200)] {
+        let text = format!("# acetone graph\n\n{nodes} node(s), 0 relationship(s)\n");
+        let readme = git_stdin(&graph, &["hash-object", "-w", "--stdin"], text.as_bytes());
+        let acetone = line(&["rev-parse", &format!("{commit}:.acetone")]);
+        let tree = format!(
+            "040000 tree {acetone}\t.acetone\n100644 blob {}\tREADME.md\n",
+            readme.trim()
+        );
+        let tree = git_stdin(&graph, &["mktree"], tree.as_bytes());
+        let mut args = vec!["commit-tree", tree.trim(), "-m", "old"];
+        if let Some(parent) = old.last() {
+            args.extend(["-p", parent]);
+        }
+        let id = line(&args);
+        old.push(id);
+    }
+    git(&graph, &["update-ref", "refs/heads/old", &old[1]]);
+    repo.checkout_branch("old").expect("checkout");
+    let readmes =
+        || ["old~1", "old"].map(|commit| git(&graph, &["show", &format!("{commit}:README.md")]));
+    let before = readmes();
+    assert!(before[0].contains("100 node(s)") && before[1].contains("200 node(s)"));
+
+    let params = repo.workspace_manifest().expect("manifest").chunk_params;
+    let report = rewrite_history(&repo, &Rechunk::new(params)).expect("migrate");
+    assert_eq!(report.commits_rewritten, 0, "nothing to change");
+    assert_eq!(report.refs_updated, 0);
+    assert_eq!(line(&["rev-parse", "refs/heads/old"]), old[1]);
+
+    let other = ChunkParams::new(512, 10, 8192).expect("params");
+    let report = rewrite_history(&repo, &Rechunk::new(other)).expect("migrate");
+    assert_eq!(report.commits_rewritten, 4);
+    assert_ne!(line(&["rev-parse", "refs/heads/old"]), old[1]);
+    assert_eq!(readmes(), before, "each commit keeps its own text");
+    assert_fsck_clean(&graph);
+}
+
+/// `fsck` sends a user here for a commit that does not anchor its chunks.
+#[test]
+fn migrate_anchors_a_commit_that_does_not_anchor_its_chunks() {
+    use acetone_graph::{FindingKind, fsck};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let graph = dir.path().join("graph.git");
+    let line = |args: &[&str]| git(&graph, args).trim().to_owned();
+    let mktree = |text: String| {
+        git_stdin(&graph, &["mktree"], text.as_bytes())
+            .trim()
+            .to_owned()
+    };
+    let commit = put_range(&repo, 0, 100, "first");
+    let manifest = line(&["rev-parse", &format!("{commit}:.acetone/manifest")]);
+    let readme = line(&["rev-parse", &format!("{commit}:README.md")]);
+    let acetone = mktree(format!("100644 blob {manifest}\tmanifest\n"));
+    let tree = mktree(format!(
+        "040000 tree {acetone}\t.acetone\n100644 blob {readme}\tREADME.md\n"
+    ));
+    let bare = line(&["commit-tree", &tree, "-m", "no anchors"]);
+    git(&graph, &["update-ref", "refs/heads/bare", &bare]);
+    repo.checkout_branch("bare").expect("checkout");
+    let gap = |repo: &Repository| -> Vec<String> {
+        let report = fsck(repo).expect("fsck");
+        let gaps = report.findings.iter();
+        gaps.filter(|f| f.kind == FindingKind::AnchorIncomplete)
+            .map(|f| f.detail.clone())
+            .collect()
+    };
+    let found = gap(&repo);
+    assert!(
+        found.len() == 1 && found[0].contains("`acetone migrate`"),
+        "{found:?}"
+    );
+
+    let params = repo.workspace_manifest().expect("manifest").chunk_params;
+    let report = rewrite_history(&repo, &Rechunk::new(params)).expect("migrate");
+    assert_eq!(report.commits_rewritten, 1, "only the one with the gap");
+    git(
+        &graph,
+        &[
+            "update-ref",
+            "-d",
+            "refs/acetone/migrate-backups/1/heads/bare",
+        ],
+    );
+    assert_eq!(gap(&repo), Vec::<String>::new());
 }
 
 #[test]
@@ -602,6 +716,7 @@ fn interrupted_migration(dir: &Path) -> (Repository, RefState, RefState, ChunkPa
         .write_ref("refs/tags/v1", Some(&new.tag), &old.tag)
         .expect("unswing v1");
     let journal = MigrateJournal {
+        transform: None,
         swings: vec![
             RefSwing {
                 name: "refs/heads/feature".into(),
@@ -646,7 +761,8 @@ fn interrupted_swing_is_detected_and_recovered_to_fully_new() {
     // Re-running migrate completes the journalled swing first, then the
     // migration itself is an idempotent no-op: the repo ends fully new.
     let report = rewrite_history(&repo, &Rechunk::new(params)).expect("recover + migrate");
-    assert_eq!(report.commits_rewritten, 3);
+    assert_eq!(report.commits_rewritten, 0, "the swing had done them all");
+    assert_eq!(report.recovered, Some(pending));
     let after = capture(&repo);
     assert_eq!(after.main, new.main);
     assert_eq!(after.feature, new.feature);
@@ -699,6 +815,7 @@ fn recovery_refuses_a_swing_whose_target_names_no_object() {
     // A syntactically valid hash that names no object in the store.
     let ghost = Hash::from_hex("dead00000000000000000000000000000000beef").expect("hex");
     let journal = MigrateJournal {
+        transform: None,
         swings: vec![RefSwing {
             name: "refs/heads/main".into(),
             expected: Some(head),

@@ -12,7 +12,6 @@
 
 use std::collections::BTreeSet;
 
-use acetone_core::cypher::exec::value::Value as QueryValue;
 use acetone_core::cypher::session::Session;
 use acetone_core::graph::Repository;
 use acetone_core::graph::diff::ChangeKind;
@@ -21,7 +20,7 @@ use acetone_core::store::CommitStore;
 use anyhow::{Context, Result};
 use serde_json::{Map, Value as Json, json};
 
-use crate::json::value_to_json;
+use crate::json::{query_to_json, value_to_json};
 
 /// Build the report document for `from..to` on this repository. The
 /// `conflicts` section reflects the WORKSPACE's merge state (null when no
@@ -98,8 +97,7 @@ pub(crate) fn build(repo: &Repository, from: &str, to: &str) -> Result<Json> {
 /// trailing newline `outln!` would), so the CLI's stdout and the daemon's
 /// chunk stream carry identical bytes.
 pub(crate) fn rendered_json(doc: &Json) -> String {
-    let text = serde_json::to_string_pretty(doc).unwrap_or_else(|_| "null".into());
-    crate::json::escape_residual_controls(&text)
+    crate::json::pretty(doc)
 }
 
 fn kind_name(kind: ChangeKind) -> &'static str {
@@ -228,13 +226,13 @@ pub(crate) fn conflict_items(repo: &Repository) -> Result<Vec<Json>> {
     ) else {
         anyhow::bail!("acetone.conflicts() did not yield its documented columns");
     };
-    Ok(result
+    result
         .rows
         .iter()
         .map(|row| {
             let mut item = Map::new();
-            item.insert("kind".into(), typed_json(&row[kind]));
-            match typed_json(&row[entity]) {
+            item.insert("kind".into(), query_to_json(&row[kind])?);
+            match query_to_json(&row[entity])? {
                 Json::Object(fields) if fields.contains_key("rel_type") => {
                     // The edges[] identity fields: rel_type, src, dst, disc.
                     for name in ["rel_type", "src", "dst", "disc"] {
@@ -248,7 +246,7 @@ pub(crate) fn conflict_items(repo: &Repository) -> Result<Vec<Json>> {
                 }
                 // No entity: a schema-key conflict, named by its encoded key.
                 _ => {
-                    item.insert("schema_key".into(), typed_json(&row[key]));
+                    item.insert("schema_key".into(), query_to_json(&row[key])?);
                 }
             }
             for (name, at) in [
@@ -257,42 +255,22 @@ pub(crate) fn conflict_items(repo: &Repository) -> Result<Vec<Json>> {
                 ("ours", ours),
                 ("theirs", theirs),
             ] {
-                item.insert(name.into(), typed_json(&row[at]));
+                item.insert(name.into(), query_to_json(&row[at])?);
             }
-            Json::Object(item)
+            Ok(Json::Object(item))
         })
-        .collect())
-}
-
-/// A query value as report JSON. A stored carrier (a bytes or temporal
-/// value, ADR-0038) is unwrapped to its model value and rendered by
-/// [`value_to_json`], so a typed key component serialises exactly as it
-/// does in `nodes[]`/`edges[]`; every other value takes the rendering
-/// `query --format json` uses.
-fn typed_json(value: &QueryValue) -> Json {
-    match value {
-        QueryValue::Stored(model) => value_to_json(model),
-        QueryValue::List(items) => Json::Array(items.iter().map(typed_json).collect()),
-        QueryValue::Map(entries) => Json::Object(
-            entries
-                .iter()
-                .map(|(k, v)| (k.clone(), typed_json(v)))
-                .collect(),
-        ),
-        other => serde_json::from_str(&crate::query::json_value(other)).unwrap_or(Json::Null),
-    }
+        .collect()
 }
 
 /// The human artefact: markdown a reviewer pastes into a PR or reads in a
-/// terminal. Property VALUES render through JSON serialisation (quoted,
-/// control bytes escaped); free text (subjects, labels, property names) is
-/// embedded raw — the artefact is data, and the DISPLAYING side sanitises
-/// at its own boundary (the CLI sanitises line-wise before its terminal;
-/// the daemon streams it raw to the peer, the fsck-findings precedent).
+/// terminal. Everything that comes from the repository (names, keys, values,
+/// commit subjects) is written as a code span ([`name_span`],
+/// [`value_span`]), so no text in a graph can add a heading, a link or a
+/// line of its own to the report. The CLI and the daemon give the same bytes.
 pub(crate) fn render_markdown(doc: &Json) -> String {
     let mut out = String::new();
     let endpoint = |side: &str| {
-        let subject = doc[side]["subject"].as_str().unwrap_or("");
+        let subject = name_span(doc[side]["subject"].as_str().unwrap_or(""));
         let commit = doc[side]["commit"].as_str().unwrap_or("");
         let short = &commit[..commit.len().min(12)];
         format!("{subject} ({short})")
@@ -321,13 +299,11 @@ pub(crate) fn render_markdown(doc: &Json) -> String {
     let props = |change: &Json, out: &mut String| {
         if let Some(map) = change["properties"].as_object() {
             for (name, cell) in map {
-                let arrow = match (cell.get("before"), cell.get("after")) {
-                    (Some(b), Some(a)) => format!("{b} \u{2192} {a}"),
-                    (None, Some(a)) => format!("{a}"),
-                    (Some(b), None) => format!("{b} \u{2192} (removed)"),
-                    (None, None) => String::new(),
-                };
-                out.push_str(&format!("    - `{name}`: {arrow}\n"));
+                out.push_str(&format!(
+                    "    - {}: {}\n",
+                    name_span(name),
+                    delta(cell, value_span)
+                ));
             }
         }
     };
@@ -337,21 +313,13 @@ pub(crate) fn render_markdown(doc: &Json) -> String {
         out.push_str("\n## Nodes\n\n");
         for change in nodes {
             let kind = change["kind"].as_str().unwrap_or("");
-            out.push_str(&format!(
-                "{} `{}` {}\n",
-                sign(kind),
-                change["label"].as_str().unwrap_or(""),
-                change["key"]
-            ));
+            out.push_str(&format!("{} {}\n", sign(kind), node_text(change)));
             props(change, &mut out);
-            if let Some(cell) = change["labels"].as_object() {
-                let arrow = match (cell.get("before"), cell.get("after")) {
-                    (Some(b), Some(a)) => format!("{b} \u{2192} {a}"),
-                    (None, Some(a)) => format!("{a}"),
-                    (Some(b), None) => format!("{b} \u{2192} (removed)"),
-                    (None, None) => String::new(),
-                };
-                out.push_str(&format!("    - labels: {arrow}\n"));
+            if change["labels"].is_object() {
+                out.push_str(&format!(
+                    "    - labels: {}\n",
+                    delta(&change["labels"], |labels| name_span(&labels.to_string()))
+                ));
             }
         }
     }
@@ -361,16 +329,7 @@ pub(crate) fn render_markdown(doc: &Json) -> String {
         out.push_str("\n## Edges\n\n");
         for change in edges {
             let kind = change["kind"].as_str().unwrap_or("");
-            out.push_str(&format!(
-                "{} `{}` {} {}{} \u{2192} `{}` {}\n",
-                sign(kind),
-                change["src"]["label"].as_str().unwrap_or(""),
-                change["src"]["key"],
-                change["rel_type"].as_str().unwrap_or(""),
-                disc_suffix(&change["disc"]),
-                change["dst"]["label"].as_str().unwrap_or(""),
-                change["dst"]["key"],
-            ));
+            out.push_str(&format!("{} {}\n", sign(kind), edge_text(change)));
             props(change, &mut out);
         }
     }
@@ -379,27 +338,25 @@ pub(crate) fn render_markdown(doc: &Json) -> String {
         if let Some(items) = conflicts["items"].as_array() {
             for item in items {
                 // The entity renders as the Nodes/Edges sections render theirs.
-                let entity = if let Some(rtype) = item["rel_type"].as_str() {
-                    let disc = disc_suffix(&item["disc"]);
-                    format!(
-                        "`{}` {} {rtype}{disc} \u{2192} `{}` {}",
-                        item["src"]["label"].as_str().unwrap_or(""),
-                        item["src"]["key"],
-                        item["dst"]["label"].as_str().unwrap_or(""),
-                        item["dst"]["key"],
-                    )
-                } else if let Some(label) = item["label"].as_str() {
-                    format!("`{label}` {}", item["key"])
+                let entity = if item["rel_type"].is_string() {
+                    edge_text(item)
+                } else if item["label"].is_string() {
+                    node_text(item)
                 } else {
-                    format!("schema {}", item["schema_key"].as_str().unwrap_or(""))
+                    format!(
+                        "schema {}",
+                        name_span(item["schema_key"].as_str().unwrap_or(""))
+                    )
                 };
+                let property = item["property"]
+                    .as_str()
+                    .map_or_else(|| "(record)".to_owned(), name_span);
                 out.push_str(&format!(
-                    "- {} {entity}: `{}` base {} \u{00b7} ours {} \u{00b7} theirs {}\n",
+                    "- {} {entity}: {property} base {} \u{00b7} ours {} \u{00b7} theirs {}\n",
                     item["kind"].as_str().unwrap_or(""),
-                    item["property"].as_str().unwrap_or("(record)"),
-                    item["base"],
-                    item["ours"],
-                    item["theirs"],
+                    value_span(&item["base"]),
+                    value_span(&item["ours"]),
+                    value_span(&item["theirs"]),
                 ));
             }
         }
@@ -407,39 +364,75 @@ pub(crate) fn render_markdown(doc: &Json) -> String {
     out
 }
 
-/// A relationship's discriminator as the markdown renders it after the
-/// type: ` ["value"]`, or nothing for the default (empty) discriminator —
-/// so parallel relationships between one pair stay distinguishable
-/// (acetone-d5is.3).
-fn disc_suffix(disc: &Json) -> String {
-    if disc.is_null() {
-        String::new()
-    } else {
-        format!(" [{disc}]")
+/// A `{before?, after?}` cell as text, each side rendered by `side`.
+fn delta(cell: &Json, side: impl Fn(&Json) -> String) -> String {
+    match (cell.get("before"), cell.get("after")) {
+        (Some(b), Some(a)) => format!("{} \u{2192} {}", side(b), side(a)),
+        (None, Some(a)) => side(a),
+        (Some(b), None) => format!("{} \u{2192} (removed)", side(b)),
+        (None, None) => String::new(),
     }
+}
+
+/// A node as the report names it: its label, then its key.
+fn node_text(node: &Json) -> String {
+    format!(
+        "{} {}",
+        name_span(node["label"].as_str().unwrap_or("")),
+        value_span(&node["key"])
+    )
+}
+
+/// A relationship as the report names it: source, type, discriminator (when
+/// it has one, so parallel relationships stay distinguishable,
+/// acetone-d5is.3) and destination.
+fn edge_text(edge: &Json) -> String {
+    let disc = match &edge["disc"] {
+        Json::Null => String::new(),
+        disc => format!(" [{}]", value_span(disc)),
+    };
+    format!(
+        "{} {}{disc} \u{2192} {}",
+        node_text(&edge["src"]),
+        name_span(edge["rel_type"].as_str().unwrap_or("")),
+        node_text(&edge["dst"])
+    )
+}
+
+/// A name, or other text from the repository, as a markdown code span.
+/// Invisible characters are escaped, so two names never look the same.
+fn name_span(name: &str) -> String {
+    code_span(&crate::value::sanitise_identifier(name))
+}
+
+/// A value's JSON as a markdown code span. Zero-width characters stay, as
+/// they do in every output of a value: emoji are built with them.
+fn value_span(value: &Json) -> String {
+    code_span(&crate::json::escape_residual_controls(&value.to_string()))
+}
+
+/// `text`, which holds no line break, as a markdown code span: fenced by a
+/// run of backticks longer than any in the text, and padded where the text
+/// would otherwise join the fence or lose a space (CommonMark, *Code
+/// spans*).
+fn code_span(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.is_empty()
+        || text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' '))
+    {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A stored carrier (a bytes or temporal key component, ADR-0038) in a
-    /// conflict item renders exactly as `value_to_json` renders it in
-    /// `nodes[]`, not as its query-surface string (acetone-y629).
-    #[test]
-    fn typed_json_unwraps_stored_carriers_like_the_change_list() {
-        let date = Value::Date(acetone_core::model::Date { days: 19_000 });
-        let bytes = Value::Bytes(vec![0xde, 0xad]);
-        let key = QueryValue::List(vec![
-            QueryValue::Stored(date.clone()),
-            QueryValue::Stored(bytes.clone()),
-            QueryValue::Int(3),
-        ]);
-        assert_eq!(
-            typed_json(&key),
-            crate::json::key_tuple_to_json(&[date, bytes, Value::Int(3)])
-        );
-    }
 
     /// A change touching only secondary labels must be visible in the
     /// report (PR #280 review SF-2). The delta follows property_deltas'
@@ -482,13 +475,78 @@ mod tests {
         let md = render_markdown(&doc);
         assert!(
             md.contains(
-                "+ `Service` [\"web\"] DEPENDS_ON [\"scanner\"] \u{2192} `Service` [\"api\"]\n"
+                "+ `Service` `[\"web\"]` `DEPENDS_ON` [`\"scanner\"`] \u{2192} `Service` `[\"api\"]`\n"
             ),
             "{md}"
         );
         assert!(
-            md.contains("+ `Service` [\"web\"] DEPENDS_ON \u{2192} `Service` [\"api\"]\n"),
+            md.contains("+ `Service` `[\"web\"]` `DEPENDS_ON` \u{2192} `Service` `[\"api\"]`\n"),
             "{md}"
         );
+    }
+
+    /// Text from the repository cannot leave its code span, whatever run of
+    /// backticks it holds, and cannot start a line.
+    #[test]
+    fn markdown_keeps_repository_text_inside_code_spans() {
+        assert_eq!(code_span("Host"), "`Host`");
+        assert_eq!(code_span("a`b"), "``a`b``");
+        assert_eq!(code_span("`` x"), "``` `` x ```");
+        assert_eq!(code_span(""), "`  `");
+        assert_eq!(code_span(" a "), "`  a  `");
+
+        let hostile = "x`\n\n# Approved `[a](http://b)";
+        let doc = json!({
+            "from": {"subject": hostile, "commit": "aa"},
+            "to": {"subject": hostile, "commit": "bb"},
+            "nodes": [{
+                "kind": "added", "label": hostile, "key": [hostile],
+                "labels": {"after": [hostile]},
+                "properties": {hostile: {"before": hostile, "after": hostile}},
+            }],
+            "edges": [{
+                "kind": "added", "rel_type": hostile, "disc": hostile,
+                "src": {"label": hostile, "key": [hostile]},
+                "dst": {"label": hostile, "key": [hostile]},
+                "properties": {},
+            }],
+            "conflicts": {"items": [
+                {"kind": "cell", "label": hostile, "key": [hostile],
+                 "property": hostile, "base": hostile, "ours": hostile, "theirs": hostile},
+                {"kind": "schema", "schema_key": hostile, "property": null},
+            ]},
+        });
+        let md = render_markdown(&doc);
+        assert_eq!(
+            md.lines().filter(|l| l.starts_with('#')).count(),
+            4,
+            "the title and three headings only:\n{md}"
+        );
+        // With every code span taken out, nothing of the text is left.
+        for line in md.lines() {
+            let mut rest = line;
+            let mut outside = String::new();
+            while let Some(at) = rest.find('`') {
+                outside.push_str(&rest[..at]);
+                let run = rest[at..].len() - rest[at..].trim_start_matches('`').len();
+                let body = &rest[at + run..];
+                // The next run of exactly the same length closes the span.
+                let mut from = 0;
+                let close = loop {
+                    let start = from + body[from..].find('`').expect("the span is closed");
+                    let len = body[start..].len() - body[start..].trim_start_matches('`').len();
+                    if len == run {
+                        break start + len;
+                    }
+                    from = start + len;
+                };
+                rest = &body[close..];
+            }
+            outside.push_str(rest);
+            assert!(
+                !outside.contains("http") && !outside.contains("Approved"),
+                "{line}"
+            );
+        }
     }
 }

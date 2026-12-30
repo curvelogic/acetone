@@ -182,6 +182,44 @@ fn an_older_version_keeps_what_the_query_deletes() {
 }
 
 #[test]
+fn an_older_version_keeps_its_values_when_the_node_is_written_to() {
+    let (_dir, repo) = repo();
+    repo.begin_write()
+        .expect("begin")
+        .commit("one", &[], None)
+        .expect("commit");
+    let old = "MATCH (n:P {id: 1})-[r:R]->() \
+               MATCH p = (o:P {id: 1})-[s:R]->() AT 'HEAD' ";
+    for (rest, expected) in [
+        // In the same clause, while the two versions still agree.
+        ("SET n.v = 6, n.was = o.v RETURN n.was", vec!["5"]),
+        ("SET r.w = 8, r.was = s.w RETURN r.was", vec!["7"]),
+        ("SET n.v = 6, n.was = nodes(p)[0].v RETURN n.was", vec!["5"]),
+        // And after it, under any name.
+        ("SET n.v = 6 RETURN o.v, nodes(p)[0].v", vec!["5", "5"]),
+        ("REMOVE n.v RETURN n.v, o.v", vec!["null", "5"]),
+        (
+            "WITH n, o AS q, [o] AS qs UNWIND qs AS u SET n.v = 6 RETURN q.v, u.v",
+            vec!["5", "5"],
+        ),
+        (
+            "MERGE (m:P {id: 1}) ON MATCH SET m.v = 6 RETURN n.v, o.v",
+            vec!["6", "5"],
+        ),
+        // Written through, it is the node as it is now.
+        ("SET o.x = 1, o.y = o.x RETURN o.y, n.y", vec!["1", "1"]),
+    ] {
+        let query = format!("{old}{rest}");
+        assert_eq!(cells(&repo, &query), [expected], "{query}");
+        // Put it back for the next.
+        run(
+            &repo,
+            "MATCH (n:P {id: 1})-[r:R]->() SET n = {id: 1, v: 5}, r = {w: 7}",
+        );
+    }
+}
+
+#[test]
 fn an_assignment_sees_the_one_before_it_under_any_name() {
     let (_dir, repo) = repo();
     assert_eq!(

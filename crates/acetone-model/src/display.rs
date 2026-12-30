@@ -22,7 +22,7 @@ pub fn format_value(value: &Value) -> String {
         Value::Null => "null".to_owned(),
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
-        Value::Float(f) => f.to_string(),
+        Value::Float(f) => format_float(*f),
         Value::String(s) => format!("{s:?}"),
         Value::Bytes(b) => format!("bytes({} B)", b.len()),
         Value::Date(d) => format!("date({})", d.days),
@@ -33,6 +33,27 @@ pub fn format_value(value: &Value) -> String {
             let parts: Vec<String> = items.iter().map(format_value).collect();
             format!("[{}]", parts.join(", "))
         }
+    }
+}
+
+/// Render a float so that it never reads as an integer: a whole one has a
+/// fraction or an exponent. `1` and `1.0` can be the keys of two nodes.
+pub fn format_float(x: f64) -> String {
+    if x.is_nan() {
+        "NaN".into()
+    } else if x.is_infinite() {
+        if x > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        }
+    } else if x == x.trunc() && x.abs() < 1e15 {
+        format!("{x:.1}")
+    } else if x == x.trunc() {
+        // With an exponent where that is shorter, never as an integer.
+        format!("{x:?}")
+    } else {
+        format!("{x}")
     }
 }
 
@@ -96,6 +117,23 @@ mod tests {
         assert_eq!(format_value(&Value::Int(42)), "42");
         assert_eq!(format_value(&Value::Bool(true)), "true");
         assert_eq!(format_value(&Value::Null), "null");
+    }
+
+    #[test]
+    fn a_whole_float_never_reads_as_an_integer() {
+        for (float, text) in [
+            (1.0, "1.0"),
+            (-0.0, "-0.0"),
+            (1.5, "1.5"),
+            (1e15, "1000000000000000.0"),
+            (1e300, "1e300"),
+            (f64::NAN, "NaN"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ] {
+            assert_eq!(format_value(&Value::Float(float)), text);
+        }
+        let nested = Value::List(vec![Value::Int(1), Value::Float(1.0)]);
+        assert_eq!(format_key_tuple(&[nested]), "[[1, 1.0]]");
     }
 
     #[test]

@@ -34,7 +34,7 @@ fn seeded(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     init(&repo);
     ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
-    ok(&acetone(&repo, &["put-node", "Doc", "d1"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'d1'"]));
     ok(&acetone(&repo, &["commit", "-m", "base"]));
     repo
 }
@@ -106,7 +106,7 @@ fn cli_commit_author_round_trips() {
     let repo = seeded(&dir);
     // The seed commit had no author and no environment: neutral.
     assert_identity(&repo, NEUTRAL_NAME, NEUTRAL_EMAIL);
-    ok(&acetone(&repo, &["put-node", "Doc", "d2"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'d2'"]));
     ok(&acetone(
         &repo,
         &[
@@ -128,11 +128,11 @@ fn cli_falls_back_to_git_author_env_and_the_flag_wins() {
         ("GIT_AUTHOR_NAME", "Env Person"),
         ("GIT_AUTHOR_EMAIL", "env@example.com"),
     ];
-    ok(&acetone(&repo, &["put-node", "Doc", "d2"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'d2'"]));
     ok(&acetone_env(&repo, &["commit", "-m", "env"], &env));
     assert_identity(&repo, "Env Person", "env@example.com");
 
-    ok(&acetone(&repo, &["put-node", "Doc", "d3"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'d3'"]));
     ok(&acetone_env(
         &repo,
         &[
@@ -152,7 +152,7 @@ fn cli_refuses_half_an_env_identity() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded(&dir);
     let before = head_hash(&repo);
-    ok(&acetone(&repo, &["put-node", "Doc", "d2"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'d2'"]));
     let err = refused(&acetone_env(
         &repo,
         &["commit", "-m", "half"],
@@ -167,7 +167,7 @@ fn cli_refuses_injected_authors_on_every_surface() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded(&dir);
     let before = head_hash(&repo);
-    ok(&acetone(&repo, &["put-node", "Doc", "d2"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'d2'"]));
 
     let err = refused(&acetone(
         &repo,
@@ -241,10 +241,10 @@ fn cli_clean_merge_commit_author_round_trips() {
     let repo = seeded(&dir);
     ok(&acetone(&repo, &["branch", "feature"]));
     ok(&acetone(&repo, &["checkout", "feature"]));
-    ok(&acetone(&repo, &["put-node", "Doc", "f1"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'f1'"]));
     ok(&acetone(&repo, &["commit", "-m", "feature"]));
     ok(&acetone(&repo, &["checkout", "main"]));
-    ok(&acetone(&repo, &["put-node", "Doc", "m1"]));
+    ok(&acetone(&repo, &["put-node", "Doc", "'m1'"]));
     ok(&acetone(&repo, &["commit", "-m", "main"]));
     let out = ok(&acetone(
         &repo,

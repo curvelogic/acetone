@@ -5,6 +5,7 @@
 - Deciders: agent under the Phase 9 mandate (CLAUDE.md: decisions are made, not deferred). Flagged for Greg at the Phase 9 boundary because it changes the spec and the write path; he ratified it there, with the demo showing write-time refusal and declare-time backfill refusal on the shipped CLI.
 - Beads: `acetone-2ck.18` (this work), `acetone-2ck.17` (the key-seek guard that consumes it)
 - Related: spec §2 (schema); ADR-0038 (typed value carriers); ADR-0065 (seek cost model); ADR-0027 (index encoding)
+- Amended by: ADR-0101 (what a value from outside becomes); ADR-0116 (an integer is stored as the float)
 
 ## Context
 

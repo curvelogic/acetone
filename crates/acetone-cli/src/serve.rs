@@ -8,8 +8,8 @@
 //! `params.autodeclare`), a read-only `status` verb, and the first
 //! payload verbs `schema-apply` and `import` (the document/source
 //! streams in as `chunk` frames — no path over the wire, ADR-0074 §4)
-//! — under exactly the CLI's per-query budgets, bounded by
-//! `--max-concurrent`. One writer
+//! — under the CLI's per-query budgets, but with fewer rows (ADR-0074 §6)
+//! and less memory (ADR-0108), bounded by `--max-concurrent`. One writer
 //! wins the single-writer lock; a concurrent write returns a typed
 //! `graph` (locked) error to retry, exactly as two concurrent CLI
 //! processes would. On a write that hits a lock left by a SIGKILLed
@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,11 +36,15 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value as Json, json};
 
 use acetone_core::cypher::exec::value::Value as QueryValue;
+use acetone_core::cypher::exec::{ExecError, ResourceLimit};
 use acetone_core::cypher::session::{Outcome, QueryError, Session};
 use acetone_core::graph::GraphError;
 use acetone_core::graph::lock::{DaemonLock, StaleLockOutcome, break_stale_lock};
 use acetone_core::graph::repo::Repository;
-use acetone_core::store::{Signature, StoreError};
+use acetone_core::store::Signature;
+
+use crate::documents;
+use crate::failure::graph_error_kind;
 
 /// Serialises stale-writer-lock recovery across this daemon's connection
 /// threads (ADR-0074 §8): with at most one recoverer active in the process,
@@ -108,8 +112,143 @@ fn is_anyhow_locked(e: &anyhow::Error) -> bool {
 /// The frame transport: any bidirectional byte stream. The frame protocol
 /// is transport-agnostic (ADR-0074); today's transports are the unix
 /// socket and the stdio pipe pair (acetone-zavr.2).
-trait Transport: Read + Write {}
-impl<T: Read + Write> Transport for T {}
+trait Transport: Read + Write {
+    /// A new message starts here: a frame, a payload or a reply. A transport
+    /// that times its peer starts again.
+    fn start_message(&mut self) {}
+
+    /// The next message is a request, which the peer need never send. A
+    /// transport that is told to close may end here, as if the peer had.
+    fn await_request(&mut self) {
+        self.start_message();
+    }
+}
+
+/// A unix socket whose peer must keep up (ADR-0090). No wait is longer than
+/// [`io_timeout`], and nor is all the waiting for the peer over one message,
+/// but for a second more for each [`SLOWEST_PEER`] bytes moved.
+struct PacedSocket {
+    socket: UnixStream,
+    grace: std::time::Duration,
+    waited: std::time::Duration,
+    moved: u64,
+    /// No byte of the hello or request being waited for has come.
+    idle: bool,
+    draining: Arc<AtomicBool>,
+}
+
+/// How often a connection with no request looks whether the daemon is
+/// draining. It then closes at once (ADR-0117).
+const IDLE_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Bytes a second below which a peer is too slow, once its grace is spent.
+const SLOWEST_PEER: u64 = 64 * 1024;
+
+/// The most that one write hands to the socket. The system starts its timeout
+/// again whenever a peer takes part of a write, so the pace holds only between
+/// writes. Linux takes this much in one piece, but may let a writer sleep for
+/// the whole limit before it takes it: a peer that stops inside a frame can
+/// then hold its place for up to twice the limit.
+const WRITE_STEP: usize = 16 * 1024;
+
+impl PacedSocket {
+    fn new(socket: UnixStream, grace: std::time::Duration, draining: Arc<AtomicBool>) -> Self {
+        PacedSocket {
+            socket,
+            grace,
+            waited: std::time::Duration::ZERO,
+            moved: 0,
+            idle: true,
+            draining,
+        }
+    }
+
+    /// Take one step, which waits for the peer no longer than it has left, nor
+    /// than `most`.
+    fn paced(
+        &mut self,
+        most: std::time::Duration,
+        limit: impl FnOnce(&UnixStream, Option<std::time::Duration>) -> std::io::Result<()>,
+        step: impl FnOnce(&mut UnixStream) -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        let allowed = self.grace.saturating_add(std::time::Duration::from_millis(
+            self.moved.saturating_mul(1000) / SLOWEST_PEER,
+        ));
+        let left = allowed.saturating_sub(self.waited);
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the peer is too slow",
+            ));
+        }
+        // Time earned by moving bytes is for moving more: a peer that stops
+        // altogether has the grace and no longer. A timeout under a
+        // microsecond would round down to none at all.
+        let wait = left
+            .min(self.grace)
+            .min(most)
+            .max(std::time::Duration::from_millis(1));
+        match limit(&self.socket, Some(wait)) {
+            // macOS refuses to set a timeout once the peer has closed; the
+            // step then returns at once.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {}
+            set => set?,
+        }
+        let start = std::time::Instant::now();
+        let result = step(&mut self.socket);
+        self.waited = self.waited.saturating_add(start.elapsed());
+        if let Ok(n) = &result {
+            self.moved = self.moved.saturating_add(*n as u64);
+        }
+        result
+    }
+}
+
+impl Read for PacedSocket {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.idle {
+            // Read before the look, so that what came before the drain is
+            // found by it.
+            let closing = self.draining.load(Ordering::SeqCst);
+            match self.paced(IDLE_LOOK, UnixStream::set_read_timeout, |s| s.read(buf)) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if closing {
+                        return Ok(0);
+                    }
+                }
+                // A signal ended the wait, not the peer: still idle.
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                done => {
+                    self.idle = false;
+                    return done;
+                }
+            }
+        }
+        self.paced(self.grace, UnixStream::set_read_timeout, |s| s.read(buf))
+    }
+}
+
+impl Write for PacedSocket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let step = &buf[..buf.len().min(WRITE_STEP)];
+        self.paced(self.grace, UnixStream::set_write_timeout, |s| s.write(step))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+impl Transport for PacedSocket {
+    fn start_message(&mut self) {
+        self.waited = std::time::Duration::ZERO;
+        self.moved = 0;
+    }
+
+    fn await_request(&mut self) {
+        self.start_message();
+        self.idle = true;
+    }
+}
 
 /// The stdio transport (acetone-zavr.2, ADR-0076's companion): stdin and
 /// stdout combined into one bidirectional frame stream — the LSP
@@ -138,9 +277,62 @@ impl Write for StdioStream {
     }
 }
 
+impl Transport for StdioStream {}
+
 /// Frames above this are refused at the framing layer, before any parse
 /// (ADR-0074 §2 — the import-bound precedent applied to the wire).
 const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
+
+/// A frame up to this size is read at once. A larger one first takes its size
+/// from [`FRAME_BUDGET_BYTES`] (ADR-0090).
+const SMALL_FRAME_BYTES: usize = 128 * 1024;
+
+/// A frame that needs up to this much memory once parsed takes nothing from
+/// the budget for it.
+const SMALL_PARSED_BYTES: usize = 1024 * 1024;
+
+/// The larger frames held at one time as text, over all connections.
+const FRAME_BUDGET_BYTES: usize = 4 * MAX_FRAME_BYTES as usize;
+
+/// The memory they may need at one time once parsed ([`parsed_bytes`]).
+const PARSED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+/// Payloads (`schema-apply`, `import`) being received or applied at one time.
+/// Their own bound, so that a client still sending one does not hold a permit
+/// that a query needs.
+const MAX_PAYLOADS: usize = 8;
+
+/// `status` and `schema` answered at one time. Apart from `--max-concurrent`,
+/// so that they answer while queries run.
+const MAX_LOOKUPS: usize = 4;
+
+/// What the connections share: a bound on each thing they use up (ADR-0090).
+struct Bounds {
+    /// Requests executing: `--max-concurrent`.
+    execution: Semaphore,
+    lookups: Semaphore,
+    payloads: Semaphore,
+    /// Bytes of large frames as text, then bytes of what they become. A frame
+    /// takes them in that order and only waits for the second while holding
+    /// the first, so two frames cannot each hold what the other needs.
+    frames: Semaphore,
+    parsed: Semaphore,
+    /// How long to wait for a place among the payloads or the frames.
+    patience: std::time::Duration,
+}
+
+impl Bounds {
+    fn new(max_concurrent: usize) -> Self {
+        Bounds {
+            execution: Semaphore::new(max_concurrent),
+            lookups: Semaphore::new(MAX_LOOKUPS),
+            payloads: Semaphore::new(MAX_PAYLOADS),
+            frames: Semaphore::new(FRAME_BUDGET_BYTES),
+            parsed: Semaphore::new(PARSED_BUDGET_BYTES),
+            patience: io_timeout(),
+        }
+    }
+}
 
 /// The protocol major this build speaks (changes only by ADR).
 const PROTOCOL: u64 = 1;
@@ -186,8 +378,26 @@ fn drain_grace() -> std::time::Duration {
 /// and its peak is summed across `--max-concurrent` (ADR-0074 §6).
 const DAEMON_MAX_RESULT_ROWS: u64 = 100_000;
 
+/// The most memory one of the daemon's queries may hold: a quarter of the
+/// library default, because `--max-concurrent` of them run at once, four
+/// unless the host says otherwise (ADR-0108).
+const DAEMON_MAX_QUERY_MEMORY: u64 = 1 << 30;
+
+/// The graph a daemon serves: the repository, and the graph in it that
+/// `--graph` names.
+pub struct Target {
+    pub repo_path: PathBuf,
+    pub graph: Option<String>,
+}
+
+impl Target {
+    fn open(&self) -> Result<Repository> {
+        crate::commands::open(&self.repo_path, self.graph.as_deref())
+    }
+}
+
 pub fn serve(
-    repo_path: &Path,
+    target: Target,
     socket: &Path,
     max_concurrent: usize,
     timeout_secs: u64,
@@ -201,7 +411,7 @@ pub fn serve(
     // the honest model anyway: concurrent connections behave exactly
     // like concurrent CLI processes (unlimited MVCC readers, one writer
     // via the existing lock).
-    let probe = Repository::open(repo_path).context("opening repository")?;
+    let probe = target.open()?;
     // The daemon-exclusivity lock (ADR-0077, acetone-pz0k.7): one daemon
     // per worktree, enforced by a kernel flock held for this process's
     // lifetime — the premise LOCK_RECOVERY's one-recoverer argument needs,
@@ -209,26 +419,11 @@ pub fn serve(
     // a refused daemon leaves no socket behind.
     let _daemon_lock =
         DaemonLock::acquire(probe.store().git_dir()).context("starting the daemon")?;
+    clear_staged_payloads(probe.store().git_dir());
     drop(probe);
-    let repo_path = repo_path.to_path_buf();
+    let target = Arc::new(target);
 
-    // Reclaim a stale socket: if the path exists but nothing accepts on
-    // it (a crashed daemon's leftover — the ADR §8 crash-loop, arriving
-    // via §7), unlink and rebind. A LIVE daemon is refused, so two never
-    // serve one path (PR #259 review major 5). The host owns the socket
-    // path (ADR-0074 §7), so a *non-socket* file there is the host's
-    // mistake to make; reclaim still refuses to remove one that another
-    // process is serving, and only unlinks a genuinely dead endpoint.
-    if socket.exists() {
-        match UnixStream::connect(socket) {
-            Ok(_) => bail!(
-                "socket path {} is already served by a live daemon",
-                socket.display()
-            ),
-            Err(_) => std::fs::remove_file(socket)
-                .with_context(|| format!("removing the stale socket {}", socket.display()))?,
-        }
-    }
+    reclaim_stale_socket(socket)?;
 
     // Bind inside a private 0700 staging directory, then atomically
     // rename the socket into place — so the socket is NEVER
@@ -239,12 +434,7 @@ pub fn serve(
     // from the instant of bind, whatever the umask, with no FFI.
     // `rename` within a filesystem is atomic, and the daemon has not
     // begun accepting, so no peer can connect to the temp path either.
-    let staging_dir = socket.with_extension(format!("staging.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging_dir);
-    std::fs::create_dir(&staging_dir)
-        .with_context(|| format!("creating the staging dir {}", staging_dir.display()))?;
-    std::fs::set_permissions(&staging_dir, std::fs::Permissions::from_mode(0o700))
-        .context("restricting the staging dir to 0700")?;
+    let staging_dir = private_staging_dir(socket)?;
     let staging = staging_dir.join("s");
     let listener =
         UnixListener::bind(&staging).with_context(|| format!("binding {}", staging.display()))?;
@@ -254,13 +444,13 @@ pub fn serve(
     let published = std::fs::rename(&staging, socket);
     let _ = std::fs::remove_dir_all(&staging_dir);
     published.with_context(|| format!("publishing the socket at {}", socket.display()))?;
-    let mut socket_guard = SocketGuard(Some(socket.to_path_buf()));
+    let mut socket_guard = SocketGuard(Some(PublishedSocket::at(socket)?));
 
     // `--max-concurrent` bounds simultaneous query EXECUTION (summed
     // per-query budgets in one address space, ADR-0074 §6);
     // `MAX_CONNECTIONS` separately bounds open connections so an idle
     // peer cannot exhaust threads (PR #259 review majors 2/3).
-    let query_permits = Arc::new(Semaphore::new(max_concurrent));
+    let bounds = Arc::new(Bounds::new(max_concurrent));
     let conn_permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
 
     // Graceful SIGTERM drain (ADR-0074 §7, acetone-zavr.5): the handler
@@ -314,7 +504,7 @@ pub fn serve(
             break;
         }
         let mut stream = match stream {
-            Ok(s) => s,
+            Ok(s) => PacedSocket::new(s, io_timeout(), Arc::clone(&draining)),
             // EMFILE and friends: at the fd limit. Back off rather than
             // spin, and never die on a transient accept error — but honour
             // a drain first: this arm can be what consumed the SIGTERM
@@ -342,9 +532,9 @@ pub fn serve(
             );
             continue;
         };
-        let query_permits = Arc::clone(&query_permits);
+        let bounds = Arc::clone(&bounds);
         let draining = Arc::clone(&draining);
-        let repo_path = repo_path.clone();
+        let target = Arc::clone(&target);
         // A spawn failure must not unwind the accept loop: drop the
         // permit (by not moving it in) and keep serving.
         let spawned = std::thread::Builder::new().spawn(move || {
@@ -356,10 +546,11 @@ pub fn serve(
             // timeout is the half that stops the slow-reader permit
             // starvation, since result frames go out under the query
             // permit.
-            let timeout = io_timeout();
-            let deadlines = stream
-                .set_read_timeout(Some(timeout))
-                .and(stream.set_write_timeout(Some(timeout)));
+            let timeout = Some(stream.grace);
+            let socket = &stream.socket;
+            let deadlines = socket
+                .set_read_timeout(timeout)
+                .and(socket.set_write_timeout(timeout));
             if deadlines.is_err() {
                 let _ = write_frame(
                     &mut stream,
@@ -367,7 +558,7 @@ pub fn serve(
                 );
                 return;
             }
-            let repo = match Repository::open(&repo_path) {
+            let repo = match target.open() {
                 Ok(r) => r,
                 Err(e) => {
                     // Answer with a frame, never a bare EOF.
@@ -375,7 +566,7 @@ pub fn serve(
                         &mut stream,
                         &json!({"error": {
                             "kind": "internal",
-                            "message": format!("could not open repository: {e}"),
+                            "message": format!("could not open repository: {e:#}"),
                         }}),
                     );
                     return;
@@ -384,8 +575,8 @@ pub fn serve(
             if let Err(e) = connection(
                 &mut stream,
                 &repo,
-                &repo_path,
-                &query_permits,
+                &target,
+                &bounds,
                 &draining,
                 timeout_secs,
             ) {
@@ -407,10 +598,9 @@ pub fn serve(
     // Unlink before dropping the listener so there is no instant in which
     // the path is free while this daemon still exists — a restarting host's
     // reclaim can never race into the gap (PR #276 review, SF-2 residue).
-    // The drain owns this unlink; the guard must not repeat it at process
+    // Emptying the guard is what unlinks: it must not happen again at process
     // exit, by which time the path may hold a new daemon's socket (SF-2).
-    let _ = std::fs::remove_file(socket);
-    socket_guard.disarm();
+    drop(socket_guard.0.take());
     drop(listener);
     eprintln!("draining: stopped accepting; waiting for in-flight connections");
     let deadline = std::time::Instant::now() + drain_grace();
@@ -440,55 +630,118 @@ pub fn serve(
 /// and the pipe vanishes with the process. A stdio child is still a daemon
 /// instance of this repository — the writer-lock story (ADR-0077,
 /// acetone-pz0k.7) applies to it identically.
-pub fn serve_stdio(repo_path: &Path, max_concurrent: usize, timeout_secs: u64) -> Result<()> {
+pub fn serve_stdio(target: &Target, max_concurrent: usize, timeout_secs: u64) -> Result<()> {
     if max_concurrent == 0 {
         bail!("--max-concurrent must be at least 1");
     }
-    let repo = Repository::open(repo_path).context("opening repository")?;
+    let repo = target.open()?;
     // A stdio child is a daemon instance: the same exclusivity lock
     // applies to it identically (ADR-0077; PR #278 review).
     let _daemon_lock =
         DaemonLock::acquire(repo.store().git_dir()).context("starting the daemon")?;
-    let permits = Semaphore::new(max_concurrent);
+    clear_staged_payloads(repo.store().git_dir());
+    let bounds = Bounds::new(max_concurrent);
     let draining = AtomicBool::new(false);
     let mut stream = StdioStream {
         input: std::io::stdin(),
         output: std::io::stdout(),
     };
-    connection(
-        &mut stream,
-        &repo,
-        repo_path,
-        &permits,
-        &draining,
-        timeout_secs,
-    )
+    connection(&mut stream, &repo, target, &bounds, &draining, timeout_secs)
 }
 
-/// Best-effort unlink on shutdown paths that drop the listener. Disarmed
-/// once the drain has done its own unlink: between that unlink and process
-/// exit (up to the grace period) the host may already have bound a NEW
-/// daemon at the path, and an unconditional drop-time unlink here would
-/// sever that daemon's live socket (PR #276 review SF-2).
-struct SocketGuard(Option<PathBuf>);
-impl SocketGuard {
-    fn disarm(&mut self) {
-        self.0 = None;
+/// Make way for a new socket at `path`. A crashed daemon's leftover is
+/// removed (the ADR-0074 §8 crash-loop, arriving via §7). Anything else is
+/// left as it is and refused: a socket something is serving (PR #259 review
+/// major 5), one that cannot be tested, and a file that is not a socket.
+fn reclaim_stale_socket(path: &Path) -> Result<()> {
+    let found = match std::fs::symlink_metadata(path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(e).with_context(|| format!("reading the socket path {}", path.display()));
+        }
+    };
+    if !found.file_type().is_socket() {
+        bail!(
+            "{} exists and is not a socket; move it away or choose another --socket path",
+            path.display()
+        );
+    }
+    match UnixStream::connect(path) {
+        Ok(_) => bail!(
+            "socket path {} is already served by a live daemon",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => std::fs::remove_file(path)
+            .with_context(|| format!("removing the stale socket {}", path.display())),
+        // Not proof that nobody is there, so it stays.
+        Err(e) => Err(e).with_context(|| {
+            format!(
+                "socket path {} is in use, or cannot be tested",
+                path.display()
+            )
+        }),
     }
 }
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
-        if let Some(path) = &self.0 {
-            let _ = std::fs::remove_file(path);
+
+/// A new `0700` directory beside `socket`. It has that mode from the start,
+/// and one that is already there is left alone.
+fn private_staging_dir(socket: &Path) -> Result<PathBuf> {
+    let mut attempt = 0;
+    loop {
+        let dir = socket.with_extension(format!("staging.{}.{attempt}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => {
+                attempt += 1;
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("creating the staging dir {}", dir.display()));
+            }
         }
     }
 }
 
+/// The socket this daemon published, unlinked on drop if it is still the one
+/// at its path.
+struct PublishedSocket {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+impl PublishedSocket {
+    fn at(path: &Path) -> Result<Self> {
+        let found = std::fs::symlink_metadata(path)
+            .with_context(|| format!("reading the published socket {}", path.display()))?;
+        Ok(PublishedSocket {
+            path: path.to_path_buf(),
+            identity: (found.dev(), found.ino()),
+        })
+    }
+}
+
+impl Drop for PublishedSocket {
+    fn drop(&mut self) {
+        let ours = std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|found| (found.dev(), found.ino()) == self.identity);
+        if ours {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Unlinks the socket on shutdown paths that drop the listener. The drain
+/// empties it early: between that unlink and process exit (up to the grace
+/// period) the host may already have bound a NEW daemon at the path, and an
+/// unlink at exit would sever that daemon's live socket (PR #276 review SF-2).
+struct SocketGuard(Option<PublishedSocket>);
+
 fn connection(
     stream: &mut dyn Transport,
     repo: &Repository,
-    repo_path: &Path,
-    permits: &Semaphore,
+    target: &Target,
+    bounds: &Bounds,
     draining: &AtomicBool,
     timeout_secs: u64,
 ) -> Result<()> {
@@ -498,7 +751,9 @@ fn connection(
         stream,
         &json!({"acetone": {"protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION")}}),
     )?;
-    let hello = read_frame(stream)?.context("peer closed before hello")?;
+    let hello = read_frame(stream, bounds)?
+        .context("peer closed before hello")?
+        .json;
     let peer_protocol = hello
         .pointer("/acetone/protocol")
         .and_then(Json::as_u64)
@@ -516,112 +771,53 @@ fn connection(
 
     // Request loop: one request at a time per connection (a client wanting
     // parallelism opens connections; admission is the host's business).
-    while let Some(request) = read_frame(stream)? {
-        let id = request.get("id").cloned().unwrap_or(Json::Null);
-        let verb = request.get("verb").and_then(Json::as_str).unwrap_or("");
-        match verb {
-            "query" => {
-                let _permit = permits.acquire();
-                run_query(stream, repo, &request, &id, timeout_secs)?;
+    loop {
+        stream.await_request();
+        // Its share of the frame budget is given back when it has been served.
+        let Some(frame) = read_frame(stream, bounds)? else {
+            return Ok(());
+        };
+        let request = &frame.json;
+        stream.start_message(); // the reply
+        let id = match request.get("id") {
+            Some(id) if id_fits(id) => id.clone(),
+            _ => Json::Null,
+        };
+        if request.get("verb").is_none()
+            && (request.get("chunk").is_some() || request.get("chunk_end").is_some())
+        {
+            // The payload of a verb that was not known to have one. Answering
+            // each of its frames would put every later reply out of step.
+            bad_request(stream, &id, "a chunk frame came where a request belongs")?;
+            bail!("a chunk frame outside a payload");
+        }
+        match read_request(request) {
+            Ok((verb, params)) => {
+                let _permit = match verb.bound {
+                    Bound::Execution => Some(bounds.execution.acquire()),
+                    Bound::Lookup => Some(bounds.lookups.acquire()),
+                    Bound::OncePayloadIsIn => None,
+                };
+                let served = Served {
+                    repo,
+                    target,
+                    bounds,
+                    timeout_secs,
+                };
+                (verb.run)(stream, &served, &params, &id)?;
             }
-            // A read-only snapshot of the workspace state — the same
-            // document `acetone status --json` prints (acetone-pz0k.4,
-            // acetone-sye1). Cheap; still takes a query permit so a burst
-            // of `status` cannot bypass the concurrency bound.
-            "status" => {
-                let _permit = permits.acquire();
-                run_status(stream, repo, &id)?;
-            }
-            // The declared schema as `acetone schema --json`'s document —
-            // the read half of the socket's read-modify-apply loop with
-            // schema-apply (acetone-ezyj).
-            "schema" => {
-                let _permit = permits.acquire();
-                run_schema(stream, repo, &request, &id)?;
-            }
-            // The first payload verb (acetone-pz0k.3): the schema document
-            // arrives as a stream of `chunk` text frames after the request —
-            // NO PATHS OVER THE WIRE (ADR-0074 §4): a path param would let
-            // any socket peer read anything the daemon's uid can. `import`
-            // (bytes) follows the same protocol in its own unit.
-            "schema-apply" => {
-                let _permit = permits.acquire();
-                run_schema_apply(stream, repo, &request, &id)?;
-            }
-            // Streamed import (acetone-pz0k.4): the source bytes arrive as
-            // chunk frames — NO path over the wire — and are staged to a
-            // daemon-private temp file the peer never names, then run
-            // through the same import path as the CLI.
-            "import" => {
-                let _permit = permits.acquire();
-                run_import(stream, repo, &request, &id)?;
-            }
-            // The ref-advancing verbs (acetone-pz0k.5). The owner's decision: a
-            // connection is a view onto the ONE shared per-worktree workspace,
-            // exactly like concurrent CLI processes — a `commit` commits
-            // whatever is staged, a `checkout` moves the HEAD every connection
-            // sees, a merge-in-progress is shared. (Per-connection isolated
-            // sessions are anticipated future work; the verbs here are thin
-            // wrappers over the same `Repository` methods, so that mode is a
-            // matter of which workspace ref a connection resolves, not a
-            // protocol change.) All take a query permit.
-            "commit" => {
-                let _permit = permits.acquire();
-                run_commit(stream, repo, &request, &id)?;
-            }
-            "branch" => {
-                let _permit = permits.acquire();
-                run_branch(stream, repo, &request, &id)?;
-            }
-            "checkout" => {
-                let _permit = permits.acquire();
-                run_checkout(stream, repo, &request, &id)?;
-            }
-            "merge" => {
-                let _permit = permits.acquire();
-                run_merge(stream, repo, &request, &id)?;
-            }
-            "resolve" => {
-                let _permit = permits.acquire();
-                run_resolve(stream, repo, &request, &id)?;
-            }
-            // Discard the shared workspace's uncommitted changes
-            // (acetone-omk): every connection's staged writes, not only
-            // this one's, under the shared-workspace model above.
-            "discard" => {
-                let _permit = permits.acquire();
-                run_discard(stream, repo, &id)?;
-            }
-            // Read-only projections at CLI parity (acetone-zavr.4): the
-            // export streams table text as chunk frames — the outbound
-            // mirror of schema-apply/import's inbound chunks, and again NO
-            // paths over the wire (ADR-0074 §4): the peer receives bytes
-            // and names its own files. fsck streams findings as frames.
-            "export" => {
-                let _permit = permits.acquire();
-                run_export(stream, repo, &request, &id)?;
-            }
-            "fsck" => {
-                let _permit = permits.acquire();
-                run_fsck(stream, repo_path, &id)?;
-            }
-            // The change report (acetone-zavr.7): the same document/markdown
-            // the CLI produces, streamed as chunk frames.
-            "report" => {
-                let _permit = permits.acquire();
-                run_report(stream, repo, &request, &id)?;
-            }
-            other => {
+            Err(refusal) => {
+                // The payload is on its way whatever the answer: read it, so
+                // that what follows it is read as the next request.
+                if let Some(cap) = refusal.payload {
+                    let cap = payload_cap(cap);
+                    read_payload_to_writer(stream, &id, cap, bounds, &mut std::io::sink())?;
+                }
                 write_frame(
                     stream,
                     &json!({"id": id, "error": {
-                        "kind": "unknown-verb",
-                        "message": format!(
-                            "verb {other:?} is not served (this build serves \"query\" \
-                             (read and write), \"status\", \"schema-apply\", \"import\", \
-                             \"commit\", \"branch\", \"checkout\", \"merge\", \"resolve\", \
-                             \"discard\", \"export\", \"fsck\", \"report\" and \"schema\")"
-                        ),
+                        "kind": refusal.kind,
+                        "message": refusal.message,
                     }}),
                 )?;
             }
@@ -633,25 +829,426 @@ fn connection(
             return Ok(());
         }
     }
-    Ok(())
+}
+
+// --- what a request may say (ADR-0113) --------------------------------------
+
+/// What every verb is served with.
+struct Served<'a> {
+    repo: &'a Repository,
+    target: &'a Target,
+    bounds: &'a Bounds,
+    timeout_secs: u64,
+}
+
+/// The type of a parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Text,
+    Flag,
+    Count,
+    /// `["key=value", ...]`.
+    Trailers,
+    /// `{name, email}`, or null for the neutral identity.
+    Author,
+    /// Values for a query's `$name`s.
+    Bindings,
+}
+
+impl Kind {
+    fn admits(self, value: &Json) -> bool {
+        match self {
+            Kind::Text => value.is_string(),
+            Kind::Flag => value.is_boolean(),
+            Kind::Count => value.is_u64(),
+            Kind::Trailers => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Json::is_string)),
+            Kind::Author => value.is_null() || value.is_object(),
+            Kind::Bindings => value.is_object(),
+        }
+    }
+
+    fn described(self) -> &'static str {
+        match self {
+            Kind::Text => "a string",
+            Kind::Flag => "true or false",
+            Kind::Count => "a whole number, 0 or more",
+            Kind::Trailers => "an array of \"key=value\" strings",
+            Kind::Author => AUTHOR_SHAPE,
+            Kind::Bindings => "a JSON object {name: value}",
+        }
+    }
+}
+
+/// What bounds a verb while it runs (ADR-0090).
+#[derive(Clone, Copy)]
+enum Bound {
+    Execution,
+    /// Apart from queries, so that it answers while they run.
+    Lookup,
+    /// The verb takes its own permit once its payload has arrived.
+    OncePayloadIsIn,
+}
+
+type Run = fn(&mut dyn Transport, &Served, &Params, &Json) -> Result<()>;
+
+/// A verb and all that a request for it may say.
+struct Verb {
+    name: &'static str,
+    /// Without these it is refused.
+    needs: &'static [(&'static str, Kind)],
+    takes: &'static [(&'static str, Kind)],
+    /// The first cannot be given with any of the others.
+    apart: &'static [(&'static str, &'static [&'static str])],
+    bound: Bound,
+    /// The most its payload may hold, if chunk frames follow the request. No
+    /// path ever crosses the wire (ADR-0074 §4).
+    payload: Option<usize>,
+    run: Run,
+}
+
+impl Verb {
+    fn params(&self) -> impl Iterator<Item = &'static (&'static str, Kind)> {
+        self.needs.iter().chain(self.takes)
+    }
+
+    fn kind_of(&self, name: &str) -> Option<Kind> {
+        self.params().find(|(n, _)| *n == name).map(|(_, k)| *k)
+    }
+}
+
+/// Every verb served. The ones that change refs (`commit`, `branch`,
+/// `checkout`, `merge`, `resolve`, `discard`) work on the ONE workspace that
+/// all connections share, exactly like concurrent CLI processes (the owner's
+/// decision).
+const VERBS: &[Verb] = &[
+    Verb {
+        name: "query",
+        needs: &[("cypher", Kind::Text)],
+        takes: &[
+            ("parameters", Kind::Bindings),
+            ("autodeclare", Kind::Flag),
+            ("at", Kind::Text),
+        ],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_query,
+    },
+    Verb {
+        name: "status",
+        needs: &[],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Lookup,
+        payload: None,
+        run: run_status,
+    },
+    Verb {
+        name: "schema",
+        needs: &[],
+        takes: &[("at", Kind::Text)],
+        apart: &[],
+        bound: Bound::Lookup,
+        payload: None,
+        run: run_schema,
+    },
+    Verb {
+        name: "schema-apply",
+        needs: &[],
+        takes: &[("dry_run", Kind::Flag)],
+        apart: &[],
+        bound: Bound::OncePayloadIsIn,
+        payload: Some(SCHEMA_APPLY_MAX_BYTES),
+        run: run_schema_apply,
+    },
+    Verb {
+        name: "import",
+        needs: &[("format", Kind::Text)],
+        takes: &[
+            ("label", Kind::Text),
+            ("edge", Kind::Text),
+            ("from", Kind::Text),
+            ("to", Kind::Text),
+            ("disc", Kind::Text),
+            ("labels", Kind::Text),
+            ("branch", Kind::Text),
+            ("message", Kind::Text),
+            ("author", Kind::Author),
+            ("batch_size", Kind::Count),
+        ],
+        apart: &[
+            ("label", &["edge", "from", "to", "disc"]),
+            ("edge", &["labels"]),
+        ],
+        bound: Bound::OncePayloadIsIn,
+        payload: Some(IMPORT_MAX_BYTES),
+        run: run_import,
+    },
+    Verb {
+        name: "commit",
+        needs: &[("message", Kind::Text)],
+        takes: &[
+            ("trailer", Kind::Trailers),
+            ("allow_empty", Kind::Flag),
+            ("author", Kind::Author),
+        ],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_commit,
+    },
+    Verb {
+        name: "branch",
+        needs: &[],
+        takes: &[
+            ("name", Kind::Text),
+            ("refspec", Kind::Text),
+            ("delete", Kind::Text),
+        ],
+        apart: &[("delete", &["name", "refspec"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_branch,
+    },
+    Verb {
+        name: "checkout",
+        needs: &[("branch", Kind::Text)],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_checkout,
+    },
+    Verb {
+        name: "merge",
+        needs: &[],
+        takes: &[
+            ("refspec", Kind::Text),
+            ("message", Kind::Text),
+            ("author", Kind::Author),
+            ("abort", Kind::Flag),
+        ],
+        apart: &[("abort", &["refspec", "message", "author"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_merge,
+    },
+    Verb {
+        name: "resolve",
+        needs: &[],
+        takes: &[("all_ours", Kind::Flag), ("all_theirs", Kind::Flag)],
+        apart: &[("all_ours", &["all_theirs"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_resolve,
+    },
+    Verb {
+        name: "discard",
+        needs: &[],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_discard,
+    },
+    Verb {
+        name: "export",
+        needs: &[("format", Kind::Text)],
+        takes: &[("label", Kind::Text), ("edge", Kind::Text)],
+        apart: &[("label", &["edge"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_export,
+    },
+    Verb {
+        name: "fsck",
+        needs: &[],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_fsck,
+    },
+    Verb {
+        name: "report",
+        needs: &[("from", Kind::Text), ("to", Kind::Text)],
+        takes: &[("json", Kind::Flag)],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_report,
+    },
+];
+
+/// The parameters of one request, already held to its verb's table.
+struct Params<'r> {
+    verb: &'static Verb,
+    given: Option<&'r serde_json::Map<String, Json>>,
+    author: Option<Signature>,
+}
+
+impl<'r> Params<'r> {
+    fn get(&self, name: &str, kind: Kind) -> Option<&'r Json> {
+        debug_assert_eq!(self.verb.kind_of(name), Some(kind), "{name}");
+        self.given?.get(name)
+    }
+
+    fn text(&self, name: &str) -> Option<&'r str> {
+        self.get(name, Kind::Text)?.as_str()
+    }
+
+    /// One of the verb's `needs`, which every request that gets here has.
+    fn needed(&self, name: &str) -> &'r str {
+        self.text(name).unwrap_or_default()
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        self.get(name, Kind::Flag).and_then(Json::as_bool) == Some(true)
+    }
+
+    /// Whether the request asks for `name`. A flag that is false, or an author
+    /// that is null, asks for nothing.
+    fn asks_for(&self, name: &str) -> bool {
+        self.given
+            .and_then(|given| given.get(name))
+            .is_some_and(|value| *value != json!(false) && !value.is_null())
+    }
+}
+
+/// A request that will not run.
+struct Refusal {
+    kind: &'static str,
+    message: String,
+    /// The cap on the payload that follows the request all the same.
+    payload: Option<usize>,
+}
+
+/// Hold a request to its verb's table. Nothing has run when this refuses.
+fn read_request(request: &Json) -> std::result::Result<(&'static Verb, Params<'_>), Refusal> {
+    let refuse = |message: String| Refusal {
+        kind: "bad-request",
+        message,
+        payload: None,
+    };
+    let Some(request) = request.as_object() else {
+        return Err(refuse(
+            "a request must be a JSON object {id, verb, params}".into(),
+        ));
+    };
+    let name = match request.get("verb") {
+        Some(Json::String(name)) => name,
+        _ => return Err(refuse("a request needs a verb (a string)".into())),
+    };
+    let Some(verb) = VERBS.iter().find(|verb| verb.name == name) else {
+        let served: Vec<_> = VERBS.iter().map(|verb| verb.name).collect();
+        return Err(Refusal {
+            kind: "unknown-verb",
+            message: format!(
+                "verb {} is not served; this build serves {}",
+                shown(name),
+                served.join(", ")
+            ),
+            payload: None,
+        });
+    };
+    let refuse = |message: String| Refusal {
+        payload: verb.payload,
+        ..refuse(message)
+    };
+    if let Some(key) = request
+        .keys()
+        .find(|key| !["id", "verb", "params"].contains(&key.as_str()))
+    {
+        return Err(refuse(format!(
+            "a request has no field {}; it is {{id, verb, params}}",
+            shown(key)
+        )));
+    }
+    if !request.get("id").is_none_or(id_fits) {
+        return Err(refuse(format!(
+            "a request's id takes at most {MAX_ID_BYTES} bytes as JSON"
+        )));
+    }
+    let given = match request.get("params") {
+        None => None,
+        Some(Json::Object(given)) => Some(given),
+        Some(_) => return Err(refuse("params must be a JSON object".into())),
+    };
+    for (key, value) in given.into_iter().flatten() {
+        let Some(kind) = verb.kind_of(key) else {
+            let known: Vec<_> = verb.params().map(|(name, _)| *name).collect();
+            let known = match known.as_slice() {
+                [] => "no parameters".to_owned(),
+                names => names.join(", "),
+            };
+            return Err(refuse(format!(
+                "{name} has no parameter {}; it takes {known}",
+                shown(key)
+            )));
+        };
+        if !kind.admits(value) {
+            return Err(refuse(format!("params.{key} must be {}", kind.described())));
+        }
+    }
+    for (key, kind) in verb.needs {
+        if given.is_none_or(|given| !given.contains_key(*key)) {
+            let what = kind.described();
+            return Err(refuse(format!("{name} needs params.{key} ({what})")));
+        }
+    }
+    let author = match given.and_then(|given| given.get("author")) {
+        None => None,
+        Some(author) => request_author(author).map_err(|e| match e {
+            AuthorError::Shape(message) => refuse(message),
+            AuthorError::Invalid(message) => Refusal {
+                kind: "invalid-author",
+                ..refuse(message)
+            },
+        })?,
+    };
+    let params = Params {
+        verb,
+        given,
+        author,
+    };
+    for (one, others) in verb.apart {
+        if let Some(other) = others.iter().find(|other| params.asks_for(other))
+            && params.asks_for(one)
+        {
+            return Err(refuse(format!(
+                "params.{one} cannot be given with params.{other}"
+            )));
+        }
+    }
+    Ok((verb, params))
+}
+
+/// The most that a request's `id` may take as JSON. Every reply repeats it, so
+/// a long one could push over the frame cap the reply to a write that has been
+/// saved.
+const MAX_ID_BYTES: usize = 1024;
+
+fn id_fits(id: &Json) -> bool {
+    id.to_string().len() <= MAX_ID_BYTES
+}
+
+/// A name the peer sent, quoted and cut short.
+fn shown(name: &str) -> String {
+    let start: String = name.chars().take(64).collect();
+    let more = if start.len() < name.len() { "..." } else { "" };
+    format!("{start:?}{more}")
 }
 
 fn run_query(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
-    timeout_secs: u64,
 ) -> Result<()> {
-    let Some(cypher) = request.pointer("/params/cypher").and_then(Json::as_str) else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "query needs params.cypher (a string)",
-            }}),
-        );
-    };
+    let repo = served.repo;
+    let cypher = params.needed("cypher");
     // Writes are served (acetone-pz0k.2): `run_with` dispatches read vs
     // write. The single-writer lock is fail-fast (O_EXCL, never blocks),
     // so a concurrent write does NOT queue — one wins, the other returns
@@ -665,54 +1262,32 @@ fn run_query(
     // coinage (ADR-0060), exactly as the CLI's `query --autodeclare` — so a
     // non-Rust client can coin over the socket. It only affects writes; a read
     // never coins.
-    let autodeclare = request
-        .pointer("/params/autodeclare")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let autodeclare = params.flag("autodeclare");
     // `params.at` (acetone-ghpf): whole-query time travel — a read against
     // a past version via the library's query_at_with, exactly the CLI's
-    // `query --at`. Present-but-not-a-string is refused rather than
-    // silently ignored (ignoring it would answer from the WRONG version).
-    let at = match request.pointer("/params/at") {
-        None => None,
-        Some(v) => match v.as_str() {
-            Some(refspec) => Some(refspec),
-            None => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {
-                        "kind": "bad-request",
-                        "message": "params.at must be a string refspec",
-                    }}),
-                );
-            }
-        },
-    };
+    // `query --at`.
+    let at = params.text("at");
     // `params.parameters` (acetone-d5is.1): Cypher parameter binding, the
     // socket's counterpart of the CLI's `--param`, so a client never has to
     // interpolate untrusted text into the query. A JSON object `{name:
-    // value}`; anything ill-typed is refused before the query runs.
-    let params = match request.pointer("/params/parameters") {
+    // value}`; a value that cannot be bound is refused before the query runs.
+    let bindings = match params.get("parameters", Kind::Bindings) {
         None => BTreeMap::new(),
         Some(v) => match json_params(v) {
-            Ok(params) => params,
-            Err(message) => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {"kind": "bad-request", "message": message}}),
-                );
-            }
+            Ok(bindings) => bindings,
+            Err(message) => return bad_request(stream, id, &message),
         },
     };
     let session = Session::new(repo).autodeclare(autodeclare);
     // A daemon materialises the whole result before streaming it, and a
     // long-lived process does not hand back the peak the way
     // process-per-command does; at `--max-concurrent` the worst case is
-    // that peak SUMMED. So the daemon caps result rows well below the
-    // library default (1,000,000) — the honest per-query memory ceiling
-    // named in ADR-0074 §6 (PR #259 review, final note).
-    let limits =
-        crate::query::cli_limits(timeout_secs).with_max_result_rows(DAEMON_MAX_RESULT_ROWS);
+    // that peak SUMMED. So the daemon caps the rows a query returns well
+    // below the library default (1,000,000), and what a query holds on the
+    // way there (ADR-0074 §6, ADR-0104, ADR-0108).
+    let limits = crate::query::cli_limits(served.timeout_secs)
+        .with_max_result_rows(DAEMON_MAX_RESULT_ROWS)
+        .with_max_memory_bytes(DAEMON_MAX_QUERY_MEMORY);
     // Daemon-only stale-writer-lock recovery (ADR-0074 §8): a write that hit
     // a lock left by a SIGKILLed writer would otherwise crash-loop the daemon
     // — break a dead-pid lock and retry once (the same helper the ref verbs
@@ -721,12 +1296,22 @@ fn run_query(
         // A versioned read takes no lock, so no recovery wrap; a write
         // with `at` is refused inside the library (WriteAtVersion).
         Some(refspec) => session
-            .query_at_with(cypher, refspec, &params, &limits)
+            .query_at_with(cypher, refspec, &bindings, &limits)
             .map(Outcome::Read),
         None => with_lock_recovery(
             repo,
             |e: &QueryError| matches!(e, QueryError::Graph(GraphError::Locked { .. })),
-            || session.run_with(cypher, &params, &limits),
+            || {
+                // What cannot be sent is refused before it is saved: an error
+                // after that would tell the client to try again.
+                session.run_checked(cypher, &bindings, &limits, &|result| {
+                    for row in &result.rows {
+                        encoded(&row_frame(id, &result.columns, row)?)
+                            .map_err(|e| format!("{OVERSIZED_ROW}: {e}"))?;
+                    }
+                    Ok(())
+                })
+            },
         ),
     };
     match outcome {
@@ -737,31 +1322,39 @@ fn run_query(
             let is_write = outcome.is_write();
             let (Outcome::Read(result) | Outcome::Write(result)) = outcome;
             for row in &result.rows {
-                let values: Vec<Json> = row
-                    .iter()
-                    .map(|v| {
-                        serde_json::from_str(&crate::query::json_value(v)).unwrap_or(Json::Null)
-                    })
-                    .collect();
                 // An over-cap RESULT frame must not leave the client on a
                 // bare EOF (PR #259 review major 7): convert the framing
                 // refusal into a typed terminal error so the contract's
-                // "exactly one ok/error" holds.
-                let frame = json!({"id": id, "row": {
-                    "columns": result.columns, "values": values,
-                }});
+                // "exactly one ok/error" holds. Only a read gets here with
+                // one.
+                let frame = match row_frame(id, &result.columns, row) {
+                    Ok(frame) => frame,
+                    Err(message) => {
+                        return write_frame(
+                            stream,
+                            &json!({"id": id, "error": {
+                                "kind": "result-too-large",
+                                "message": message,
+                            }}),
+                        );
+                    }
+                };
                 if let Err(e) = write_frame(stream, &frame) {
+                    // Nothing can follow a row that the peer took only in part.
+                    if e.is::<std::io::Error>() {
+                        return Err(e);
+                    }
                     return write_frame(
                         stream,
                         &json!({"id": id, "error": {
                             "kind": "result-too-large",
-                            "message": format!("a result row exceeds the wire frame cap: {e}"),
+                            "message": format!("{OVERSIZED_ROW}: {e}"),
                         }}),
                     );
                 }
             }
             for advisory in &result.advisories {
-                write_frame(stream, &json!({"id": id, "advisory": advisory}))?;
+                write_frame(stream, &advisory_frame(id, advisory))?;
             }
             let mut ok = json!({"rows": result.rows.len()});
             if is_write {
@@ -787,6 +1380,10 @@ fn run_query(
             let kind = match &e {
                 QueryError::Parse(_) => "parse",
                 QueryError::Bind(_) => "bind",
+                QueryError::Exec(ExecError::ResourceExceeded {
+                    limit: ResourceLimit::ResultRows,
+                    ..
+                }) => "result-too-large",
                 QueryError::Exec(_) => "exec",
                 QueryError::Persist(_) => "persist",
                 // Surface the writer-lock conflict as `locked` — the same
@@ -797,6 +1394,7 @@ fn run_query(
                 QueryError::Graph(GraphError::AmbiguousRefspec { .. }) => "ambiguous-ref",
                 QueryError::Graph(_) => "graph",
                 QueryError::WriteAtVersion => "write-at-version",
+                QueryError::Refused(_) => "result-too-large",
             };
             write_frame(
                 stream,
@@ -807,6 +1405,36 @@ fn run_query(
             )
         }
     }
+}
+
+/// The most of one advisory that is sent. JSON can take six bytes for one, so
+/// its frame always fits.
+const MAX_ADVISORY_BYTES: usize = 1024 * 1024;
+
+/// One advisory's frame, its text cut short if it is very long. Advisories go
+/// out after a write is saved, and a note is no reason to refuse the write.
+fn advisory_frame(id: &Json, text: &str) -> Json {
+    if text.len() <= MAX_ADVISORY_BYTES {
+        return json!({"id": id, "advisory": text});
+    }
+    let kept = &text[..text.floor_char_boundary(MAX_ADVISORY_BYTES)];
+    json!({"id": id, "advisory": format!("{kept}… (cut short: {} bytes in all)", text.len())})
+}
+
+const OVERSIZED_ROW: &str = "a result row exceeds the wire frame cap";
+
+/// One result row's frame. `Err` says why it has no JSON form.
+fn row_frame(
+    id: &Json,
+    columns: &[String],
+    row: &[QueryValue],
+) -> std::result::Result<Json, String> {
+    let values: Vec<Json> = row
+        .iter()
+        .map(crate::json::query_to_json)
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"id": id, "row": {"columns": columns, "values": values}}))
 }
 
 /// Map the `query` verb's `params.parameters` object to the parameter map
@@ -900,8 +1528,13 @@ fn json_param_value(v: &Json) -> std::result::Result<QueryValue, String> {
 /// one terminal `ok` frame (acetone-pz0k.4). Read-only — takes no write lock.
 /// The body is the same document `status --json` prints — both render from
 /// [`commands::StatusFacts`], so CLI parity is structural (acetone-sye1).
-fn run_status(stream: &mut dyn Transport, repo: &Repository, id: &Json) -> Result<()> {
-    let status = crate::commands::StatusFacts::gather(repo).map(|facts| facts.to_json());
+fn run_status(
+    stream: &mut dyn Transport,
+    served: &Served,
+    _params: &Params,
+    id: &Json,
+) -> Result<()> {
+    let status = crate::commands::StatusFacts::gather(served.repo).map(|facts| facts.to_json());
     match status {
         Ok(ok) => write_frame(stream, &json!({"id": id, "ok": ok})),
         // A damaged/absent workspace is reported as a typed error, mirroring
@@ -939,25 +1572,12 @@ fn send_chunks(stream: &mut dyn Transport, id: &Json, text: &str) -> Result<()> 
 /// `params.at` for a past version's schema, the query verb's pattern.
 fn run_schema(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let at = match request.pointer("/params/at") {
-        None => None,
-        Some(v) => match v.as_str() {
-            Some(refspec) => Some(refspec),
-            None => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {
-                        "kind": "bad-request",
-                        "message": "params.at must be a string refspec",
-                    }}),
-                );
-            }
-        },
-    };
+    let repo = served.repo;
+    let at = params.text("at");
     let entries = (|| -> Result<_, GraphError> {
         let snapshot = match at {
             Some(refspec) => repo.snapshot(refspec)?,
@@ -996,89 +1616,69 @@ fn run_schema(
 /// export processes would; no extra row cap is imposed.
 fn run_export(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    use crate::export::{Format, edge_table, key_names, node_table, render_table, table_names};
+    use crate::export::{Format, TableKind, one_label, one_type, render_table, whole_graph};
 
-    let format = match request.pointer("/params/format").and_then(Json::as_str) {
-        None => {
-            return write_frame(
-                stream,
-                &json!({"id": id, "error": {
-                    "kind": "bad-request",
-                    "message": "export needs params.format (\"csv\", \"json\" or \"ndjson\")",
-                }}),
-            );
-        }
-        Some(name) => match Format::parse(name) {
-            Ok(f) => f,
-            Err(e) => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {"kind": "bad-request", "message": e.to_string()}}),
-                );
-            }
-        },
+    let repo = served.repo;
+    let format = match Format::parse(params.needed("format")) {
+        Ok(format) => format,
+        Err(e) => return bad_request(stream, id, &e.to_string()),
     };
-    let label = request.pointer("/params/label").and_then(Json::as_str);
-    let edge = request.pointer("/params/edge").and_then(Json::as_str);
-    if label.is_some() && edge.is_some() {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "params.label and params.edge are mutually exclusive",
-            }}),
-        );
-    }
+    let label = params.text("label");
+    let edge = params.text("edge");
 
     // Build every table first (announcement, text); stream only on success.
     let built = (|| -> anyhow::Result<(Vec<(Json, String)>, Json)> {
         let snapshot = repo.workspace_snapshot()?;
-        let schema = snapshot.schema_entries()?;
-        let key_names = key_names(&schema);
-        let nodes = snapshot.nodes()?;
-        let edges = snapshot.edges()?;
         match (label, edge) {
             (Some(label), None) => {
-                let table = node_table(&nodes, &key_names, label);
-                let ok = json!({"rows": table.rows.len()});
-                Ok((vec![(Json::Null, render_table(&table, format))], ok))
+                let nodes = one_label(&snapshot, label)?;
+                let mut ok = json!({"rows": nodes.table.rows.len()});
+                if let Some(column) = &nodes.labels {
+                    ok["labels"] = json!(column);
+                }
+                Ok((vec![(Json::Null, render_table(&nodes.table, format))], ok))
             }
             (None, Some(rtype)) => {
-                let table = edge_table(&edges, rtype)?;
+                let table = one_type(&snapshot, rtype)?.table;
                 let ok = json!({"rows": table.rows.len()});
                 Ok((vec![(Json::Null, render_table(&table, format))], ok))
             }
             (None, None) => {
-                let (labels, rtypes) = table_names(&schema, &nodes, &edges);
-                let mut tables = Vec::new();
-                for label in &labels {
-                    // Parity includes the refusals (PR #277 review): a peer
-                    // mirroring `--out <dir>` writes `<name>.<ext>`, so a
-                    // name the CLI would refuse to derive a file from is
-                    // refused on the wire too, with per-table export as the
-                    // same escape hatch.
-                    crate::export::safe_filename(label, "", format)?;
-                    let table = node_table(&nodes, &key_names, label);
-                    let announce =
-                        json!({"name": label, "kind": "nodes", "rows": table.rows.len()});
-                    tables.push((announce, render_table(&table, format)));
-                }
-                for rtype in &rtypes {
-                    crate::export::safe_filename(rtype, "rel-", format)?;
-                    let table = edge_table(&edges, rtype)?;
-                    let announce =
-                        json!({"name": rtype, "kind": "edges", "rows": table.rows.len()});
-                    tables.push((announce, render_table(&table, format)));
-                }
+                // The CLI's own plan, refusals included (PR #277 review): a
+                // peer that writes a file for each table must not be given
+                // names that the CLI would not write.
+                let tables: Vec<_> = whole_graph(&snapshot, format)?
+                    .tables
+                    .iter()
+                    .map(|t| {
+                        let kind = match t.kind {
+                            TableKind::Nodes => "nodes",
+                            TableKind::Edges => "edges",
+                        };
+                        // `from`, `to`, `disc` and `labels`, as in the CLI's
+                        // manifest: what `import` has to be told.
+                        let mut announce = t
+                            .mapping
+                            .as_ref()
+                            .map(crate::manifest::describe)
+                            .unwrap_or_default();
+                        announce.remove("label");
+                        announce.remove("type");
+                        announce.insert("name".to_owned(), json!(t.name));
+                        announce.insert("kind".to_owned(), json!(kind));
+                        announce.insert("rows".to_owned(), json!(t.table.rows.len()));
+                        (Json::Object(announce), render_table(&t.table, format))
+                    })
+                    .collect();
                 let ok = json!({"tables": tables.len()});
                 Ok((tables, ok))
             }
-            // Refused with a bad-request frame before this closure runs.
-            (Some(_), Some(_)) => unreachable!("label+edge refused above"),
+            // The table refuses the two together.
+            (Some(_), Some(_)) => unreachable!("label with edge is refused"),
         }
     })();
 
@@ -1110,20 +1710,19 @@ fn run_export(
 /// the store directly (not the connection's `Repository`) so a damaged
 /// workspace manifest — precisely when fsck is needed — can still be
 /// checked, mirroring the CLI (acetone-zhp).
-fn run_fsck(stream: &mut dyn Transport, repo_path: &Path, id: &Json) -> Result<()> {
-    match acetone_core::graph::fsck::check_path_graph(repo_path, None) {
+fn run_fsck(
+    stream: &mut dyn Transport,
+    served: &Served,
+    _params: &Params,
+    id: &Json,
+) -> Result<()> {
+    let target = served.target;
+    match acetone_core::graph::fsck::check_path_graph(&target.repo_path, target.graph.as_deref()) {
         Ok(report) => {
             for finding in &report.findings {
                 write_frame(stream, &json!({"id": id, "finding": finding.to_string()}))?;
             }
-            write_frame(
-                stream,
-                &json!({"id": id, "ok": {
-                    "clean": report.is_clean(),
-                    "errors": report.errors().count(),
-                    "advisories": report.advisories().count(),
-                }}),
-            )
+            write_frame(stream, &json!({"id": id, "ok": documents::fsck(&report)}))
         }
         Err(e) => write_frame(
             stream,
@@ -1136,38 +1735,18 @@ fn run_fsck(stream: &mut dyn Transport, repo_path: &Path, id: &Json) -> Result<(
 /// `params.from` and `params.to`, streamed as chunk frames — the JSON
 /// document (`params.json: true`, byte-identical to the CLI's `--json`
 /// output) or its markdown rendering (the default). Both come from the one
-/// builder the CLI uses, so the surfaces cannot drift; free text in the
-/// markdown is raw data the displaying peer sanitises at its own boundary
-/// (the fsck-findings precedent). The terminal `ok` carries the summary
-/// counts.
+/// builder the CLI uses, so the surfaces cannot drift; the
+/// markdown holds everything from the graph in code spans (ADR-0091). The
+/// terminal `ok` carries the summary counts.
 fn run_report(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let Some(from) = request.pointer("/params/from").and_then(Json::as_str) else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "report needs params.from and params.to (refspecs)",
-            }}),
-        );
-    };
-    let Some(to) = request.pointer("/params/to").and_then(Json::as_str) else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "report needs params.from and params.to (refspecs)",
-            }}),
-        );
-    };
-    let as_json = request
-        .pointer("/params/json")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let repo = served.repo;
+    let (from, to) = (params.needed("from"), params.needed("to"));
+    let as_json = params.flag("json");
     match crate::report::build(repo, from, to) {
         Ok(doc) => {
             let text = if as_json {
@@ -1210,7 +1789,7 @@ fn run_report(
 /// streams to its own bound in a later unit. Overridable via
 /// `ACETONE_SERVE_PAYLOAD_MAX_BYTES` so a test can exercise the cap without a
 /// 16 MiB payload (the production default otherwise stands).
-const SCHEMA_APPLY_MAX_BYTES: usize = 16 * 1024 * 1024;
+const SCHEMA_APPLY_MAX_BYTES: usize = crate::commands::SCHEMA_DOCUMENT_MAX_BYTES;
 
 /// Total-size cap on a streamed `import` source. Imports can be large, so
 /// this is generous (1 GiB) — the honest ceiling is the daemon's own disk,
@@ -1232,9 +1811,14 @@ fn payload_cap(default: usize) -> usize {
 /// Read a streamed text payload into a `String` (for schema-apply, which
 /// parses it in memory). Bounded by `cap`; see [`read_payload_to_writer`]
 /// for the framing/violation contract.
-fn read_payload(stream: &mut dyn Transport, id: &Json, cap: usize) -> Result<String> {
+fn read_payload(
+    stream: &mut dyn Transport,
+    id: &Json,
+    cap: usize,
+    bounds: &Bounds,
+) -> Result<String> {
     let mut buf: Vec<u8> = Vec::new();
-    read_payload_to_writer(stream, id, cap, &mut buf)?;
+    read_payload_to_writer(stream, id, cap, bounds, &mut buf)?;
     // The chunks are JSON string values, hence already valid UTF-8; the
     // conversion cannot realistically fail, but check rather than assume.
     String::from_utf8(buf).context("streamed payload was not valid UTF-8")
@@ -1244,19 +1828,24 @@ fn read_payload(stream: &mut dyn Transport, id: &Json, cap: usize) -> Result<Str
 /// `{"chunk_end": true}` frame (ADR-0074 §4 — the peer streams the bytes; NO
 /// path ever crosses the wire) — writing each chunk to `sink` as it arrives,
 /// so a large import stays O(1) in daemon memory. The cumulative size is
-/// capped at `cap`. On a protocol violation (over the cap, a frame that is
-/// neither `chunk` nor `chunk_end`, or EOF before `chunk_end`) it sends a
-/// typed error frame and returns `Err`, which closes the connection: the
-/// chunk stream is then desynced and must not be read as the next request.
+/// capped at `cap`, and the frames that carry it at sixteen times that and
+/// 1 MiB. On a protocol violation (over the cap, a frame that is neither
+/// `chunk` nor `chunk_end`, or EOF before `chunk_end`) it sends a typed error
+/// frame and returns `Err`, which closes the connection: the chunk stream is
+/// then desynced and must not be read as the next request.
 fn read_payload_to_writer(
     stream: &mut dyn Transport,
     id: &Json,
     cap: usize,
+    bounds: &Bounds,
     sink: &mut impl Write,
 ) -> Result<()> {
+    let wire_cap = cap.saturating_mul(16).saturating_add(1024 * 1024);
     let mut total: usize = 0;
+    let mut wire: usize = 0;
+    stream.start_message();
     loop {
-        let Some(frame) = read_frame(stream)? else {
+        let Some(frame) = read_frame(stream, bounds)? else {
             let _ = write_frame(
                 stream,
                 &json!({"id": id, "error": {
@@ -1266,18 +1855,30 @@ fn read_payload_to_writer(
             );
             bail!("payload stream closed before chunk_end");
         };
-        if frame.get("chunk_end").and_then(Json::as_bool) == Some(true) {
+        wire = wire.saturating_add(frame.bytes);
+        let frame = &frame.json;
+        let (chunk, end) = (frame.get("chunk"), frame.get("chunk_end"));
+        if chunk.is_none() && end.and_then(Json::as_bool) == Some(true) {
+            stream.start_message(); // the reply
             return Ok(());
         }
-        match frame.pointer("/chunk").and_then(Json::as_str) {
+        // A frame with both would lose its text if it were taken as the end.
+        match chunk.filter(|_| end.is_none()).and_then(Json::as_str) {
             Some(chunk) => {
                 total = total.saturating_add(chunk.len());
-                if total > cap {
+                if total > cap || wire > wire_cap {
+                    let message = if total > cap {
+                        format!("streamed payload exceeds the {cap}-byte cap")
+                    } else {
+                        "the frames of this payload are far larger than what they carry; \
+                         send larger chunks"
+                            .to_owned()
+                    };
                     let _ = write_frame(
                         stream,
                         &json!({"id": id, "error": {
                             "kind": "payload-too-large",
-                            "message": format!("streamed payload exceeds the {cap}-byte cap"),
+                            "message": message,
                         }}),
                     );
                     bail!("streamed payload exceeded the cap");
@@ -1299,6 +1900,27 @@ fn read_payload_to_writer(
     }
 }
 
+/// A place among the payloads received at one time. If there is none in time
+/// the client is told, and the error closes the connection, since the chunks
+/// it sends next are not requests.
+fn payload_place<'b>(
+    stream: &mut dyn Transport,
+    id: &Json,
+    bounds: &'b Bounds,
+) -> Result<Permit<'b>> {
+    if let Some(place) = bounds.payloads.acquire_within(1, bounds.patience) {
+        return Ok(place);
+    }
+    write_frame(
+        stream,
+        &json!({"id": id, "error": {
+            "kind": "busy",
+            "message": "the daemon is receiving as many payloads as it can; retry",
+        }}),
+    )?;
+    bail!("no place for another payload");
+}
+
 /// Serve the `schema-apply` verb: apply a schema document streamed as chunk
 /// frames (acetone-pz0k.3). Plan lines stream as advisories; the terminal
 /// `ok` reports what was applied. A malformed document is a typed
@@ -1306,15 +1928,17 @@ fn read_payload_to_writer(
 /// read); a payload-protocol violation closes the connection (`read_payload`).
 fn run_schema_apply(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let dry_run = request
-        .pointer("/params/dry_run")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
-    let text = read_payload(stream, id, payload_cap(SCHEMA_APPLY_MAX_BYTES))?;
+    let Served { repo, bounds, .. } = *served;
+    let dry_run = params.flag("dry_run");
+    let _place = payload_place(stream, id, bounds)?;
+    let cap = payload_cap(SCHEMA_APPLY_MAX_BYTES);
+    let text = read_payload(stream, id, cap, bounds)?;
+    // Only now, so that a client still sending holds no other request up.
+    let _permit = bounds.execution.acquire();
     let mut plan = Vec::new();
     // Stale-lock recovery on the payload write path too (acetone-pz0k.7):
     // a lock failure precedes any write, and a retry re-runs the whole
@@ -1325,7 +1949,7 @@ fn run_schema_apply(
         crate::commands::schema_apply_core(repo, &text, dry_run, |line| plan.push(line))
     });
     for line in plan {
-        write_frame(stream, &json!({"id": id, "advisory": line}))?;
+        write_frame(stream, &advisory_frame(id, &line))?;
     }
     match outcome {
         Ok(o) => {
@@ -1345,33 +1969,47 @@ fn run_schema_apply(
     }
 }
 
-/// Removes its directory (recursively) on drop — so a streamed import's
-/// staging directory is cleaned up however `run_import` returns (success,
-/// error, or a `?` early-out).
-struct DirGuard(PathBuf);
-impl Drop for DirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+/// Where streamed imports wait on disk, inside the git directory: on the
+/// repository's own disk, and where no other user can put anything first.
+const STAGED_PAYLOADS_DIR: &str = "acetone-daemon-payloads";
+
+/// Remove what a daemon that crashed left staged. Only for the holder of the
+/// `DaemonLock`: no other daemon has payloads here.
+fn clear_staged_payloads(git_dir: &Path) {
+    let _ = std::fs::remove_dir_all(git_dir.join(STAGED_PAYLOADS_DIR));
+}
+
+/// A streamed import's source file, removed on drop, however `run_import`
+/// returns.
+struct StagedPayload(PathBuf);
+
+impl StagedPayload {
+    /// A new file that only this user can read, in a directory only this user
+    /// can enter (acetone-pz0k.4).
+    fn create(git_dir: &Path) -> Result<(Self, std::fs::File)> {
+        use std::sync::atomic::AtomicU64;
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = git_dir.join(STAGED_PAYLOADS_DIR);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("creating the payload dir {}", dir.display()))?;
+        let path = dir.join(COUNTER.fetch_add(1, Ordering::Relaxed).to_string());
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("creating the payload file {}", path.display()))?;
+        Ok((StagedPayload(path), file))
     }
 }
 
-/// A fresh private (`0700`) directory for one streamed import's source file
-/// (acetone-pz0k.4). Named by pid + a process-lifetime counter so concurrent
-/// imports never collide; a crashed prior run's leftover at the same name is
-/// cleared first, then the directory is created exclusively and locked to
-/// `0700` — the same staging pattern `serve` uses for the socket, so the
-/// file is unreachable to other users whatever the temp dir's own mode.
-fn import_staging_dir() -> Result<PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("acetone-import.{}.{}", std::process::id(), n));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir(&dir)
-        .with_context(|| format!("creating import staging dir {}", dir.display()))?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-        .context("restricting the import staging dir to 0700")?;
-    Ok(dir)
+impl Drop for StagedPayload {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Serve the `import` verb: stream the source bytes into a daemon-private
@@ -1382,48 +2020,27 @@ fn import_staging_dir() -> Result<PathBuf> {
 /// `message`, `author` (`{name, email}`; absent = neutral), `batch_size`.
 fn run_import(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let param = |k: &str| {
-        request
-            .pointer(&format!("/params/{k}"))
-            .and_then(Json::as_str)
-    };
-    let Some(format) = param("format") else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "import needs params.format (e.g. \"csv\" or \"ndjson\")",
-            }}),
-        );
-    };
-    let batch_size = request
-        .pointer("/params/batch_size")
+    let Served { repo, bounds, .. } = *served;
+    let format = params.needed("format");
+    let batch_size = params
+        .get("batch_size", Kind::Count)
         .and_then(Json::as_u64)
         .map(|n| n as usize);
 
-    // Stage the streamed source to a private temp file (removed on return).
-    let dir = import_staging_dir()?;
-    let _guard = DirGuard(dir.clone());
-    let source = dir.join("source");
-    {
-        let mut file =
-            std::fs::File::create(&source).context("creating the import staging file")?;
-        // A protocol violation here closes the connection (`?`); the guard
-        // still removes the staging dir on the way out.
-        read_payload_to_writer(stream, id, payload_cap(IMPORT_MAX_BYTES), &mut file)?;
-        file.flush().ok();
-    }
-    // The author is checked after the payload is drained, so a refusal
-    // leaves the connection in sync (the chunks are not misread as
-    // requests), and before any import work.
-    let author = match request_author(request) {
-        Ok(author) => author,
-        Err(e) => return author_error_frame(stream, id, e),
-    };
+    // Stage the streamed source to a private file (removed on return).
+    let _place = payload_place(stream, id, bounds)?;
+    let (staged, mut file) = StagedPayload::create(repo.store().git_dir())?;
+    // A protocol violation here closes the connection (`?`); the staged file
+    // is still removed on the way out.
+    let cap = payload_cap(IMPORT_MAX_BYTES);
+    read_payload_to_writer(stream, id, cap, bounds, &mut file)?;
+    drop(file);
+    // Only now, so that a client still sending holds no other request up.
+    let _permit = bounds.execution.acquire();
 
     // Stale-lock recovery on the streamed import too (acetone-pz0k.7): a
     // lock failure precedes any write, and the staged file persists, so a
@@ -1432,31 +2049,37 @@ fn run_import(
         crate::import::import_core(
             repo,
             format,
-            &source,
+            &staged.0,
             "(streamed over the acetone daemon socket)",
-            param("label"),
-            param("edge"),
-            param("from"),
-            param("to"),
-            param("disc"),
-            param("branch"),
-            param("message"),
-            author.clone(),
+            params.text("label"),
+            params.text("edge"),
+            params.text("from"),
+            params.text("to"),
+            params.text("disc"),
+            params.text("labels"),
+            params.text("branch"),
+            params.text("message"),
+            params.author.clone(),
             batch_size,
         )
     });
+    drop(staged);
     match outcome {
-        Ok(acetone_core::graph::import::ImportOutcome::NoChange) => {
-            write_frame(stream, &json!({"id": id, "ok": {"imported": false}}))
-        }
+        Ok(acetone_core::graph::import::ImportOutcome::NoChange { repeated }) => write_frame(
+            stream,
+            &json!({"id": id, "ok": {"imported": false, "repeated": repeated}}),
+        ),
         Ok(acetone_core::graph::import::ImportOutcome::Committed {
             commit,
             nodes,
             edges,
+            repeated,
+            minted,
         }) => write_frame(
             stream,
             &json!({"id": id, "ok": {
-                "imported": true, "nodes": nodes, "edges": edges, "commit": commit.to_hex(),
+                "imported": true, "nodes": nodes, "edges": edges, "repeated": repeated,
+                "minted": minted, "commit": commit.to_hex(),
             }}),
         ),
         // `{e:#}` renders anyhow's whole cause chain, not just the outer
@@ -1490,9 +2113,11 @@ fn bad_request(stream: &mut dyn Transport, id: &Json, message: &str) -> Result<(
 /// Why a request's `params.author` was refused: the wrong JSON shape (a
 /// `bad-request`) or an identity git cannot store (`invalid-author`).
 enum AuthorError {
-    Shape(&'static str),
+    Shape(String),
     Invalid(String),
 }
+
+const AUTHOR_SHAPE: &str = "an object of exactly {\"name\": string, \"email\": string}";
 
 /// Read `params.author` (acetone-gid): absent or `null` is `None`, which the
 /// library stamps as its neutral signature. The daemon NEVER falls back to
@@ -1501,20 +2126,19 @@ enum AuthorError {
 /// (ADR-0079). A present author must be exactly `{"name": str, "email": str}`
 /// (any other key is a `bad-request`, so a misspelt field is never silently
 /// dropped) and pass the store's own identity rule ([`Signature::validate`]).
-fn request_author(request: &Json) -> std::result::Result<Option<Signature>, AuthorError> {
-    const SHAPE: &str =
-        "params.author must be an object of exactly {\"name\": string, \"email\": string}";
-    let author = match request.pointer("/params/author") {
-        None | Some(Json::Null) => return Ok(None),
-        Some(Json::Object(map)) => map,
-        Some(_) => return Err(AuthorError::Shape(SHAPE)),
+fn request_author(author: &Json) -> std::result::Result<Option<Signature>, AuthorError> {
+    let shape = || AuthorError::Shape(format!("params.author must be {AUTHOR_SHAPE}"));
+    let author = match author {
+        Json::Null => return Ok(None),
+        Json::Object(map) => map,
+        _ => return Err(shape()),
     };
     if author.keys().any(|k| k != "name" && k != "email") {
-        return Err(AuthorError::Shape(SHAPE));
+        return Err(shape());
     }
     let field = |k: &str| author.get(k).and_then(Json::as_str).map(str::to_owned);
     let (Some(name), Some(email)) = (field("name"), field("email")) else {
-        return Err(AuthorError::Shape(SHAPE));
+        return Err(shape());
     };
     let sig = Signature { name, email };
     sig.validate()
@@ -1522,44 +2146,11 @@ fn request_author(request: &Json) -> std::result::Result<Option<Signature>, Auth
     Ok(Some(sig))
 }
 
-/// The typed error frame for a refused `params.author`.
-fn author_error_frame(stream: &mut dyn Transport, id: &Json, e: AuthorError) -> Result<()> {
-    match e {
-        AuthorError::Shape(message) => bad_request(stream, id, message),
-        AuthorError::Invalid(message) => write_frame(
-            stream,
-            &json!({"id": id, "error": {"kind": "invalid-author", "message": message}}),
-        ),
-    }
-}
-
 /// A typed error frame for a `GraphError`, mapping the common variants to
 /// distinct kinds so a machine client can tell a retriable lock conflict from
 /// a permanent one; the message carries the detail.
 fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> Result<()> {
-    let kind = match e {
-        GraphError::Locked { .. } => "locked",
-        GraphError::DirtyWorkspace => "dirty-workspace",
-        GraphError::NoSuchBranch { .. } => "no-such-branch",
-        GraphError::BranchExists { .. } => "branch-exists",
-        GraphError::NoCurrentBranch => "no-current-branch",
-        GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
-        GraphError::NothingToCommit => "nothing-to-commit",
-        GraphError::BranchHeld { .. } => "branch-held",
-        // Not "concurrent-modification": a retry is refused again until the
-        // workspace is discarded or its changes are moved to another branch.
-        GraphError::BranchMoved { .. } => "branch-moved",
-        GraphError::MergeInProgress | GraphError::DiscardDuringMerge => "merge-in-progress",
-        GraphError::Store(StoreError::InvalidSignature { .. }) => "invalid-author",
-        // "concurrent-modification" (a ref/workspace moved under us — reload
-        // and retry), deliberately NOT "conflict": that would collide with
-        // the merge verb's `outcome:"conflicts"` ok-frame, which is
-        // resolve-these DATA, not a retriable error (PR #270 review M-4).
-        GraphError::BranchConflict { .. } | GraphError::WorkspaceConflict { .. } => {
-            "concurrent-modification"
-        }
-        _ => "graph",
-    };
+    let kind = graph_error_kind(e);
     write_frame(
         stream,
         &json!({"id": id, "error": {"kind": kind, "message": e.to_string()}}),
@@ -1571,64 +2162,33 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
 /// `params.author` (optional `{name, email}`; absent = neutral).
 fn run_commit(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let Some(message) = request.pointer("/params/message").and_then(Json::as_str) else {
-        return bad_request(stream, id, "commit needs params.message (a string)");
-    };
-    let allow_empty = request
-        .pointer("/params/allow_empty")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let repo = served.repo;
+    let message = params.needed("message");
+    let allow_empty = params.flag("allow_empty");
     let mut trailers: Vec<(String, String)> = Vec::new();
-    match request.pointer("/params/trailer") {
-        None => {}
-        // A present-but-not-an-array trailer is a client mistake, not
-        // silently dropped metadata (PR #270 review M-3).
-        Some(Json::Array(arr)) => {
-            for entry in arr {
-                let Some(raw) = entry.as_str() else {
-                    return bad_request(
-                        stream,
-                        id,
-                        "trailer entries must be \"key=value\" strings",
-                    );
-                };
-                match crate::value::parse_kv(raw, "trailer") {
-                    Ok((k, v)) => trailers.push((k.to_owned(), v.to_owned())),
-                    Err(e) => return bad_request(stream, id, &e.to_string()),
-                }
-            }
-        }
-        Some(_) => {
-            return bad_request(
-                stream,
-                id,
-                "params.trailer must be an array of \"key=value\" strings",
-            );
+    let given = params.get("trailer", Kind::Trailers);
+    for raw in given.and_then(Json::as_array).into_iter().flatten() {
+        match crate::value::parse_kv(raw.as_str().unwrap_or_default(), "params.trailer") {
+            Ok((k, v)) => trailers.push((k.to_owned(), v.to_owned())),
+            Err(e) => return bad_request(stream, id, &e.to_string()),
         }
     }
     // Take the lock through the stale-lock-recovery wrapper (ADR-0074 §8), so
     // a dead writer's lock doesn't wedge `commit` (PR #270 review MAJOR-1).
-    let author = match request_author(request) {
-        Ok(author) => author,
-        Err(e) => return author_error_frame(stream, id, e),
-    };
     let committed = with_lock_recovery(repo, is_graph_locked, || {
         let txn = repo.begin_write()?;
         if allow_empty {
-            txn.commit_allow_empty(message, &trailers, author.clone())
+            txn.commit_allow_empty(message, &trailers, params.author.clone())
         } else {
-            txn.commit(message, &trailers, author.clone())
+            txn.commit(message, &trailers, params.author.clone())
         }
     });
     match committed {
-        Ok(commit) => write_frame(
-            stream,
-            &json!({"id": id, "ok": {"commit": commit.to_hex()}}),
-        ),
+        Ok(commit) => write_frame(stream, &json!({"id": id, "ok": documents::commit(&commit)})),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
@@ -1637,16 +2197,12 @@ fn run_commit(
 /// `params.refspec`), or delete (`params.delete`).
 fn run_branch(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let p = |k: &str| {
-        request
-            .pointer(&format!("/params/{k}"))
-            .and_then(Json::as_str)
-    };
-    if let Some(name) = p("delete") {
+    let repo = served.repo;
+    if let Some(name) = params.text("delete") {
         return match repo.delete_branch(name) {
             Ok(was) => write_frame(
                 stream,
@@ -1655,14 +2211,17 @@ fn run_branch(
             Err(e) => graph_error_frame(stream, id, &e),
         };
     }
-    if let Some(name) = p("name") {
-        return match repo.create_branch(name, p("refspec")) {
+    if let Some(name) = params.text("name") {
+        return match repo.create_branch(name, params.text("refspec")) {
             Ok(at) => write_frame(
                 stream,
                 &json!({"id": id, "ok": {"created": name, "at": at.to_hex()}}),
             ),
             Err(e) => graph_error_frame(stream, id, &e),
         };
+    }
+    if params.text("refspec").is_some() {
+        return bad_request(stream, id, "params.refspec needs params.name with it");
     }
     match repo.branches() {
         Ok(branches) => {
@@ -1679,15 +2238,17 @@ fn run_branch(
 /// Serve `checkout`: switch the shared current-branch pointer. `params.branch`.
 fn run_checkout(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let Some(branch) = request.pointer("/params/branch").and_then(Json::as_str) else {
-        return bad_request(stream, id, "checkout needs params.branch (a string)");
-    };
+    let repo = served.repo;
+    let branch = params.needed("branch");
     match with_lock_recovery(repo, is_graph_locked, || repo.checkout_branch(branch)) {
-        Ok(()) => write_frame(stream, &json!({"id": id, "ok": {"checked_out": branch}})),
+        Ok(()) => write_frame(
+            stream,
+            &json!({"id": id, "ok": documents::checkout(branch)}),
+        ),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
@@ -1698,63 +2259,37 @@ fn run_checkout(
 /// terminal frame, mid-merge on the shared workspace — a client resolves via `resolve`/write queries then `commit`.
 fn run_merge(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    if request
-        .pointer("/params/abort")
-        .and_then(Json::as_bool)
-        .unwrap_or(false)
-    {
+    let repo = served.repo;
+    if params.flag("abort") {
         return match with_lock_recovery(repo, is_graph_locked, || repo.abort_merge()) {
-            Ok(()) => write_frame(stream, &json!({"id": id, "ok": {"aborted": true}})),
+            Ok(()) => write_frame(stream, &json!({"id": id, "ok": documents::merge_aborted()})),
             Err(e) => graph_error_frame(stream, id, &e),
         };
     }
-    let Some(refspec) = request.pointer("/params/refspec").and_then(Json::as_str) else {
+    let Some(refspec) = params.text("refspec") else {
         return bad_request(stream, id, "merge needs params.refspec (or params.abort)");
     };
-    let message = request
-        .pointer("/params/message")
-        .and_then(Json::as_str)
-        .unwrap_or("merge");
-    let author = match request_author(request) {
-        Ok(author) => author,
-        Err(e) => return author_error_frame(stream, id, e),
-    };
+    let message = params.text("message").unwrap_or("merge");
     match with_lock_recovery(repo, is_graph_locked, || {
-        repo.merge_with_author(refspec, message, author.clone())
+        repo.merge_with_author(refspec, message, params.author.clone())
     }) {
-        Ok(acetone_core::graph::merge::MergeOutcome::AlreadyUpToDate) => {
-            write_frame(stream, &json!({"id": id, "ok": {"outcome": "up-to-date"}}))
-        }
-        Ok(acetone_core::graph::merge::MergeOutcome::FastForward(head)) => write_frame(
-            stream,
-            &json!({"id": id, "ok": {"outcome": "fast-forward", "head": head.to_hex()}}),
-        ),
-        Ok(acetone_core::graph::merge::MergeOutcome::Merged(commit)) => write_frame(
-            stream,
-            &json!({"id": id, "ok": {"outcome": "merged", "commit": commit.to_hex()}}),
-        ),
-        Ok(acetone_core::graph::merge::MergeOutcome::Conflicts(_)) => {
-            // The merge is now in progress, so its conflicts are the
-            // workspace's: list them as the change report's typed items
-            // (acetone-y629), derived the same way, so a client matches a
-            // conflict to its node or edge without parsing a display string.
-            match crate::report::conflict_items(repo) {
-                Ok(items) => write_frame(
-                    stream,
-                    &json!({"id": id, "ok": {
-                        "outcome": "conflicts",
-                        "count": items.len(),
-                        "conflicts": items,
-                    }}),
-                ),
+        Ok(outcome) => {
+            // The list of conflicts may be over the frame cap.
+            let reply = documents::merge(repo, &outcome).and_then(|ok| {
+                let reply = json!({"id": id, "ok": ok});
+                encoded(&reply).context("the list of conflicts")?;
+                Ok(reply)
+            });
+            match reply {
+                Ok(reply) => write_frame(stream, &reply),
                 // The merge has already entered merge-in-progress, so this
-                // error does not mean the merge failed: protocol.md tells
-                // the client to read `status` and list the conflicts another
-                // way (acetone-d5is.7).
+                // error does not mean the merge failed: protocol.md tells the
+                // client to read `status` and list the conflicts another way
+                // (acetone-d5is.7).
                 Err(e) => write_frame(
                     stream,
                     &json!({"id": id, "error": {"kind": "report", "message": format!("{e:#}")}}),
@@ -1769,9 +2304,19 @@ fn run_merge(
 /// throwing away every connection's staged changes. `ok.discarded` says
 /// whether anything was staged. Refused mid-merge (`merge-in-progress`):
 /// `merge` with `params.abort` is that state's way out.
-fn run_discard(stream: &mut dyn Transport, repo: &Repository, id: &Json) -> Result<()> {
-    match with_lock_recovery(repo, is_graph_locked, || repo.discard_workspace()) {
-        Ok(discarded) => write_frame(stream, &json!({"id": id, "ok": {"discarded": discarded}})),
+fn run_discard(
+    stream: &mut dyn Transport,
+    served: &Served,
+    _params: &Params,
+    id: &Json,
+) -> Result<()> {
+    match with_lock_recovery(served.repo, is_graph_locked, || {
+        served.repo.discard_workspace()
+    }) {
+        Ok(discarded) => write_frame(
+            stream,
+            &json!({"id": id, "ok": documents::discard(discarded)}),
+        ),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
@@ -1780,18 +2325,12 @@ fn run_discard(stream: &mut dyn Transport, repo: &Repository, id: &Json) -> Resu
 /// `params.all_ours` or `params.all_theirs`.
 fn run_resolve(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let ours = request
-        .pointer("/params/all_ours")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
-    let theirs = request
-        .pointer("/params/all_theirs")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let repo = served.repo;
+    let (ours, theirs) = (params.flag("all_ours"), params.flag("all_theirs"));
     let side = match (ours, theirs) {
         (true, false) => acetone_core::graph::repo::ResolveSide::Ours,
         (false, true) => acetone_core::graph::repo::ResolveSide::Theirs,
@@ -1804,14 +2343,15 @@ fn run_resolve(
         }
     };
     match with_lock_recovery(repo, is_graph_locked, || repo.resolve_all(side)) {
-        Ok(n) => write_frame(stream, &json!({"id": id, "ok": {"resolved": n}})),
+        Ok(n) => write_frame(stream, &json!({"id": id, "ok": documents::resolve(n)})),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
 
 // --- framing (ADR-0074 §2) --------------------------------------------------
 
-fn write_frame(stream: &mut dyn Transport, value: &Json) -> Result<()> {
+/// A frame's text, which is within the cap, and its length.
+fn encoded(value: &Json) -> Result<(u32, Vec<u8>)> {
     let bytes = serde_json::to_vec(value)?;
     let len = u32::try_from(bytes.len())
         .ok()
@@ -1819,6 +2359,11 @@ fn write_frame(stream: &mut dyn Transport, value: &Json) -> Result<()> {
     let Some(len) = len else {
         bail!("refusing to send a frame over the {MAX_FRAME_BYTES}-byte cap");
     };
+    Ok((len, bytes))
+}
+
+fn write_frame(stream: &mut dyn Transport, value: &Json) -> Result<()> {
+    let (len, bytes) = encoded(value)?;
     stream.write_all(&len.to_be_bytes())?;
     stream.write_all(&bytes)?;
     // Frames must reach the peer as they complete: Rust's Stdout is
@@ -1829,8 +2374,58 @@ fn write_frame(stream: &mut dyn Transport, value: &Json) -> Result<()> {
     Ok(())
 }
 
+/// A frame as it arrived, with its share of the frame budget.
+struct Frame<'b> {
+    json: Json,
+    /// Its size as sent.
+    bytes: usize,
+    _share: [Option<Permit<'b>>; 2],
+}
+
+/// About how much memory `text` needs as a [`Json`] value, from its marks
+/// outside strings. Objects weigh most, by far more than their text: one with
+/// a single field takes a whole tree node. The weights are above what was
+/// measured for 16 MiB of each of eleven shapes; the worst, `{"":0}` over and
+/// over, took 1.5 GB.
+fn parsed_bytes(text: &[u8]) -> usize {
+    let mut bytes = text.len();
+    let (mut in_string, mut escaped) = (false, false);
+    for &b in text {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            bytes += match b {
+                b'"' => {
+                    in_string = true;
+                    16
+                }
+                b'{' => 768,
+                b'[' => 160,
+                b',' => 128,
+                _ => 0,
+            };
+        }
+    }
+    bytes
+}
+
+/// Tell the peer that its frame cannot be read, and so that the connection
+/// ends: what follows may be more of the same. No `id` is known.
+fn unreadable(stream: &mut dyn Transport, why: String) -> anyhow::Error {
+    let _ = write_frame(
+        stream,
+        &json!({"error": {"kind": "bad-request", "message": why}}),
+    );
+    anyhow::anyhow!(why)
+}
+
 /// `Ok(None)` is a clean EOF between frames.
-fn read_frame(stream: &mut dyn Transport) -> Result<Option<Json>> {
+fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Option<Frame<'b>>> {
     let mut len_bytes = [0u8; 4];
     match stream.read_exact(&mut len_bytes) {
         Ok(()) => {}
@@ -1841,16 +2436,58 @@ fn read_frame(stream: &mut dyn Transport) -> Result<Option<Json>> {
     if len > MAX_FRAME_BYTES {
         // Refused BEFORE allocating or parsing (ADR-0074 §2): a 4-byte
         // header cannot commit up to 16 MiB (review major 4).
-        bail!("peer sent a frame of {len} bytes, over the {MAX_FRAME_BYTES}-byte cap");
+        let why = format!("a frame of {len} bytes is over the {MAX_FRAME_BYTES}-byte cap");
+        return Err(unreadable(stream, why));
     }
-    let mut buf = vec![0u8; len as usize];
+    let bytes = len as usize;
+    let text_share = if bytes <= SMALL_FRAME_BYTES {
+        None
+    } else {
+        Some(frame_share(stream, &bounds.frames, bounds, bytes)?)
+    };
+    let mut buf = vec![0u8; bytes];
     // A read timeout fires as WouldBlock/TimedOut: a truncated or
     // slow-loris body ends the connection rather than parking the thread
     // (review majors 2/4).
     stream.read_exact(&mut buf)?;
-    Ok(Some(
-        serde_json::from_slice(&buf).context("parsing frame JSON")?,
-    ))
+    let parsed = parsed_bytes(&buf);
+    let parsed_share = if parsed <= SMALL_PARSED_BYTES {
+        None
+    } else {
+        // The largest of all may need more than there is: it goes alone.
+        let most = parsed.min(PARSED_BUDGET_BYTES);
+        Some(frame_share(stream, &bounds.parsed, bounds, most)?)
+    };
+    let json = match serde_json::from_slice(&buf) {
+        Ok(json) => json,
+        Err(e) => return Err(unreadable(stream, format!("a frame is not JSON: {e}"))),
+    };
+    Ok(Some(Frame {
+        json,
+        bytes,
+        _share: [text_share, parsed_share],
+    }))
+}
+
+/// A share of one of the frame budgets. If there is none in time the client is
+/// told, and the error closes the connection.
+fn frame_share<'b>(
+    stream: &mut dyn Transport,
+    budget: &'b Semaphore,
+    bounds: &Bounds,
+    bytes: usize,
+) -> Result<Permit<'b>> {
+    if let Some(share) = budget.acquire_within(bytes, bounds.patience) {
+        return Ok(share);
+    }
+    write_frame(
+        stream,
+        &json!({"error": {
+            "kind": "busy",
+            "message": "the daemon is holding as many large frames as it can; retry",
+        }}),
+    )?;
+    bail!("no room for a frame that needs {bytes} bytes");
 }
 
 // --- a minimal counting semaphore over std ----------------------------------
@@ -1877,15 +2514,29 @@ impl Semaphore {
         }
     }
 
-    /// Block for a permit borrowed for the caller's scope (the query
-    /// semaphore, used within one connection).
+    /// Block for a permit borrowed for the caller's scope, within one
+    /// connection.
     fn acquire(&self) -> Permit<'_> {
         let mut count = lock_count(&self.count);
         while *count == 0 {
             count = self.cv.wait(count).unwrap_or_else(|e| e.into_inner());
         }
         *count -= 1;
-        Permit(self)
+        Permit(self, 1)
+    }
+
+    /// Block for `n` permits at once, for at most `limit`. `n` must not be
+    /// more than there are in all.
+    fn acquire_within(&self, n: usize, limit: std::time::Duration) -> Option<Permit<'_>> {
+        let (mut count, waited) = self
+            .cv
+            .wait_timeout_while(lock_count(&self.count), limit, |count| *count < n)
+            .unwrap_or_else(|e| e.into_inner());
+        if waited.timed_out() && *count < n {
+            return None;
+        }
+        *count -= n;
+        Some(Permit(self, n))
     }
 
     /// Currently-free permits — the drain uses this to see when every
@@ -1905,22 +2556,999 @@ impl Semaphore {
         Some(OwnedPermit(Arc::clone(self)))
     }
 
-    fn release(&self) {
-        *lock_count(&self.count) += 1;
-        self.cv.notify_one();
+    fn release(&self, n: usize) {
+        *lock_count(&self.count) += n;
+        // All: the first to wake may need more than there is.
+        self.cv.notify_all();
     }
 }
 
-struct Permit<'s>(&'s Semaphore);
+struct Permit<'s>(&'s Semaphore, usize);
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        self.0.release();
+        self.0.release(self.1);
     }
 }
 
 struct OwnedPermit(Arc<Semaphore>);
 impl Drop for OwnedPermit {
     fn drop(&mut self) {
-        self.0.release();
+        self.0.release(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn bounds() -> Bounds {
+        Bounds {
+            patience: Duration::from_millis(100),
+            ..Bounds::new(1)
+        }
+    }
+
+    fn pair() -> (PacedSocket, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let grace = Duration::from_millis(300);
+        ours.set_read_timeout(Some(grace)).expect("timeout");
+        ours.set_write_timeout(Some(grace)).expect("timeout");
+        // A test whose code is broken fails, and does not hang.
+        let patience = Some(Duration::from_secs(10));
+        theirs.set_read_timeout(patience).expect("timeout");
+        theirs.set_write_timeout(patience).expect("timeout");
+        (PacedSocket::new(ours, grace, Arc::default()), theirs)
+    }
+
+    fn send(to: &mut UnixStream, body: &[u8]) {
+        to.write_all(&(body.len() as u32).to_be_bytes())
+            .expect("length");
+        to.write_all(body).expect("body");
+    }
+
+    fn reply(from: &mut UnixStream) -> Json {
+        let mut len = [0; 4];
+        from.read_exact(&mut len).expect("length");
+        let mut body = vec![0; u32::from_be_bytes(len) as usize];
+        from.read_exact(&mut body).expect("body");
+        serde_json::from_slice(&body).expect("json")
+    }
+
+    #[test]
+    fn a_large_frame_waits_for_room_and_is_refused_without_it() {
+        let bounds = bounds();
+        let large = vec![b' '; SMALL_FRAME_BYTES + 1];
+        let held = bounds
+            .frames
+            .acquire_within(FRAME_BUDGET_BYTES - 1, Duration::ZERO)
+            .expect("all but one byte");
+        let (mut ours, mut theirs) = pair();
+        theirs
+            .write_all(&(large.len() as u32).to_be_bytes())
+            .expect("length");
+        assert!(read_frame(&mut ours, &bounds).is_err());
+        assert_eq!(reply(&mut theirs)["error"]["kind"], "busy");
+        // A small one needs none, and a large one is read once there is room.
+        let (mut ours, mut theirs) = pair();
+        send(&mut theirs, b"{}");
+        assert!(read_frame(&mut ours, &bounds).expect("small").is_some());
+        drop(held);
+        let sender = std::thread::spawn(move || {
+            let mut large = large;
+            large[..2].copy_from_slice(b"{}");
+            send(&mut theirs, &large);
+        });
+        let frame = read_frame(&mut ours, &bounds).expect("large");
+        sender.join().expect("sent");
+        let room = || lock_count(&bounds.frames.count).to_owned();
+        assert_eq!(room(), FRAME_BUDGET_BYTES - SMALL_FRAME_BYTES - 1);
+        drop(frame);
+        assert_eq!(room(), FRAME_BUDGET_BYTES);
+    }
+
+    /// A small frame that needs much memory once parsed takes a share too.
+    #[test]
+    fn what_a_frame_becomes_is_counted() {
+        let bounds = bounds();
+        let objects = format!("[{}{{}}]", "{},".repeat(20_000));
+        assert!(objects.len() <= SMALL_FRAME_BYTES);
+        let (mut ours, mut theirs) = pair();
+        send(&mut theirs, objects.as_bytes());
+        let frame = read_frame(&mut ours, &bounds).expect("read");
+        let left = lock_count(&bounds.parsed.count).to_owned();
+        assert_eq!(left, PARSED_BUDGET_BYTES - parsed_bytes(objects.as_bytes()));
+        drop(frame);
+        // The same marks inside a string are only text.
+        let text = json!({"chunk": objects}).to_string();
+        assert!(parsed_bytes(text.as_bytes()) < text.len() + 1000);
+        let quoted = json!(["\"{[,\\", 1]).to_string();
+        assert_eq!(
+            parsed_bytes(quoted.as_bytes()),
+            quoted.len() + 160 + 128 + 16
+        );
+    }
+
+    /// Two frames that each need most of the budget are served one after the
+    /// other: neither holds what the other waits for.
+    #[test]
+    fn two_very_large_frames_are_both_served() {
+        let bounds = Bounds {
+            patience: Duration::from_secs(10),
+            ..Bounds::new(1)
+        };
+        let rows = format!("[{}0]", "{},".repeat(300_000));
+        assert!(parsed_bytes(rows.as_bytes()) > PARSED_BUDGET_BYTES / 2);
+        let both_read = std::sync::Barrier::new(2);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let (mut ours, mut theirs) = pair();
+                    let rows = &rows;
+                    both_read.wait();
+                    std::thread::scope(|inner| {
+                        inner.spawn(move || send(&mut theirs, rows.as_bytes()));
+                        assert!(read_frame(&mut ours, &bounds).expect("served").is_some());
+                    });
+                });
+            }
+        });
+        assert!(start.elapsed() < Duration::from_secs(9));
+        // Also when the text of the frames takes up its whole budget.
+        let _text = bounds
+            .frames
+            .acquire_within(FRAME_BUDGET_BYTES, Duration::ZERO);
+        assert!(
+            bounds
+                .parsed
+                .acquire_within(PARSED_BUDGET_BYTES, Duration::ZERO)
+                .is_some(),
+            "text takes nothing from the budget for parsed frames"
+        );
+    }
+
+    /// Time earned by moving much is not time to stand still.
+    #[test]
+    fn a_peer_that_stops_has_only_the_grace() {
+        let (mut ours, mut theirs) = pair();
+        let bytes = 1024 * 1024;
+        let sender = std::thread::spawn(move || {
+            theirs.write_all(&vec![0; bytes]).expect("all of it");
+            theirs
+        });
+        ours.read_exact(&mut vec![0; bytes]).expect("all of it");
+        let start = Instant::now();
+        assert!(ours.read(&mut [0]).is_err());
+        assert!(start.elapsed() < ours.grace * 3);
+        drop(sender.join());
+    }
+
+    /// The waits of one message are counted, not those of a connection.
+    #[test]
+    fn a_connection_lasts_while_each_message_keeps_up() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(100));
+                send(&mut theirs, b"{}");
+            }
+        });
+        for n in 0..6 {
+            ours.start_message();
+            assert!(read_frame(&mut ours, &bounds()).is_ok(), "message {n}");
+        }
+        sender.join().expect("sender");
+    }
+
+    /// Bytes that arrive earn time, so a long transfer may take long.
+    #[test]
+    fn a_steady_transfer_outlasts_the_grace() {
+        let (mut ours, mut theirs) = pair();
+        let bytes = 512 * 1024;
+        let sender = std::thread::spawn(move || {
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(100));
+                if theirs.write_all(&vec![0; bytes / 8]).is_err() {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        ours.read_exact(&mut vec![0; bytes]).expect("all of it");
+        assert!(start.elapsed() > ours.grace * 2);
+        sender.join().expect("sender");
+    }
+
+    /// Fill the socket's buffer, so that what is written next has to wait for
+    /// the peer, and start a new message.
+    fn fill(ours: &mut PacedSocket) -> usize {
+        ours.socket.set_nonblocking(true).expect("nonblocking");
+        let mut filled = 0;
+        while let Ok(n) = ours.socket.write(&[0; 4096]) {
+            filled += n;
+        }
+        ours.socket.set_nonblocking(false).expect("blocking");
+        ours.start_message();
+        filled
+    }
+
+    /// The pace holds inside one large frame, not only between frames.
+    #[test]
+    fn a_slow_reader_of_one_large_frame_is_cut() {
+        let (mut ours, mut theirs) = pair();
+        ours.grace = Duration::from_secs(2);
+        fill(&mut ours);
+        // Room for the frame to start at once: its length alone, waiting for
+        // room, would use up the grace.
+        theirs.read_exact(&mut [0; 32 * 1024]).expect("room");
+        // About 24 KiB a second, and never still for as long as the grace. It
+        // gives up in the end, so that broken code fails and does not hang.
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (sent, took) = std::thread::scope(|scope| {
+            let done = &done;
+            scope.spawn(move || {
+                let start = Instant::now();
+                while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(12) {
+                    theirs.read_exact(&mut [0; 1200]).expect("some of it");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                drop(theirs);
+            });
+            let start = Instant::now();
+            let sent = write_frame(&mut ours, &json!("x".repeat(4 * 1024 * 1024)));
+            let took = start.elapsed();
+            done.store(true, Ordering::Relaxed);
+            (sent, took)
+        });
+        assert!(sent.is_err());
+        assert!(took < Duration::from_secs(8), "took {took:?}");
+    }
+
+    /// A reader that keeps up gets all of a large frame, however long it takes.
+    #[test]
+    fn a_steady_reader_of_one_large_frame_is_not_cut() {
+        let (mut ours, mut theirs) = pair();
+        let filled = fill(&mut ours);
+        let text = "x".repeat(512 * 1024);
+        // About 320 KiB a second.
+        let reader = std::thread::spawn(move || {
+            let mut got = vec![0; filled + 4 + 512 * 1024 + 2];
+            for part in got.chunks_mut(16 * 1024) {
+                theirs.read_exact(part).expect("all of it");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            got.split_off(filled + 4)
+        });
+        let start = Instant::now();
+        write_frame(&mut ours, &json!(text)).expect("sent");
+        assert!(start.elapsed() > ours.grace * 2);
+        let got = reader.join().expect("reader");
+        assert_eq!(got, json!(text).to_string().into_bytes());
+    }
+
+    /// A peer that takes part of a reply and then no more, without a clock.
+    struct Stalls {
+        room: usize,
+        failed: bool,
+        written_after: usize,
+    }
+
+    impl Read for Stalls {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Write for Stalls {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.failed {
+                self.written_after += buf.len();
+                return Ok(buf.len());
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            if n == 0 {
+                self.failed = true;
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for Stalls {}
+
+    /// A row that was cut short is not answered with an error frame: that would
+    /// wait for the peer once more, and arrive inside the row.
+    #[test]
+    fn nothing_follows_a_row_that_was_cut_short() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = Repository::init(dir.path(), Default::default()).expect("init");
+        let mut peer = Stalls {
+            room: 1000,
+            failed: false,
+            written_after: 0,
+        };
+        let request = json!({"verb": "query", "params": {
+            "cypher": "RETURN $text AS text",
+            "parameters": {"text": "x".repeat(5000)},
+        }});
+        let served = Served {
+            repo: &repo,
+            target: &target(dir.path()),
+            bounds: &bounds(),
+            timeout_secs: 60,
+        };
+        let (_, params) = read_request(&request).ok().expect("a good request");
+        assert!(run_query(&mut peer, &served, &params, &json!(1)).is_err());
+        assert!(peer.failed);
+        assert_eq!(peer.written_after, 0);
+    }
+
+    /// A peer that has sent all it will send, and keeps what it is sent.
+    struct Script {
+        sends: std::io::Cursor<Vec<u8>>,
+        got: Vec<u8>,
+    }
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.sends.read(buf)
+        }
+    }
+
+    impl Write for Script {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.got.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for Script {}
+
+    fn target(repo_path: &Path) -> Target {
+        Target {
+            repo_path: repo_path.into(),
+            graph: None,
+        }
+    }
+
+    fn framed(text: &[u8]) -> Vec<u8> {
+        let mut frame = (text.len() as u32).to_be_bytes().to_vec();
+        frame.extend_from_slice(text);
+        frame
+    }
+
+    /// Serve one connection whose peer says hello, then `sends`. Returns the
+    /// replies after the daemon's hello, and whether it ended in an error.
+    fn converse(dir: &Path, sends: &[Vec<u8>]) -> (Vec<Json>, bool) {
+        let hello = framed(br#"{"acetone": {"protocol": 1}}"#);
+        let mut peer = Script {
+            sends: std::io::Cursor::new([&[hello], sends].concat().concat()),
+            got: Vec::new(),
+        };
+        let repo = Repository::open(dir).expect("open");
+        let draining = AtomicBool::new(false);
+        let ended = connection(&mut peer, &repo, &target(dir), &bounds(), &draining, 60);
+        let (mut replies, mut rest) = (Vec::<Json>::new(), peer.got.as_slice());
+        while let Some((len, tail)) = rest.split_first_chunk() {
+            let (body, tail) = tail.split_at(u32::from_be_bytes(*len) as usize);
+            replies.push(serde_json::from_slice(body).expect("json"));
+            rest = tail;
+        }
+        assert_eq!(replies.remove(0)["acetone"]["protocol"], PROTOCOL);
+        (replies, ended.is_err())
+    }
+
+    fn send_json(frames: &[Json]) -> Vec<Vec<u8>> {
+        frames
+            .iter()
+            .map(|frame| framed(frame.to_string().as_bytes()))
+            .collect()
+    }
+
+    /// A repository where every request in [`good_request`] would change
+    /// something, or answer.
+    fn busy_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Repository::init(dir.path(), Default::default()).expect("init");
+        let schema = r#"{"labels": [{"name": "Doc", "key": ["id"]}]}"#;
+        let ask = |verb: &str, params: Json| json!({"id": verb, "verb": verb, "params": params});
+        let write = |id: &str| {
+            ask(
+                "query",
+                json!({"cypher": format!("CREATE (:Doc {{id: '{id}'}})")}),
+            )
+        };
+        let (replies, _) = converse(
+            dir.path(),
+            &send_json(&[
+                ask("schema-apply", json!({})),
+                json!({"chunk": schema}),
+                json!({"chunk_end": true}),
+                write("a"),
+                ask("commit", json!({"message": "one"})),
+                ask("branch", json!({"name": "other"})),
+                ask("checkout", json!({"branch": "other"})),
+                write("b"),
+                ask("commit", json!({"message": "two"})),
+                ask("checkout", json!({"branch": "main"})),
+            ]),
+        );
+        for reply in &replies {
+            assert!(reply.get("error").is_none(), "{reply}");
+        }
+        dir
+    }
+
+    /// For each verb, parameters that it accepts.
+    fn good_params(verb: &str) -> Json {
+        match verb {
+            "query" => json!({"cypher": "CREATE (:Doc {id: $id})", "parameters": {"id": "q"}}),
+            "import" => json!({"format": "ndjson", "label": "Doc"}),
+            "commit" => json!({"message": "m", "allow_empty": true}),
+            "branch" => json!({"name": "new"}),
+            "checkout" => json!({"branch": "other"}),
+            "merge" => json!({"refspec": "other"}),
+            "resolve" => json!({"all_ours": true}),
+            "export" => json!({"format": "csv"}),
+            "report" => json!({"from": "main", "to": "other"}),
+            "status" | "schema" | "schema-apply" | "discard" | "fsck" => json!({}),
+            other => panic!("give {other} some parameters here"),
+        }
+    }
+
+    /// A request for `verb`, and its payload if it has one.
+    fn request_for(verb: &Verb, request: Json) -> Vec<Json> {
+        let mut frames = vec![request];
+        if verb.payload.is_some() {
+            let text = match verb.name {
+                "import" => r#"{"id": "imported"}"#,
+                _ => r#"{"labels": [{"name": "New", "key": ["id"]}]}"#,
+            };
+            frames.push(json!({"id": 1, "chunk": text}));
+            frames.push(json!({"id": 1, "chunk_end": true}));
+        }
+        frames
+    }
+
+    /// Values that are not of `kind`. Listed, not worked out from
+    /// [`Kind::admits`], which is under test.
+    fn wrong_values(kind: Kind) -> Vec<Json> {
+        match kind {
+            Kind::Text => vec![json!(null), json!(1), json!(true), json!(["x"]), json!({})],
+            Kind::Flag => vec![json!(null), json!("true"), json!(1), json!(0), json!([])],
+            Kind::Count => vec![json!(null), json!("5"), json!(-1), json!(1.5), json!(true)],
+            Kind::Trailers => vec![
+                json!(null),
+                json!("k=v"),
+                json!(["k=v", 1]),
+                json!({"k": "v"}),
+            ],
+            Kind::Author => vec![
+                json!("A <a@b.c>"),
+                json!(false),
+                json!({"name": "A"}),
+                json!({"name": "A", "email": 1}),
+                json!({"name": "A", "email": "a@b.c", "date": "now"}),
+            ],
+            Kind::Bindings => vec![json!(null), json!([]), json!("id=1"), json!(1)],
+        }
+    }
+
+    /// Every request here is refused with `bad-request`, changes nothing, and
+    /// leaves the connection fit for the next, payload or not.
+    #[test]
+    fn a_request_that_is_not_as_its_verb_says_is_refused() {
+        let dir = busy_repo();
+        let mut wrong = Vec::new();
+        for verb in VERBS {
+            let good = good_params(verb.name);
+            let with = |key: &str, value: Json| {
+                let mut params = good.clone();
+                params[key] = value;
+                json!({"id": 1, "verb": verb.name, "params": params})
+            };
+            for (key, kind) in verb.params() {
+                for value in wrong_values(*kind) {
+                    wrong.push((verb, with(key, value)));
+                }
+            }
+            for value in [json!(true), json!("x"), json!(null)] {
+                wrong.push((verb, with("no_such", value)));
+            }
+            for (key, _) in verb.needs {
+                let mut request = with(key, json!("x"));
+                let params = request["params"].as_object_mut().expect("params");
+                params.remove(*key);
+                wrong.push((verb, request));
+            }
+            for params in [json!(null), json!([]), json!("x")] {
+                wrong.push((verb, json!({"id": 1, "verb": verb.name, "params": params})));
+            }
+            wrong.push((
+                verb,
+                json!({"id": 1, "verb": verb.name, "params": good, "parms": {}}),
+            ));
+        }
+        let named = |name: &str| VERBS.iter().find(|v| v.name == name).expect("a verb");
+        for (name, params) in [
+            ("merge", json!({"abort": true, "refspec": "other"})),
+            ("merge", json!({"abort": true, "message": "m"})),
+            ("merge", json!({"abort": false})),
+            ("branch", json!({"delete": "other", "name": "new"})),
+            ("branch", json!({"delete": "other", "refspec": "main"})),
+            ("branch", json!({"refspec": "main"})),
+            ("resolve", json!({"all_ours": true, "all_theirs": true})),
+            ("resolve", json!({"all_ours": false})),
+            (
+                "export",
+                json!({"format": "csv", "label": "Doc", "edge": "R"}),
+            ),
+            (
+                "import",
+                json!({"format": "ndjson", "label": "Doc", "edge": "R"}),
+            ),
+            (
+                "import",
+                json!({"format": "ndjson", "label": "Doc", "disc": "x"}),
+            ),
+            (
+                "import",
+                json!({"format": "ndjson", "edge": "R", "from": "Doc=a", "to": "Doc=b", "labels": "x"}),
+            ),
+        ] {
+            wrong.push((
+                named(name),
+                json!({"id": 1, "verb": name, "params": params}),
+            ));
+        }
+
+        let look = [
+            json!({"id": 2, "verb": "status"}),
+            json!({"id": 3, "verb": "branch"}),
+            json!({"id": 4, "verb": "schema"}),
+        ];
+        let (before, _) = converse(dir.path(), &send_json(&look));
+        assert_eq!(before.len(), 3);
+        for (verb, request) in wrong {
+            let mut frames = request_for(verb, request.clone());
+            frames.extend(look.clone());
+            let (replies, failed) = converse(dir.path(), &send_json(&frames));
+            assert!(!failed, "{request}");
+            assert_eq!(replies[0]["id"], 1, "{request}: {}", replies[0]);
+            assert_eq!(replies[0]["error"]["kind"], "bad-request", "{request}");
+            assert_eq!(replies[1..], before, "{request}");
+        }
+    }
+
+    /// The other half: what the test above spoils is good before it is spoilt.
+    #[test]
+    fn a_request_as_its_verb_says_is_not_refused() {
+        for verb in VERBS {
+            let dir = busy_repo();
+            for params in [Some(good_params(verb.name)), None] {
+                let mut request = json!({"id": 1, "verb": verb.name});
+                if let Some(params) = params {
+                    request["params"] = params;
+                } else if good_params(verb.name) != json!({}) {
+                    continue;
+                }
+                let frames = request_for(verb, request);
+                let (replies, failed) = converse(dir.path(), &send_json(&frames));
+                assert!(!failed, "{}", verb.name);
+                let last = replies.last().expect("a reply");
+                // There is no merge to resolve.
+                let ok = verb.name == "resolve" || last.get("ok").is_some();
+                assert!(ok, "{}: {last}", verb.name);
+                assert_ne!(last["error"]["kind"], "bad-request", "{last}");
+            }
+        }
+        // False, and an author of null, ask for nothing.
+        let dir = busy_repo();
+        let quiet = json!({"refspec": "other", "abort": false, "author": null});
+        let sends = send_json(&[json!({"id": 1, "verb": "merge", "params": quiet})]);
+        let (replies, _) = converse(dir.path(), &sends);
+        assert_eq!(replies[0]["ok"]["outcome"], "fast-forward");
+    }
+
+    /// An identity git cannot store has its own kind, and the payload after it
+    /// is read too.
+    #[test]
+    fn a_refused_author_does_not_leave_its_payload_behind() {
+        let dir = busy_repo();
+        let import = VERBS.iter().find(|v| v.name == "import").expect("import");
+        let mut params = good_params("import");
+        params["author"] = json!({"name": "a\nb", "email": "a@b.c"});
+        let mut frames = request_for(import, json!({"id": 1, "verb": "import", "params": params}));
+        frames.push(json!({"id": 2, "verb": "status"}));
+        let (replies, _) = converse(dir.path(), &send_json(&frames));
+        assert_eq!(replies[0]["error"]["kind"], "invalid-author");
+        assert_eq!(replies[1]["ok"]["workspace"], "clean", "{replies:?}");
+    }
+
+    /// Neither a verb nor its absence can be mistaken for another.
+    #[test]
+    fn a_request_without_a_known_verb_is_refused() {
+        let dir = busy_repo();
+        let frames = send_json(&[
+            json!({"id": 1}),
+            json!({"id": 2, "verb": 7}),
+            json!({"id": 3, "verb": "schema_apply"}),
+            json!([4]),
+            json!({"id": 5, "verb": "x".repeat(1000)}),
+            json!({"id": 6, "verb": "status"}),
+        ]);
+        let (replies, failed) = converse(dir.path(), &frames);
+        assert!(!failed);
+        let kinds: Vec<_> = replies.iter().map(|r| r["error"]["kind"].clone()).collect();
+        let (bad, unknown) = (json!("bad-request"), json!("unknown-verb"));
+        let want = [&bad, &bad, &unknown, &bad, &unknown, &Json::Null].map(Json::clone);
+        assert_eq!(kinds, want);
+        let message = replies[2]["error"]["message"].as_str().expect("message");
+        for verb in VERBS {
+            assert!(message.contains(verb.name), "{message}");
+        }
+        assert!(replies[4].to_string().len() < 500, "{}", replies[4]);
+    }
+
+    /// The daemon says why before it ends a connection that it cannot follow.
+    #[test]
+    fn a_frame_that_cannot_be_read_is_answered_before_the_close() {
+        let dir = busy_repo();
+        let status = framed(br#"{"id": 9, "verb": "status"}"#);
+        let apply = framed(br#"{"id": 1, "verb": "schema-apply"}"#);
+        let chunk = framed(br#"{"id": 1, "chunk": "{}"}"#);
+        let both = framed(br#"{"id": 1, "chunk": "{}", "chunk_end": true}"#);
+        let over = (MAX_FRAME_BYTES + 1).to_be_bytes().to_vec();
+        for (sends, id) in [
+            (vec![framed(b"{\"verb\": ")], json!(null)),
+            (vec![framed(b"\"\xff\"")], json!(null)),
+            (vec![framed(b"")], json!(null)),
+            (vec![over], json!(null)),
+            (vec![apply.clone(), framed(b"nonsense")], json!(null)),
+            (vec![apply, both], json!(1)),
+            (vec![chunk], json!(1)),
+        ] {
+            let sends = [sends, vec![status.clone()]].concat();
+            let (replies, failed) = converse(dir.path(), &sends);
+            assert!(failed, "{replies:?}");
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(replies[0]["error"]["kind"], "bad-request", "{replies:?}");
+            assert_eq!(replies[0]["id"], id, "{replies:?}");
+        }
+    }
+
+    /// The last wait is cut to the time that is left.
+    #[test]
+    fn a_wait_ends_when_the_time_is_spent() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            theirs.write_all(b"x").expect("a byte");
+            theirs
+        });
+        ours.read_exact(&mut [0]).expect("in time");
+        let start = Instant::now();
+        assert!(ours.read(&mut [0]).is_err());
+        assert!(start.elapsed() < Duration::from_millis(200));
+        drop(sender.join());
+    }
+
+    #[test]
+    fn a_payload_past_the_last_place_is_refused() {
+        let bounds = bounds();
+        let places: Vec<_> = (0..MAX_PAYLOADS)
+            .map(|_| bounds.payloads.acquire())
+            .collect();
+        let (mut ours, mut theirs) = pair();
+        assert!(payload_place(&mut ours, &json!(7), &bounds).is_err());
+        let refusal = reply(&mut theirs);
+        assert_eq!(refusal["error"]["kind"], "busy");
+        assert_eq!(refusal["id"], 7);
+        drop(places);
+        assert!(payload_place(&mut ours, &json!(7), &bounds).is_ok());
+    }
+
+    /// The whole payload is timed, not each read of it.
+    #[test]
+    fn a_payload_that_trickles_in_is_ended() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            for _ in 0..100 {
+                let sent = theirs
+                    .write_all(&12u32.to_be_bytes())
+                    .and_then(|()| theirs.write_all(br#"{"chunk":""}"#));
+                if sent.is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let read = read_payload(&mut ours, &json!(1), 1000, &bounds());
+        assert!(read.is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        drop(ours);
+        sender.join().expect("sender");
+    }
+
+    /// Chunks with nothing in them still count for what they take to send.
+    #[test]
+    fn a_payload_of_empty_chunks_is_refused() {
+        let (mut ours, mut theirs) = pair();
+        let sender = std::thread::spawn(move || {
+            let mut empty = br#"{"chunk":""}"#.to_vec();
+            empty.resize(SMALL_FRAME_BYTES, b' ');
+            for _ in 0..200 {
+                let sent = theirs
+                    .write_all(&(empty.len() as u32).to_be_bytes())
+                    .and_then(|()| theirs.write_all(&empty));
+                if sent.is_err() {
+                    return true;
+                }
+            }
+            false
+        });
+        assert!(read_payload(&mut ours, &json!(1), 1000, &bounds()).is_err());
+        drop(ours);
+        assert!(sender.join().expect("sender"), "all of them were read");
+    }
+
+    /// The same for a reply: a little read at a time does not keep it going.
+    #[test]
+    fn a_reply_read_a_little_at_a_time_is_ended() {
+        let (mut ours, mut theirs) = pair();
+        let reader = std::thread::spawn(move || {
+            let mut some = [0; 512];
+            while theirs.read(&mut some).is_ok_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let row = json!({"row": "x".repeat(4096)});
+        let late = Duration::from_secs(20);
+        let start = Instant::now();
+        let ended = (0..10_000)
+            .take_while(|_| start.elapsed() < late)
+            .any(|_| write_frame(&mut ours, &row).is_err());
+        assert!(ended);
+        ours.socket
+            .shutdown(std::net::Shutdown::Both)
+            .expect("shutdown");
+        reader.join().expect("reader");
+    }
+
+    #[test]
+    fn only_a_dead_socket_is_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s");
+        reclaim_stale_socket(&path).expect("nothing there");
+        std::fs::write(&path, "notes").expect("write");
+        assert!(reclaim_stale_socket(&path).is_err());
+        assert_eq!(std::fs::read(&path).expect("kept"), b"notes");
+        std::fs::remove_file(&path).expect("remove");
+        // A link, even to a dead socket, is not a socket.
+        let dead = dir.path().join("dead");
+        drop(UnixListener::bind(&dead).expect("bind"));
+        std::os::unix::fs::symlink(&dead, &path).expect("link");
+        assert!(reclaim_stale_socket(&path).is_err());
+        assert!(std::fs::symlink_metadata(&path).is_ok());
+        let live = UnixListener::bind(dir.path().join("live")).expect("bind");
+        assert!(reclaim_stale_socket(&dir.path().join("live")).is_err());
+        assert!(dir.path().join("live").exists());
+        drop(live);
+        // A socket of another type cannot be connected to, which does not
+        // show that nobody uses it.
+        let other = dir.path().join("other");
+        let _datagram = std::os::unix::net::UnixDatagram::bind(&other).expect("bind");
+        assert!(reclaim_stale_socket(&other).is_err());
+        assert!(other.exists());
+        reclaim_stale_socket(&dead).expect("a dead one");
+        assert!(!dead.exists());
+    }
+
+    #[test]
+    fn a_daemon_unlinks_only_its_own_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s");
+        let _listener = UnixListener::bind(&path).expect("bind");
+        drop(PublishedSocket::at(&path).expect("published"));
+        assert!(!path.exists());
+        let _listener = UnixListener::bind(&path).expect("bind");
+        let published = PublishedSocket::at(&path).expect("published");
+        std::fs::rename(&path, dir.path().join("moved")).expect("move");
+        std::fs::write(&path, "another's").expect("write");
+        drop(published);
+        assert!(path.exists());
+    }
+
+    /// A write whose reply cannot be sent changes nothing, so the error means
+    /// what it says; one whose reply can be sent is saved.
+    #[test]
+    fn a_write_is_saved_only_if_its_rows_can_be_sent() {
+        let dir = busy_repo();
+        let ask = |cypher: &str| {
+            json!({"id": 1, "verb": "query", "params": {
+                "cypher": cypher,
+                "parameters": {"mib": "x".repeat(1024 * 1024)},
+            }})
+        };
+        let count = ask("MATCH (d:Doc) WHERE d.id = 'w' RETURN count(d)");
+        let mut told = Vec::new();
+        for returned in ["[n IN range(1, 17) | $mib]", "[n IN range(1, 15) | $mib]"] {
+            let write = ask(&format!("CREATE (:Doc {{id: 'w'}}) RETURN {returned} AS r"));
+            let (replies, _) = converse(dir.path(), &send_json(&[write, count.clone()]));
+            let [reply, .., found, _] = replies.as_slice() else {
+                panic!("{}", replies.len());
+            };
+            told.push((
+                reply["error"]["kind"].as_str().unwrap_or("none").to_owned(),
+                found["row"]["values"][0].clone(),
+            ));
+        }
+        let refused = ("result-too-large".to_owned(), json!(0));
+        assert_eq!(told, [refused, ("none".to_owned(), json!(1))]);
+    }
+
+    /// A note about a query can be longer than a frame. It is cut short, and
+    /// the query answered: a write is saved, and a read ends as it should.
+    #[test]
+    fn an_advisory_longer_than_a_frame_is_cut_short() {
+        let dir = busy_repo();
+        let label = "L".repeat(200);
+        let schema = json!({"labels": [
+            {"name": label, "key": ["id"], "types": {"typed": "string"}},
+        ]});
+        // The note repeats the label with each property.
+        let properties: String = (0..90_000).map(|n| format!(", p{n}: 1")).collect();
+        let ask = |cypher: String| json!({"id": 1, "verb": "query", "params": {"cypher": cypher}});
+        let (replies, failed) = converse(
+            dir.path(),
+            &send_json(&[
+                json!({"id": 0, "verb": "schema-apply"}),
+                json!({"chunk": schema.to_string()}),
+                json!({"chunk_end": true}),
+                ask(format!("CREATE (:{label} {{id: 'w'{properties}}})")),
+                ask(format!(
+                    "MATCH (n:{label} {{id: 'x'{properties}}}) RETURN n.id"
+                )),
+                ask(format!("MATCH (n:{label}) RETURN count(n)")),
+            ]),
+        );
+        assert!(!failed);
+        let [.., note, wrote, read_note, read, row, _] = replies.as_slice() else {
+            let short = |r: &Json| r.to_string().chars().take(200).collect::<String>();
+            panic!("{:?}", replies.iter().map(short).collect::<Vec<_>>());
+        };
+        for note in [note, read_note] {
+            let text = note["advisory"].as_str().expect("an advisory");
+            assert!(text.starts_with("note: properties are not among"));
+            assert!(text.contains("… (cut short: "), "{}", text.len());
+        }
+        assert_eq!(wrote["ok"]["write"]["nodes_created"], 1, "{wrote}");
+        assert_eq!(read["ok"]["rows"], 0, "{read}");
+        assert_eq!(row["row"]["values"][0], 1, "{row}");
+    }
+
+    /// The longest advisory fits in a frame whatever its characters, with the
+    /// longest `id`, and is never cut inside a character.
+    #[test]
+    fn the_longest_advisory_fits_in_a_frame() {
+        let id = json!("i".repeat(MAX_ID_BYTES - 2));
+        for c in ["\u{1}", "\u{2020}", "x"] {
+            encoded(&advisory_frame(&id, &c.repeat(MAX_FRAME_BYTES as usize))).expect("fits");
+        }
+        let exact = "x".repeat(MAX_ADVISORY_BYTES);
+        assert_eq!(advisory_frame(&id, &exact)["advisory"], exact);
+    }
+
+    /// Every reply repeats the `id`, so its length is limited before anything
+    /// runs, and a payload that follows is still read.
+    #[test]
+    fn a_long_id_is_refused_before_anything_runs() {
+        let dir = busy_repo();
+        let long = "i".repeat(MAX_ID_BYTES - 1);
+        let longest = &long[1..];
+        let ask =
+            |id: &str, verb: &str, params: Json| json!({"id": id, "verb": verb, "params": params});
+        let write = json!({"cypher": "CREATE (:Doc {id: 'w'})"});
+        let (replies, failed) = converse(
+            dir.path(),
+            &send_json(&[
+                ask(&long, "query", write.clone()),
+                ask(&long, "schema-apply", json!({})),
+                json!({"chunk": r#"{"labels": [{"name": "New", "key": ["id"]}]}"#}),
+                json!({"chunk_end": true}),
+                ask(longest, "query", write),
+            ]),
+        );
+        assert!(!failed);
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        for refused in &replies[..2] {
+            assert_eq!(refused["error"]["kind"], "bad-request", "{refused}");
+            assert_eq!(refused["id"], json!(null));
+        }
+        assert_eq!(replies[2]["id"], longest);
+        assert_eq!(replies[2]["ok"]["write"]["nodes_created"], 1);
+    }
+
+    /// A merge that stops on more conflicts than one frame can list says so,
+    /// where the connection used to end without a word.
+    #[test]
+    fn a_merge_with_too_many_conflicts_to_list_is_answered() {
+        let dir = busy_repo();
+        let ask = |verb: &str, params: Json| json!({"id": verb, "verb": verb, "params": params});
+        let write = |text: &str| {
+            ask(
+                "query",
+                json!({
+                    "cypher": "UNWIND range(1, 160) AS n MERGE (d:Doc {id: 'c' + toString(n)}) SET d.text = $text",
+                    "parameters": {"text": text.repeat(60_000)},
+                }),
+            )
+        };
+        let commit = || ask("commit", json!({"message": "m"}));
+        let (replies, failed) = converse(
+            dir.path(),
+            &send_json(&[
+                write("a"),
+                commit(),
+                ask("checkout", json!({"branch": "other"})),
+                write("b"),
+                commit(),
+                ask("merge", json!({"refspec": "main"})),
+                ask("status", json!({})),
+            ]),
+        );
+        assert!(!failed);
+        let [.., merge, status] = replies.as_slice() else {
+            panic!("{}", replies.len());
+        };
+        assert_eq!(merge["error"]["kind"], "report", "{}", merge["error"]);
+        assert_eq!(status["ok"]["merge"]["conflicts_remaining"], 160);
+    }
+
+    /// A drain ends the wait for a request, but nothing that has begun.
+    #[test]
+    fn a_drain_closes_only_a_connection_with_no_request() {
+        let (mut ours, mut theirs) = pair();
+        ours.grace = Duration::from_secs(20);
+        let start = Instant::now();
+        ours.draining.store(true, Ordering::SeqCst);
+        // What was sent already is read, and the rest of it waited for.
+        theirs.write_all(&[0, 0]).expect("half a length");
+        let rest = std::thread::spawn(move || {
+            std::thread::sleep(IDLE_LOOK * 3);
+            theirs.write_all(&[0, 2]).expect("the other half");
+            theirs.write_all(b"{}").expect("a body");
+            theirs
+        });
+        assert!(read_frame(&mut ours, &bounds()).expect("a frame").is_some());
+        let theirs = rest.join().expect("sender");
+        // Between a payload's frames it waits too: only a request may end.
+        ours.start_message();
+        ours.grace = IDLE_LOOK * 3;
+        assert!(read_frame(&mut ours, &bounds()).is_err());
+        ours.grace = Duration::from_secs(20);
+        ours.await_request();
+        assert!(read_frame(&mut ours, &bounds()).expect("closed").is_none());
+        assert!(start.elapsed() < Duration::from_secs(15));
+        drop(theirs);
+    }
+
+    /// Looking for a drain does not shorten or stretch an idle peer's time.
+    #[test]
+    fn an_idle_connection_still_has_its_grace() {
+        let (mut ours, theirs) = pair();
+        ours.grace = IDLE_LOOK * 3;
+        let start = Instant::now();
+        assert!(read_frame(&mut ours, &bounds()).is_err());
+        assert!(start.elapsed() >= ours.grace, "{:?}", start.elapsed());
+        drop(theirs);
     }
 }

@@ -127,7 +127,7 @@ known parser gap:
 
 ```console
 $ acetone query 'MATCH (n) WHERE n:Service RETURN n.name'
-error: line 1, column 18: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, SET, REMOVE, DELETE or DETACH DELETE), found ':'
+error: line 1, column 18: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, MERGE, SET, REMOVE, DELETE or DETACH DELETE), found ':'
 ```
 
 The alternative is simply to put the label in the pattern —
@@ -309,6 +309,10 @@ $ acetone query 'MATCH (s:Service)-[:RUNS_ON]->(h:Host) WITH s, count(h) AS n WH
 2 rows
 ```
 
+That `WHERE` runs on the counted rows, so it can read only what the `WITH`
+keeps: here `s` and `n`, but not `h`. Conditions on a dropped variable belong
+in a `WHERE` before the `WITH`.
+
 **Top-N.** `WITH` also takes `ORDER BY` and `LIMIT`, so "the team owning the
 most services" is one pipeline:
 
@@ -425,7 +429,7 @@ $ acetone query 'MATCH p = (:Service {name: "storefront"})-[:DEPENDS_ON*]->(:Ser
 
 ```console
 $ acetone query 'MATCH p = shortestPath((:Service {name: "storefront"})-[:DEPENDS_ON*]->(:Service {name: "postgres"})) RETURN length(p)'
-error: line 1, column 11: expected '(' to open a node pattern, found 'shortestPath'
+error: line 1, column 11: shortestPath() is not supported: match a variable-length path, then `ORDER BY length(p) LIMIT 1`
 ```
 
 The working alternative — enumerate, sort by length, keep one — is fine at
@@ -487,16 +491,23 @@ $ acetone query 'MATCH (h:Host) WHERE NOT ()-[:RUNS_ON]->(h) RETURN h.name'
 1 row
 ```
 
-Pattern **comprehensions** — collecting from a pattern inside an expression —
-are not supported:
+A pattern **comprehension** collects from a pattern inside an expression —
+here, what each team owns:
 
 ```console
-$ acetone query 'MATCH (t:Team) RETURN t.name, [(t)-[:OWNS]->(s) | s.name] AS services'
-error: line 1, column 49: expected ']' to close the list, found '|'
+$ acetone query 'MATCH (t:Team) RETURN t.name, [(t)-[:OWNS]->(s) | s.name] AS services ORDER BY t.name'
+┌──────────┬──────────────────────┐
+│ t.name   │ services             │
+├──────────┼──────────────────────┤
+│ payments │ [billing]            │
+│ platform │ [identity, postgres] │
+│ web      │ [storefront]         │
+└──────────┴──────────────────────┘
+3 rows
 ```
 
-The alternative is what the [aggregation section](#counting-and-grouping-aggregation)
-already showed: `MATCH` the pattern and `collect` the values.
+Subqueries (`EXISTS { … }`, `COUNT { … }`, `CALL { … }`) are not supported;
+the error names the form and what to write instead.
 
 ## Strings, lists and expressions
 
@@ -753,6 +764,10 @@ $ acetone query 'MERGE (s:Service {name: "search"}) MERGE (h:Host {name: "app2"}
 1 relationship created
 ```
 
+Leave the arrow out, as in `MERGE (a)-[:PEERS_WITH]-(b)`, and it matches a
+relationship either way round; if there is none, it creates one from left to
+right.
+
 Run it again and it is a no-op — which is the point of `MERGE`: statements
 you can safely repeat:
 
@@ -778,6 +793,14 @@ identity — or the `acetone rekey` utility:
 ```console
 $ acetone query 'MATCH (s:Service {name: "search"}) SET s.name = "find"'
 error: line 1, column 40: cannot modify key property 'name' of label 'Service' (node identity is immutable; SET/REMOVE must not touch key properties)
+```
+
+`SET n = {…}` replaces every property at once, so its map must repeat the key
+as it is. This one leaves the key out:
+
+```console
+$ acetone query 'MATCH (s:Service {name: "search"}) SET s = {tier: "core"}'
+error: this statement would leave a "Service" node without its key property "name", which must stay as it is (node identity is immutable). If it uses `SET n = {…}`, which replaces every property, the map must repeat the key
 ```
 
 **Bulk insert.** `UNWIND` a list of maps and `CREATE` from each row:
@@ -872,6 +895,10 @@ $ acetone query 'CALL acetone.log() YIELD commit, subject RETURN subject LIMIT 2
 2 rows
 ```
 
+Beside other clauses a `CALL` must have a `YIELD`, which names the columns
+they can use. That includes clauses that write; the procedure sees what is
+saved, not what the same query has changed so far.
+
 **Time travel.** Two equivalent spellings. The `--at` flag runs the whole
 query against a past version — postgres's version at the seed commit:
 
@@ -937,26 +964,26 @@ $ acetone query --at 'main^2' 'MATCH (h:Host {name: "app3"}) RETURN h.region'
 **Diff as rows.** `CALL acetone.diff(from, to)` yields the graph-level
 difference — the same information as `acetone diff`, but as data you can
 filter, count or join. Note the `_Added`/`_Modified` virtual labels on the
-node column:
+node column, and `entity`, which names the node or relationship as a map of
+typed fields, as it does for a conflict below:
 
 ```console
 $ acetone query 'CALL acetone.diff("7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33", "main")'
-┌──────────┬─────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┐
-│ kind     │ label   │ key                                                 │ node                                                             │
-├──────────┼─────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────┤
-│ added    │ Host    │ "Host" ["app3"]                                     │ (:_Added:Host {name: app3, os: linux, region: eu-west})          │
-│ modified │ Service │ "Service" ["postgres"]                              │ (:_Modified:Service {name: postgres, tier: data, version: 16.4}) │
-│ removed  │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app1"]  │ NULL                                                             │
-│ added    │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app3"]  │ NULL                                                             │
-│ removed  │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app1"] │ NULL                                                             │
-│ added    │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app3"] │ NULL                                                             │
-└──────────┴─────────┴─────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────┘
+┌──────────┬─────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ kind     │ label   │ key                                                 │ node                                                             │ entity                                                                                                   │
+├──────────┼─────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ added    │ Host    │ "Host" ["app3"]                                     │ (:_Added:Host {name: app3, os: linux, region: eu-west})          │ {key: [app3], label: Host}                                                                               │
+│ modified │ Service │ "Service" ["postgres"]                              │ (:_Modified:Service {name: postgres, tier: data, version: 16.4}) │ {key: [postgres], label: Service}                                                                        │
+│ removed  │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app1"]  │ NULL                                                             │ {disc: NULL, dst: {key: [app1], label: Host}, rel_type: RUNS_ON, src: {key: [billing], label: Service}}  │
+│ added    │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app3"]  │ NULL                                                             │ {disc: NULL, dst: {key: [app3], label: Host}, rel_type: RUNS_ON, src: {key: [billing], label: Service}}  │
+│ removed  │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app1"] │ NULL                                                             │ {disc: NULL, dst: {key: [app1], label: Host}, rel_type: RUNS_ON, src: {key: [identity], label: Service}} │
+│ added    │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app3"] │ NULL                                                             │ {disc: NULL, dst: {key: [app3], label: Host}, rel_type: RUNS_ON, src: {key: [identity], label: Service}} │
+└──────────┴─────────┴─────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 6 rows
 ```
 
 **Blame.** Which commits touched an entity — `CALL acetone.blame(label,
-key)` walks history for one node (for the single-property keys used
-throughout this manual, pass the key value directly), and the `subject`
+key)` walks history for one node, and the `subject`
 column answers "why is this fact here" in the same call. Postgres was
 written by the seed commit and the 16.4 upgrade:
 
@@ -971,13 +998,13 @@ $ acetone query 'CALL acetone.blame("Service", "postgres")'
 2 rows
 ```
 
-The same answer is a CLI one-liner — `acetone blame Service postgres`
+The same answer is a CLI one-liner — `acetone blame Service '"postgres"'`
 prints each commit as `log` prints it, provenance trailers included.
 
 **Conflicts.** During a merge that stopped on conflicts, `CALL
 acetone.conflicts()` lists each conflict: the `kind` column classifies it
 (`cell` for a same-key clash with its base/ours/theirs values;
-`dangling-edge`, `missing-required` or `unique` for a graph-level
+`dangling-edge`, `missing-required`, `unique` and others for a graph-level
 violation). With no merge in progress it is simply empty — the
 [history chapter](history-branch-merge.md) drives real conflicts of both
 classes through this procedure:
@@ -994,7 +1021,8 @@ $ acetone query 'CALL acetone.conflicts()'
 ## Output for scripts: JSON and CSV
 
 `--format json` emits one object per row — lists stay lists, which makes
-`jq` pipelines pleasant:
+`jq` pipelines pleasant. Dates, bytes and the like come as
+[objects with a `$type`](importing.md#values-json-has-no-form-for):
 
 ```console
 $ acetone query --format json 'MATCH (t:Team)-[:OWNS]->(s:Service) RETURN t.name, collect(s.name) AS services ORDER BY t.name'
@@ -1018,6 +1046,11 @@ postgres,db1
 postgres,db2
 storefront,edge1
 ```
+
+Text that a spreadsheet would run as a formula, because it starts with `=`,
+`+`, `-` or `@`, gets a leading apostrophe, which marks it as text. Open
+the file with the comma as the only separator. For the exact values, use
+`--format json`.
 
 ## Where next
 

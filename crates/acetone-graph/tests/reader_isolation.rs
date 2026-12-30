@@ -114,8 +114,8 @@ impl Readers {
                     let repo = Repository::open(&path).expect("reader open");
                     let (mut ws, mut main) = (Vec::new(), Vec::new());
                     loop {
-                        ws.push(observe_workspace(&repo));
                         main.push(observe_main(&repo));
+                        ws.push(observe_workspace(&repo));
                         if ws.len() == 1 {
                             ready.fetch_add(1, Ordering::SeqCst);
                         }
@@ -133,7 +133,9 @@ impl Readers {
         Readers { stop, handles }
     }
 
-    /// Stop the readers and return every observation (workspace, main).
+    /// Stop the readers and return every observation (workspace, main): two
+    /// lists of one length, each `main` read just before the workspace read
+    /// at the same place.
     fn finish(self) -> (Vec<Observation>, Vec<Observation>) {
         self.stop.store(true, Ordering::SeqCst);
         let (mut ws, mut main) = (Vec::new(), Vec::new());
@@ -203,6 +205,14 @@ fn reads_during_a_clean_merge_see_the_pre_or_post_state() {
     assert!(post_ws == post_main, "a clean merge commits its workspace");
     assert_pre_or_post("workspace", &ws, &pre_ws, &post_ws);
     assert_pre_or_post("main", &main, &pre_main, &post_main);
+    // As a pair: the workspace moves first, so nobody finds the branch ahead
+    // of it, which would read as a change that undoes the merge.
+    for (main, ws) in main.iter().zip(&ws) {
+        assert!(
+            main != &post_main || ws == &post_ws,
+            "the branch went first"
+        );
+    }
 }
 
 #[test]
@@ -254,6 +264,7 @@ fn reads_during_gc_succeed_and_see_unchanged_data() {
 
         let readers = Readers::start(&path, 3);
         repo.gc_with_hooks(
+            acetone_store::ConsolidateOptions::default(),
             // Both hooks run under gc's lock but BEFORE its repack and
             // prune, so these reads pin "reads proceed while gc holds the
             // lock", not reads mid-repack. Reads during the repack and prune
@@ -273,6 +284,45 @@ fn reads_during_gc_succeed_and_see_unchanged_data() {
         assert!(observe_workspace(&long_lived) == ws_state);
         assert!(observe_main(&long_lived) == main_state);
     }
+}
+
+/// A reader holds a version that a writer then replaces. Its objects may be old,
+/// but `gc` has only just seen them unreachable, so the reader keeps them
+/// (ADR-0095).
+#[test]
+fn a_reader_keeps_a_replaced_version_through_gc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (path, repo) = init(dir.path());
+    forked(&repo, false);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(7), &record(1)).expect("put");
+    tx.save().expect("save");
+    repo.gc().expect("gc packs the workspace");
+
+    let reader = Repository::open(&path).expect("open");
+    let held = reader.workspace_snapshot().expect("snapshot");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(7), &record(2)).expect("put");
+    tx.commit("replace", &[], None).expect("commit");
+    let year = std::time::Duration::from_secs(365 * 24 * 60 * 60);
+    for _ in 0..2 {
+        let stats = repo.gc().expect("gc");
+        assert!(stats.unexpired > 0);
+        assert_eq!(stats.expired, 0);
+        for shard in std::fs::read_dir(path.join("objects")).expect("objects") {
+            let shard = shard.expect("entry");
+            if shard.file_name().len() == 2 {
+                for object in std::fs::read_dir(shard.path()).expect("shard") {
+                    std::fs::File::open(object.expect("entry").path())
+                        .and_then(|f| f.set_modified(std::time::SystemTime::now() - year))
+                        .expect("age");
+                }
+            }
+        }
+    }
+    let nodes = held.nodes().expect("the version is still there");
+    assert!(nodes.iter().any(|(k, r)| *k == node(7) && *r == record(1)));
+    assert!(!acetone_graph::fsck(&repo).expect("fsck").has_errors());
 }
 
 /// Window 1, the conflicted merge: the workspace becomes the partial merge,

@@ -98,6 +98,14 @@ const RESERVED: &[&str] = &[
     "YIELD",
 ];
 
+/// What to do without allShortestPaths().
+pub(crate) const ALL_SHORTEST_PATHS_INSTEAD: &str = "match a variable-length path with \
+     `ORDER BY length(p)`, then keep the paths as short as the first";
+
+/// What to do without shortestPath().
+pub(crate) const SHORTEST_PATH_INSTEAD: &str =
+    "match a variable-length path, then `ORDER BY length(p) LIMIT 1`";
+
 fn is_reserved(word: &str) -> bool {
     RESERVED.iter().any(|r| word.eq_ignore_ascii_case(r))
 }
@@ -131,10 +139,14 @@ pub fn parse(input: &str) -> Result<Query, ParseError> {
     };
     let query = parser.query()?;
     parser.expect_end()?;
-    if query.depth() > MAX_AST_DEPTH {
-        return Err(ParseError::RecursionLimit {
+    // Parsing stopped at MAX_DEPTH brackets, so what goes past this is chained
+    // operators.
+    if let Some((depth, span)) = query.deepest()
+        && depth > MAX_AST_DEPTH
+    {
+        return Err(ParseError::ExpressionTooLong {
             limit: MAX_AST_DEPTH,
-            span: query.span,
+            span,
         });
     }
     Ok(query)
@@ -404,6 +416,8 @@ impl Parser<'_> {
         let start = self.peek().span;
         let mut clauses = Vec::new();
         while !self.at(&TokenKind::Eof) && !self.at(&TokenKind::Semicolon) {
+            // Before the check on RETURN, as UNION follows one.
+            self.refuse_unsupported_clause()?;
             if let Some(previous) = clauses.last()
                 && matches!(previous, Clause::Return(_))
             {
@@ -443,6 +457,106 @@ impl Parser<'_> {
                 span: other.span(),
             }),
         }
+    }
+
+    fn unsupported<T>(
+        &self,
+        construct: &'static str,
+        instead: &'static str,
+    ) -> Result<T, ParseError> {
+        Err(ParseError::Unsupported {
+            construct,
+            instead,
+            span: self.peek().span,
+        })
+    }
+
+    /// Name the openCypher clauses that acetone does not run.
+    fn refuse_unsupported_clause(&self) -> Result<(), ParseError> {
+        if self.at_kw("UNION") {
+            return self.unsupported("UNION", "run each query on its own");
+        }
+        if self.at_kw("FOREACH") {
+            return self.unsupported("FOREACH", "UNWIND the list and write for each row");
+        }
+        if self.at_kw2("LOAD", "CSV") {
+            return self.unsupported(
+                "LOAD CSV",
+                "use `acetone import`, or pass the rows as a parameter and UNWIND them",
+            );
+        }
+        if self.at_kw("CALL")
+            && matches!(self.peek_at(1).kind, TokenKind::LBrace | TokenKind::LParen)
+        {
+            return self.unsupported(
+                "a CALL subquery (`CALL { … }`)",
+                "write its clauses in the query itself, with WITH between the steps",
+            );
+        }
+        Ok(())
+    }
+
+    /// Name a subquery expression: `EXISTS { … }`, `COUNT { … }` or
+    /// `COLLECT { … }`.
+    fn refuse_subquery_expression(&self) -> Result<(), ParseError> {
+        // `count{.x}` is a map projection of a variable called `count`.
+        if self.peek_at(1).kind != TokenKind::LBrace
+            || matches!(self.peek_at(2).kind, TokenKind::Dot | TokenKind::RBrace)
+        {
+            return Ok(());
+        }
+        if self.at_kw("EXISTS") {
+            return self.unsupported(
+                "an EXISTS subquery (`EXISTS { … }`)",
+                "test the pattern itself, as in `WHERE (n)-[:R]->()`",
+            );
+        }
+        if self.at_kw("COUNT") {
+            return self.unsupported(
+                "a COUNT subquery (`COUNT { … }`)",
+                "take `size([(n)-[:R]->(m) | m])`, or MATCH the pattern and use count()",
+            );
+        }
+        if self.at_kw("COLLECT") {
+            return self.unsupported(
+                "a COLLECT subquery (`COLLECT { … }`)",
+                "take `[(n)-[:R]->(m) | m]`, or MATCH the pattern and use collect()",
+            );
+        }
+        Ok(())
+    }
+
+    /// Name an ORDER BY, SKIP, LIMIT or WHERE left over once a projection has
+    /// taken those that stand in order.
+    fn refuse_misplaced_row_clause(&self, is_with: bool) -> Result<(), ParseError> {
+        let keyword = if self.at_kw2("ORDER", "BY") {
+            "ORDER BY"
+        } else if self.at_kw("SKIP") {
+            "SKIP"
+        } else if self.at_kw("LIMIT") {
+            "LIMIT"
+        } else if self.at_kw("WHERE") {
+            "WHERE"
+        } else {
+            return Ok(());
+        };
+        let message = match (is_with, keyword) {
+            (false, "WHERE") => "WHERE cannot follow RETURN: put it after MATCH, or filter with \
+                                 `WITH … WHERE …` before the RETURN"
+                .to_string(),
+            (false, _) => format!(
+                "{keyword} is out of place: after RETURN come ORDER BY, SKIP and LIMIT, in that \
+                 order and once each"
+            ),
+            (true, _) => format!(
+                "{keyword} is out of place: after WITH come ORDER BY, SKIP, LIMIT and WHERE, in \
+                 that order and once each"
+            ),
+        };
+        Err(ParseError::QueryStructure {
+            message,
+            span: self.peek().span,
+        })
     }
 
     fn clause(&mut self) -> Result<Clause, ParseError> {
@@ -520,7 +634,7 @@ impl Parser<'_> {
             return self.merge_clause();
         }
         Err(self.unexpected(
-            "a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, SET, REMOVE, DELETE or DETACH DELETE)",
+            "a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, MERGE, SET, REMOVE, DELETE or DETACH DELETE)",
         ))
     }
 
@@ -573,9 +687,37 @@ impl Parser<'_> {
         }))
     }
 
+    /// The variable a SET or REMOVE item writes to, in any number of
+    /// parentheses: `n` or `(n)`. openCypher allows any expression that gives
+    /// a node or relationship; the others are named as unsupported.
+    fn write_target(&mut self, usage: &'static str) -> Result<(String, Span), ParseError> {
+        let start = self.peek().span;
+        let mut open = 0usize;
+        while self.eat(&TokenKind::LParen) {
+            open += 1;
+        }
+        let expression = Err(ParseError::Unsupported {
+            construct: "writing to an expression",
+            instead: "name the node or relationship with WITH, then write to that name",
+            span: start,
+        });
+        // `(CASE)` is a reserved word used as a name; a longer CASE is not.
+        let case = self.at_kw("CASE") && self.peek_at(1).kind != TokenKind::RParen;
+        if open > 0 && (case || !matches!(self.peek().kind, TokenKind::Ident { .. })) {
+            return expression;
+        }
+        let (name, _) = self.binding_name("a variable", usage)?;
+        for _ in 0..open {
+            if !self.eat(&TokenKind::RParen) {
+                return expression;
+            }
+        }
+        Ok((name, start.to(self.prev_span())))
+    }
+
     /// One `SET` assignment: `x.key = v`, `x = map`, `x += map`, or `x:A:B`.
     fn set_item(&mut self) -> Result<SetItem, ParseError> {
-        let (var, var_span) = self.binding_name("a variable", "a SET target")?;
+        let (var, var_span) = self.write_target("a SET target")?;
         if self.at(&TokenKind::Colon) {
             let mut labels = Vec::new();
             while self.eat(&TokenKind::Colon) {
@@ -623,7 +765,7 @@ impl Parser<'_> {
 
     /// One `REMOVE` item: `x.key` or `x:A:B`.
     fn remove_item(&mut self) -> Result<RemoveItem, ParseError> {
-        let (var, var_span) = self.binding_name("a variable", "a REMOVE target")?;
+        let (var, var_span) = self.write_target("a REMOVE target")?;
         if self.at(&TokenKind::Colon) {
             let mut labels = Vec::new();
             while self.eat(&TokenKind::Colon) {
@@ -780,6 +922,7 @@ impl Parser<'_> {
         } else {
             None
         };
+        self.refuse_misplaced_row_clause(is_with)?;
         Ok(Projection {
             distinct,
             items,
@@ -793,10 +936,12 @@ impl Parser<'_> {
 
     fn call_clause(&mut self) -> Result<Clause, ParseError> {
         let start = self.expect_kw("CALL")?.span;
-        let mut procedure = vec![self.any_name("a procedure name")?.0];
+        let (name, name_start) = self.any_name("a procedure name")?;
+        let mut procedure = vec![name];
         while self.eat(&TokenKind::Dot) {
             procedure.push(self.any_name("a procedure name segment")?.0);
         }
+        let name_span = name_start.to(self.prev_span());
         let mut args = Vec::new();
         if self.eat(&TokenKind::LParen) {
             if !self.at(&TokenKind::RParen) {
@@ -816,13 +961,18 @@ impl Parser<'_> {
                 yield_all = true;
             } else {
                 loop {
-                    let column = self.binding_name("a yield column", "a yield item")?.0;
+                    let (column, column_span) =
+                        self.binding_name("a yield column", "a yield item")?;
                     let alias = if self.eat_kw("AS") {
                         Some(self.binding_name("an alias after AS", "a yield alias")?.0)
                     } else {
                         None
                     };
-                    yield_items.push(YieldItem { column, alias });
+                    yield_items.push(YieldItem {
+                        column,
+                        alias,
+                        span: column_span.to(self.prev_span()),
+                    });
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
@@ -836,6 +986,7 @@ impl Parser<'_> {
         };
         Ok(Clause::Call(CallClause {
             procedure,
+            name_span,
             args,
             yield_items,
             yield_all,
@@ -864,6 +1015,18 @@ impl Parser<'_> {
         } else {
             None
         };
+        for (function, construct, instead) in [
+            ("shortestPath", "shortestPath()", SHORTEST_PATH_INSTEAD),
+            (
+                "allShortestPaths",
+                "allShortestPaths()",
+                ALL_SHORTEST_PATHS_INSTEAD,
+            ),
+        ] {
+            if self.at_kw(function) && self.peek_at(1).kind == TokenKind::LParen {
+                return self.unsupported(construct, instead);
+            }
+        }
         let start_span = self.peek().span;
         let start = self.node_pattern()?;
         let mut steps = Vec::new();
@@ -1535,6 +1698,7 @@ impl Parser<'_> {
                             span: token.span,
                         });
                     }
+                    self.refuse_subquery_expression()?;
                     if name.eq_ignore_ascii_case("case") {
                         return self.case_expression();
                     }
@@ -2365,6 +2529,168 @@ mod tests {
         parse_ok("MATCH (s:Host {name: 'a'}) RETURN s");
     }
 
+    /// Where `needle` first stands in `query`.
+    fn at(query: &str, needle: &str) -> usize {
+        query.find(needle).expect(needle)
+    }
+
+    #[test]
+    fn unsupported_forms_are_named_where_they_stand() {
+        for (query, named, place) in [
+            (
+                "MATCH (n) RETURN n UNION MATCH (m) RETURN m",
+                "UNION",
+                "UNION",
+            ),
+            ("RETURN 1 AS x union ALL RETURN 2 AS x", "UNION", "union"),
+            ("MATCH (n) UNION RETURN 1", "UNION", "UNION"),
+            ("FOREACH (x IN [1] | CREATE (:N))", "FOREACH", "FOREACH"),
+            (
+                "MATCH (n) FOREACH (x IN [1] | SET n.x = x)",
+                "FOREACH",
+                "FOREACH",
+            ),
+            ("LOAD CSV FROM 'f' AS row RETURN row", "LOAD CSV", "LOAD"),
+            (
+                "MATCH (n) CALL { RETURN 1 AS x } RETURN x",
+                "CALL subquery",
+                "CALL",
+            ),
+            (
+                "MATCH (n) CALL (n) { RETURN 1 AS x } RETURN x",
+                "CALL subquery",
+                "CALL",
+            ),
+            (
+                "MATCH (n) WHERE EXISTS { (n)-->() } RETURN n",
+                "EXISTS subquery",
+                "EXISTS",
+            ),
+            (
+                "MATCH (n) WHERE NOT exists { MATCH (n)-->() } RETURN n",
+                "EXISTS subquery",
+                "exists",
+            ),
+            (
+                "MATCH (n) RETURN 1 + COUNT { (n)-->() }",
+                "COUNT subquery",
+                "COUNT",
+            ),
+            (
+                "MATCH (n) RETURN COLLECT { MATCH (n) RETURN n }",
+                "COLLECT subquery",
+                "COLLECT",
+            ),
+            (
+                "MATCH p = shortestPath((a)-[*]-(b)) RETURN p",
+                "shortestPath",
+                "shortestPath",
+            ),
+            (
+                "MATCH allShortestPaths((a)-[*]-(b)) RETURN a",
+                "allShortestPaths() is not supported: match a variable-length path with",
+                "allShortest",
+            ),
+            (
+                "MATCH (n) SET (n + 1).x = 1",
+                "writing to an expression",
+                "(n + 1)",
+            ),
+            (
+                "MATCH (n) SET (CASE WHEN true THEN n END).x = 1",
+                "writing to an expression",
+                "(CASE",
+            ),
+            (
+                "MATCH (n) REMOVE (n.m).x",
+                "writing to an expression",
+                "(n.m)",
+            ),
+            (
+                "MATCH (n) SET ([n][0]).x = 1",
+                "writing to an expression",
+                "([n]",
+            ),
+        ] {
+            let err = parse_err(query);
+            assert!(
+                matches!(err, ParseError::Unsupported { .. }),
+                "{query}: {err}"
+            );
+            assert!(err.to_string().contains(named), "{query}: {err}");
+            assert_eq!(err.span().start, at(query, place), "{query}");
+        }
+        // The same words as names.
+        parse_ok("MATCH (load) RETURN load");
+        parse_ok("MATCH (n) RETURN count(n) AS count");
+        parse_ok("MATCH (shortestPath) RETURN shortestPath");
+        parse_ok("MATCH (n:UNION {FOREACH: 1}) RETURN n.LOAD");
+        let err = parse_err("UNWIND [{x: 1}] AS count RETURN count{.x}");
+        assert!(err.to_string().contains("map projection"), "{err}");
+    }
+
+    #[test]
+    fn row_clauses_out_of_order_are_named_where_they_stand() {
+        for (query, keyword) in [
+            ("MATCH (n) RETURN n LIMIT 1 SKIP 2", "SKIP"),
+            ("MATCH (n) RETURN n SKIP 1 ORDER BY n.x", "ORDER BY"),
+            ("MATCH (n) WITH n LIMIT 1 ORDER BY n.x RETURN n", "ORDER BY"),
+            ("MATCH (n) WITH n WHERE n.x = 1 LIMIT 1 RETURN n", "LIMIT"),
+            ("MATCH (n) RETURN n WHERE n.x = 1", "WHERE"),
+        ] {
+            let err = parse_err(query);
+            assert!(err.to_string().starts_with(keyword), "{query}: {err}");
+            assert_eq!(err.span().start, at(query, keyword), "{query}");
+        }
+        let query = "RETURN 1 LIMIT 1 LIMIT 2";
+        assert_eq!(parse_err(query).span().start, query.rfind("LIMIT").unwrap());
+        parse_ok("MATCH (n) WITH n ORDER BY n.x SKIP 1 LIMIT 2 WHERE n.x = 1 RETURN n");
+    }
+
+    #[test]
+    fn a_long_flat_chain_is_refused_for_its_length() {
+        let terms = |op: &str| vec!["n.x = 1"; 1000].join(op);
+        for query in [
+            format!("MATCH (n) WHERE {} RETURN n", terms(" AND ")),
+            format!("MATCH (n) WHERE {} RETURN n", terms(" OR ")),
+            format!(
+                "MATCH (n) WHERE 1 = 1 + {} RETURN n",
+                vec!["2"; 1000].join(" + ")
+            ),
+        ] {
+            let err = parse_err(&query);
+            assert!(
+                matches!(err, ParseError::ExpressionTooLong { limit, .. } if limit == MAX_AST_DEPTH),
+                "{err}"
+            );
+            assert!(!err.to_string().contains("nest"), "{err}");
+            // The chain, not the start of the query.
+            assert_eq!(err.span().start, "MATCH (n) WHERE ".len());
+        }
+    }
+
+    #[test]
+    fn a_write_target_may_stand_in_parentheses() {
+        let q = parse_ok("MATCH (n) SET (n).x = 1, ((n)) += {y: 2}, (n):L REMOVE (n).z");
+        let Clause::Set(set) = &q.clauses[1] else {
+            panic!("expected SET");
+        };
+        for item in &set.items {
+            let (SetItem::Property { var, .. }
+            | SetItem::Merge { var, .. }
+            | SetItem::Replace { var, .. }
+            | SetItem::AddLabels { var, .. }) = item;
+            assert_eq!(var, "n");
+        }
+        // Counted, not recursed into.
+        let deep = format!(
+            "MATCH (n) SET {}n{}.x = 1",
+            "(".repeat(9000),
+            ")".repeat(9000)
+        );
+        parse_ok(&deep);
+    }
+
     #[test]
     fn create_clause_can_terminate_a_query() {
         // A bare CREATE with no trailing RETURN is a complete query.
@@ -2862,8 +3188,11 @@ mod tests {
             .spawn(move || {
                 for pathological in &inputs {
                     assert!(
-                        matches!(parse(pathological), Err(ParseError::RecursionLimit { .. })),
-                        "expected RecursionLimit for: {}...",
+                        matches!(
+                            parse(pathological),
+                            Err(ParseError::ExpressionTooLong { .. })
+                        ),
+                        "expected ExpressionTooLong for: {}...",
                         &pathological[..40]
                     );
                 }
@@ -2916,7 +3245,7 @@ mod tests {
         let too_deep = format!("RETURN 1{}", " + 1".repeat(MAX_AST_DEPTH));
         assert!(matches!(
             parse(&too_deep),
-            Err(ParseError::RecursionLimit { limit, .. }) if limit == MAX_AST_DEPTH
+            Err(ParseError::ExpressionTooLong { limit, .. }) if limit == MAX_AST_DEPTH
         ));
     }
 

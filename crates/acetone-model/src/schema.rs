@@ -192,11 +192,9 @@ impl PropertyType {
     /// type (see the [`PropertyType::List`] docs), so neither does this.
     ///
     /// **`float` admits an integer**, the one widening allowed. It is
-    /// lossless, it matches what the import path already does (`import::coerce`
-    /// turns an `Int` into a `Float` for a `float` declaration rather than
-    /// failing), and without it `SET n.ratio = 1` would be refused on a
-    /// `float` property while importing the same `1` succeeded — two
-    /// enforcement paths disagreeing about the same value. The reverse is not
+    /// there for one that an earlier version stored: every write now stores the
+    /// equal float ([`PropertyType::stored_form`], ADR-0116), so
+    /// `SET n.ratio = 1` is accepted and stores `1.0`. The reverse is not
     /// allowed: narrowing a float to an integer is lossy, and import rejects
     /// it too.
     ///
@@ -397,6 +395,8 @@ impl RelTypeDef {
     /// Declare a relationship type. A discriminator property permits
     /// parallel relationships of this type between the same endpoints
     /// (spec §2); `None` means the discriminator is always the default.
+    /// `exists` is for reading what an earlier version stored: a transaction
+    /// refuses to declare a type with any, as nothing enforces them (ADR-0121).
     pub fn new(
         discriminator: Option<String>,
         types: BTreeMap<String, PropertyType>,
@@ -979,7 +979,7 @@ mod tests {
             for actual in ALL_TYPES {
                 let value = a_value_of(*actual);
                 // The one permitted widening: `float` admits an integer,
-                // losslessly and consistently with `import::coerce`.
+                // losslessly and consistently with `PropertyType::coerce`.
                 let widening = *declared == PropertyType::Float && *actual == PropertyType::Int;
                 let expected = declared == actual || widening;
                 assert_eq!(

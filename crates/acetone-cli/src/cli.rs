@@ -75,6 +75,8 @@ pub enum Command {
         /// Create the graph as a **co-tenant** of an existing git repository,
         /// on its own ref namespace (`refs/heads/acetone/<GRAPH>/*`) alongside
         /// the code, instead of a standalone repository. GRAPH names the graph.
+        /// Refused where that graph's branches are here already, as in a
+        /// clone: use `attach`.
         #[arg(long, value_name = "GRAPH")]
         co_tenant: Option<String>,
         /// Directory to create the repository in (default: --repo, or `.`).
@@ -84,10 +86,11 @@ pub enum Command {
     ///
     /// A `git clone` does not transfer a co-tenant graph's local-only
     /// state (its marker, its HEAD pointer, local branches). `attach`
-    /// recreates them from the remote-tracking refs — idempotent, safe to
-    /// re-run — so `clone` + `attach` is the whole dance. This is also the
-    /// blessed alternative to running `init` in a clone. With several
-    /// attachable graphs, pick one with the global `--graph` flag.
+    /// recreates them from the remote-tracking refs, or adopts the local
+    /// branches of a bare or mirror clone — idempotent, safe to re-run —
+    /// so `clone` + `attach` is the whole dance. This is also the blessed
+    /// alternative to running `init` in a clone. With several attachable
+    /// graphs, pick one with the global `--graph` flag.
     Attach,
     /// Show the current branch, head commit and workspace state.
     Status {
@@ -117,6 +120,10 @@ pub enum Command {
         /// acetone's neutral identity. The committer is always acetone.
         #[arg(long, value_name = "AUTHOR")]
         author: Option<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Discard the workspace's uncommitted changes.
     ///
@@ -125,7 +132,12 @@ pub enum Command {
     /// throws away every writer's staged changes, including a running
     /// daemon's. Refused while a merge is in progress: use
     /// `acetone merge --abort` to back out of a merge.
-    Discard,
+    Discard {
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show commit history, newest first.
     ///
     /// By default follows the current branch's first-parent chain — the
@@ -141,8 +153,8 @@ pub enum Command {
         #[arg(long)]
         all: bool,
         /// One line per commit: the full hash and the subject, without
-        /// trailers or (under `--all`) merge parents. The full hash is
-        /// kept so each line's first field works as a refspec.
+        /// trailers or (under `--all`) merge parents. The hash is in full
+        /// because a shorter one can come to begin a second commit's too.
         #[arg(long, conflicts_with = "json")]
         oneline: bool,
         /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
@@ -162,8 +174,7 @@ pub enum Command {
     Blame {
         /// The node's primary label.
         label: String,
-        /// The node's key value (single-column keys; an integer-looking
-        /// value is treated as an integer, as `get-node` does).
+        /// The node's key, written as for `put-node`.
         key: String,
         /// One line per commit: the full hash and the subject, without
         /// trailers.
@@ -183,10 +194,11 @@ pub enum Command {
         /// (`main~1`, `HEAD^`) (default: the current head commit). The new
         /// branch is not checked out.
         refspec: Option<String>,
-        /// Delete branch NAME instead. Ref removal only — no commit or
-        /// graph data is deleted, so the branch's commits stay reachable by
-        /// hash. Refuses a branch that this or another worktree has checked
-        /// out.
+        /// Delete branch NAME instead. Only the ref goes at once: commits that
+        /// nothing else reaches can still be read by hash until `acetone gc`
+        /// deletes them, 14 days or more after a gc first finds them
+        /// unreachable. Refuses a branch with such commits unless `--force` is
+        /// given, and one that this or another worktree has checked out.
         #[arg(
             short = 'd',
             long = "delete",
@@ -194,6 +206,10 @@ pub enum Command {
             conflicts_with_all = ["name", "refspec"]
         )]
         delete: Option<String>,
+        /// With `--delete`, delete the branch even if that leaves commits that
+        /// no other branch or tag reaches.
+        #[arg(long, requires = "delete", conflicts_with_all = ["name", "refspec"])]
+        force: bool,
         /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
         /// may change at any minor release.
         #[arg(long)]
@@ -222,8 +238,10 @@ pub enum Command {
         /// when both are set, else acetone's neutral identity.
         #[arg(long, value_name = "AUTHOR", requires = "name")]
         author: Option<String>,
-        /// Delete tag NAME instead. Ref removal only — no commit or graph
-        /// data is deleted, so the tagged commit stays reachable by hash.
+        /// Delete tag NAME instead. Only the ref goes at once: a tagged commit
+        /// that nothing else reaches can still be read by hash until `acetone
+        /// gc` deletes it, 14 days or more after a gc first finds it
+        /// unreachable.
         #[arg(
             short = 'd',
             long = "delete",
@@ -243,6 +261,10 @@ pub enum Command {
     Checkout {
         /// Branch to switch to.
         branch: String,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Show the graph-level difference between two versions.
     ///
@@ -293,6 +315,7 @@ pub enum Command {
     /// editing the graph, then `acetone commit` to complete (it re-validates
     /// first). `merge --abort`
     /// discards the merge and restores the pre-merge branch tip.
+    /// Exits 3 when the merge stops on conflicts.
     Merge {
         /// The version to merge in (a branch or tag short name, full ref
         /// name or commit hash, optionally with git ancestry suffixes such
@@ -311,6 +334,10 @@ pub enum Command {
         /// Abandon a merge in progress, restoring the pre-merge branch tip.
         #[arg(long, conflicts_with_all = ["refspec", "message", "author"])]
         abort: bool,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Resolve a merge in progress by taking one whole side.
     ///
@@ -320,12 +347,16 @@ pub enum Command {
     /// or constraint breach) are repaired by editing the graph, and `commit`
     /// re-validates before completing.
     Resolve {
-        /// Take the current branch's value for every conflict.
+        /// For every conflict, take the value on the branch the merge began on.
         #[arg(long = "all-ours")]
         all_ours: bool,
         /// Take the merged-in version's value for every conflict.
         #[arg(long = "all-theirs", conflicts_with = "all_ours")]
         all_theirs: bool,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
 
     // ---- Schema ----
@@ -356,6 +387,10 @@ pub enum Command {
         /// label (UNIQUE constraint); repeat.
         #[arg(long = "unique")]
         unique: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Declare a relationship type (schema).
     ///
@@ -374,6 +409,10 @@ pub enum Command {
         /// query results. Declared types do not close the shape (ADR-0070).
         #[arg(long = "type", value_name = "PROPERTY:TYPE")]
         r#type: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Declare a property index over `(label, properties)`.
     ///
@@ -391,6 +430,10 @@ pub enum Command {
         /// An indexed property; repeat, in order, for a composite index.
         #[arg(long = "property", required = true)]
         property: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Rebuild every declared index and the reverse edge map.
     ///
@@ -398,9 +441,16 @@ pub enum Command {
     /// every declared index from the nodes, and the reverse edge map from the
     /// forward one. A no-op when they are already right. Repairs an index or
     /// reverse edge map that `fsck` reports in the workspace; commit the
-    /// result. For one in a committed version, run `migrate`, which rebuilds
-    /// them throughout history. Refused during a merge.
-    Reindex,
+    /// result. Also anchors the workspace's chunks afresh, for one that `fsck`
+    /// reports as not anchored. For any of these in a committed version, run
+    /// `migrate`, which repairs them throughout history. Refused during a
+    /// merge.
+    Reindex {
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the declared schema — labels and keys, relationship types and indexes.
     ///
     /// Prints the repository's declared schema, grouped into labels (with their
@@ -439,20 +489,21 @@ pub enum Command {
     /// Requires a clean workspace — declare and `commit` the target label's
     /// schema (and any relationship type) before importing.
     Import {
-        /// Source format.
+        /// The format of a source file. Not for a whole-graph export.
         #[arg(short = 'f', long, value_parser = ["csv", "json", "ndjson"])]
-        format: String,
-        /// Path to the source file.
+        format: Option<String>,
+        /// Path to the source file, or to the directory of a whole-graph
+        /// export (`export --out <dir>`), which says itself what it holds: it
+        /// takes no mapping options, and its schema is declared too.
         source: PathBuf,
         /// Node mode: the primary label for every imported row. The label's
         /// declared key selects which fields form the node key.
-        #[arg(
-            short = 'l',
-            long,
-            required_unless_present = "edge",
-            conflicts_with = "edge"
-        )]
+        #[arg(short = 'l', long, conflicts_with = "edge")]
         label: Option<String>,
+        /// Node mode: the field with the list of a node's other labels
+        /// (optional). A node imported without it keeps none.
+        #[arg(long, value_name = "FIELD", requires = "label")]
+        labels: Option<String>,
         /// Edge mode: the relationship type for every imported row. Requires
         /// `--from` and `--to`.
         #[arg(long)]
@@ -487,8 +538,8 @@ pub enum Command {
     /// Export a graph version as per-label and per-type tables.
     ///
     /// Exports node tables per label and edge tables per type (spec §7, §9).
-    /// The inverse of `import`: exporting then importing into a fresh repo with
-    /// the same schema reproduces identical map roots.
+    /// The inverse of `import`: a whole-graph export in JSON or NDJSON,
+    /// imported into a fresh repo, reproduces identical map roots.
     Export {
         /// Output format.
         #[arg(short = 'f', long, value_parser = ["csv", "json", "ndjson"])]
@@ -500,10 +551,19 @@ pub enum Command {
         #[arg(long)]
         edge: Option<String>,
         /// Output file (single table) or, with neither `--label` nor `--edge`,
-        /// the directory to write one table per label and type into. A single
-        /// table with no `--out` goes to stdout.
+        /// the directory to write one table per label and type into, as
+        /// `nodes/<label>` and `relationships/<type>`, with the schema and a
+        /// list of the tables in `acetone-export.json`: `import <dir>` reads
+        /// them all back. A single table with no `--out` goes to stdout.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
+        /// With `--format csv`, write a file for a spreadsheet: text that
+        /// would run as a formula (it starts with `=`, `+`, `-` or `@`) gets a
+        /// leading apostrophe. Open it with the comma as the only separator:
+        /// at another, such as `;`, text can still split into a formula. Such
+        /// a file does not import back exactly.
+        #[arg(long)]
+        spreadsheet: bool,
     },
     /// Run an openCypher read query against the graph.
     #[command(visible_alias = "cypher")]
@@ -543,7 +603,8 @@ pub enum Command {
     /// merge, resolve, report, export and fsck. The socket is created mode 0600 and the kernel's
     /// ACL is the authentication; SIGTERM drains gracefully.
     Serve {
-        /// Socket path to create (refused if it already exists).
+        /// Socket path to create. A dead daemon's leftover socket there is
+        /// replaced; anything else is refused.
         #[arg(long, conflicts_with = "stdio")]
         socket: Option<PathBuf>,
         /// Speak the frame protocol over stdin/stdout instead of a socket
@@ -581,17 +642,37 @@ pub enum Command {
     /// reverse edge map and every index are exactly what the edges and nodes
     /// imply (repair with `reindex`); and that the node, edge, reverse edge
     /// and index maps are stored in canonical form. Breaches of a declared
-    /// constraint are advisories. Exits non-zero when any error-severity
+    /// constraint are advisories. Exits 4 when any error-severity
     /// finding exists.
-    Fsck,
+    Fsck {
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
+    },
     /// Consolidate the object store into a packfile.
     ///
     /// Packs the object store into a self-contained packfile (spec §3.1,
     /// ADR-0011): delta rewritten chunks against their predecessors and prune
-    /// the loose copies and earlier packs it replaces. Representation-only —
-    /// preserves every object exactly: one that nothing reaches is left as a
-    /// loose object. Run periodically after churn to reclaim space.
-    Gc,
+    /// the loose copies and earlier packs it replaces. Every object still in
+    /// use is preserved exactly. An object of acetone's that nothing reaches is
+    /// deleted once a run has seen it unreachable and the grace period has
+    /// passed. Run periodically after churn to reclaim space.
+    Gc {
+        /// Days to keep an unreachable object after a run first sees it.
+        ///
+        /// 0 deletes unreachable objects at once: use it only while nothing
+        /// else reads or writes the repository.
+        #[arg(long, value_name = "DAYS", default_value_t = 14)]
+        grace_days: u32,
+        /// Delete no unreachable objects.
+        #[arg(long, conflicts_with = "grace_days")]
+        keep_unreachable: bool,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
+    },
     /// Rewrite all history under new chunk parameters.
     ///
     /// Produces new hashes (ADR-0025). A version-preserving re-chunk —
@@ -600,11 +681,14 @@ pub enum Command {
     /// each commit's message, author and committer (identity and timestamp).
     /// This is the generic history-rewrite engine; a future `format_version`
     /// bump plugs into the same command. Requires a clean, non-merging
-    /// workspace, which it resets to the rewritten head. Each chunk-parameter
+    /// workspace, which it resets to the rewritten head, and no other worktree
+    /// with a workspace. The branches and tags it moves are kept under
+    /// `refs/acetone/migrate-backups/`. Each chunk-parameter
     /// flag defaults to the repo's current value, so a no-flag `migrate`
     /// re-chunks under the same parameters (a repair: hashes come out
     /// unchanged by history-independence, except where a map was not stored
-    /// in canonical form, or an index or reverse edge map was wrong);
+    /// in canonical form, an index or reverse edge map was wrong, or a commit
+    /// did not anchor all its chunks);
     /// override a subset to re-chunk.
     Migrate {
         /// Target minimum chunk size in bytes (default: the repo's current value).
@@ -616,25 +700,35 @@ pub enum Command {
         /// Target maximum chunk size in bytes (default: the repo's current value).
         #[arg(long)]
         max_bytes: Option<u32>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
 
     // ---- Plumbing ----
-    /// Insert or replace a node (plumbing; single-column keys only).
+    /// Insert or replace a node (plumbing).
     PutNode {
-        /// Primary label.
+        /// Primary label; it must be declared.
         label: String,
-        /// Key value (parsed as an integer if it looks like one, else a
-        /// string — see the CLI-level docs).
+        /// The key: a Cypher literal, so text is in quotes: 7, '"web1"'. For a
+        /// key of several properties, a list with a value for each: '["a", 1]'.
+        /// A value is then read as the type the schema declares, if it does.
         key: String,
-        /// A `KEY=VALUE` non-key property; may be repeated.
+        /// A `KEY=VALUE` non-key property, whose VALUE is a literal too
+        /// ('os="linux"'); null leaves it out. May be repeated.
         #[arg(long = "prop")]
         prop: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Look up a node by label and key.
     GetNode {
         /// Primary label.
         label: String,
-        /// Key value (same parsing rule as `put-node`).
+        /// The node's key, written as for `put-node`.
         key: String,
         /// Emit machine-readable JSON (the node object, or `null` on a miss
         /// with a non-zero exit). The JSON shape is unstable pre-1.0 and may
@@ -642,18 +736,27 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Insert or replace an edge (plumbing; no properties, no discriminator).
+    /// Insert or replace an edge (plumbing; no properties).
     PutEdge {
         /// Source node's primary label.
         src_label: String,
-        /// Source node's key value.
+        /// Source node's key, written as for `put-node`.
         src_key: String,
         /// Relationship type.
         rtype: String,
         /// Destination node's primary label.
         dst_label: String,
-        /// Destination node's key value.
+        /// Destination node's key, written as for `put-node`.
         dst_key: String,
+        /// The value of the discriminator, for a relationship type that
+        /// declares one, a literal as for a key. Such a type needs it, and
+        /// any other type refuses it.
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
+        disc: Option<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// List nodes, in key order.
     ListNodes {
@@ -665,28 +768,34 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Change a node's key (single-column keys).
+    /// Change a node's key.
     ///
     /// A key change is modelled as delete-plus-create in one commit
     /// (Invariant #3); incident edges are rewritten onto the new key. `SET`
-    /// cannot change a key.
+    /// cannot change a key. Refused while the workspace has uncommitted
+    /// changes or a merge is in progress.
     Rekey {
         /// The node's primary label.
         label: String,
-        /// The current key value.
+        /// The current key, written as for `put-node`.
         old_key: String,
-        /// The new key value.
+        /// The new key.
         new_key: String,
         /// Commit message.
         #[arg(short = 'm', long)]
         message: String,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Rename a relationship type, healing near-duplicate predicates that
     /// autodeclare accumulates (acetone-lwv2). Rewrites every edge of OLD to
     /// NEW in one commit and moves its schema declaration. If NEW already
     /// exists, edges that would collide onto an identical key are refused
     /// unless `--merge` is given (which unions their properties, still
-    /// refusing a property the two edges disagree on).
+    /// refusing a property the two edges disagree on). Refused while the
+    /// workspace has uncommitted changes or a merge is in progress.
     RenameRelType {
         /// The current relationship type.
         old: String,
@@ -699,7 +808,56 @@ pub enum Command {
         /// Commit message.
         #[arg(short = 'm', long, default_value = "rename relationship type")]
         message: String,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
+}
+
+impl Command {
+    /// Whether the command was asked for JSON, so that a failure is told in
+    /// JSON too.
+    pub fn json(&self) -> bool {
+        match self {
+            Command::Status { json }
+            | Command::Commit { json, .. }
+            | Command::Discard { json }
+            | Command::Log { json, .. }
+            | Command::Blame { json, .. }
+            | Command::Branch { json, .. }
+            | Command::Tag { json, .. }
+            | Command::Checkout { json, .. }
+            | Command::Diff { json, .. }
+            | Command::Report { json, .. }
+            | Command::Merge { json, .. }
+            | Command::Resolve { json, .. }
+            | Command::DeclareLabel { json, .. }
+            | Command::DeclareRelType { json, .. }
+            | Command::DeclareIndex { json, .. }
+            | Command::Reindex { json }
+            | Command::Schema { json, .. }
+            | Command::Graph {
+                action: GraphAction::List { json },
+            }
+            | Command::Fsck { json }
+            | Command::Gc { json, .. }
+            | Command::Migrate { json, .. }
+            | Command::PutNode { json, .. }
+            | Command::GetNode { json, .. }
+            | Command::PutEdge { json, .. }
+            | Command::ListNodes { json, .. }
+            | Command::Rekey { json, .. }
+            | Command::RenameRelType { json, .. } => *json,
+            Command::Init { .. }
+            | Command::Attach
+            | Command::Import { .. }
+            | Command::Export { .. }
+            | Command::Query { .. }
+            | Command::Serve { .. }
+            | Command::Shell { .. } => false,
+        }
+    }
 }
 
 /// Actions on the schema beyond printing it.

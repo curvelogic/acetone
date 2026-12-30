@@ -372,13 +372,14 @@ fn put_node_cannot_bypass_a_declared_type() {
     // is enough to make a seek under-select.
     //
     // Enforcement therefore lives at `save`, the chokepoint every writer
-    // passes through (ADR-0066).
+    // passes through (ADR-0066). `put-node` itself now reads the argument as
+    // the declared type first (ADR-0101), and refuses it there.
     let dir = tempfile::tempdir().expect("tmp");
     let repo = repo_with_host(&dir, &["cores:int"]);
 
     let bad = acetone(
         &repo,
-        &["put-node", "Host", "h1", "--prop", "cores=\"eight\""],
+        &["put-node", "Host", "'h1'", "--prop", "cores=\"eight\""],
     );
     assert!(
         !bad.status.success(),
@@ -392,7 +393,7 @@ fn put_node_cannot_bypass_a_declared_type() {
 
     // The conforming form still works, and nothing from the refusal landed.
     assert!(
-        acetone(&repo, &["put-node", "Host", "h2", "--prop", "cores=8"])
+        acetone(&repo, &["put-node", "Host", "'h2'", "--prop", "cores=8"])
             .status
             .success()
     );
@@ -504,7 +505,7 @@ fn a_key_property_type_is_enforced_and_backfill_checked() {
     // put-node must not be able to write a contradicting key value either.
     let dir2 = tempfile::tempdir().expect("tmp");
     let repo2 = repo_with_host(&dir2, &["hostname:int"]);
-    let bad = acetone(&repo2, &["put-node", "Host", "h3", "--prop", "os=x"]);
+    let bad = acetone(&repo2, &["put-node", "Host", "'h3'", "--prop", "os='x'"]);
     assert!(
         !bad.status.success(),
         "put-node must not write a key value contradicting its declared type"

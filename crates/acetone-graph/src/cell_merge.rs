@@ -30,6 +30,8 @@ use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::values::encode_value;
 
 use crate::GraphError;
+use crate::constraints::held;
+use crate::merge_base::Dispute;
 
 /// A per-property clash within a record modified on both branches: the property
 /// diverged (different values, or add-vs-modify, or delete-vs-modify). The
@@ -69,6 +71,18 @@ pub fn merge_properties(
     ours: &BTreeMap<String, Value>,
     theirs: &BTreeMap<String, Value>,
 ) -> Result<(BTreeMap<String, Value>, Vec<PropertyConflict>), GraphError> {
+    merge_properties_over(base, None, ours, theirs)
+}
+
+/// [`merge_properties`] over a base that holds no agreed value for what
+/// `dispute` covers (ADR-0107): there, two sides that differ conflict, whatever
+/// the base says.
+fn merge_properties_over(
+    base: &BTreeMap<String, Value>,
+    dispute: Option<&Dispute>,
+    ours: &BTreeMap<String, Value>,
+    theirs: &BTreeMap<String, Value>,
+) -> Result<(BTreeMap<String, Value>, Vec<PropertyConflict>), GraphError> {
     // Union of property names, sorted (BTreeSet) for deterministic iteration.
     let mut names: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
     names.extend(base.keys());
@@ -78,18 +92,21 @@ pub fn merge_properties(
     let mut merged = BTreeMap::new();
     let mut conflicts = Vec::new();
     for name in names {
-        let b = base.get(name);
-        let o = ours.get(name);
-        let t = theirs.get(name);
+        let disputed = dispute.is_some_and(|dispute| dispute.covers(name));
+        // A stored null reads as absent, and the merged record is a new one, so
+        // it holds none (ADR-0112).
+        let b = if disputed { None } else { held(base, name) };
+        let o = held(ours, name);
+        let t = held(theirs, name);
         // Resolve to the value the merged record should hold (or `None` to omit
         // a deleted property), else record a conflict.
         let resolved: Option<Option<&Value>> = if opt_eq(o, t)? {
             // Both sides agree (same value, or both deleted).
             Some(o)
-        } else if opt_eq(o, b)? {
+        } else if !disputed && opt_eq(o, b)? {
             // Ours is unchanged from base → take theirs' change.
             Some(t)
-        } else if opt_eq(t, b)? {
+        } else if !disputed && opt_eq(t, b)? {
             // Theirs is unchanged from base → take ours' change.
             Some(o)
         } else {
@@ -146,13 +163,27 @@ pub fn merge_node_record(
     ours: &NodeRecord,
     theirs: &NodeRecord,
 ) -> Result<(NodeRecord, Vec<PropertyConflict>), GraphError> {
+    merge_node_record_over(base, None, ours, theirs)
+}
+
+/// [`merge_node_record`] where the base's ancestors may disagree (ADR-0107).
+pub(crate) fn merge_node_record_over(
+    base: &NodeRecord,
+    dispute: Option<&Dispute>,
+    ours: &NodeRecord,
+    theirs: &NodeRecord,
+) -> Result<(NodeRecord, Vec<PropertyConflict>), GraphError> {
     let labels = merge_labels(
         base.secondary_labels(),
         ours.secondary_labels(),
         theirs.secondary_labels(),
     );
-    let (properties, conflicts) =
-        merge_properties(base.properties(), ours.properties(), theirs.properties())?;
+    let (properties, conflicts) = merge_properties_over(
+        base.properties(),
+        dispute,
+        ours.properties(),
+        theirs.properties(),
+    )?;
     Ok((NodeRecord::new(labels, properties), conflicts))
 }
 
@@ -162,8 +193,22 @@ pub fn merge_edge_record(
     ours: &EdgeRecord,
     theirs: &EdgeRecord,
 ) -> Result<(EdgeRecord, Vec<PropertyConflict>), GraphError> {
-    let (properties, conflicts) =
-        merge_properties(base.properties(), ours.properties(), theirs.properties())?;
+    merge_edge_record_over(base, None, ours, theirs)
+}
+
+/// [`merge_edge_record`] where the base's ancestors may disagree (ADR-0107).
+pub(crate) fn merge_edge_record_over(
+    base: &EdgeRecord,
+    dispute: Option<&Dispute>,
+    ours: &EdgeRecord,
+    theirs: &EdgeRecord,
+) -> Result<(EdgeRecord, Vec<PropertyConflict>), GraphError> {
+    let (properties, conflicts) = merge_properties_over(
+        base.properties(),
+        dispute,
+        ours.properties(),
+        theirs.properties(),
+    )?;
     Ok((EdgeRecord::new(properties), conflicts))
 }
 
