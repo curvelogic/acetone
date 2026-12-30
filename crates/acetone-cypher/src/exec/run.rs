@@ -1451,37 +1451,31 @@ impl<'s> Search<'s, '_> {
         // Patterns nest, so what each has in hand adds up.
         let bytes = state.held_bytes().saturating_add(path.bytes);
         self.ctx.governor.hold(bytes)?;
-        let flow = self.walk(Arrival {
+        let flow = self.walk(Box::new(Arrival {
             at: 0,
             from: anchor.clone(),
             state,
             path,
             held: 0,
-        })?;
+        }))?;
         self.ctx.governor.release(bytes);
         Ok(flow)
     }
 
     /// Hand the sink every match that goes on from `first`, depth first. The
     /// steps under way are kept in a list and not in nested calls, because a
-    /// pattern may have as many steps as fit in a query's text.
-    fn walk(&mut self, first: Arrival) -> Result<ControlFlow<()>, ExecError> {
-        let governor = self.ctx.governor;
+    /// pattern may have as many steps as fit in a query's text. Arrivals are
+    /// boxed to keep this frame small, since a pattern in the sink's
+    /// expressions is walked on top of it.
+    fn walk(&mut self, first: Box<Arrival>) -> Result<ControlFlow<()>, ExecError> {
         let mut under_way: Vec<Expanding> = Vec::new();
         let mut arrival = Some(first);
         loop {
             if let Some(here) = arrival.take() {
-                let held = here.held;
-                match self.walk.step(here.at) {
-                    Some(step) => under_way.push(self.expanding(step, here)?),
-                    None => {
-                        let flow = self.matched(here)?;
-                        governor.release(held);
-                        if flow.is_break() {
-                            governor.release(under_way.iter().map(Expanding::held).sum());
-                            return Ok(flow);
-                        }
-                    }
+                if here.at < self.walk.pattern.steps.len() {
+                    self.expand_from(here, &mut under_way)?;
+                } else if self.matched(here)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
                 }
             }
             let Some(last) = under_way.last_mut() else {
@@ -1492,29 +1486,42 @@ impl<'s> Search<'s, '_> {
                 Expanding::Hops(hops) => self.next_hops(hops)?,
             };
             if arrival.is_none() {
-                governor.release(last.held());
+                self.ctx.governor.release(last.held());
                 under_way.pop();
             }
         }
     }
 
     /// Hand over a match of the whole pattern.
-    fn matched(&mut self, here: Arrival) -> Result<ControlFlow<()>, ExecError> {
+    fn matched(&mut self, here: Box<Arrival>) -> Result<ControlFlow<()>, ExecError> {
         let governor = self.ctx.governor;
-        let mut done = here.state;
+        let Arrival {
+            state: mut done,
+            path,
+            held,
+            ..
+        } = *here;
         if let Some(var) = self.walk.pattern.path_var {
-            done.row.set(var, Value::Path(here.path.written_order()));
+            done.row.set(var, Value::Path(path.written_order()));
         }
         governor.row()?;
         let bytes = done.held_bytes();
         governor.hold(bytes)?;
         let flow = (self.sink)(done)?;
         governor.release(bytes);
+        governor.release(held);
         Ok(flow)
     }
 
-    /// Start on `step`, from `here`.
-    fn expanding(&self, step: Step<'s>, here: Arrival) -> Result<Expanding<'s>, ExecError> {
+    /// Start on the next step from `here`, if there is one.
+    fn expand_from(
+        &self,
+        here: Box<Arrival>,
+        under_way: &mut Vec<Expanding<'s>>,
+    ) -> Result<(), ExecError> {
+        let Some(step) = self.walk.step(here.at) else {
+            return Ok(());
+        };
         let ctx = self.ctx;
         let Arrival {
             at,
@@ -1522,7 +1529,7 @@ impl<'s> Search<'s, '_> {
             state,
             mut path,
             held,
-        } = here;
+        } = *here;
         let from = if step.leftwards && step.from_anchor {
             path.turn = Some(path.rels.len());
             path.nodes[0].clone()
@@ -1540,7 +1547,7 @@ impl<'s> Search<'s, '_> {
                 &step.rel.types,
                 ctx.governor,
             );
-            return Ok(Expanding::Edges(Edges {
+            under_way.push(Expanding::Edges(Edges {
                 at,
                 step,
                 state,
@@ -1549,12 +1556,13 @@ impl<'s> Search<'s, '_> {
                 next: 0,
                 held,
             }));
+            return Ok(());
         };
         let pinned = match pinned_hops(&step, &state.row) {
             Pinned::Not => None,
             Pinned::To(ids) => Some(ids),
             Pinned::Never => {
-                return Ok(Expanding::Hops(Hops {
+                under_way.push(Expanding::Hops(Hops {
                     at,
                     step,
                     pinned: None,
@@ -1564,6 +1572,7 @@ impl<'s> Search<'s, '_> {
                     stack: Vec::new(),
                     held,
                 }));
+                return Ok(());
             }
         };
         let first = VarHopFrame {
@@ -1574,7 +1583,7 @@ impl<'s> Search<'s, '_> {
             hops_bytes: 0,
         };
         ctx.governor.hold(first.held_bytes())?;
-        Ok(Expanding::Hops(Hops {
+        under_way.push(Expanding::Hops(Hops {
             at,
             step,
             pinned,
@@ -1583,11 +1592,12 @@ impl<'s> Search<'s, '_> {
             current: None,
             stack: vec![first],
             held,
-        }))
+        }));
+        Ok(())
     }
 
     /// Where the next relationship that matches leads.
-    fn next_edge(&self, edges: &mut Edges) -> Result<Option<Arrival>, ExecError> {
+    fn next_edge(&self, edges: &mut Edges) -> Result<Option<Box<Arrival>>, ExecError> {
         let ctx = self.ctx;
         let (rel_pattern, node_pattern) = (edges.step.rel, edges.step.to);
         let state = &edges.state;
@@ -1632,13 +1642,13 @@ impl<'s> Search<'s, '_> {
             // Counted while the rest of the pattern is walked from here.
             let held = next.held_bytes().saturating_add(path.bytes);
             ctx.governor.hold(held)?;
-            return Ok(Some(Arrival {
+            return Ok(Some(Box::new(Arrival {
                 at: edges.at + 1,
                 from: neighbour.clone(),
                 state: next,
                 path,
                 held,
-            }));
+            })));
         }
         Ok(None)
     }
@@ -1647,7 +1657,7 @@ impl<'s> Search<'s, '_> {
     /// over a large or cyclic graph can be thousands of hops long, so the
     /// hops outstanding are a list too. A node's expansions go on it in
     /// reverse, so that they are taken in their own order.
-    fn next_hops(&self, walk: &mut Hops) -> Result<Option<Arrival>, ExecError> {
+    fn next_hops(&self, walk: &mut Hops) -> Result<Option<Box<Arrival>>, ExecError> {
         let ctx = self.ctx;
         let rel_pattern = walk.step.rel;
         loop {
@@ -1669,7 +1679,7 @@ impl<'s> Search<'s, '_> {
                             held: 0,
                         };
                         walk.current = Some(frame);
-                        return Ok(Some(arrival));
+                        return Ok(Some(Box::new(arrival)));
                     }
                     frame
                 }

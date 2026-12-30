@@ -135,13 +135,28 @@ fn the_deepest_expressions_fit_the_default_stack() {
         chain("reduce(a = 0, x IN [1] | ", "1", ")", nested),
         chain("[(:F)-->() | ", "1", "]", nested),
     ];
-    // Both limits at once.
-    queries.push(format!(
-        "RETURN {}1{}{}",
-        "[(:F)-->() | ".repeat(nested),
-        " + 1".repeat(MAX_AST_DEPTH - nested - 2),
-        "]".repeat(nested)
-    ));
+    // Both limits at once, with each kind of operator.
+    for (before, middle, after) in [
+        ("", "1", " + 1"),
+        ("", "true", " = true"),
+        ("", "true", " AND true"),
+        ("", "false", " OR false"),
+        ("", "true", " XOR true"),
+        ("NOT ", "true", ""),
+        ("", "1", " IS NULL"),
+        ("", "[1]", "[0..1]"),
+        ("", "[null]", "[0]"),
+        ("", "{a: null}", ".a"),
+    ] {
+        let operators = MAX_AST_DEPTH - nested - 3;
+        queries.push(format!(
+            "RETURN {}{}{middle}{}{}",
+            "[(:F)-->() | ".repeat(nested),
+            before.repeat(operators),
+            after.repeat(operators),
+            "]".repeat(nested)
+        ));
+    }
     for query in queries {
         answer_within(DEFAULT, query, 2);
     }

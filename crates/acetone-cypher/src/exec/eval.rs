@@ -493,55 +493,22 @@ pub(crate) fn eval_held(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Va
 /// [`MAX_AST_DEPTH`]: crate::parser::MAX_AST_DEPTH
 fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecError> {
     match expr {
-        BoundExpr::Literal { value, span: _ } => Ok(match value {
-            Literal::Null => Value::Null,
-            Literal::Boolean(b) => Value::Bool(*b),
-            Literal::Integer(n) => Value::Int(*n),
-            Literal::Float(x) => Value::Float(*x),
-            Literal::String(s) => Value::String(s.clone()),
-        }),
-        BoundExpr::Parameter { name, span } => {
-            ctx.parameters
-                .get(name)
-                .cloned()
-                .ok_or_else(|| ExecError::MissingParameter {
-                    name: name.clone(),
-                    span: *span,
-                })
-        }
+        BoundExpr::Literal { value, .. } => Ok(literal(value)),
+        BoundExpr::Parameter { name, span } => parameter(name, *span, ctx),
         BoundExpr::Variable { id, .. } => Ok(row.get(*id)),
         BoundExpr::Property { base, key, span } => eval_property(base, key, *span, row, ctx),
         BoundExpr::Unary { op, operand, span } => eval_unary(*op, operand, *span, row, ctx),
         BoundExpr::Binary { op, lhs, rhs, span } => eval_binary(*op, lhs, rhs, *span, row, ctx),
         BoundExpr::IsNull {
-            operand,
-            negated,
-            span: _,
-        } => {
-            let value = eval_held(operand, row, ctx)?;
-            Ok(Value::Bool(value.is_null() != *negated))
-        }
+            operand, negated, ..
+        } => eval_is_null(operand, *negated, row, ctx),
         BoundExpr::HasLabels {
             subject,
             labels,
             span,
         } => eval_has_labels(subject, labels, *span, row, ctx),
         BoundExpr::Function { def, args, span } => eval_function(def, args, *span, row, ctx),
-        BoundExpr::Aggregate { span, .. } => {
-            let Some(slots) = &ctx.aggregates else {
-                return Err(ExecError::Unsupported {
-                    feature: "aggregate outside projection",
-                    span: *span,
-                });
-            };
-            slots
-                .get(&expr_identity(expr))
-                .cloned()
-                .ok_or(ExecError::Unsupported {
-                    feature: "aggregate slot mismatch",
-                    span: *span,
-                })
-        }
+        BoundExpr::Aggregate { span, .. } => aggregate(expr, *span, ctx),
         BoundExpr::Case {
             operand,
             whens,
@@ -606,6 +573,53 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
     }
 }
 
+fn literal(value: &Literal) -> Value {
+    match value {
+        Literal::Null => Value::Null,
+        Literal::Boolean(b) => Value::Bool(*b),
+        Literal::Integer(n) => Value::Int(*n),
+        Literal::Float(x) => Value::Float(*x),
+        Literal::String(s) => Value::String(s.clone()),
+    }
+}
+
+fn parameter(name: &str, span: Span, ctx: &EvalCtx) -> Result<Value, ExecError> {
+    ctx.parameters
+        .get(name)
+        .cloned()
+        .ok_or_else(|| ExecError::MissingParameter {
+            name: name.to_owned(),
+            span,
+        })
+}
+
+fn eval_is_null(
+    operand: &BoundExpr,
+    negated: bool,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Value, ExecError> {
+    let value = eval_held(operand, row, ctx)?;
+    Ok(Value::Bool(value.is_null() != negated))
+}
+
+/// The result accumulated for the aggregate `expr`.
+fn aggregate(expr: &BoundExpr, span: Span, ctx: &EvalCtx) -> Result<Value, ExecError> {
+    let Some(slots) = &ctx.aggregates else {
+        return Err(ExecError::Unsupported {
+            feature: "aggregate outside projection",
+            span,
+        });
+    };
+    slots
+        .get(&expr_identity(expr))
+        .cloned()
+        .ok_or(ExecError::Unsupported {
+            feature: "aggregate slot mismatch",
+            span,
+        })
+}
+
 fn eval_property(
     base: &BoundExpr,
     key: &str,
@@ -663,7 +677,7 @@ fn eval_logic(
     row: &Row,
     ctx: &EvalCtx,
 ) -> Result<Value, ExecError> {
-    let a = truth(&eval_held(lhs, row, ctx)?, span)?;
+    let a = eval_truth(lhs, span, row, ctx)?;
     let decided = matches!(
         (op, a),
         (BinaryOp::And, Some(false)) | (BinaryOp::Or, Some(true))
@@ -673,8 +687,17 @@ fn eval_logic(
     if decided && !is_never_boolean(rhs) {
         return Ok(ternary_to_value(a));
     }
-    let b = truth(&eval_held(rhs, row, ctx)?, span)?;
+    let b = eval_truth(rhs, span, row, ctx)?;
     Ok(ternary_to_value(logic(op, a, b)))
+}
+
+fn eval_truth(
+    expr: &BoundExpr,
+    span: Span,
+    row: &Row,
+    ctx: &EvalCtx,
+) -> Result<Ternary, ExecError> {
+    truth(&eval_held(expr, row, ctx)?, span)
 }
 
 /// As [`eval_held`], with a read carrier decayed to its string rendering.
@@ -930,15 +953,10 @@ fn eval_slice(
 ) -> Result<Value, ExecError> {
     // A carrier decays before slicing (ADR-0038): as a scalar base it
     // errors as its string rendering would; the bounds are integers.
+    let bound = |expr: Option<&BoundExpr>| expr.map(|e| eval_decayed(e, row, ctx)).transpose();
     let base = eval_decayed(base, row, ctx)?;
-    let from = match from {
-        Some(expr) => Some(eval_decayed(expr, row, ctx)?),
-        None => None,
-    };
-    let to = match to {
-        Some(expr) => Some(eval_decayed(expr, row, ctx)?),
-        None => None,
-    };
+    let from = bound(from)?;
+    let to = bound(to)?;
     slice_access(base, from, to, span)
 }
 
