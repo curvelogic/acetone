@@ -1,6 +1,69 @@
 pub mod acetone_model
+pub mod acetone_model::coerce
+#[non_exhaustive] pub enum acetone_model::coerce::CoercionError
+pub acetone_model::coerce::CoercionError::FloatRange(alloc::string::String)
+pub acetone_model::coerce::CoercionError::Inexact(alloc::string::String)
+pub acetone_model::coerce::CoercionError::IntegerRange(alloc::string::String)
+pub acetone_model::coerce::CoercionError::Kind
+pub acetone_model::coerce::CoercionError::Kind::from: &'static str
+pub acetone_model::coerce::CoercionError::Kind::to: acetone_model::schema::PropertyType
+pub acetone_model::coerce::CoercionError::Text
+pub acetone_model::coerce::CoercionError::Text::text: alloc::string::String
+pub acetone_model::coerce::CoercionError::Text::to: acetone_model::schema::PropertyType
+impl core::clone::Clone for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::clone(&self) -> acetone_model::coerce::CoercionError
+impl core::cmp::Eq for acetone_model::coerce::CoercionError
+impl core::cmp::PartialEq for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::eq(&self, &acetone_model::coerce::CoercionError) -> bool
+impl core::error::Error for acetone_model::coerce::CoercionError
+impl core::fmt::Debug for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_model::coerce::CoercionError
+impl core::marker::Freeze for acetone_model::coerce::CoercionError
+impl core::marker::Send for acetone_model::coerce::CoercionError
+impl core::marker::Sync for acetone_model::coerce::CoercionError
+impl core::marker::Unpin for acetone_model::coerce::CoercionError
+impl core::marker::UnsafeUnpin for acetone_model::coerce::CoercionError
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_model::coerce::CoercionError
+impl core::panic::unwind_safe::UnwindSafe for acetone_model::coerce::CoercionError
+impl<Q, K> equivalent::Equivalent<K> for acetone_model::coerce::CoercionError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_model::coerce::CoercionError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_model::coerce::CoercionError where U: core::convert::From<T>
+pub fn acetone_model::coerce::CoercionError::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_model::coerce::CoercionError where U: core::convert::Into<T>
+pub type acetone_model::coerce::CoercionError::Error = core::convert::Infallible
+pub fn acetone_model::coerce::CoercionError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_model::coerce::CoercionError where U: core::convert::TryFrom<T>
+pub type acetone_model::coerce::CoercionError::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_model::coerce::CoercionError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_model::coerce::CoercionError where T: core::clone::Clone
+pub type acetone_model::coerce::CoercionError::Owned = T
+pub fn acetone_model::coerce::CoercionError::clone_into(&self, &mut T)
+pub fn acetone_model::coerce::CoercionError::to_owned(&self) -> T
+impl<T> alloc::string::ToString for acetone_model::coerce::CoercionError where T: core::fmt::Display + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for acetone_model::coerce::CoercionError where T: 'static + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_model::coerce::CoercionError where T: ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_model::coerce::CoercionError where T: ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_model::coerce::CoercionError where T: core::clone::Clone
+pub unsafe fn acetone_model::coerce::CoercionError::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::from(T) -> T
+impl<T> gix_error::exn::ext::ErrorExt for acetone_model::coerce::CoercionError where T: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+impl<T> typenum::type_operators::Same for acetone_model::coerce::CoercionError
+pub type acetone_model::coerce::CoercionError::Output = T
+pub fn acetone_model::coerce::equal_number(&acetone_model::Value) -> core::option::Option<acetone_model::Value>
+pub fn acetone_model::coerce::parse_integer(&str) -> core::option::Option<core::result::Result<i64, acetone_model::coerce::CoercionError>>
 pub mod acetone_model::display
 pub fn acetone_model::display::format_edge_key(&acetone_model::graph_keys::EdgeKey) -> alloc::string::String
+pub fn acetone_model::display::format_float(f64) -> alloc::string::String
 pub fn acetone_model::display::format_key_tuple(&[acetone_model::Value]) -> alloc::string::String
 pub fn acetone_model::display::format_label(&str) -> alloc::string::String
 pub fn acetone_model::display::format_labels(&[alloc::string::String]) -> alloc::string::String
@@ -215,6 +278,71 @@ pub fn acetone_model::graph_keys::index_prefix(&str, &[alloc::string::String]) -
 pub fn acetone_model::graph_keys::index_value_prefix(&str, &[alloc::string::String], &[acetone_model::Value]) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::graph_keys::GraphKeyError>
 pub fn acetone_model::graph_keys::node_label_prefix(&str) -> alloc::vec::Vec<u8>
 pub fn acetone_model::graph_keys::prefix_successor(&[u8]) -> core::option::Option<alloc::vec::Vec<u8>>
+pub mod acetone_model::json
+#[non_exhaustive] pub enum acetone_model::json::JsonValueError
+pub acetone_model::json::JsonValueError::Depth
+pub acetone_model::json::JsonValueError::Float(acetone_model::coerce::CoercionError)
+pub acetone_model::json::JsonValueError::Integer(acetone_model::coerce::CoercionError)
+pub acetone_model::json::JsonValueError::Object
+pub acetone_model::json::JsonValueError::Syntax(alloc::string::String)
+pub acetone_model::json::JsonValueError::Tagged
+pub acetone_model::json::JsonValueError::Tagged::reason: alloc::string::String
+pub acetone_model::json::JsonValueError::Tagged::ty: &'static str
+pub acetone_model::json::JsonValueError::UnknownType(alloc::string::String)
+impl core::clone::Clone for acetone_model::json::JsonValueError
+pub fn acetone_model::json::JsonValueError::clone(&self) -> acetone_model::json::JsonValueError
+impl core::cmp::Eq for acetone_model::json::JsonValueError
+impl core::cmp::PartialEq for acetone_model::json::JsonValueError
+pub fn acetone_model::json::JsonValueError::eq(&self, &acetone_model::json::JsonValueError) -> bool
+impl core::error::Error for acetone_model::json::JsonValueError
+impl core::fmt::Debug for acetone_model::json::JsonValueError
+pub fn acetone_model::json::JsonValueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for acetone_model::json::JsonValueError
+pub fn acetone_model::json::JsonValueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_model::json::JsonValueError
+impl core::marker::Freeze for acetone_model::json::JsonValueError
+impl core::marker::Send for acetone_model::json::JsonValueError
+impl core::marker::Sync for acetone_model::json::JsonValueError
+impl core::marker::Unpin for acetone_model::json::JsonValueError
+impl core::marker::UnsafeUnpin for acetone_model::json::JsonValueError
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_model::json::JsonValueError
+impl core::panic::unwind_safe::UnwindSafe for acetone_model::json::JsonValueError
+impl<Q, K> equivalent::Equivalent<K> for acetone_model::json::JsonValueError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::json::JsonValueError::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_model::json::JsonValueError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::json::JsonValueError::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_model::json::JsonValueError where U: core::convert::From<T>
+pub fn acetone_model::json::JsonValueError::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_model::json::JsonValueError where U: core::convert::Into<T>
+pub type acetone_model::json::JsonValueError::Error = core::convert::Infallible
+pub fn acetone_model::json::JsonValueError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_model::json::JsonValueError where U: core::convert::TryFrom<T>
+pub type acetone_model::json::JsonValueError::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_model::json::JsonValueError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_model::json::JsonValueError where T: core::clone::Clone
+pub type acetone_model::json::JsonValueError::Owned = T
+pub fn acetone_model::json::JsonValueError::clone_into(&self, &mut T)
+pub fn acetone_model::json::JsonValueError::to_owned(&self) -> T
+impl<T> alloc::string::ToString for acetone_model::json::JsonValueError where T: core::fmt::Display + ?core::marker::Sized
+pub fn acetone_model::json::JsonValueError::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for acetone_model::json::JsonValueError where T: 'static + ?core::marker::Sized
+pub fn acetone_model::json::JsonValueError::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_model::json::JsonValueError where T: ?core::marker::Sized
+pub fn acetone_model::json::JsonValueError::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_model::json::JsonValueError where T: ?core::marker::Sized
+pub fn acetone_model::json::JsonValueError::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_model::json::JsonValueError where T: core::clone::Clone
+pub unsafe fn acetone_model::json::JsonValueError::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_model::json::JsonValueError
+pub fn acetone_model::json::JsonValueError::from(T) -> T
+impl<T> gix_error::exn::ext::ErrorExt for acetone_model::json::JsonValueError where T: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+impl<T> typenum::type_operators::Same for acetone_model::json::JsonValueError
+pub type acetone_model::json::JsonValueError::Output = T
+pub const acetone_model::json::TYPE_MEMBER: &str
+pub fn acetone_model::json::float_to_json(f64) -> serde_json::value::Value
+pub fn acetone_model::json::from_json(&str) -> core::result::Result<acetone_model::Value, acetone_model::json::JsonValueError>
+pub fn acetone_model::json::members(&str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, &serde_json::raw::RawValue)>, acetone_model::json::JsonValueError>
+pub fn acetone_model::json::to_json(&acetone_model::Value) -> serde_json::value::Value
 pub mod acetone_model::keys
 pub enum acetone_model::keys::KeyDecodeError
 pub acetone_model::keys::KeyDecodeError::DepthExceeded
@@ -336,6 +464,7 @@ pub const acetone_model::keys::MAX_DEPTH: usize
 pub fn acetone_model::keys::decode_key(&[u8]) -> core::result::Result<alloc::vec::Vec<acetone_model::Value>, acetone_model::keys::KeyDecodeError>
 pub fn acetone_model::keys::encode_key(&[acetone_model::Value]) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::keys::KeyEncodeError>
 pub fn acetone_model::keys::encode_key_into(&mut alloc::vec::Vec<u8>, &[acetone_model::Value]) -> core::result::Result<(), acetone_model::keys::KeyEncodeError>
+pub fn acetone_model::keys::equality_key(&acetone_model::Value) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn acetone_model::keys::key_cmp(&[acetone_model::Value], &[acetone_model::Value]) -> core::cmp::Ordering
 pub mod acetone_model::manifest
 pub enum acetone_model::manifest::ManifestDecodeError
@@ -664,6 +793,7 @@ pub type acetone_model::records::EdgeRecord::Output = T
 pub struct acetone_model::records::NodeRecord
 impl acetone_model::records::NodeRecord
 pub fn acetone_model::records::NodeRecord::decode(&[u8]) -> core::result::Result<Self, acetone_model::records::RecordDecodeError>
+pub fn acetone_model::records::NodeRecord::decode_secondary_labels(&[u8]) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, acetone_model::records::RecordDecodeError>
 pub fn acetone_model::records::NodeRecord::encode(&self) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::records::RecordEncodeError>
 pub fn acetone_model::records::NodeRecord::new(impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>) -> Self
 pub fn acetone_model::records::NodeRecord::properties(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>
@@ -724,6 +854,10 @@ pub fn acetone_model::schema::PropertyType::matches(self, &acetone_model::Value)
 pub fn acetone_model::schema::PropertyType::names() -> &'static [&'static str]
 pub fn acetone_model::schema::PropertyType::of(&acetone_model::Value) -> core::option::Option<Self>
 pub fn acetone_model::schema::PropertyType::parse(&str) -> core::result::Result<Self, acetone_model::schema::SchemaError>
+impl acetone_model::schema::PropertyType
+pub fn acetone_model::schema::PropertyType::coerce(self, acetone_model::Value) -> core::result::Result<acetone_model::Value, acetone_model::coerce::CoercionError>
+impl acetone_model::schema::PropertyType
+pub fn acetone_model::schema::PropertyType::stored_form(self, acetone_model::Value) -> core::result::Result<acetone_model::Value, acetone_model::coerce::CoercionError>
 impl core::clone::Clone for acetone_model::schema::PropertyType
 pub fn acetone_model::schema::PropertyType::clone(&self) -> acetone_model::schema::PropertyType
 impl core::cmp::Eq for acetone_model::schema::PropertyType

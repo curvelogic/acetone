@@ -54,7 +54,7 @@ fn refuses_and_changes_nothing<T: std::fmt::Debug>(
         assert!(
             matches!(
                 err,
-                GraphError::Store(StoreError::InvalidTrailer { .. } | StoreError::Corrupt { .. })
+                GraphError::Store(StoreError::InvalidTrailer { .. } | StoreError::EmptyMessage)
             ),
             "{message:?}: {err:?}"
         );
@@ -155,6 +155,7 @@ fn import_checks_the_message_before_pulling_or_branching() {
         },
         author: None,
         batch_size: None,
+        schema: Vec::new(),
     };
     acetone_graph::import::run(&repo, &mut NeverPulled, opts).expect_err("refused");
     assert_eq!(repo.branches().expect("branches"), before);

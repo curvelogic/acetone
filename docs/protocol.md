@@ -25,10 +25,26 @@ only by ADR. History of note within major 1:
 - **0.8**: the `merge` verb's `conflicts` are typed items, not
   rendered strings, and the change report is `report_version` 2
   (breaking; see "The change report").
+- **0.8**: a value has one JSON form wherever it is sent (breaking; see
+  "Values").
 - **0.8**: `commit`, `import` and `merge` accept `author` (additive),
   with the `invalid-author` error kind.
 - **0.8**: `busy` can also answer a request, and a peer that stays too
   slow is disconnected (ADR-0090; see "Keeping up").
+- **0.8**: `status` gains `workspace_commit` (additive).
+- **0.8**: a relationship's conflict item carries `base`, `ours` and
+  `theirs`, which were always null, and `CALL acetone.diff` yields a fifth
+  column, `entity`, which names a changed node or relationship as
+  `acetone.conflicts` does (additive).
+- **0.8**: a request is held to what its verb takes (breaking; ADR-0113).
+  An unknown name, a wrong type or parameters that contradict each other are
+  `bad-request`, where they used to be ignored; see "What a request may say".
+  A frame that cannot be read is answered before the connection closes.
+- **0.8**: a write is saved only if its rows can be sent, and an `id` takes at
+  most 1 KiB (ADR-0117; see "Budgets and bounds" and "Framing").
+- **0.8**: on SIGTERM a connection with no request in progress closes at once,
+  where it used to be served one more request (see "Transports and
+  lifecycle").
 
 ## Transports and lifecycle
 
@@ -40,11 +56,15 @@ line to stdout — `{"ready": true, "pid": <n>, "protocol": 1}` — then
 serves. A socket path that is already served by a live daemon is
 refused, and so is a path that holds anything but a socket; a dead
 daemon's leftover socket is reclaimed. On SIGTERM the
-daemon drains: stops accepting, unlinks the socket, completes each
-connection's in-flight request, then exits 0 — waiting up to a grace
-period (default 30 s, `ACETONE_SERVE_DRAIN_GRACE_SECS`) for handlers,
-after which stragglers are abandoned and the exit is still 0. A second
-SIGTERM forces an immediate nonzero exit. On clean exit the socket is unlinked.
+daemon drains: it stops accepting, unlinks the socket and closes each
+connection that has no request in progress, all within a second. A request is
+in progress from its first byte. It is served to its end, payload included, and
+its connection then closes. The daemon exits 0 when none is left, or when the
+grace period is over (30 s, `ACETONE_SERVE_DRAIN_GRACE_SECS`), which abandons
+what is still running. A second SIGTERM forces an immediate nonzero exit. On
+clean exit the socket is unlinked. A connection that closes before a request is
+answered does not say whether the request ran: connect again, and before you
+repeat a write, look whether it was made.
 
 **Stdio** — `acetone serve --stdio`, the LSP child-process pattern: the
 host spawns the daemon and owns the pipe. Stdout carries **nothing but
@@ -56,14 +76,20 @@ closing stdin: the in-flight request completes and the process exits 0.
 kernel lock (released on process death); a second `serve` on the same
 worktree — either transport — fails fast naming the running holder.
 
+**One graph per daemon.** In a repository that holds several graphs,
+`acetone --graph <NAME> serve` says which one is served, to every verb. As the
+lock is the worktree's, two of its graphs cannot be served at one time.
+
 ## Framing
 
 Every frame is a 4-byte **big-endian length** followed by that many
 bytes of **UTF-8 JSON** (one object). Frames above **16 MiB** are
-refused at the framing layer; an oversized inbound frame closes the
-connection. Requests and responses are JSON objects; responses echo the
-request's `id` verbatim. Three error frames can arrive **without** an
-`id`: `busy` (sent in place of the hello by a daemon at its connection
+refused at the framing layer. An inbound frame that is too large, or is not
+JSON, is answered with a `bad-request` without an `id`, and the connection
+closes. Requests and responses are JSON objects; responses echo the
+request's `id` verbatim, so an `id` may take at most 1 KiB as JSON: a longer
+one is a `bad-request`, answered with `"id": null`. Four error frames can arrive **without** an
+`id`: `bad-request` for a frame that cannot be read, `busy` (sent in place of the hello by a daemon at its connection
 cap, or in answer to a large frame it has no room for),
 `protocol-mismatch`, and a connection-setup `internal` error — a
 client must tolerate an id-less error as its first frame.
@@ -120,6 +146,29 @@ connection; a client wanting parallelism opens connections (socket
 transport). Connections are views onto the **one shared per-worktree
 workspace**, exactly like concurrent CLI processes.
 
+### What a request may say
+
+Each verb below lists the parameters it takes. Before anything runs, a
+request is refused with `bad-request`, naming the fault, if
+
+- it has a field other than `id`, `verb` and `params`, or `params` is not an
+  object;
+- `params` has a name the verb does not take, or lacks one it needs;
+- a value is not of its type: a flag is `true` or `false`, not `"true"` or
+  `1`. `null` is no value, so leave out what you do not want to give; only
+  `author` may be `null`;
+- two parameters contradict each other: `abort: true` with anything else,
+  `delete` with `name` or `refspec`, `refspec` without `name` on `branch`,
+  `all_ours` with `all_theirs`, and `label` with `edge`; on `import`, also
+  `label` with `from`, `to` or `disc`, and `edge` with `labels`.
+
+A name given twice in one JSON object is not detected: the last one counts.
+
+The payload of a `schema-apply` or `import` that is refused this way is read
+to its `chunk_end` before the answer is sent, so send it all the same; the
+connection then serves the next request. A `chunk` or `chunk_end` frame where
+a request belongs, as after a misspelt `schema-apply`, closes the connection.
+
 Streamed frame vocabulary (each carries the request's `id`):
 
 | Frame | Direction | Meaning |
@@ -129,8 +178,41 @@ Streamed frame vocabulary (each carries the request's `id`):
 | `{"chunk": <string>}` | in | a piece of a streamed text/bytes payload |
 | `{"chunk_end": true}` | in | ends an inbound payload stream |
 | `{"chunk": <string>}` | out | a piece of a streamed result (export, report) |
-| `{"table": {"name", "kind", "rows"}}` | out | announces a whole-graph export table |
+| `{"table": {"name", "kind", "rows", …}}` | out | announces a whole-graph export table |
 | `{"finding": <string>}` | out | one fsck finding |
+
+## Values
+
+A value from the graph has one JSON form (ADR-0105) in a `row` frame, an
+exported JSON table, the change report and a conflict item, and `import`
+reads it back as the same value:
+
+| Value | JSON |
+|---|---|
+| null, boolean, string, list | the same |
+| integer | a number with no fraction or exponent |
+| float | a number with one or the other: `1.0`, `1000000000000000.0`, `1e+16` |
+| a float that is no number | `{"$type": "float", "value": "NaN"}`, or `"Infinity"` or `"-Infinity"` |
+| bytes | `{"$type": "bytes", "hex": …}` |
+| date | `{"$type": "date", "days": …}`, days since 1970-01-01 |
+| time | `{"$type": "time", "nanos": …}`, nanoseconds since midnight |
+| datetime | `{"$type": "datetime", "epoch_nanos": …, "offset_minutes": …}` |
+| duration | `{"$type": "duration", "months": …, "days": …, "nanos": …}` |
+
+A `row` frame can also hold what a query builds. A map is an object, and one
+with a key named `$type` is `{"$type": "map", "entries": {…}}`, so no map can
+pass for a value above. A node is `{"labels", "properties"}`, where
+`properties` is always the plain object of its properties, whatever their
+names; a relationship is `{"type"}` and a path `{"length"}`. An expression that uses a
+bytes or temporal value, such as `toString(n.d)`, gives text.
+
+A stored list can nest 128 deep, and one a query builds 256. Some JSON
+parsers stop at 128 levels unless told otherwise. A value that could not be
+written would be a `result-too-large` error, never `null`.
+
+Before 0.8, `row` frames and exports gave bytes as bare hex and the temporal
+types as debugging text, a large whole float had no fraction, and a value
+nested past 128 levels arrived as `null`.
 
 ## Verbs
 
@@ -164,15 +246,18 @@ Streamed frame vocabulary (each carries the request's `id`):
   parsed they are the same number. A name given twice in one JSON
   object is not detected (the parser keeps the last value), whereas
   `--param` refuses a second binding. Temporal and bytes values have no parameter form on
-  either channel. An ill-typed `parameters` is `bad-request`, naming
+  either channel: an object with `$type` is bound as the `MAP` it is. An ill-typed `parameters` is `bad-request`, naming
   the parameter, before the query runs; a `$name` the query uses but
   `parameters` does not bind is the CLI's `exec` error (`missing
   parameter 'name'`). Parameters compose with `at` and `autodeclare`,
   and count toward the request frame's cap.
 - **`status`** `{}` — terminal `ok` body is exactly the
-  `acetone status --json` document: `{branch, head, workspace, nodes,
-  edges, schema_entries, merge}` (`merge` is
-  `{in_progress, conflicts_remaining}` or null).
+  `acetone status --json` document: `{branch, head, workspace,
+  workspace_commit, nodes, edges, schema_entries, merge}` (`merge` is
+  `{in_progress, conflicts_remaining}` or null). `workspace_commit` is
+  null, or the commit whose graph the workspace holds unchanged when that
+  is not `head`: a checkout or merge was interrupted, or something moved
+  the branch (see "Concurrency and isolation").
 - **`schema`** `{at?}` — terminal `ok` body is exactly the
   `acetone schema --json` document (`labels`, `relationship_types`,
   `indexes`). With `schema-apply` this closes the read-modify-apply
@@ -185,11 +270,15 @@ Streamed frame vocabulary (each carries the request's `id`):
   run). Refused while a merge is unresolved (by design). **No paths
   cross the wire** (ADR-0074 §4) — this and `import` receive bytes,
   never file names.
-- **`import`** `{format, label?|edge?, from?, to?, disc?, branch?,
+- **`import`** `{format, label?|edge?, from?, to?, disc?, labels?, branch?,
   message?, author?, batch_size?}` + inbound chunks — the source streams to a
   daemon-private file the peer never names; terminal `ok` carries
-  `{"imported": true, "commit", "nodes", "edges"}` or
-  `{"imported": false}` for a no-change import. A bad `author` is
+  `{"imported": true, "commit", "nodes", "edges", "repeated", "minted"}` or
+  `{"imported": false, "repeated"}` for a no-change import. `nodes` and
+  `edges` count each key once; `repeated` is how many rows had the key of an
+  earlier row, the last of which was used; `minted` is how many rows of a
+  `KEY SURROGATE` label had no `_id`, so that each made a new node (sending
+  them again makes new nodes again). A bad `author` is
   refused after the chunks are drained, so the connection stays in
   sync.
 - **`commit`** `{message, trailer?, allow_empty?, author?}` → `ok {"commit":
@@ -212,7 +301,10 @@ Streamed frame vocabulary (each carries the request's `id`):
 - **`branch`** `{name?, refspec?, delete?}` — with `name` creates (→
   `ok {"created": <name>, "at": <hex>}`); with `delete` removes (→
   `ok {"deleted": <name>, "was": <hex>}`); with neither, lists (→
-  `ok {"branches": [{"name", "head"}]}`).
+  `ok {"branches": [{"name", "head"}]}`). `refspec` is where to create
+  `name`, and is refused without it. `delete` does not ask whether another
+  branch or tag reaches the branch's commits, as `acetone branch --delete`
+  does without `--force`.
 - **`checkout`** `{branch}` → `ok {"checked_out"}`.
 - **`merge`** `{refspec, message?, author?}` or `{abort: true}` → `ok
   {"outcome": "merged"|"fast-forward"|"up-to-date"|"conflicts"}` plus,
@@ -225,7 +317,8 @@ Streamed frame vocabulary (each carries the request's `id`):
   `commit`'s rule). `author` applies to the commit a clean merge
   writes; a fast-forward writes none, and a conflicted merge is
   completed by `commit`, which takes its own `author`.
-  If listing the conflicts fails after the merge has stopped on them,
+  If the conflicts cannot be listed after the merge has stopped on them, or
+  the list is over the frame cap,
   the reply is a `report` error, yet the merge **is** in progress on the
   shared workspace: read `status`, and list the conflicts with `report`
   or `CALL acetone.conflicts()`.
@@ -245,9 +338,17 @@ Streamed frame vocabulary (each carries the request's `id`):
   neither `label` nor `edge`, every table streams, each announced by a
   `table` frame (terminal `ok {"tables": n}`). The text is rendered by
   the same code as `acetone export`; the peer names its own files. In
-  the whole-graph mode, a label the CLI would refuse a filename for is
-  refused on the wire too (an explicitly named single-table export is
-  the escape hatch, as in the CLI).
+  the whole-graph mode, a name the CLI would refuse a file for is refused
+  on the wire too, as are two labels, or two types, that differ only in
+  case or in how an accent is encoded (an explicitly named single-table export is the escape hatch, as
+  in the CLI). A label and a type can have the same name: `kind` tells
+  their tables apart. A type that connects several pairs of labels has a
+  table for each pair (since 0.8). A `table` frame also says what `import`
+  has to be told (since 0.8, ADR-0111): `from` and `to`, each `{"label",
+  "columns"}`, for a type that has relationships, `disc` for the column with
+  the discriminator, and `labels` for the one with secondary labels, where
+  the table has them. With `label`, the terminal `ok` has `labels` in the
+  same way. The CLI's manifest is not sent: `schema` gives the schema.
 - **`fsck`** `{}` — findings stream as `finding` frames (raw strings —
   sanitising for a terminal is the displaying side's job); terminal
   `ok {"clean", "errors", "advisories"}`. Integrity errors are data.
@@ -273,12 +374,7 @@ dst: {label, key}, disc, properties}`), `summary`, and `conflicts`:
 null with no merge in progress, else `{"in_progress": true, "items":
 […]}`. Keys are typed JSON arrays, never display strings. Property
 values (in `nodes[]`/`edges[]` and a conflict item's `base`, `ours` and
-`theirs`) are JSON scalars where one fits; bytes and the temporal types
-are tagged objects, `{"$type": "bytes", "hex": …}`, `{"$type": "date",
-"days": …}`, `{"$type": "time", "nanos": …}`, `{"$type": "datetime",
-"epoch_nanos": …, "offset_minutes": …}` and `{"$type": "duration",
-"months": …, "days": …, "nanos": …}`, and a non-finite float is its
-string form. Each conflict item carries `kind`, the conflicted entity in
+`theirs`) and key components have the form given under [Values](#values). Each conflict item carries `kind`, the conflicted entity in
 the change list's own shape, and `property`, `base`, `ours` and
 `theirs` (a JSON object: rely on the names, not their order):
 
@@ -297,8 +393,8 @@ column carries the same entity as a map, so the report, the `merge`
 verb and the query surface agree. Version history: **2** (0.8) replaced
 each item's display-string `key` (and, for a relationship, the type in
 `label`) with the typed fields above, and renders `base`, `ours` and
-`theirs` with the tagged forms above, as `nodes[]` properties already
-were.
+`theirs` with the tagged forms, as `nodes[]` properties already were; and
+a non-finite float is a tagged object, where it was a string.
 
 ### Relationships and their discriminator
 
@@ -323,26 +419,38 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 ["Keeping up"](#keeping-up) is reached; retry on a new connection),
 `internal`, and the ref-verb refusals mapped from typed graph errors:
 `dirty-workspace`, `no-such-branch`, `branch-exists`,
-`no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
-branch; send the full ref path), `branch-held` (another worktree has it
-checked out), `branch-moved` (the workspace started from an older commit of
-its branch; retrying does not help), `nothing-to-commit`,
+`no-current-branch`, `no-commits` (a new branch or tag has no commit to
+start from), `ambiguous-ref` (a name that is both a tag and a
+branch, or a short hash of several commits; send the full ref path or hash),
+`branch-held` (another worktree has it checked out), `branch-moved` (the
+workspace started from an older commit of its branch; retrying does not help), `nothing-to-commit`,
 `merge-in-progress`, `concurrent-modification`, and `invalid-author` (a `params.author` git
-cannot store). New kinds may be added; clients should treat
+cannot store). A CLI command with `--json` gives the same kinds for an error of
+the graph library, and `other` for the rest. New kinds may be added; clients should treat
 unknown kinds as terminal errors.
 
 A **payload-protocol violation** — an over-cap stream, a non-chunk
-frame inside a payload, or EOF before `chunk_end` — answers its typed
+frame inside a payload, a frame with both `chunk` and `chunk_end`, a chunk
+frame outside a payload, or EOF before `chunk_end` — answers its typed
 error and then **closes the connection**: the chunk stream is
-desynchronised and cannot be resumed. `busy` closes it too. Every other
-typed refusal leaves the connection usable.
+desynchronised and cannot be resumed. `busy` closes it too, and so does a frame that cannot be read. Every
+other typed refusal leaves the connection usable.
 
 ## Budgets and bounds
 
 Per-query budgets are the CLI's (wall-clock via `--timeout`, the
-governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps result rows at
-100,000 (it materialises results before streaming, and the peak sums
-across `--max-concurrent`, default 4). A separate cap bounds open
+governed scan budget, 1 MiB of query text), but a query may hold 1 GiB of rows
+and values at once, by estimate, where the CLI allows 4 GiB. Past that it is
+answered `exec`, with `query exceeded the memory resource limit`, and a write
+changes nothing. The daemon additionally caps the rows a
+query returns at 100,000 (it materialises results before streaming, and the peak sums
+across `--max-concurrent`, default 4), and answers `result-too-large` past that. Rows
+that a query only passes from clause to clause do not count. A write that
+returns too many rows is refused before anything is written, and so is one
+that returns a single row over the frame cap: an error in answer to a `query`
+always means that nothing was saved. An `advisory` over 1 MiB is cut short, and
+says so. A read finds an over-long row only when it
+comes to it, so rows can come before that `result-too-large`. A separate cap bounds open
 connections (256, socket transport); on the socket transport,
 a peer that does not [keep up](#keeping-up) is disconnected — the
 stdio transport sets no such limit (the pipe peer is the parent by
@@ -417,14 +525,22 @@ keeps the order that is safe if the writer dies between the steps:
   them, reads and `head` show the completed merge, but `status` still
   shows a `merge` block with no conflicts remaining.
 
-Separately, every commit — an ordinary one, a merge completion, and a
-clean `merge` — saves the workspace before it advances the branch, so a
-reader between the two sees the new content as uncommitted work
-(`workspace: "dirty"`) on the old head. Each intermediate state lasts
-only until the writer's next step, and a writer that dies between the
-steps leaves a state the next operation repairs: `merge --abort`
-finishes an interrupted merge or abort, and the next `commit` clears a
-merge head left by an interrupted completion.
+Separately, every commit, an ordinary one or a merge completion, saves
+the workspace before it advances the branch, so a reader between the two
+sees the new content as uncommitted work (`workspace: "dirty"`) on the
+old head. `checkout`, a fast-forward and a clean `merge` also move the
+workspace first. Between their steps `status` shows `workspace: "dirty"`
+with `workspace_commit` naming the commit they are moving to.
+
+Each intermediate state lasts only until the writer's next step, and a
+writer that dies between the steps leaves a state that `commit` refuses
+or records correctly, and that has a way out:
+
+- a conflicted merge or an abort: `merge --abort` finishes it;
+- a checkout, a fast-forward or a clean merge: `commit` is refused as
+  `branch-moved`. Run the same `checkout` or `merge` again to finish it,
+  or `discard` to give it up;
+- a completion: the next `commit` clears the merge head it left.
 
 ## Measured: wire vs process-per-command
 

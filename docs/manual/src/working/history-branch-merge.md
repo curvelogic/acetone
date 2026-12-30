@@ -194,7 +194,7 @@ resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each co
 error: merge conflicts remain
 ```
 
-The command exits non-zero, but nothing has been damaged and nothing needs
+The command exits 3, but nothing has been damaged and nothing needs
 un-doing. **Conflicts are data, not errors** (spec §6): the workspace has
 entered a *merge-in-progress* state in which the non-conflicting 95% of the
 merge is already applied, and the conflicts sit in a queryable `conflicts`
@@ -229,6 +229,13 @@ $ acetone query 'CALL acetone.conflicts()'
 └──────┴─────────┴────────────────────────┴──────────┴───────┴───────┴────────┴───────────────────────────────────────────────────────────────────┴───────────────────────────────────┘
 1 row
 ```
+
+> **Branches that have merged each other.** If two branches each merged the
+> other, met a conflict and settled it differently, their next merge reports
+> that conflict again. Its `base` is null, because the two never agreed on a
+> value. It is reported even if only one branch has changed the value since.
+> Once this merge is committed and the other branch has merged it back, the
+> question is settled for both.
 
 ## Backing out: `merge --abort`
 
@@ -435,8 +442,13 @@ $ acetone checkout main
 error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)
 ```
 
+A detached worktree is at a commit and on no branch: it reads that commit, its
+history and its graph, and cannot commit. `acetone branch <name>` there starts
+a branch from it, and `acetone checkout <name>` moves onto it.
+
 `acetone branch -d` refuses such a branch too, since the other worktree's next
-commit would have no parent.
+commit would have no parent. It also refuses a branch with commits that no other
+branch or tag reaches, unless you add `--force`.
 
 (A co-tenant graph has one checked-out branch for the whole repository, so
 there every worktree is always on the same one. The next check is what protects
@@ -453,7 +465,7 @@ error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e
 ```
 
 Until then the workspace still shows the graph as it was, so `status` calls it
-dirty even if you changed nothing. If you have nothing to keep, `acetone
+dirty even if you changed nothing, and then names the commit it is at. If you have nothing to keep, `acetone
 discard` brings it up to the branch's current commit. To keep your changes, put
 them on a branch at the commit they started from and merge that. This is the
 one case where `checkout` takes uncommitted changes with it:
@@ -475,7 +487,10 @@ merge commit 0309d830ecd12edee6928c6ea96e3d9524fc591f
 ```
 
 If a merge was in progress when its branch moved, `acetone merge --abort` and
-merge again.
+merge again. In a graph that shares its repository with other files, first see
+whether another worktree has checked out another branch: these worktrees share
+one `HEAD`, so that moves yours too. If so, check out there the branch that the
+merge began on, and commit; aborting would lose the merge.
 
 Do this before a `git gc`. Nothing but your workspace remembers the commit it
 started from, so if the branch was moved *back* and `git gc` has since deleted
@@ -581,6 +596,12 @@ always that exact path. Anything else is the short name of a tag or a branch.
 If one name is both, acetone refuses it and prints the two full names to
 choose from (`refs/tags/<name>`, `refs/heads/<name>`).
 
+If there is no such tag or branch, four or more hex digits are a short hash:
+the commit whose hash begins with them. If several do, acetone refuses it and
+lists them. A short hash is for typing. In a script or a note, keep the full
+one: a new branch or tag may take the short name, and a new commit may begin
+the same way.
+
 So that a name never looks like one of the other forms, a new branch or tag
 cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full hash, and
 cannot start with `-` or `refs/`. Git stores refs as paths, so `a` and `a/b`
@@ -623,7 +644,12 @@ $ acetone query "CALL acetone.blame('Service', 'identity')"
 3 rows
 ```
 
-The CLI wraps this as `acetone blame Service identity` — the same trail
+The key is of the type it is written as: `'7'` and `7` name two nodes, and so
+do `8` and `8.0`, unless the key is declared `float`. Then
+[either number finds the node](schema-and-indexes.md#integers-in-a-float-property).
+Give a key of several properties as a list, such as `['web1', 8080]`.
+
+The CLI wraps this as `acetone blame Service '"identity"'` — the same trail
 rendered as `log` renders it, hash and subject per line with any
 provenance trailers indented beneath. A change merged in through a
 two-parent merge is attributed to the merge commit (first-parent
@@ -631,10 +657,11 @@ semantics, as above).
 
 And `acetone.diff` is the in-query counterpart of the CLI's `diff`, yielding
 one row per change with `_Added`/`_Removed`/`_Modified` virtual elements you
-can filter like any other rows:
+can filter like any other rows (a fifth column, `entity`, gives each changed node
+or relationship as typed fields):
 
 ```console
-$ acetone query "CALL acetone.diff('inventory-v1', 'main')"
+$ acetone query "CALL acetone.diff('inventory-v1', 'main') YIELD kind, label, key, node"
 ┌──────────┬─────────┬─────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────┐
 │ kind     │ label   │ key                                                 │ node                                                              │
 ├──────────┼─────────┼─────────────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────┤

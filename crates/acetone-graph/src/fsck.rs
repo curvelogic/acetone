@@ -1,11 +1,13 @@
 //! `fsck`: verify a repository's chunk reachability and manifest
 //! integrity (spec §7, ADR-0012).
 //!
-//! [`check`] walks every version a repository can reach — each workspace
-//! manifest under `refs/acetone/workspaces/*`, and every commit reachable
-//! from `refs/heads/*` and `refs/tags/*` (a lightweight tag is walked like
-//! a branch; an annotated tag is peeled to its target commit, which is then
-//! verified like any other — acetone-8t3). Symbolic refs under every walked
+//! [`check`] first compares every pack and pack index with its checksum
+//! ([`GitStore::check_packs`]), because one damaged file makes each object in
+//! it look missing. Then it walks every version a repository can reach — each
+//! workspace manifest under `refs/acetone/workspaces/*`, and every commit
+//! reachable from `refs/heads/*` and `refs/tags/*` (a lightweight tag is walked
+//! like a branch; an annotated tag is peeled to its target commit, which is
+//! then verified like any other — acetone-8t3). Symbolic refs under every walked
 //! namespace are resolved and verified the same way; one that resolves to
 //! nothing (dangling or unborn) is named as an advisory rather than
 //! silently skipped (acetone-5lo). For each version it confirms:
@@ -43,6 +45,13 @@
 //! the map and (for chunk faults) the offending chunk. The library API is
 //! deliberately CLI-free; bead acetone-63m.6 wires `acetone fsck` on top.
 //!
+//! # What was not checked
+//!
+//! A check that cannot run is a finding too ([`FindingKind::Unverified`]),
+//! never a pass. Findings that share a kind and a map are named up to a limit
+//! and then counted, so [`FsckReport::error_count`] can be more than the
+//! number of lines.
+//!
 //! # Totality
 //!
 //! `check` treats every version it enumerates as untrusted: a manifest
@@ -51,27 +60,33 @@
 //! aborts or panics. Only a failure of the enumeration primitives
 //! themselves (listing refs) propagates as [`GraphError`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use acetone_model::Value;
+use acetone_model::coerce::equal_number;
 use acetone_model::display;
 use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey};
 use acetone_model::keys::decode_key;
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{KIND_INDEX, KIND_LABEL, KIND_RTYPE, SchemaEntry};
-use acetone_prolly::{ChunkFaultKind, ChunkParams, build_sorted, scan, verify_reachable};
+use acetone_prolly::{
+    ChunkFaultKind, ChunkParams, ChunkWalker, build_sorted, scan, verify_reachable,
+};
 use acetone_store::{ChunkStore, CommitStore, GitStore, Hash, RefStore, StoreError};
 
 use crate::conflicts::WorkspaceConflict;
+use crate::constraints::REPORT_LIMIT;
 use crate::error::GraphError;
 use crate::merge::ConflictMap;
+use crate::refns::GraphRefNamespace;
 use crate::repo::{
     Repository, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX, WORKTREE_GRAPH_ANCHOR_PREFIX,
 };
-use acetone_store::WorkspaceAnchors;
+use acetone_store::{AnchorCache, PackFaultKind, WorkspaceAnchors};
 
 /// How serious a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,14 +139,19 @@ pub enum FindingKind {
     /// a foreign `git gc` may prune the unanchored chunks later — the
     /// clean-now-gone-later class (acetone-5a8).
     AnchorIncomplete,
-    /// Advisory: a reachable ref was found but there is nothing to verify
-    /// behind it (a symbolic ref whose chain ends at an absent or unborn
-    /// ref). The sin fsck must avoid is silence, so the ref is named rather
-    /// than skipped.
+    /// Something was not checked, and is named rather than passed over. An
+    /// advisory for a symbolic ref that leads to nothing, for a check that
+    /// needs a map already reported as damaged, and for a pack with no index.
+    /// An error when a check failed to run and no other finding says why.
     Unverified,
+    /// A pack, a pack index or a multi-pack index is damaged or lacks its
+    /// other half. The objects in it can then be reported missing or corrupt
+    /// as well, one by one; this names the file that is the cause.
+    PackFile,
     /// Advisory: a node breaches a declared schema constraint (existence,
     /// declared property type, or UNIQUE, spec §2), or contradicts the key its
-    /// label declares (ADR-0094). The write and import paths
+    /// label declares (ADR-0094); or a relationship breaches a declared property
+    /// type, or lacks the discriminator its type declares. The write and import paths
     /// now enforce these (acetone-9gw, ADR-0066), but a repository written
     /// before enforcement — or by a foreign tool — may carry breaches; fsck
     /// names them without failing, because the data is structurally intact.
@@ -148,6 +168,26 @@ impl FindingKind {
         match self {
             FindingKind::Unverified | FindingKind::ConstraintViolation => Severity::Advisory,
             _ => Severity::Error,
+        }
+    }
+
+    /// A few words for the line that counts findings of this kind.
+    fn describe(&self) -> &'static str {
+        match self {
+            FindingKind::Manifest => "manifest",
+            FindingKind::Commit => "commit",
+            FindingKind::MissingChunk => "missing chunk",
+            FindingKind::CorruptChunk => "corrupt chunk",
+            FindingKind::MapRoot => "map root",
+            FindingKind::UndecodableRecord => "entry that does not decode",
+            FindingKind::EdgeAsymmetry => "wrong reverse edge map",
+            FindingKind::IndexInconsistency => "wrong index",
+            FindingKind::HistoryIndependence => "map not in canonical form",
+            FindingKind::DanglingEdge => "relationship without an end node",
+            FindingKind::AnchorIncomplete => "incomplete anchor tree",
+            FindingKind::Unverified => "not checked",
+            FindingKind::ConstraintViolation => "breach of a constraint or key",
+            FindingKind::PackFile => "pack file",
         }
     }
 }
@@ -167,6 +207,11 @@ pub enum Origin {
         /// The commit's address.
         commit: Hash,
     },
+    /// A file of the object store that belongs to no one version.
+    File {
+        /// Where the file is.
+        path: PathBuf,
+    },
     /// A ref that resolved to no object at all (e.g. a dangling symbolic
     /// ref), so there is no version to attribute the finding to.
     Ref {
@@ -180,6 +225,7 @@ impl fmt::Display for Origin {
         match self {
             Origin::Workspace { reference } => write!(f, "workspace {reference}"),
             Origin::Commit { reference, commit } => write!(f, "commit {commit} (via {reference})"),
+            Origin::File { path } => write!(f, "file {}", path.display()),
             Origin::Ref { reference } => write!(f, "ref {reference}"),
         }
     }
@@ -230,6 +276,9 @@ pub struct Finding {
     pub chunk: Option<Hash>,
     /// Human-readable detail.
     pub detail: String,
+    /// How many problems this stands for: one, except in the line that closes
+    /// a long list by counting what it leaves out.
+    pub stands_for: usize,
 }
 
 impl fmt::Display for Finding {
@@ -284,15 +333,167 @@ impl FsckReport {
             .filter(|f| f.severity == Severity::Advisory)
     }
 
+    /// How many errors were found, those only counted included.
+    pub fn error_count(&self) -> usize {
+        self.errors().map(|f| f.stands_for).sum()
+    }
+
+    /// How many advisories were found, those only counted included.
+    pub fn advisory_count(&self) -> usize {
+        self.advisories().map(|f| f.stands_for).sum()
+    }
+}
+
+/// Collects findings, naming the first [`REPORT_LIMIT`] that share a kind, a
+/// severity and a map, and counting the rest. Without the limit one fault in a
+/// chunk that a thousand commits share would be a thousand lines, and hide the
+/// next fault.
+#[derive(Default)]
+struct Findings {
+    /// The findings named, in the order found.
+    named: Vec<Finding>,
+    groups: Vec<Group>,
+    /// What was found in refs that several graphs share, if several are checked
+    /// in turn: each pass walks those refs again, and a repeat is not counted.
+    shared: Option<HashSet<String>>,
+}
+
+/// The findings of one kind and severity in one map.
+struct Group {
+    severity: Severity,
+    kind: FindingKind,
+    map: Option<MapId>,
+    named: usize,
+    unnamed: Option<Unnamed>,
+}
+
+/// The findings of a [`Group`] beyond the limit.
+struct Unnamed {
+    count: usize,
+    /// How many versions they are in. The findings of one version come
+    /// together, so comparing with the last one is enough to count.
+    versions: usize,
+    first: Origin,
+    last: Origin,
+}
+
+impl Findings {
     fn push(&mut self, kind: FindingKind, origin: &Origin, map: Option<MapId>, detail: String) {
-        self.findings.push(Finding {
-            severity: kind.severity(),
-            kind,
-            origin: origin.clone(),
-            map,
-            chunk: None,
-            detail,
+        self.add(kind.severity(), kind, origin, map, None, || detail);
+    }
+
+    /// A check that did not run to its end. As an advisory when the reason is
+    /// damage that has its own finding; as an error when nothing else says that
+    /// something is wrong, so that `fsck` cannot pass what it did not check.
+    fn not_checked(
+        &mut self,
+        severity: Severity,
+        origin: &Origin,
+        map: Option<MapId>,
+        detail: String,
+    ) {
+        self.add(severity, FindingKind::Unverified, origin, map, None, || {
+            detail
         });
+    }
+
+    /// Record one finding. `detail` is called only if it will be named.
+    fn add(
+        &mut self,
+        severity: Severity,
+        kind: FindingKind,
+        origin: &Origin,
+        map: Option<MapId>,
+        chunk: Option<Hash>,
+        detail: impl FnOnce() -> String,
+    ) {
+        // A branch or tag belongs to one graph, so only the rest can repeat.
+        let mut detail = Some(detail);
+        let mut made = None;
+        if let Some(shared) = &mut self.shared
+            && !matches!(origin, Origin::Commit { .. })
+        {
+            let text = detail.take().map(|detail| detail()).unwrap_or_default();
+            let whole = format!("{:?}", (severity, &kind, origin, &map, &chunk, &text));
+            if !shared.insert(whole) {
+                return;
+            }
+            made = Some(text);
+        }
+        let same = |g: &Group| g.severity == severity && g.kind == kind && g.map == map;
+        let at = self.groups.iter().position(same).unwrap_or_else(|| {
+            self.groups.push(Group {
+                severity,
+                kind: kind.clone(),
+                map: map.clone(),
+                named: 0,
+                unnamed: None,
+            });
+            self.groups.len() - 1
+        });
+        let group = &mut self.groups[at];
+        if group.named < REPORT_LIMIT {
+            group.named += 1;
+            self.named.push(Finding {
+                severity,
+                kind,
+                origin: origin.clone(),
+                map,
+                chunk,
+                detail: made
+                    .or_else(|| detail.map(|detail| detail()))
+                    .unwrap_or_default(),
+                stands_for: 1,
+            });
+            return;
+        }
+        match &mut group.unnamed {
+            Some(unnamed) => {
+                unnamed.count += 1;
+                if unnamed.last != *origin {
+                    unnamed.versions += 1;
+                    unnamed.last = origin.clone();
+                }
+            }
+            None => {
+                group.unnamed = Some(Unnamed {
+                    count: 1,
+                    versions: 1,
+                    first: origin.clone(),
+                    last: origin.clone(),
+                });
+            }
+        }
+    }
+
+    /// The report: the findings named, then one line for each group that has
+    /// more.
+    fn finish(self) -> FsckReport {
+        let mut findings = self.named;
+        for group in self.groups {
+            let Some(unnamed) = group.unnamed else {
+                continue;
+            };
+            let spread = match unnamed.versions {
+                1 => String::new(),
+                n => format!(", in this and {} more place(s)", n - 1),
+            };
+            findings.push(Finding {
+                severity: group.severity,
+                detail: format!(
+                    "… and {} more of this kind ({}){spread}; only the first {REPORT_LIMIT} \
+                     are listed",
+                    unnamed.count,
+                    group.kind.describe(),
+                ),
+                kind: group.kind,
+                origin: unnamed.first,
+                map: group.map,
+                chunk: None,
+                stands_for: unnamed.count,
+            });
+        }
+        FsckReport { findings }
     }
 }
 
@@ -328,10 +529,11 @@ struct Verified {
     /// fixed per repository and do not affect the structural walk, so they
     /// are not part of the key.)
     roots: BTreeSet<RootKey>,
-    /// Chunk sets computed per manifest, keyed by the manifest's map-root
-    /// keys — manifests sharing identical roots share one computation
-    /// (multi-version histories re-verify cheaply).
-    chunk_sets: std::collections::BTreeMap<Vec<RootKey>, Rc<BTreeSet<Hash>>>,
+    /// The internal nodes and the anchor trees read so far, for
+    /// [`check_anchor_completeness`]: a version costs reads only for those that
+    /// no earlier one had.
+    walker: ChunkWalker,
+    anchors: AnchorCache,
     /// Manifest blob hashes already fully checked. Sound to key on the blob
     /// hash alone: the manifest bytes fix every `(root hash, height)` pair
     /// it names. A shared *damaged* manifest is therefore attributed only to
@@ -401,7 +603,7 @@ impl<T> DecodedMap<T> {
         &mut self,
         map: &MapAt<'_>,
         decode: impl Fn(&[u8], &[u8]) -> Result<T, String>,
-        report: &mut FsckReport,
+        report: &mut Findings,
     ) -> bool {
         match self.checked.get(&root_key(map.root)) {
             Some(sound) => *sound,
@@ -414,7 +616,7 @@ impl<T> DecodedMap<T> {
         &mut self,
         map: &MapAt<'_>,
         decode: impl Fn(&[u8], &[u8]) -> Result<T, String>,
-        report: &mut FsckReport,
+        report: &mut Findings,
     ) -> Option<Rc<Vec<T>>> {
         let key = root_key(map.root);
         if let Some((last, entries)) = &self.last
@@ -448,7 +650,7 @@ struct MapAt<'a> {
 }
 
 impl MapAt<'_> {
-    fn undecodable(&self, detail: String, report: &mut FsckReport) {
+    fn undecodable(&self, detail: String, report: &mut Findings) {
         report.push(
             FindingKind::UndecodableRecord,
             self.origin,
@@ -459,15 +661,14 @@ impl MapAt<'_> {
 }
 
 /// Decode every entry of a structurally sound map. Unless this is a repeat of
-/// an earlier decode (`first_visit` false), report those that fail: the first
-/// [`crate::constraints::REPORT_LIMIT`] are named and the rest counted. A map
+/// an earlier decode (`first_visit` false), report those that fail. A map
 /// that cannot be read is reported either way, since the earlier decode did
 /// read it. Returns the entries that decode, and whether that is the whole map.
 fn decode_entries<T>(
     map: &MapAt<'_>,
     decode: impl Fn(&[u8], &[u8]) -> Result<T, String>,
     first_visit: bool,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) -> (Vec<T>, bool) {
     let mut entries = Vec::new();
     let items = map
@@ -481,7 +682,7 @@ fn decode_entries<T>(
             return (entries, false);
         }
     };
-    let mut faults = 0usize;
+    let mut sound = true;
     for item in items {
         let (key, value) = match item {
             Ok(item) => item,
@@ -494,21 +695,14 @@ fn decode_entries<T>(
         match decode(&key, &value) {
             Ok(entry) => entries.push(entry),
             Err(reason) => {
-                faults += 1;
-                if first_visit && faults <= crate::constraints::REPORT_LIMIT {
+                sound = false;
+                if first_visit {
                     map.undecodable(reason, report);
                 }
             }
         }
     }
-    if first_visit && faults > crate::constraints::REPORT_LIMIT {
-        let more = faults - crate::constraints::REPORT_LIMIT;
-        map.undecodable(
-            format!("… and {more} more entries that do not decode"),
-            report,
-        );
-    }
-    (entries, faults == 0)
+    (entries, sound)
 }
 
 /// The start of a key that does not decode, in hex.
@@ -621,14 +815,11 @@ pub fn check(repo: &Repository) -> Result<FsckReport, GraphError> {
     // graph must fsck only its OWN branches and tags, never the user's
     // code branches sharing the repository — reporting those as findings
     // is a bug even for a single co-tenant graph today.
-    let ns = repo.namespace();
-    check_store(
-        repo.store(),
-        ns.branch_prefix(),
-        ns.tag_prefix(),
-        ns.workspace_ref(),
-        ns.legacy_workspace_ref(),
-    )
+    let mut report = check_packs(repo.store());
+    let mut findings = Findings::default();
+    check_store(repo.store(), repo.namespace(), &mut findings)?;
+    report.findings.extend(findings.finish().findings);
+    Ok(report)
 }
 
 /// Verify the repository at `path` without first constructing a
@@ -654,6 +845,7 @@ pub fn check_path_graph(
     graph: Option<&str>,
 ) -> Result<FsckReport, GraphError> {
     let store = GitStore::open_discovering(path)?;
+    let mut report = check_packs(&store);
     // Resolve the namespace the way `open`/`open_graph` do, so a
     // damaged-workspace fsck of a co-tenant graph still scopes to that
     // graph. Without an explicit graph, a repository with a damaged marker
@@ -663,7 +855,7 @@ pub fn check_path_graph(
     let ns = match graph {
         Some(name) => {
             crate::repo::validate_graph_name(name)?;
-            crate::refns::GraphRefNamespace::co_tenant(name)
+            GraphRefNamespace::co_tenant(name)
         }
         None => match crate::repo::detect_namespace(&store) {
             Ok(ns) => ns,
@@ -674,7 +866,14 @@ pub fn check_path_graph(
             // refs/heads/* and reported the user's own commits as
             // findings.)
             Err(GraphError::MultipleGraphs { names }) => {
-                let mut report = FsckReport::default();
+                // Shared resources (the legacy shared workspace ref, the
+                // pre-split shared names, worktree anchors) are enumerated
+                // by every per-graph pass, so repeats are dropped before
+                // anything is counted (PR #288 review F2).
+                let mut findings = Findings {
+                    shared: Some(HashSet::new()),
+                    ..Findings::default()
+                };
                 for name in names {
                     // An invalid marker name must not abort the diagnostic
                     // (the acetone-zhp discipline, PR #288 review F1): name
@@ -682,41 +881,21 @@ pub fn check_path_graph(
                     // checking the valid graphs — partial coverage beats
                     // none, and the finding names the silence.
                     if crate::repo::validate_graph_name(&name).is_err() {
-                        report.push(
-                            FindingKind::Unverified,
+                        findings.not_checked(
+                            Severity::Advisory,
                             &Origin::Ref {
                                 reference: format!("{}{name}", crate::repo::GRAPHS_REF_PREFIX),
                             },
                             None,
-                            "graph marker has an invalid graph name; its \
-                             namespace was not checked"
+                            "graph marker has an invalid graph name; its namespace was not \
+                             checked"
                                 .to_owned(),
                         );
                         continue;
                     }
-                    let ns = crate::refns::GraphRefNamespace::co_tenant(&name);
-                    let one = check_store(
-                        &store,
-                        ns.branch_prefix(),
-                        ns.tag_prefix(),
-                        ns.workspace_ref(),
-                        ns.legacy_workspace_ref(),
-                    )?;
-                    report.findings.extend(one.findings);
+                    check_store(&store, &GraphRefNamespace::co_tenant(&name), &mut findings)?;
                 }
-                // Shared resources (the legacy shared workspace ref, the
-                // pre-split shared names, worktree anchors) are enumerated
-                // by every per-graph pass: drop byte-identical duplicates
-                // so counts are honest (PR #288 review F2).
-                let mut seen: Vec<Finding> = Vec::new();
-                report.findings.retain(|f| {
-                    if seen.contains(f) {
-                        false
-                    } else {
-                        seen.push(f.clone());
-                        true
-                    }
-                });
+                report.findings.extend(findings.finish().findings);
                 // Deliberate narrowing, documented (PR #288 review F4): an
                 // acetone namespace whose marker was hand-deleted is outside
                 // every graph's scope and is NOT walked here — matching the
@@ -729,43 +908,186 @@ pub fn check_path_graph(
             // wide standalone scope stays the safe direction for a
             // diagnostic — err towards checking too much, never too
             // little.
-            Err(_) => crate::refns::GraphRefNamespace::standalone(),
+            Err(_) => GraphRefNamespace::standalone(),
         },
     };
-    check_store(
-        &store,
-        ns.branch_prefix(),
-        ns.tag_prefix(),
-        ns.workspace_ref(),
-        ns.legacy_workspace_ref(),
-    )
+    if let Some(name) = graph
+        && !holds_graph_named(&store, name, &ns)?
+    {
+        return Err(GraphError::NoSuchGraph {
+            name: name.to_owned(),
+            available: crate::repo::list_graph_names(&store)?,
+        });
+    }
+    if graph.is_none() && report.findings.is_empty() && holds_no_graph(&store)? {
+        return Err(GraphError::NoWorkspace {
+            name: crate::repo::DEFAULT_WORKSPACE.to_owned(),
+        });
+    }
+    let mut findings = Findings::default();
+    check_store(&store, &ns, &mut findings)?;
+    report.findings.extend(findings.finish().findings);
+    Ok(report)
 }
+
+/// Whether anything of the graph called `name` is here: its marker, its
+/// `HEAD`, a workspace, a branch or a tag. A graph that has lost some of them
+/// is still checked. The workspace ref that every graph once shared does not
+/// count: it names no graph, and a standalone repository has it too.
+fn holds_graph_named(
+    store: &GitStore,
+    name: &str,
+    ns: &GraphRefNamespace,
+) -> Result<bool, GraphError> {
+    let marker = format!("{}{name}", crate::repo::GRAPHS_REF_PREFIX);
+    let refs = [marker.as_str(), ns.workspace_ref(), ns.head_ref()];
+    // One that cannot be read, or is symbolic, is there: the check reports it.
+    if refs
+        .into_iter()
+        .any(|reference| !matches!(store.read_ref(reference), Ok(None)))
+    {
+        return Ok(true);
+    }
+    for prefix in [ns.branch_prefix(), ns.tag_prefix()] {
+        if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether this is a repository acetone has nothing to do with: none of
+/// acetone's own refs, and no graph at `HEAD` or at any branch or tag.
+/// Anything unreadable counts as a graph, so that the check runs and reports
+/// it.
+pub(crate) fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
+    for prefix in ["refs/acetone/", "refs/worktree/acetone/"] {
+        if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    // A clone may have a detached HEAD and no branch or tag at all.
+    let mut tips = match store.head_commit_id("HEAD") {
+        Ok(head) => Vec::from_iter(head),
+        Err(_) => return Ok(false),
+    };
+    for prefix in ["refs/heads/", "refs/tags/"] {
+        tips.extend(store.list_refs(prefix)?.into_iter().map(|(_, tip)| tip));
+        for (_, target) in store.list_symbolic_refs(prefix)? {
+            match store.read_ref(&target) {
+                Ok(Some(tip)) => tips.push(tip),
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(tips.iter().all(|tip| {
+        store.peel_tag(tip).is_ok_and(|object| {
+            store.is_commit_without_graph(&object)
+                // Git lets a tag name a file or a directory.
+                || matches!(
+                    store.read_commit(&object),
+                    Err(StoreError::WrongObjectKind { actual, .. })
+                        if actual == "blob" || actual == "tree"
+                )
+        })
+    }))
+}
+
+/// How much of the chunks read `fsck` keeps in memory. Each version is read
+/// several times, once for each check, and shares most of its chunks with the
+/// version before.
+const READ_CACHE_BYTES: usize = 64 << 20;
 
 /// The store-level fsck used by both [`check`] and [`check_path`]. It needs only
 /// the chunk/ref/commit store — never a decoded workspace manifest — so it is
-/// robust to a damaged workspace. `branch_prefix`/`tag_prefix` scope the
-/// commit-tip walk to one graph's namespace (acetone-j6ui).
+/// robust to a damaged workspace. `ns` scopes it to one graph (acetone-j6ui).
 fn check_store(
     store: &GitStore,
-    branch_prefix: &str,
-    tag_prefix: &str,
-    workspace_ref: &str,
-    legacy_workspace_ref: Option<&str>,
-) -> Result<FsckReport, GraphError> {
+    ns: &GraphRefNamespace,
+    report: &mut Findings,
+) -> Result<(), GraphError> {
     // Every object body read below is compared with its address.
-    let store = &store.verifying_reads();
-    let mut report = FsckReport::default();
+    let store = &store.verifying_reads().remembering_reads(READ_CACHE_BYTES);
     let mut verified = Verified::default();
     check_workspaces(
         store,
-        workspace_ref,
-        legacy_workspace_ref,
+        ns.workspace_ref(),
+        ns.legacy_workspace_ref(),
         &mut verified,
-        &mut report,
+        report,
     )?;
-    check_commit_tips(store, branch_prefix, false, &mut verified, &mut report)?;
-    check_commit_tips(store, tag_prefix, true, &mut verified, &mut report)?;
-    Ok(report)
+    // A detached HEAD may be all that leads to its commit. One at a commit
+    // that holds no graph is somebody's code, beside a graph on a branch.
+    let head = ns.head_ref();
+    let checked_out = store
+        .read_head(head)
+        .and_then(|branch| Ok((branch, store.head_commit_id(head)?)));
+    let detached = match checked_out {
+        Ok((None, Some(at))) if !store.is_commit_without_graph(&at) => Some((head.to_owned(), at)),
+        Ok(_) => None,
+        // The branches and tags are checked all the same.
+        Err(err) => {
+            report.not_checked(
+                Severity::Error,
+                &Origin::Ref {
+                    reference: head.to_owned(),
+                },
+                None,
+                format!("what is checked out cannot be read: {err}"),
+            );
+            None
+        }
+    };
+    let (branches, tags) = (ns.branch_prefix(), ns.tag_prefix());
+    check_commit_tips(store, branches, detached, false, &mut verified, report)?;
+    check_commit_tips(store, tags, None, true, &mut verified, report)?;
+    Ok(())
+}
+
+/// Check the pack files, before anything is read through them: a damaged one
+/// makes sound objects look missing.
+fn check_packs(store: &GitStore) -> FsckReport {
+    let mut report = Findings::default();
+    let faults = match store.check_packs() {
+        Ok(faults) => faults,
+        Err(err) => {
+            let origin = Origin::File {
+                path: store.common_dir().join("objects").join("pack"),
+            };
+            report.not_checked(
+                Severity::Error,
+                &origin,
+                None,
+                format!("the pack files were not checked: {err}"),
+            );
+            return report.finish();
+        }
+    };
+    for fault in faults {
+        let origin = Origin::File { path: fault.path };
+        match fault.kind {
+            PackFaultKind::Damaged => report.push(
+                FindingKind::PackFile,
+                &origin,
+                None,
+                format!(
+                    "{}; objects in this pack may be reported missing or corrupt below",
+                    fault.reason
+                ),
+            ),
+            PackFaultKind::NoIndex => report.not_checked(
+                Severity::Advisory,
+                &origin,
+                None,
+                format!(
+                    "{}. Harmless unless something is reported missing below; \
+                     `git index-pack` on the file makes the index",
+                    fault.reason
+                ),
+            ),
+        }
+    }
+    report.finish()
 }
 
 /// Verify every workspace manifest. Workspace refs point straight at a
@@ -786,7 +1108,7 @@ fn check_workspaces(
     workspace_ref: &str,
     legacy_workspace_ref: Option<&str>,
     verified: &mut Verified,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) -> Result<(), GraphError> {
     let mut refs: Vec<(String, Hash)> = store.list_refs(WORKSPACE_REF_PREFIX)?;
     // Symbolic workspace refs are invisible to list_refs (acetone-5lo):
@@ -960,7 +1282,7 @@ fn push_resolved_symref(
     target: &str,
     failure_kind: FindingKind,
     refs: &mut Vec<(String, Hash)>,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
     match store.resolve_symref(&reference) {
         Ok(Some(hash)) => refs.push((reference, hash)),
@@ -971,7 +1293,7 @@ fn push_resolved_symref(
                 &origin,
                 None,
                 format!(
-                    "symbolic ref (-> {target}) resolves to no object (dangling or \
+                    "symbolic ref (-> {target:?}) resolves to no object (dangling or \
                      unborn), so there is nothing to verify"
                 ),
             );
@@ -1000,9 +1322,10 @@ fn push_resolved_symref(
 fn check_commit_tips(
     store: &GitStore,
     prefix: &str,
+    also: Option<(String, Hash)>,
     is_tag: bool,
     verified: &mut Verified,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) -> Result<(), GraphError> {
     let mut tips: Vec<(String, Hash)> = store.list_refs(prefix)?;
     for (reference, target) in store.list_symbolic_refs(prefix)? {
@@ -1015,6 +1338,7 @@ fn check_commit_tips(
             report,
         );
     }
+    tips.extend(also);
     let mut seen = BTreeSet::new();
     for (reference, tip) in tips {
         let mut stack = vec![(tip, true)];
@@ -1067,7 +1391,7 @@ fn check_commit_tips(
                             &origin,
                             None,
                             format!(
-                                "{reference} is an annotated tag that could not be peeled: {err}"
+                                "{reference:?} is an annotated tag that could not be peeled: {err}"
                             ),
                         ),
                     }
@@ -1102,25 +1426,22 @@ enum AnchorSource<'a> {
 /// reaches must appear in the commit's `.acetone/chunks/` anchor tree —
 /// otherwise the version verifies clean today but a foreign `git gc`
 /// may prune the unanchored chunks later (the clean-now-gone-later
-/// class). Chunk sets are cached by the manifest's map-root keys, so a
-/// multi-version history sharing manifests re-verifies cheaply.
+/// class).
 fn check_anchor_completeness(
     store: &GitStore,
     origin: &Origin,
     source: AnchorSource,
     manifest_bytes: &[u8],
     verified: &mut Verified,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
     // An undecodable manifest was already reported by `check_manifest`.
     let Ok(manifest) = Manifest::decode(manifest_bytes) else {
         return;
     };
-    // The key must cover EVERY map manifest_chunk_set walks — the
-    // conflicts map included (a foreign-written commit may carry one;
-    // omitting it let manifests differing only in conflicts share a
-    // cached chunk set, poisoning both polarities — PR #211 review).
-    let mut root_keys: Vec<RootKey> = [
+    // Every map the manifest names, the conflicts included (a foreign-written
+    // commit may carry one).
+    let maps = [
         &manifest.schema,
         &manifest.nodes,
         &manifest.edges_fwd,
@@ -1128,48 +1449,45 @@ fn check_anchor_completeness(
     ]
     .into_iter()
     .chain(manifest.indexes.values())
-    .chain(manifest.conflicts.iter())
-    .map(root_key)
-    .collect();
-    root_keys.sort();
-    let chunks = match verified.chunk_sets.get(&root_keys) {
-        Some(chunks) => Rc::clone(chunks),
-        None => {
-            let set = match crate::repo::manifest_chunk_set(store, &manifest) {
-                Ok(set) => Rc::new(set.into_iter().collect::<BTreeSet<Hash>>()),
-                Err(err) => {
-                    // The manifest walk reports every stable failure
-                    // class; this arm is reachable only on a mid-run
-                    // store change (e.g. concurrent gc). fsck must not
-                    // stay silent either way (PR #211 review).
-                    report.push(
-                        FindingKind::Unverified,
-                        origin,
-                        None,
-                        format!("anchor completeness could not be computed: {err}"),
-                    );
-                    return;
-                }
+    .chain(manifest.conflicts.iter());
+    let mut chunks = HashSet::new();
+    for map_root in maps.clone() {
+        let walked = map_root
+            .to_root(manifest.chunk_params)
+            .and_then(|root| verified.walker.collect(store, &root, &mut chunks));
+        if let Err(err) = walked {
+            // A damaged map has its own finding. If every map was sound a
+            // moment ago, nothing else says that this check did not run.
+            let severity = if maps
+                .into_iter()
+                .all(|m| verified.roots.contains(&root_key(m)))
+            {
+                Severity::Error
+            } else {
+                Severity::Advisory
             };
-            verified
-                .chunk_sets
-                .insert(root_keys.clone(), Rc::clone(&set));
-            set
+            report.not_checked(
+                severity,
+                origin,
+                None,
+                format!("anchor completeness could not be computed: {err}"),
+            );
+            return;
         }
+    }
+    let unreadable = |err: &StoreError, report: &mut Findings| {
+        report.push(
+            FindingKind::AnchorIncomplete,
+            origin,
+            None,
+            format!("anchor tree is unreadable: {err}"),
+        );
     };
-    let (anchors, shape_note): (BTreeSet<Hash>, Option<&WorkspaceAnchors>) = match &source {
-        AnchorSource::Commit(commit) => match store.commit_anchors(commit) {
-            Ok(Some(anchors)) => (anchors, None),
-            Ok(None) => (BTreeSet::new(), None),
-            Err(err) => {
-                report.push(
-                    FindingKind::AnchorIncomplete,
-                    origin,
-                    None,
-                    format!("anchor tree is unreadable: {err}"),
-                );
-                return;
-            }
+    let (anchors, shape_note): (HashSet<Hash>, Option<&WorkspaceAnchors>) = match &source {
+        AnchorSource::Commit(commit) => match store.commit_anchors(commit, &mut verified.anchors) {
+            Ok(Some(anchors)) => (anchors.iter().collect(), None),
+            Ok(None) => (HashSet::new(), None),
+            Err(err) => return unreadable(&err, report),
         },
         AnchorSource::Workspace {
             shape,
@@ -1177,18 +1495,10 @@ fn check_anchor_completeness(
             legacy_shared,
         } => {
             let (mut own, note) = match shape {
-                Ok(WorkspaceAnchors::Anchored(set)) => (set.clone(), None),
+                Ok(WorkspaceAnchors::Anchored(set)) => (set.iter().copied().collect(), None),
                 Ok(shape @ WorkspaceAnchors::PreHuoBlob)
-                | Ok(shape @ WorkspaceAnchors::TreeUnanchored) => (BTreeSet::new(), Some(shape)),
-                Err(err) => {
-                    report.push(
-                        FindingKind::AnchorIncomplete,
-                        origin,
-                        None,
-                        format!("anchor tree is unreadable: {err}"),
-                    );
-                    return;
-                }
+                | Ok(shape @ WorkspaceAnchors::TreeUnanchored) => (HashSet::new(), Some(shape)),
+                Err(err) => return unreadable(err, report),
             };
             // Only the un-upgradable legacy shape borrows durability from
             // live peers (ADR-0063); every live workspace anchors its own.
@@ -1198,10 +1508,11 @@ fn check_anchor_completeness(
             (own, note)
         }
     };
-    let missing: Vec<&Hash> = chunks.difference(&anchors).collect();
+    let mut missing: Vec<&Hash> = chunks.difference(&anchors).collect();
     if missing.is_empty() {
         return;
     }
+    missing.sort();
     let sample: Vec<String> = missing.iter().take(3).map(|h| h.to_hex()).collect();
     let detail = match (&source, shape_note) {
         (
@@ -1233,14 +1544,16 @@ fn check_anchor_completeness(
         ),
         (AnchorSource::Workspace { .. }, _) => format!(
             "{} of {} reachable chunk(s) are not anchored in the workspace tree's chunks/ \
-             (nor any other worktree's) and would not survive a foreign git gc (e.g. {})",
+             (nor any other worktree's) and would not survive a foreign git gc (e.g. {}) — \
+             `acetone reindex` rebuilds them",
             missing.len(),
             chunks.len(),
             sample.join(", "),
         ),
         (AnchorSource::Commit(_), _) => format!(
             "{} of {} reachable chunk(s) are not anchored in the commit's chunks/ tree and \
-             would not survive a foreign git gc (e.g. {})",
+             would not survive a foreign git gc (e.g. {}) — `acetone migrate` anchors them, \
+             in a new commit",
             missing.len(),
             chunks.len(),
             sample.join(", "),
@@ -1257,7 +1570,7 @@ fn check_manifest(
     hash: Hash,
     bytes: &[u8],
     verified: &mut Verified,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
     if !verified.manifests.insert(hash) {
         return;
@@ -1361,6 +1674,40 @@ fn check_manifest(
     let edges_decode = fwd_ok && verified.edges.check(&edges_map, decode_edge, report);
     let rev_map = at(MapId::EdgesRev, &manifest.edges_rev);
     let rev_decodes = rev_ok && verified.edges_rev.check(&rev_map, decode_edge_rev, report);
+
+    // Say what the damage above keeps from being checked.
+    let mut skipped: Vec<String> = Vec::new();
+    for (runs, what) in [
+        (edges_decode && rev_decodes, "reverse edges"),
+        (nodes_decode && edges_decode, "relationship end nodes"),
+        (nodes_decode && schema_decodes, "indexes"),
+        (nodes_decode && schema_decodes, "node constraints and keys"),
+        (edges_decode && schema_decodes, "relationship types"),
+        (nodes_ok, "canonical form of nodes"),
+        (fwd_ok, "canonical form of edges_fwd"),
+    ] {
+        if !runs {
+            skipped.push(what.to_owned());
+        }
+    }
+    if nodes_decode && schema_decodes {
+        let unsound = manifest
+            .indexes
+            .keys()
+            .filter(|n| !sound_indexes.contains(n));
+        skipped.extend(unsound.map(|name| format!("index {name:?}")));
+    }
+    if !skipped.is_empty() {
+        report.not_checked(
+            Severity::Advisory,
+            origin,
+            None,
+            format!(
+                "not checked, because of damage to a map they need: {}",
+                skipped.join(", ")
+            ),
+        );
+    }
 
     // Only compare the edge maps when both are sound: otherwise the damage has
     // already been reported. Memoised by the inputs
@@ -1483,6 +1830,7 @@ fn check_manifest(
     {
         check_declared_keys(origin, &schema, &nodes, report);
         check_constraint_violations(origin, &schema, &nodes, report);
+        check_declared_floats(origin, &schema, &nodes, &[], report);
     }
     // The same for the declared property types of relationships.
     if schema_decodes
@@ -1494,6 +1842,7 @@ fn check_manifest(
         && let Some(edges) = verified.edges.entries(&edges_map, decode_edge, report)
     {
         check_relationship_types(origin, &schema, &edges, report);
+        check_declared_floats(origin, &schema, &[], &edges, report);
     }
 
     // History-independence spot-checks (spec §7, Invariant #1): the primary
@@ -1532,27 +1881,35 @@ const REINDEX_HINT: &str = "run `acetone reindex` (and `acetone migrate` for com
 /// Verify a map's stored root is the canonical prolly tree for its contents:
 /// scan what it holds, work out the root a fresh build would have, and
 /// compare. A mismatch is a history-independence violation (Invariant #1) —
-/// the tree was not built canonically (damage or a foreign writer). Returns
-/// silently on a read error (verify_map has already reported the structural
-/// fault). Nothing is written, and nothing but the current chunk of each
-/// level is held.
+/// the tree was not built canonically (damage or a foreign writer).
+///
+/// The walk before this found the tree sound, so a failure to read it here is
+/// an error of its own: the check did not run. Nothing is written, and nothing
+/// but the current chunk of each level is held.
 fn check_canonical(
     store: &GitStore,
     params: ChunkParams,
     map_root: &MapRoot,
     map_id: MapId,
     origin: &Origin,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
-    let Ok(root) = map_root.to_root(params) else {
-        return;
-    };
-    let Ok(rebuilt) =
+    let rebuilt = map_root.to_root(params).and_then(|root| {
         scan(store, &root, ..).and_then(|items| build_sorted(&store.chunk_hasher(), params, items))
-    else {
-        return;
+    });
+    let rebuilt = match rebuilt {
+        Ok(rebuilt) => rebuilt,
+        Err(err) => {
+            report.not_checked(
+                Severity::Error,
+                origin,
+                Some(map_id),
+                format!("not checked for canonical form: {err}"),
+            );
+            return;
+        }
     };
-    if rebuilt.hash() != root.hash() {
+    if rebuilt.hash() != map_root.hash {
         report.push(
             FindingKind::HistoryIndependence,
             origin,
@@ -1626,7 +1983,7 @@ fn check_index_consistency(
     map: &MapAt<'_>,
     name: &str,
     expected: Option<Vec<Vec<u8>>>,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
     let fault = match expected {
         None => format!("index {name:?} has a map but no schema declaration; {REINDEX_HINT}"),
@@ -1649,12 +2006,12 @@ fn check_index_consistency(
 /// Advisory check that every node agrees with the key its label declares
 /// (ADR-0094), using the check a save does. A save has refused such a node only
 /// since then, so an older repository may hold one, and its reads and matches
-/// disagree about the property. Bounded as the constraint check below is.
+/// disagree about the property.
 fn check_declared_keys(
     origin: &Origin,
     schema: &[SchemaEntry],
     node_list: &[(NodeKey, NodeRecord)],
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
     let labels: std::collections::BTreeMap<_, _> = schema
         .iter()
@@ -1663,43 +2020,101 @@ fn check_declared_keys(
             _ => None,
         })
         .collect();
-    let mut found = node_list.iter().filter_map(|(key, record)| {
+    let found = node_list.iter().filter_map(|(key, record)| {
         crate::constraints::key_contradiction(key, record, labels.get(key.label())?)
     });
     let remedy = match origin {
         Origin::Commit { .. } => "a commit cannot be corrected, only a later one",
         _ => "replace the node",
     };
-    for why in found.by_ref().take(crate::constraints::REPORT_LIMIT) {
-        report.push(
+    for why in found {
+        report.add(
+            FindingKind::ConstraintViolation.severity(),
             FindingKind::ConstraintViolation,
             origin,
             Some(MapId::Nodes),
-            format!("node contradicts its label's key: {why}; {remedy}"),
+            None,
+            || format!("node contradicts its label's key: {why}; {remedy}"),
         );
     }
-    let more = found.count();
-    if more > 0 {
-        report.push(
-            FindingKind::ConstraintViolation,
-            origin,
-            Some(MapId::Nodes),
-            format!("… and {more} more node(s) that contradict their label's key"),
-        );
+}
+
+/// Advisory check that no integer is stored where the schema declares a float
+/// (ADR-0116). Writes stored them before that; reads find them still, but an
+/// integer in a key prints and exports as another key than the float.
+fn check_declared_floats(
+    origin: &Origin,
+    schema: &[SchemaEntry],
+    node_list: &[(NodeKey, NodeRecord)],
+    edge_list: &[(EdgeKey, EdgeRecord)],
+    report: &mut Findings,
+) {
+    let mut labels = std::collections::BTreeMap::new();
+    let mut rel_types = std::collections::BTreeMap::new();
+    for entry in schema {
+        match entry {
+            SchemaEntry::Label { name, def } if !def.types().is_empty() => {
+                labels.insert(name.as_str(), def);
+            }
+            SchemaEntry::RelType { name, def } if !def.types().is_empty() => {
+                rel_types.insert(name.as_str(), def);
+            }
+            _ => {}
+        }
+    }
+    let mut found = |map: MapId, what: String, held: Vec<(String, i64, bool)>, of_key: &str| {
+        for (property, integer, in_key) in held {
+            report.add(
+                Severity::Advisory,
+                FindingKind::ConstraintViolation,
+                origin,
+                Some(map.clone()),
+                None,
+                || {
+                    let remedy = match (origin, in_key) {
+                        (Origin::Commit { .. }, _) => {
+                            "a commit cannot be corrected, only a later one"
+                        }
+                        _ if equal_number(&Value::Int(integer)).is_none() => {
+                            "no float equals it, so give it another value or declare the type int"
+                        }
+                        (_, true) => of_key,
+                        (_, false) => "set it again",
+                    };
+                    format!(
+                        "{what} property {} is declared float but holds the integer {integer}; \
+                         {remedy}",
+                        display::format_label(&property),
+                    )
+                },
+            );
+        }
+    };
+    for (key, record) in node_list {
+        if let Some(def) = labels.get(key.label()) {
+            let held = crate::floats::integers_in_node(key, record, def);
+            let what = format!("node {}", display::format_node_key(key));
+            found(MapId::Nodes, what, held, "rekey it to the float");
+        }
+    }
+    for (key, record) in edge_list {
+        if let Some(def) = rel_types.get(key.rtype()) {
+            let held = crate::floats::integers_in_edge(key, record, def);
+            let what = format!("relationship {}", display::format_edge_key(key));
+            let remedy = "delete it and create it again";
+            found(MapId::EdgesFwd, what, held, remedy);
+        }
     }
 }
 
 /// Advisory check that every node satisfies its label's declared existence
 /// and UNIQUE constraints (spec §2), using the same checker the import and
-/// declare-label paths enforce with (acetone-9gw). Reporting is bounded: the
-/// first [`crate::constraints::REPORT_LIMIT`] violations are named
-/// individually, the remainder summarised in one finding, so a badly
-/// violating repository cannot flood the report.
+/// declare-label paths enforce with (acetone-9gw).
 fn check_constraint_violations(
     origin: &Origin,
     schema: &[SchemaEntry],
     node_list: &[(NodeKey, NodeRecord)],
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
     // Only labels that declare a constraint, and below only their nodes: the
     // checker needs a copy of each node it looks at.
@@ -1733,95 +2148,121 @@ fn check_constraint_violations(
         if !labels.contains_key(key.label()) {
             continue;
         }
-        let Ok(encoded) = key.encode() else {
-            continue;
-        };
-        nodes.insert(encoded, (key.clone(), record.clone()));
+        match key.encode() {
+            Ok(encoded) => {
+                nodes.insert(encoded, (key.clone(), record.clone()));
+            }
+            Err(err) => return constraints_not_checked(origin, &err, report),
+        }
     }
-    let Ok(violations) = crate::constraints::check_nodes(&labels, &nodes, None) else {
-        return;
+    let violations = match crate::constraints::check_nodes(&labels, &nodes, None) {
+        Ok(violations) => violations,
+        Err(err) => return constraints_not_checked(origin, &err, report),
     };
-    let total = violations.len();
-    for violation in violations.iter().take(crate::constraints::REPORT_LIMIT) {
-        report.push(
+    for violation in &violations {
+        report.add(
+            Severity::Advisory,
             FindingKind::ConstraintViolation,
             origin,
             Some(MapId::Nodes),
-            violation.to_string(),
-        );
-    }
-    if total > crate::constraints::REPORT_LIMIT {
-        report.push(
-            FindingKind::ConstraintViolation,
-            origin,
-            Some(MapId::Nodes),
-            format!(
-                "… and {} more constraint violation(s)",
-                total - crate::constraints::REPORT_LIMIT
-            ),
+            None,
+            || violation.to_string(),
         );
     }
 }
 
+fn constraints_not_checked(origin: &Origin, err: &dyn fmt::Display, report: &mut Findings) {
+    report.not_checked(
+        Severity::Error,
+        origin,
+        Some(MapId::Nodes),
+        format!("declared constraints were not checked: {err}"),
+    );
+}
+
 /// The same advisory for relationships (acetone-7qw.12): every one holds values
-/// of its type's declared property types. `fsck` is the detector for manifests
+/// of its type's declared property types, and a value of the discriminator if
+/// its type declares one (acetone-d5is.17). `fsck` is the detector for manifests
 /// assembled outside a transaction (spec §2/§10 — a FormatTransform, or a
 /// repository written before enforcement).
 fn check_relationship_types(
     origin: &Origin,
     schema: &[SchemaEntry],
     edge_list: &[(EdgeKey, EdgeRecord)],
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
-    let typed: std::collections::BTreeMap<_, _> = schema
+    let judged: std::collections::BTreeMap<_, _> = schema
         .iter()
         .filter_map(|entry| match entry {
-            SchemaEntry::RelType { name, def } if !def.types().is_empty() => {
+            SchemaEntry::RelType { name, def }
+                if !def.types().is_empty() || def.discriminator().is_some() =>
+            {
                 Some((name.as_str(), def))
             }
             _ => None,
         })
         .collect();
-    if typed.is_empty() {
+    if judged.is_empty() {
         return;
     }
-    let mut reported = 0usize;
-    let mut total = 0usize;
+    let committed = matches!(origin, Origin::Commit { .. });
     for (key, record) in edge_list {
-        let Some(def) = typed.get(key.rtype()) else {
+        let Some(def) = judged.get(key.rtype()) else {
             continue;
         };
+        // Written before `import` and `put-edge` asked for one. An import may
+        // have left the value in the record. A read shows the key's null in its
+        // place, so say what it is: a repair by query would lose it.
+        if let Some(name) = def.discriminator()
+            && matches!(key.disc(), Value::Null)
+        {
+            report.add(
+                Severity::Advisory,
+                FindingKind::ConstraintViolation,
+                origin,
+                Some(MapId::EdgesFwd),
+                None,
+                || {
+                    let held = match record.properties().get(name) {
+                        None | Some(Value::Null) => String::new(),
+                        Some(value) => format!(
+                            " (it holds {} as a property, which a query shows as null)",
+                            acetone_model::display::format_value(value)
+                        ),
+                    };
+                    let remedy = match (committed, held.is_empty()) {
+                        (true, _) => "a commit cannot be corrected, only a later one",
+                        (false, true) => "delete it and create it again with one",
+                        (false, false) => "delete it and create it again with that value",
+                    };
+                    format!(
+                        "relationship {} has no value for {name:?}, the discriminator its \
+                         type declares{held}; {remedy}",
+                        acetone_model::display::format_edge_key(key),
+                    )
+                },
+            );
+        }
         for (property, declared, actual) in
             crate::constraints::rel_type_violations(key, record, def)
         {
-            total += 1;
-            if reported < crate::constraints::REPORT_LIMIT {
-                reported += 1;
-                report.push(
-                    FindingKind::ConstraintViolation,
-                    origin,
-                    Some(MapId::EdgesFwd),
+            report.add(
+                Severity::Advisory,
+                FindingKind::ConstraintViolation,
+                origin,
+                Some(MapId::EdgesFwd),
+                None,
+                || {
                     format!(
                         "relationship {} property {} is declared {} but holds a {} value",
                         display::format_edge_key(key),
                         display::format_label(&property),
                         declared.as_str(),
                         actual.as_str()
-                    ),
-                );
-            }
+                    )
+                },
+            );
         }
-    }
-    if total > reported {
-        report.push(
-            FindingKind::ConstraintViolation,
-            origin,
-            Some(MapId::EdgesFwd),
-            format!(
-                "… and {} more relationship type violation(s)",
-                total - reported
-            ),
-        );
     }
 }
 
@@ -1836,7 +2277,7 @@ fn verify_map(
     map_root: &MapRoot,
     manifest: &Manifest,
     verified: &mut Verified,
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) -> bool {
     let root_key = (map_root.hash, map_root.height);
     if verified.roots.contains(&root_key) {
@@ -1864,14 +2305,14 @@ fn verify_map(
             ChunkFaultKind::Missing => FindingKind::MissingChunk,
             ChunkFaultKind::Corrupt => FindingKind::CorruptChunk,
         };
-        report.findings.push(Finding {
-            severity: kind.severity(),
+        report.add(
+            kind.severity(),
             kind,
-            origin: origin.clone(),
-            map: Some(map.clone()),
-            chunk: Some(fault.hash),
-            detail: fault.reason,
-        });
+            origin,
+            Some(map.clone()),
+            Some(fault.hash),
+            || fault.reason,
+        );
     }
     false
 }
@@ -1884,42 +2325,53 @@ fn check_referential_integrity(
     origin: &Origin,
     nodes: &[(NodeKey, NodeRecord)],
     edges: &[(EdgeKey, EdgeRecord)],
-    report: &mut FsckReport,
+    report: &mut Findings,
 ) {
-    let present: BTreeSet<Vec<u8>> = nodes
-        .iter()
-        .filter_map(|(key, _)| key.encode().ok())
-        .collect();
-    for (edge, _) in edges {
-        for (role, endpoint) in [("source", edge.src()), ("target", edge.dst())] {
-            let Ok(enc) = endpoint.encode() else { continue };
-            if !present.contains(&enc) {
-                report.push(
+    let checked = (|| {
+        let present: HashSet<Vec<u8>> = nodes
+            .iter()
+            .map(|(key, _)| key.encode())
+            .collect::<Result<_, _>>()?;
+        for (edge, _) in edges {
+            for (role, endpoint) in [("source", edge.src()), ("target", edge.dst())] {
+                if present.contains(&endpoint.encode()?) {
+                    continue;
+                }
+                report.add(
+                    Severity::Error,
                     FindingKind::DanglingEdge,
                     origin,
                     Some(MapId::EdgesFwd),
-                    format!(
-                        "edge :{} from {}{:?} to {}{:?} has no {} node",
-                        edge.rtype(),
-                        edge.src().label(),
-                        edge.src().key(),
-                        edge.dst().label(),
-                        edge.dst().key(),
-                        role,
-                    ),
+                    None,
+                    || {
+                        format!(
+                            "edge :{} from {}{:?} to {}{:?} has no {} node",
+                            edge.rtype(),
+                            edge.src().label(),
+                            edge.src().key(),
+                            edge.dst().label(),
+                            edge.dst().key(),
+                            role,
+                        )
+                    },
                 );
             }
         }
+        Ok::<(), GraphError>(())
+    })();
+    if let Err(err) = checked {
+        report.not_checked(
+            Severity::Error,
+            origin,
+            Some(MapId::EdgesFwd),
+            format!("not every relationship was checked for its end nodes: {err}"),
+        );
     }
 }
 
 /// The reverse edge map must be the one `edges_fwd` implies (spec §3.3,
 /// Invariant #5): one key-only entry per forward edge.
-fn check_edge_symmetry(
-    map: &MapAt<'_>,
-    forward: &[(EdgeKey, EdgeRecord)],
-    report: &mut FsckReport,
-) {
+fn check_edge_symmetry(map: &MapAt<'_>, forward: &[(EdgeKey, EdgeRecord)], report: &mut Findings) {
     let expected: Result<Vec<_>, _> = forward.iter().map(|(key, _)| key.encode_rev()).collect();
     let fault = expected
         .map_err(GraphError::from)
@@ -1937,4 +2389,132 @@ fn check_edge_symmetry(
         Some(map.id.clone()),
         detail,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The walk before the comparison found the tree sound. If it cannot be
+    /// read now, no other finding says so, and the run must not pass.
+    #[test]
+    fn a_comparison_that_cannot_run_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(dir.path()).expect("store");
+        let absent = MapRoot {
+            hash: Hash::from_hex(&"5".repeat(40)).expect("hash"),
+            height: 1,
+        };
+        let origin = Origin::Ref {
+            reference: "refs/heads/main".into(),
+        };
+        let mut report = Findings::default();
+        let params = ChunkParams::default();
+        check_canonical(&store, params, &absent, MapId::Nodes, &origin, &mut report);
+        let report = report.finish();
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].kind, FindingKind::Unverified);
+        assert!(report.has_errors());
+    }
+
+    fn origin() -> Origin {
+        Origin::Ref {
+            reference: "refs/heads/main".into(),
+        }
+    }
+
+    /// The one finding of `report`, which must be `Unverified`.
+    fn only_unverified(report: Findings) -> Finding {
+        let mut findings = report.finish().findings;
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::Unverified);
+        findings.remove(0)
+    }
+
+    /// If a map cannot be walked for its anchors, that is an advisory beside a
+    /// map already found damaged and an error when every map was sound.
+    #[test]
+    fn anchors_that_cannot_be_compared_are_an_error_unless_the_damage_is_known() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(dir.path()).expect("store");
+        let absent = MapRoot {
+            hash: Hash::from_hex(&"5".repeat(40)).expect("hash"),
+            // Taller than one chunk: a leaf need not be read to be anchored.
+            height: 2,
+        };
+        let manifest = Manifest {
+            chunk_params: ChunkParams::default(),
+            schema: absent,
+            nodes: absent,
+            edges_fwd: absent,
+            edges_rev: absent,
+            indexes: Default::default(),
+            conflicts: None,
+        };
+        let bytes = manifest.encode();
+        let commit = absent.hash;
+        for (sound, severity) in [(false, Severity::Advisory), (true, Severity::Error)] {
+            let mut verified = Verified::default();
+            if sound {
+                verified.roots.insert(root_key(&absent));
+            }
+            let mut report = Findings::default();
+            let source = AnchorSource::Commit(commit);
+            check_anchor_completeness(
+                &store,
+                &origin(),
+                source,
+                &bytes,
+                &mut verified,
+                &mut report,
+            );
+            assert_eq!(only_unverified(report).severity, severity);
+        }
+    }
+
+    /// If the pack files cannot be listed, the run must not pass.
+    #[test]
+    fn packs_that_cannot_be_listed_are_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(dir.path()).expect("store");
+        let packs = store.common_dir().join("objects").join("pack");
+        std::fs::remove_dir_all(&packs).expect("remove");
+        std::fs::write(&packs, "not a directory").expect("write");
+        let findings = check_packs(&store).findings;
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::Unverified);
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert_eq!(findings[0].origin, Origin::File { path: packs });
+    }
+
+    /// No stored key decodes to one that cannot be encoded again, so these two
+    /// only guard against a later change to the encoding.
+    #[test]
+    fn nodes_and_relationships_whose_keys_cannot_be_compared_are_an_error() {
+        // A time of day past midnight.
+        let late = acetone_model::Time { nanos: u64::MAX };
+        let bad = NodeKey::new("L", vec![Value::Time(late)]).expect("key");
+        let node = [(bad.clone(), NodeRecord::new([], Default::default()))];
+
+        let def = acetone_model::schema::LabelDef::new(
+            vec!["k".into()],
+            Default::default(),
+            vec!["p".into()],
+            Vec::new(),
+        )
+        .expect("label");
+        let schema = [SchemaEntry::Label {
+            name: "L".into(),
+            def,
+        }];
+        let mut report = Findings::default();
+        check_constraint_violations(&origin(), &schema, &node, &mut report);
+        assert_eq!(only_unverified(report).severity, Severity::Error);
+
+        let edge = EdgeKey::new(bad.clone(), "R", bad, Value::Null).expect("edge");
+        let edges = [(edge, EdgeRecord::default())];
+        let mut report = Findings::default();
+        check_referential_integrity(&origin(), &[], &edges, &mut report);
+        assert_eq!(only_unverified(report).severity, Severity::Error);
+    }
 }

@@ -95,11 +95,18 @@ fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
             .success()
     );
     assert!(
-        acetone(&repo, &["put-node", "Doc", "d1", "--prop", "title=\"one\""])
+        acetone(
+            &repo,
+            &["put-node", "Doc", "'d1'", "--prop", "title=\"one\""]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        acetone(&repo, &["put-node", "Doc", "'d2'"])
             .status
             .success()
     );
-    assert!(acetone(&repo, &["put-node", "Doc", "d2"]).status.success());
     repo
 }
 
@@ -185,12 +192,14 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
     let frame = read_frame(&mut s);
     assert_eq!(frame["error"]["kind"], "unknown-verb", "{frame}");
 
-    // An over-cap frame is refused at the framing layer: the daemon drops
-    // the connection rather than allocating.
+    // An over-cap frame is refused at the framing layer: the daemon says so
+    // and drops the connection rather than allocating.
     let mut s3 = UnixStream::connect(&socket).expect("connect");
     let _ = read_frame(&mut s3);
     s3.write_all(&(20 * 1024 * 1024u32).to_be_bytes())
         .expect("len");
+    let frame = read_frame(&mut s3);
+    assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
     let mut probe = [0u8; 1];
     // The daemon closes on us; reading eventually errors or EOFs.
     let closed = matches!(s3.read(&mut probe), Ok(0) | Err(_));
@@ -206,6 +215,21 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// acetone-6g5.8: nothing is wrong with the branch that is checked out.
+#[test]
+fn a_branch_in_a_repository_with_no_commit_is_refused_as_no_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let frame = verb(
+        &mut s,
+        serde_json::json!({"id": 1, "verb": "branch", "params": {"name": "side"}}),
+    );
+    assert_eq!(frame["error"]["kind"], "no-commits", "{frame}");
 }
 
 #[test]
@@ -256,6 +280,68 @@ fn an_over_cap_result_frame_terminates_typed_not_with_a_bare_eof() {
         frame["error"]["kind"], "result-too-large",
         "must terminate typed, not EOF: {frame}"
     );
+}
+
+/// The daemon's cap is on the rows a query returns, not on those it goes
+/// through (ADR-0104).
+#[test]
+fn the_row_cap_counts_what_a_query_returns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let mut last_frame = |cypher: &str| {
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": "query", "params": {"cypher": cypher}}),
+        );
+        loop {
+            let frame = read_frame(&mut s);
+            if frame.get("row").is_none() {
+                return frame;
+            }
+        }
+    };
+    let frame = last_frame("UNWIND range(1, 100001) AS x RETURN count(x)");
+    assert_eq!(frame["ok"]["rows"], 1, "{frame}");
+    let frame = last_frame("UNWIND range(1, 100000) AS x RETURN x");
+    assert_eq!(frame["ok"]["rows"], 100_000, "{frame}");
+    let frame = last_frame("UNWIND range(1, 100001) AS x RETURN x");
+    assert_eq!(frame["error"]["kind"], "result-too-large", "{frame}");
+}
+
+/// The daemon's limit on what a query holds is lower than the command line's
+/// (ADR-0108). The second list is refused before it is made, so neither query
+/// takes a gigabyte.
+#[test]
+fn a_query_may_hold_less_than_from_the_command_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let mut last_frame = |cypher: &str| {
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": "query", "params": {"cypher": cypher}}),
+        );
+        loop {
+            let frame = read_frame(&mut s);
+            if frame.get("row").is_none() {
+                return frame;
+            }
+        }
+    };
+    let frame = last_frame("WITH range(1, 1000000) AS a RETURN size(a), size(range(1, 1000000))");
+    assert_eq!(frame["ok"]["rows"], 1, "{frame}");
+    let frame = last_frame("WITH range(1, 1500000) AS a RETURN size(a), size(range(1, 10000000))");
+    assert_eq!(frame["error"]["kind"], "exec", "{frame}");
+    let message = frame["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("memory resource limit"), "{message}");
+    // The daemon goes on.
+    let frame = last_frame("RETURN 1");
+    assert_eq!(frame["ok"]["rows"], 1, "{frame}");
 }
 
 #[test]
@@ -542,9 +628,21 @@ fn a_non_rust_python_client_drives_a_full_session() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/acetone_daemon_client.py"
     );
+    // More than one frame can hold, so the client has to send it in pieces.
+    // Most characters here take three bytes, and the lines do not divide a
+    // piece evenly, so some pieces would end inside a character.
+    let line = |n: usize| {
+        let text = "\u{2020}".repeat(20_000);
+        format!("{{\"id\": \"big-{n}\", \"text\": \"{text}\"}}\n")
+    };
+    let large: String = (0..300).map(line).collect();
+    assert!(large.len() > 16 * 1024 * 1024);
+    let file = dir.path().join("large.ndjson");
+    std::fs::write(&file, large).expect("write the source");
     let out = Command::new("python3")
         .arg(script)
         .arg(&socket)
+        .arg(&file)
         .output()
         .expect("run python client");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -553,45 +651,47 @@ fn a_non_rust_python_client_drives_a_full_session() {
         out.status.success(),
         "the non-Rust client failed:\nstdout: {stdout}\nstderr: {stderr}"
     );
-    // It wrote a node, read it back, coined a relationship type, and read
-    // the workspace status — a query/coin/status session from outside Rust.
-    assert!(
-        stdout.contains("nodes_created") && stdout.contains("from-python"),
-        "the client must write then read on the live workspace: {stdout}"
+    // Every verb answered as it should.
+    for expected in [
+        "not sent: UnicodeEncodeError",
+        "'nodes': 2, 'repeated': 0",
+        "'nodes': 300",
+        "read: ['d.id'] -> [['from-python']]",
+        r#"parameterised: [["x' }) DETACH DELETE (d) //"]]"#,
+        "schema-applied: {'applied': 1} ['label \"Note\": add'",
+        "'relationships_created': 1",
+        "status: {'branch': 'main'",
+        "'outcome': 'fast-forward'",
+        "conflict: text ours theirs",
+        "aborted: {'aborted': True}",
+        "resolved: {'resolved': 1}",
+        "after resolve: [['theirs']]",
+        "report: {'conflicts': 0, 'edges': 0, 'nodes': 1} [['n2']]",
+        "report begins: # ",
+        "exported Note: 2 rows",
+        "exported: ['Demo', 'Note', 'relates to']",
+        "discarded: {'discarded': True}",
+        "after discard: []",
+        "refused: no-such-branch",
+        "fsck: ({'advisories': 0, 'clean': True, 'errors': 0}, [])",
+    ] {
+        assert!(stdout.contains(expected), "no {expected:?} in {stdout}");
+    }
+    // The large import arrived whole.
+    let mut s = hello(&socket);
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "query", "params": {"cypher":
+            "MATCH (d:Demo) WHERE d.text = $text RETURN count(d)",
+            "parameters": {"text": "\u{2020}".repeat(20_000)}}}),
     );
-    assert!(
-        stdout.contains(r#"parameterised: [["x' }) DETACH DELETE (d) //"]]"#),
-        "the client must bind a parameter literally: {stdout}"
-    );
-    assert!(
-        stdout.contains("coined+wrote") && stdout.contains("relationships_created"),
-        "the client must coin a relationship type: {stdout}"
-    );
-    assert!(
-        stdout.contains("imported") && stdout.contains("'nodes': 2"),
-        "the client must stream an import: {stdout}"
-    );
-    assert!(
-        stdout.contains("merged") && stdout.contains("fast-forward"),
-        "the client must drive a merge: {stdout}"
-    );
-    assert!(
-        stdout.contains("status:"),
-        "the client must read status: {stdout}"
-    );
-    assert!(
-        stdout.contains("discarded: {'discarded': True}") && stdout.contains("after discard: []"),
-        "the client must discard staged work: {stdout}"
-    );
-    // The client authored the feature commit (acetone-gid); the merge
-    // fast-forwarded, so it heads main's log.
+    assert_eq!(read_frame(&mut s)["row"]["values"][0], 300);
+    // The client's author (acetone-gid) and trailer reach the commits.
     let log = acetone(&repo, &["log", "--json"]);
-    let log: serde_json::Value = serde_json::from_slice(&log.stdout).expect("log json");
-    assert_eq!(
-        log[0]["author"],
-        serde_json::json!({"name": "Python Client", "email": "py@example.com"}),
-        "the client's author reaches the commit: {log}"
-    );
+    let log = String::from_utf8(log.stdout).expect("utf8");
+    for expected in ["Python Client", "py@example.com", "Demo-Step"] {
+        assert!(log.contains(expected), "no {expected:?} in {log}");
+    }
 }
 
 #[test]
@@ -840,6 +940,32 @@ fn the_schema_apply_verb_applies_a_streamed_document() {
     assert_eq!(ok["ok"]["write"]["nodes_created"], 1, "declared: {ok}");
 }
 
+/// A relationship type with a required property is refused here as by the CLI
+/// (ADR-0121).
+#[test]
+fn the_schema_apply_verb_refuses_a_required_property_on_a_relationship() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+
+    let mut s = hello(&socket);
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "schema-apply", "params": {}}),
+    );
+    let doc = r#"{"relationship_types": [{"name": "SEEN", "required": ["at"]}]}"#;
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": doc}));
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
+    let frame = read_frame(&mut s);
+    assert_eq!(frame["error"]["kind"], "schema-apply", "{frame}");
+    let message = frame["error"]["message"].as_str().expect("message");
+    assert!(
+        message.contains(r#""SEEN" with required properties ["at"]"#),
+        "{message}"
+    );
+}
+
 #[test]
 fn schema_apply_dry_run_streams_the_plan_without_applying() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -933,6 +1059,45 @@ fn schema_apply_rejects_a_malformed_chunk_frame_and_closes() {
     );
 }
 
+/// Over a real socket: a misspelt or ill-typed parameter runs nothing, the
+/// payload behind it is not read as requests, and a frame that is not JSON is
+/// answered before the close (ADR-0113). Every verb and parameter is covered
+/// in `serve.rs`'s own tests.
+#[test]
+fn a_request_the_daemon_cannot_honour_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    for (id, params) in [
+        serde_json::json!({"dry_run": "true"}),
+        serde_json::json!({"dryrun": true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let document = r#"{"labels": [{"name": "New", "key": ["id"]}]}"#;
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": id, "verb": "schema-apply", "params": params}),
+        );
+        write_frame(&mut s, &serde_json::json!({"id": id, "chunk": document}));
+        write_frame(&mut s, &serde_json::json!({"id": id, "chunk_end": true}));
+        let frame = read_frame(&mut s);
+        assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
+        assert_eq!(frame["id"], id, "{frame}");
+    }
+    let schema = verb(&mut s, serde_json::json!({"id": 9, "verb": "schema"}));
+    assert_eq!(schema["id"], 9, "{schema}");
+    assert_eq!(schema["ok"]["labels"].as_array().map(Vec::len), Some(1));
+
+    s.write_all(b"\0\0\0\x03{]}").expect("write");
+    let frame = read_frame(&mut s);
+    assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
+    assert!(matches!(s.read(&mut [0]), Ok(0) | Err(_)), "closed");
+}
+
 #[test]
 fn a_bad_schema_document_is_typed_and_the_connection_survives() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -997,7 +1162,7 @@ fn the_import_verb_streams_a_source_and_commits() {
         &serde_json::json!({"id": 1, "verb": "import", "params": {"format": "ndjson", "label": "Host"}}),
     );
     // Stream the source as chunk frames — no path crosses the wire.
-    let src = "{\"name\":\"web1\"}\n{\"name\":\"db1\"}\n";
+    let src = "{\"name\":\"web1\"}\n{\"name\":\"db1\"}\n{\"name\":\"web1\"}\n";
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": src}));
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
 
@@ -1007,6 +1172,8 @@ fn the_import_verb_streams_a_source_and_commits() {
     }
     assert_eq!(frame["ok"]["imported"], true, "imported: {frame}");
     assert_eq!(frame["ok"]["nodes"], 2, "two nodes: {frame}");
+    assert_eq!(frame["ok"]["repeated"], 1, "one repeat: {frame}");
+    assert_eq!(frame["ok"]["minted"], 0, "each had its key: {frame}");
 
     // A fresh connection sees the committed import (the workspace advanced).
     let mut s2 = hello(&socket);
@@ -1020,6 +1187,53 @@ fn the_import_verb_streams_a_source_and_commits() {
     assert_eq!(
         row["row"]["values"][0], 2,
         "import is committed and visible: {row}"
+    );
+}
+
+/// The reply counts the rows that were given an `_id` (ADR-0124), apart from
+/// the nodes and the repeats.
+#[test]
+fn the_import_verb_says_how_many_ids_it_made() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    let schema = dir.path().join("schema.json");
+    std::fs::write(
+        &schema,
+        r#"{"labels": [{"name": "Note", "surrogate": true}]}"#,
+    )
+    .expect("write");
+    let init = Command::new(env!("CARGO_BIN_EXE_acetone"))
+        .args(["init", repo.to_str().unwrap()])
+        .output();
+    assert!(init.expect("init").status.success());
+    let schema = schema.to_str().unwrap();
+    assert!(
+        acetone(&repo, &["schema", "apply", schema])
+            .status
+            .success()
+    );
+    assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+
+    let mut s = hello(&socket);
+    let params = serde_json::json!({"format": "ndjson", "label": "Note"});
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "import", "params": params}),
+    );
+    let src = "{\"t\":1}\n{\"_id\":\"n1\"}\n{\"_id\":null}\n{\"_id\":\"n1\"}\n{\"t\":2}\n";
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": src}));
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
+    let mut frame = read_frame(&mut s);
+    while frame.get("ok").is_none() && frame.get("error").is_none() {
+        frame = read_frame(&mut s);
+    }
+    let ok = &frame["ok"];
+    assert_eq!(
+        [&ok["nodes"], &ok["repeated"], &ok["minted"]],
+        [4, 1, 3],
+        "{frame}"
     );
 }
 
@@ -1139,11 +1353,15 @@ fn the_daemon_recovers_a_stale_writer_lock_but_not_a_live_one() {
 }
 
 fn sigterm(d: &Daemon) {
+    signal(d, "-TERM");
+}
+
+fn signal(d: &Daemon, name: &str) {
     assert!(
         Command::new("kill")
-            .args(["-TERM", &d.child.id().to_string()])
+            .args([name, &d.child.id().to_string()])
             .status()
-            .expect("send SIGTERM")
+            .expect("send a signal")
             .success()
     );
 }
@@ -1179,26 +1397,8 @@ fn sigterm_on_an_idle_daemon_exits_cleanly_and_unlinks_the_socket() {
     assert!(!socket.exists(), "the drain unlinks the socket");
 }
 
-/// A drain with a live connection: the connection's next request is still
-/// served (finish in-flight), the connection then closes, new connections
-/// are refused (the socket is gone), and the daemon exits 0 within the
-/// grace period (acetone-zavr.5).
-#[test]
-fn sigterm_drains_a_live_connection_after_its_request() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let repo = seeded_repo(&dir);
-    let socket = dir.path().join("acetone.sock");
-    let mut daemon = start_daemon_env(
-        &repo,
-        &socket,
-        &[],
-        &[("ACETONE_SERVE_DRAIN_GRACE_SECS", "10")],
-    );
-
-    let mut s = hello(&socket);
-    sigterm(&daemon);
-
-    // The accept loop stops and the socket is unlinked promptly.
+/// Wait until the drain has begun: it unlinks the socket.
+fn wait_for_the_drain(socket: &Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while socket.exists() {
         assert!(
@@ -1207,25 +1407,79 @@ fn sigterm_drains_a_live_connection_after_its_request() {
         );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+}
+
+/// Send all of a request but the end of its payload, so that it is in progress
+/// until [`finish_the_import`].
+fn begin_an_import(s: &mut UnixStream) {
+    write_frame(
+        s,
+        &serde_json::json!({"id": 1, "verb": "import",
+            "params": {"format": "ndjson", "label": "Doc"}}),
+    );
+    write_frame(s, &serde_json::json!({"chunk": "{\"id\": \"late\"}"}));
+}
+
+fn finish_the_import(s: &mut UnixStream) -> serde_json::Value {
+    write_frame(s, &serde_json::json!({"chunk_end": true}));
+    read_frame(s)
+}
+
+/// Connections with no request in progress do not hold up the drain, whether
+/// or not they have said hello. The limit here is loose, for a busy machine,
+/// but far under the 30 seconds that they used to take.
+#[test]
+fn sigterm_does_not_wait_for_idle_connections() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let mut daemon = start_daemon(&repo, &socket);
+    let mut used = hello(&socket);
+    write_frame(&mut used, &serde_json::json!({"id": 1, "verb": "status"}));
+    assert!(read_frame(&mut used)["ok"].is_object());
+    let _fresh = hello(&socket);
+    let _silent = UnixStream::connect(&socket).expect("connect");
+    // On Linux, stopping and continuing a process interrupts its reads. The
+    // connections are no less idle for it.
+    for name in ["-STOP", "-CONT"] {
+        signal(&daemon, name);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
+    let start = std::time::Instant::now();
+    sigterm(&daemon);
+    let status = wait_exit(&mut daemon, 10);
+    assert!(status.success(), "the drain exits 0: {status:?}");
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+    // The peer sees a plain close.
+    assert_eq!(used.read(&mut [0]).expect("closed"), 0);
+}
+
+/// A request in progress when the drain begins is served in full, however long
+/// after the idle connections have gone. Its connection then closes, no new one
+/// is taken, and the daemon exits 0 (acetone-zavr.5).
+#[test]
+fn sigterm_drains_a_live_connection_after_its_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
+    let socket = dir.path().join("acetone.sock");
+    let mut daemon = start_daemon(&repo, &socket);
+
+    let mut s = hello(&socket);
+    begin_an_import(&mut s);
+    sigterm(&daemon);
+    wait_for_the_drain(&socket);
     assert!(
         UnixStream::connect(&socket).is_err(),
         "new connections are refused during the drain"
     );
+    std::thread::sleep(std::time::Duration::from_secs(1));
 
-    // The established connection still gets its in-flight request served…
-    write_frame(&mut s, &serde_json::json!({"id": 1, "verb": "status"}));
-    let ok = read_frame(&mut s);
-    assert!(
-        ok["ok"]["nodes"].is_u64(),
-        "the request racing the drain is served, not dropped: {ok}"
-    );
-    // …and the daemon then closes the connection instead of reading another
-    // request: the next read sees EOF.
-    let mut len = [0u8; 4];
-    match s.read_exact(&mut len) {
-        Err(_) => {}
-        Ok(_) => panic!("the connection must close after the drain-time request"),
-    }
+    let ok = finish_the_import(&mut s);
+    assert_eq!(ok["ok"]["nodes"], 1, "the request is served: {ok}");
+    assert_eq!(s.read(&mut [0]).expect("closed"), 0);
 
     let status = wait_exit(&mut daemon, 10);
     assert!(status.success(), "the drain exits 0: {status:?}");
@@ -1259,15 +1513,16 @@ fn sigterm_straight_after_readiness_always_drains() {
 
 /// A second SIGTERM during the drain means the host is done waiting: the
 /// daemon exits at once, nonzero, rather than sitting out the grace period
-/// behind an idle peer (PR #276 review SF-1 — SIGTERM must never become a
+/// behind an unfinished request (PR #276 review SF-1 — SIGTERM must never become a
 /// silently ignored signal).
 #[test]
 fn a_second_sigterm_during_the_drain_exits_immediately() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
+    assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
     // Both timeouts far above the test's own deadline: without the second
-    // SIGTERM the idle connection below would hold the drain for minutes.
+    // SIGTERM the unfinished request below would hold the drain for minutes.
     let mut daemon = start_daemon_env(
         &repo,
         &socket,
@@ -1277,20 +1532,13 @@ fn a_second_sigterm_during_the_drain_exits_immediately() {
             ("ACETONE_SERVE_IO_TIMEOUT_SECS", "600"),
         ],
     );
-    let _idle = hello(&socket);
+    let mut busy = hello(&socket);
+    begin_an_import(&mut busy);
 
     sigterm(&daemon);
-    // The drain has begun once the socket is unlinked; the flag is set
-    // strictly before that, so the second signal below always lands as
-    // the escalation.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while socket.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the drain must unlink the socket promptly"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    // The flag is set strictly before the socket goes, so the second signal
+    // below always lands as the escalation.
+    wait_for_the_drain(&socket);
     sigterm(&daemon);
 
     let status = wait_exit(&mut daemon, 10);
@@ -1343,16 +1591,10 @@ fn the_export_verb_streams_a_table_matching_the_cli() {
     let cli = acetone(&repo, &["export", "--format", "ndjson", "--label", "Doc"]);
     assert!(cli.status.success(), "{cli:?}");
     let cli_stdout = String::from_utf8(cli.stdout).expect("utf-8");
-    // The CLI prints the table then a trailing "exported N ..." summary
-    // line; the socket streams the table alone.
-    let cli_table = cli_stdout
-        .trim_end()
-        .strip_suffix("exported 2 Doc node(s)")
-        .expect("CLI export ends with its summary line")
-        .trim_end();
+    // The CLI ends the last line, as the format alone need not.
     assert_eq!(
-        text.trim_end(),
-        cli_table,
+        format!("{text}\n"),
+        cli_stdout,
         "the socket table must match the CLI's"
     );
 }
@@ -1436,6 +1678,30 @@ fn a_whole_graph_export_refuses_a_hostile_label_like_the_cli() {
     );
     let (_, terminal) = collect_stream(&mut s);
     assert!(terminal.get("ok").is_some(), "{terminal}");
+}
+
+/// Two labels that differ only in case are refused as the CLI refuses them,
+/// for a peer that writes each table to a file (ADR-0102).
+#[test]
+fn a_whole_graph_export_refuses_labels_that_differ_only_in_case() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let out = acetone(&repo, &["declare-label", "DOC", "--key", "id"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+
+    let mut s = hello(&socket);
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "export", "params": {"format": "csv"}}),
+    );
+    let (streamed, terminal) = collect_stream(&mut s);
+    assert!(streamed.is_empty(), "{streamed:?}");
+    assert_eq!(terminal["error"]["kind"], "export", "{terminal}");
+    let message = terminal["error"]["message"].as_str().expect("message");
+    assert!(message.contains("ignore case"), "{message}");
 }
 
 /// Bad export requests get a typed refusal, not a stream.
@@ -1750,6 +2016,93 @@ fn stdio_transport_serves_the_same_protocol() {
     assert!(status.success(), "clean exit on stdin EOF: {status:?}");
 }
 
+/// `--graph` names the graph that is served, over either transport and to
+/// `fsck` too. Without it, or with a graph that is not there, nothing is served
+/// where there are several (acetone-6dzw.4).
+#[test]
+fn serve_opens_the_graph_it_is_told_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).expect("mkdir");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&repo).args(args).output();
+        let out = out.expect("run git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    git(&["init"]);
+    let cli = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    for graph in ["alpha", "beta"] {
+        cli(&["init", "--co-tenant", graph]);
+        cli(&["--graph", graph, "declare-label", "Doc", "--key", "id"]);
+        cli(&["--graph", graph, "put-node", "Doc", &format!("'{graph}'")]);
+        cli(&["--graph", graph, "commit", "-m", graph]);
+    }
+    let query = serde_json::json!({"id": 1, "verb": "query",
+        "params": {"cypher": "MATCH (d:Doc) RETURN collect(d.id)"}});
+
+    let socket = dir.path().join("acetone.sock");
+    for graph in ["alpha", "beta"] {
+        let _daemon = start_daemon_args(&repo, &socket, &["--graph", graph]);
+        let mut s = hello(&socket);
+        write_frame(&mut s, &query);
+        let row = read_frame(&mut s);
+        let expected = serde_json::json!([[graph]]);
+        assert_eq!(row["row"]["values"], expected, "{row}");
+    }
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_acetone"))
+        .args(["--repo", repo.to_str().unwrap(), "--graph", "beta"])
+        .args(["serve", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut to = child.stdin.take().expect("stdin");
+    let mut from = child.stdout.take().expect("stdout");
+    read_frame(&mut from);
+    write_frame(&mut to, &serde_json::json!({"acetone": {"protocol": 1}}));
+    write_frame(&mut to, &query);
+    let row = read_frame(&mut from);
+    assert_eq!(row["row"]["values"], serde_json::json!([["beta"]]), "{row}");
+    drop(to);
+    assert!(child.wait().expect("exit").success());
+
+    // Damage beta: alpha's daemon says that alpha is sound.
+    let refs = git(&["for-each-ref", "--format=%(refname)"]);
+    let head = refs
+        .lines()
+        .find(|name| name.contains("/beta/") && name.ends_with("/main"))
+        .unwrap_or_else(|| panic!("beta's branch, among {refs}"));
+    std::fs::write(repo.join("junk"), "junk").expect("write");
+    let blob = git(&["hash-object", "-w", "junk"]);
+    std::fs::write(repo.join(".git").join(head), blob).expect("damage");
+    for (graph, clean) in [("alpha", true), ("beta", false)] {
+        let _daemon = start_daemon_args(&repo, &socket, &["--graph", graph]);
+        let mut s = hello(&socket);
+        let reply = verb(&mut s, serde_json::json!({"id": 1, "verb": "fsck"}));
+        assert_eq!(reply["ok"]["clean"], clean, "{graph}: {reply}");
+    }
+
+    let _ = std::fs::remove_file(&socket);
+    for (args, says) in [
+        (&["--graph", "gamma"][..], "gamma"),
+        (&[][..], "multiple acetone graphs"),
+    ] {
+        for transport in [&["--socket", socket.to_str().unwrap()][..], &["--stdio"]] {
+            let out = acetone(&repo, &[args, &["serve"], transport].concat());
+            assert!(!out.status.success(), "{args:?} {transport:?}");
+            assert!(out.stdout.is_empty(), "{args:?} {transport:?}: {out:?}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains(says), "{args:?} {transport:?}: {err}");
+            assert!(!socket.exists());
+        }
+    }
+}
+
 /// `--stdio` and `--socket` are mutually exclusive, and one is required.
 #[test]
 fn serve_requires_exactly_one_transport() {
@@ -1815,7 +2168,7 @@ fn the_report_verb_streams_the_cli_document() {
     assert!(
         acetone(
             &repo,
-            &["put-node", "Doc", "d3", "--prop", "title=\"three\""]
+            &["put-node", "Doc", "'d3'", "--prop", "title=\"three\""]
         )
         .status
         .success()
@@ -2022,7 +2375,11 @@ fn the_query_verb_accepts_params_at() {
             .expect("commit hash")
             .to_string()
     };
-    assert!(acetone(&repo, &["put-node", "Doc", "d3"]).status.success());
+    assert!(
+        acetone(&repo, &["put-node", "Doc", "'d3'"])
+            .status
+            .success()
+    );
     assert!(
         acetone(&repo, &["commit", "-m", "three docs"])
             .status
@@ -2104,13 +2461,23 @@ fn the_query_verb_accepts_params_at() {
     for verb in ["branch", "tag"] {
         assert!(acetone(&repo, &[verb, "both"]).status.success());
     }
-    for (id, verb) in [(6, "query"), (7, "schema"), (8, "report")] {
+    let count = "MATCH (d:Doc) RETURN count(d)";
+    for (id, verb, params) in [
+        (
+            6,
+            "query",
+            serde_json::json!({"cypher": count, "at": "both"}),
+        ),
+        (7, "schema", serde_json::json!({"at": "both"})),
+        (
+            8,
+            "report",
+            serde_json::json!({"from": "both", "to": "HEAD"}),
+        ),
+    ] {
         write_frame(
             &mut s,
-            &serde_json::json!({"id": id, "verb": verb, "params": {
-                "cypher": "MATCH (d:Doc) RETURN count(d)", "at": "both",
-                "from": "both", "to": "HEAD",
-            }}),
+            &serde_json::json!({"id": id, "verb": verb, "params": params}),
         );
         let e = read_frame(&mut s);
         assert_eq!(e["error"]["kind"], "ambiguous-ref", "{verb}: {e}");
@@ -2276,7 +2643,11 @@ fn params_at_accepts_ancestry_and_survives_hostile_suffixes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     assert!(acetone(&repo, &["commit", "-m", "two"]).status.success());
-    assert!(acetone(&repo, &["put-node", "Doc", "d3"]).status.success());
+    assert!(
+        acetone(&repo, &["put-node", "Doc", "'d3'"])
+            .status
+            .success()
+    );
     assert!(acetone(&repo, &["commit", "-m", "three"]).status.success());
 
     let socket = dir.path().join("acetone.sock");
@@ -2607,16 +2978,23 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
         assert!(out.status.success(), "{args:?}: {out:?}");
     };
     run(&["declare-label", "Person", "--key", "org", "--key", "n"]);
+    run(&["declare-rel-type", "KNOWS"]);
     run(&[
         "query",
-        "CREATE (:Person {org: 'acme', n: 7, team: 'core'})",
+        "CREATE (p:Person {org: 'acme', n: 7, team: 'core'})-[:KNOWS {since: 1}]->(p)",
     ]);
     run(&["commit", "-m", "base"]);
     run(&["branch", "reorg"]);
-    run(&["query", "MATCH (p:Person) SET p.team = 'infra'"]);
+    run(&[
+        "query",
+        "MATCH (p:Person)-[r]->() SET p.team = 'infra', r.since = 2",
+    ]);
     run(&["commit", "-m", "ours"]);
     run(&["checkout", "reorg"]);
-    run(&["query", "MATCH (p:Person) SET p.team = 'platform'"]);
+    run(&[
+        "query",
+        "MATCH (p:Person)-[r]->() SET p.team = 'platform', r.since = 3",
+    ]);
     run(&["commit", "-m", "theirs"]);
     run(&["checkout", "main"]);
 
@@ -2628,12 +3006,19 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
         serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "reorg"}}),
     );
     assert_eq!(merged["ok"]["outcome"], "conflicts", "{merged}");
-    assert_eq!(merged["ok"]["count"], 1, "{merged}");
+    assert_eq!(merged["ok"]["count"], 2, "{merged}");
     let item = &merged["ok"]["conflicts"][0];
     assert_eq!(item["kind"], "cell", "{merged}");
     assert_eq!(item["label"], "Person");
     assert_eq!(item["key"], serde_json::json!(["acme", 7]));
     assert_eq!(item["property"], "team");
+    let knows = &merged["ok"]["conflicts"][1];
+    assert_eq!(knows["rel_type"], "KNOWS", "{merged}");
+    let sides = ["property", "base", "ours", "theirs"].map(|name| knows[name].clone());
+    assert_eq!(
+        serde_json::json!(sides),
+        serde_json::json!(["since", 1, 2, 3])
+    );
 
     write_frame(
         &mut s,
@@ -2641,7 +3026,7 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
             "params": {"from": "main", "to": "reorg", "json": true}}),
     );
     let (streamed, terminal) = collect_stream(&mut s);
-    assert_eq!(terminal["ok"]["conflicts"], 1, "{terminal}");
+    assert_eq!(terminal["ok"]["conflicts"], 2, "{terminal}");
     let text: String = streamed
         .iter()
         .map(|f| f["chunk"].as_str().expect("chunk"))
@@ -2820,10 +3205,10 @@ fn a_connections_reads_proceed_while_another_connections_merge_runs() {
         &["commit", "-m", "base"][..],
         &["branch", "feature"],
         &["checkout", "feature"],
-        &["put-node", "Doc", "d3"],
+        &["put-node", "Doc", "'d3'"],
         &["commit", "-m", "feature adds d3"],
         &["checkout", "main"],
-        &["put-node", "Doc", "d4"],
+        &["put-node", "Doc", "'d4'"],
         &["commit", "-m", "main adds d4"],
     ] {
         let out = acetone(&repo, args);

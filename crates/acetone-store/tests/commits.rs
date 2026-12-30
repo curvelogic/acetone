@@ -5,8 +5,8 @@
 mod common;
 
 use acetone_store::{
-    ChunkStore, CommitStore, GitStore, Hash, Identity, NewCommit, RefStore, RewriteCommit,
-    Signature, StoreError,
+    AnchorCache, ChunkStore, CommitStore, GitStore, Hash, Identity, NewCommit, RefStore,
+    RewriteCommit, Signature, StoreError,
 };
 use common::{git, git_stdin, new_capped_store, new_store, repo_path};
 
@@ -730,4 +730,86 @@ fn workspace_tree_without_chunks_entry_is_tree_unanchored() {
         store.workspace_anchors(&tree).expect("shape"),
         WorkspaceAnchors::TreeUnanchored
     ));
+}
+
+/// Changing an anchor tree gives the tree that building it afresh gives, and
+/// refuses to work on one that does not hold what is to go.
+#[test]
+fn a_changed_anchor_tree_equals_one_built_afresh() {
+    let (_dir, store) = new_store();
+    let chunks: Vec<Hash> = (0..600u32)
+        .map(|n| store.put(&n.to_be_bytes()).expect("put"))
+        .collect();
+    let build = |chunks: &[Hash]| store.write_anchor_tree(chunks).expect("build");
+    let base = build(&chunks[..400]).expect("anchors");
+
+    let change = |removed: &[Hash], added: &[Hash]| {
+        store
+            .change_anchor_tree(base, removed, added)
+            .expect("change")
+    };
+    assert_eq!(change(&[], &[]), Some(base));
+    assert_eq!(change(&[], &chunks[400..]), build(&chunks));
+    assert_eq!(change(&chunks[..399], &[]), build(&chunks[399..400]));
+    assert_eq!(
+        change(&chunks[..100], &chunks[300..500]),
+        build(&chunks[100..500])
+    );
+    // Nothing left, or something to remove that is not there.
+    assert_eq!(change(&chunks[..400], &[]), None);
+    assert_eq!(change(&chunks[399..401], &[]), None);
+
+    // What is added must be a chunk in the store.
+    let absent = Hash::from_hex(&"ab".repeat(20)).expect("hash");
+    let tree = store.write_workspace_tree(b"m", &chunks).expect("tree");
+    for bad in [absent, tree] {
+        assert!(matches!(
+            store.change_anchor_tree(base, &[], &[bad]),
+            Err(StoreError::InvalidAnchor { .. })
+        ));
+    }
+
+    // And back from a version.
+    let (_, found) = store
+        .version_anchors(&tree)
+        .expect("read")
+        .expect("anchors");
+    assert_eq!(Some(found), build(&chunks));
+    assert_eq!(store.version_anchors(&chunks[0]).expect("read"), None);
+}
+
+/// A walk over history passes one cache, so a part of the anchor tree that two
+/// commits share is read once. Removing it in between shows that.
+#[test]
+fn commits_that_share_anchors_share_the_reads() {
+    let (dir, store) = new_store();
+    let shared = store.put(b"shared chunk").expect("put");
+    let mut commits = Vec::new();
+    for body in ["one", "two"] {
+        let own = store.put(body.as_bytes()).expect("put");
+        let mut anchors = [shared, own];
+        anchors.sort();
+        let mut new = NewCommit::new(body.as_bytes(), "s", body);
+        new.anchors = &anchors;
+        commits.push((store.create_commit(&new).expect("commit"), anchors));
+    }
+    let mut cache = AnchorCache::default();
+    let read = |id: &Hash, cache: &mut AnchorCache| -> Result<Vec<Hash>, StoreError> {
+        let set = store.commit_anchors(id, cache)?.expect("anchors");
+        let mut hashes: Vec<Hash> = set.iter().collect();
+        hashes.sort();
+        Ok(hashes)
+    };
+    assert_eq!(read(&commits[0].0, &mut cache).expect("read"), commits[0].1);
+
+    let hex = shared.to_hex();
+    let repo = repo_path(&dir);
+    let at = format!("{}:.acetone/chunks/{}", commits[0].0.to_hex(), &hex[..2]);
+    let shard = git(&repo, &["rev-parse", &at]);
+    let shard = shard.trim();
+    let object = repo.join("objects").join(&shard[..2]).join(&shard[2..]);
+    std::fs::remove_file(object).expect("remove shard");
+
+    assert_eq!(read(&commits[1].0, &mut cache).expect("read"), commits[1].1);
+    read(&commits[1].0, &mut AnchorCache::default()).expect_err("not in a new cache");
 }

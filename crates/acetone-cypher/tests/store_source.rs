@@ -9,6 +9,7 @@ use acetone_cypher::ast::Direction;
 use acetone_cypher::exec::source::GraphSource;
 use acetone_cypher::exec::store_source::StoreBackedSource;
 use acetone_cypher::exec::value::Value as RtValue;
+use acetone_cypher::session::{Outcome, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
@@ -142,6 +143,226 @@ fn string_index_seek_matches_the_scan() {
         .map(|n| id_of(&n))
         .collect();
     assert_eq!(names(scan), vec!["a".to_string(), "b".to_string()]);
+}
+
+/// Visiting gives the nodes of a scan, in its order, and stops when told to.
+#[test]
+fn visiting_nodes_agrees_with_the_scan() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    let snap = repo.workspace_snapshot().expect("snap");
+    let src = source_over(&snap);
+    for labels in [vec![], vec!["Host".to_owned()], vec!["Missing".to_owned()]] {
+        let scan: Vec<_> = src.nodes_by_labels(&labels).iter().map(id_of).collect();
+        assert_eq!(scan.is_empty(), labels == ["Missing"]);
+        for most in 1..=scan.len() + 1 {
+            let mut seen = Vec::new();
+            src.visit_nodes(&labels, &mut |node| {
+                seen.push(id_of(&node));
+                if seen.len() == most {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+            assert_eq!(seen, scan[..most.min(scan.len())], "{labels:?} {most}");
+        }
+    }
+    assert!(src.take_error().is_none());
+}
+
+/// A query on a label reads the nodes that bear it, as the primary label or
+/// not, and no others: the others here cannot be read (ADR-0115).
+#[test]
+fn a_query_on_a_label_leaves_other_nodes_unread() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    add_unreadable_nodes(&repo);
+
+    let session = Session::new(&repo);
+    let count = |query: &str| match session.run(query) {
+        Ok(Outcome::Read(result)) => result.rows.len(),
+        Ok(Outcome::Write(_)) => panic!("{query}: a read"),
+        Err(e) => panic!("{query}: {e}"),
+    };
+    assert_eq!(count("MATCH (n:Host) RETURN n"), 4);
+    assert_eq!(count("MATCH (n:Host) RETURN n LIMIT 2"), 2);
+    assert_eq!(
+        count("MATCH (m:Host {id: 'a'}) MATCH (n:Host) RETURN n, m"),
+        4
+    );
+    session
+        .run("MATCH (n) RETURN n")
+        .expect_err("a query on every node reads them all");
+}
+
+/// A write reads what it touches, and no more (ADR-0123).
+#[test]
+fn a_write_by_key_leaves_other_nodes_unread() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    add_unreadable_nodes(&repo);
+    let session = Session::new(&repo);
+    for write in [
+        "MATCH (n:Host {id: 'a'}) SET n.note = 'x'",
+        "CREATE (:Host {id: 'new'})",
+        "CREATE (:Host {id: 'n1'}) MERGE (n:Host {id: 'a'}) SET n.note = 'y'",
+        "MATCH (n:Host {id: 'new'}) DELETE n",
+    ] {
+        if let Err(e) = session.run(write) {
+            panic!("{write}: {e}");
+        }
+    }
+}
+
+/// A read that fails answers as if nothing were there, which a write must not
+/// act on: here that would delete some nodes and create one (ADR-0123).
+#[test]
+fn a_write_whose_read_failed_saves_nothing() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    add_unreadable_nodes(&repo);
+    let session = Session::new(&repo);
+    let before = repo.workspace_manifest().expect("manifest").encode();
+    for write in [
+        "MATCH (n) DETACH DELETE n",
+        "OPTIONAL MATCH (n) WITH count(n) AS c CREATE (:Host {id: 'zz'})",
+        "MATCH (n:Host {id: 'a'}) SET n.note = 'x' WITH n MATCH (m) SET m.note = 'x'",
+    ] {
+        match session.run(write) {
+            Err(acetone_cypher::session::QueryError::Graph(_)) => {}
+            other => panic!("{write}: {other:?}"),
+        }
+        let after = repo.workspace_manifest().expect("manifest").encode();
+        assert_eq!(after, before, "{write}");
+    }
+}
+
+/// `[1, 2]` equals `[1.0, 2]`, though its encoding sorts below: whether the
+/// graph has been loaded or not, and in a node the statement has changed or
+/// not, a range over lists scans.
+#[test]
+fn a_range_over_lists_is_scanned_for() {
+    let find = "MATCH (n:L) WHERE n.v >= [1.0, 2] SET n.hit = true";
+    for (before, hits) in [
+        ("", 1),
+        (
+            "MATCH (a) WITH count(a) AS c CREATE (:L {k: 9}) WITH 1 AS o ",
+            1,
+        ),
+        (
+            "MATCH (a) WITH count(a) AS c CREATE (:L {k: 9, v: [1, 3]}) WITH 1 AS o ",
+            2,
+        ),
+        ("CREATE (:L {k: 9, v: [1, 2]}) WITH 1 AS o ", 2),
+    ] {
+        let (_d, repo) = repo();
+        let mut txn = repo.begin_write().expect("begin");
+        txn.put_schema(&SchemaEntry::Label {
+            name: "L".into(),
+            def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+        })
+        .expect("schema");
+        txn.put_schema(&SchemaEntry::Index {
+            name: "v".into(),
+            def: IndexDef::new("L", vec!["v".into()]).expect("index"),
+        })
+        .expect("schema");
+        txn.save().expect("save");
+        let session = Session::new(&repo);
+        session.run("CREATE (:L {k: 1, v: [1, 2]})").expect("seed");
+        let Ok(Outcome::Write(result)) = session.run(&format!("{before}{find}")) else {
+            panic!("{before}: a write");
+        };
+        assert_eq!(result.stats.properties_set, hits, "{before}");
+    }
+}
+
+/// Each row of a statement finds its key by a lookup, though the rows before it
+/// have changed nodes: scans would pass the limit here (ADR-0123).
+#[test]
+fn a_statement_that_merges_many_keys_scans_for_none() {
+    let (_d, repo) = repo();
+    let mut txn = repo.begin_write().expect("begin");
+    txn.put_schema(&SchemaEntry::Label {
+        name: "N".into(),
+        def: LabelDef::new(
+            vec!["k".into()],
+            BTreeMap::from([("k".to_owned(), PropertyType::Int)]),
+            [],
+            [],
+        )
+        .expect("label"),
+    })
+    .expect("schema");
+    for k in 0..300 {
+        let key = NodeKey::new("N", vec![MV::Int(k)]).expect("key");
+        txn.put_node(&key, &NodeRecord::new([], BTreeMap::new()))
+            .expect("node");
+    }
+    txn.save().expect("save");
+    let mut limits = acetone_cypher::exec::QueryLimits::default();
+    limits.max_scanned_candidates = 1_000;
+    // 150 are there, 150 are not, and each of those comes round again.
+    let write = "UNWIND range(150, 449) + range(300, 449) AS k MERGE (n:N {k: k}) SET n.x = k";
+    let session = Session::new(&repo);
+    let Outcome::Write(result) = session
+        .run_with(write, &BTreeMap::new(), &limits)
+        .expect("write")
+    else {
+        panic!("a write");
+    };
+    assert_eq!(result.stats.nodes_created, 150);
+    assert_eq!(result.stats.properties_set, 450);
+}
+
+/// Four nodes whose records cannot be read, before `Host` in key order and
+/// after it, and an `Extra` that is also a `Host`.
+fn add_unreadable_nodes(repo: &Repository) {
+    use acetone_model::manifest::MapRoot;
+    use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
+
+    let of = |label: &str| NodeKey::new(label, vec![MV::Int(1)]).expect("key");
+    let mut unreadable = NodeRecord::new([], BTreeMap::new())
+        .encode()
+        .expect("record");
+    unreadable.pop();
+    unreadable.extend(b"\xff not properties");
+    let also_host = NodeRecord::new(["Host".to_owned()], BTreeMap::new());
+    // Before `Host` in key order and after it, by length and by letter.
+    let mut puts: Vec<_> = ["A", "Aaaaaaaaaaaaa", "Z", "Zzzzzzzzzzzzz"]
+        .map(|label| BatchOp::Put(of(label).encode().expect("key"), unreadable.clone()))
+        .into();
+    puts.push(BatchOp::Put(
+        of("Extra").encode().expect("key"),
+        also_host.encode().expect("record"),
+    ));
+
+    let mut manifest = repo.workspace_manifest().expect("manifest");
+    let params = manifest.chunk_params;
+    let nodes = manifest.nodes.to_root(params).expect("root");
+    let nodes = apply_batch(repo.store(), &nodes, puts).expect("batch");
+    manifest.nodes = MapRoot::from_root(&nodes);
+    let mut anchors = Vec::new();
+    for root in [
+        &manifest.schema,
+        &manifest.nodes,
+        &manifest.edges_fwd,
+        &manifest.edges_rev,
+    ]
+    .into_iter()
+    .chain(manifest.indexes.values())
+    {
+        let root = root.to_root(params).expect("root");
+        anchors.extend(reachable_chunks(repo.store(), &root).expect("chunks"));
+    }
+    let tree = repo
+        .store()
+        .write_workspace_tree(&manifest.encode(), &anchors)
+        .expect("tree");
+    repo.store()
+        .overwrite_ref(acetone_graph::repo::WORKTREE_WORKSPACE_REF, &tree)
+        .expect("ref");
 }
 
 #[test]
@@ -412,11 +633,16 @@ fn composite_seek_edges_bail_or_empty_per_component() {
     let src = source_over(&snap);
     let props: Vec<String> = vec!["region".into(), "port".into()];
     let region = RtValue::String("eu".into());
-    // An integral float >= 2^53 in a NON-FIRST component bails the whole
-    // seek (non-unique i64 preimage — under-selection hazard).
+    // An integral float past 2^53 equals one integer, so it is served; a list
+    // in a NON-FIRST component bails the whole seek.
     let edge = RtValue::Float(9_007_199_254_740_992.0);
+    let got = src
+        .nodes_by_index("host_region_port", &props, &[&region, &edge])
+        .expect("served");
+    assert!(got.is_empty());
+    let list = RtValue::List(vec![RtValue::Int(80)]);
     assert!(
-        src.nodes_by_index("host_region_port", &props, &[&region, &edge])
+        src.nodes_by_index("host_region_port", &props, &[&region, &list])
             .is_none()
     );
     // A null component selects nothing, definitively (null-blind index).
@@ -638,21 +864,20 @@ fn a_declared_string_key_is_seekable_and_agrees_with_the_scan() {
     );
     assert_eq!(seek_rows.len(), 1, "and that is one node, not zero");
 
-    // A pin that matches nothing still declines rather than asserting
-    // absence — unchanged, and the reason `served` is meaningful above.
+    // A pin that matches nothing is served too, with nothing.
+    let absent = RtValue::String("absent".into());
     assert!(
         source
-            .nodes_by_key("Host", &[RtValue::String("absent".into())])
-            .is_none()
+            .nodes_by_key("Host", std::slice::from_ref(&absent))
+            .is_some_and(|found| found.is_empty())
     );
+    assert!(scan_rows(&source, "id", &absent).is_empty());
 }
 
-/// The hazard, in the only shape that actually produces a wrong answer.
+/// The hazard, where a lookup finds something and yet too little.
 ///
-/// A lone `Bytes`-keyed node is *not* enough: a key probe that finds
-/// nothing returns `None` and the scan answers, so an under-selecting probe
-/// degrades safely. The wrong answer needs a **collision** — two nodes
-/// under one label whose key values are distinct when stored (`String` vs
+/// Two nodes under one label whose key values are distinct when stored
+/// (`String` vs
 /// `Bytes` encodings) but equal at runtime, because the `Bytes` value's
 /// ADR-0038 carrier decays to the same hex rendering under `eq3`. A raw
 /// string probe then finds the first, declares itself served, and silently
@@ -696,12 +921,8 @@ fn an_undeclared_string_key_pin_would_drop_a_colliding_row() {
 /// decline a string pin, and the proof is a state where declining changes
 /// the answer.
 ///
-/// An earlier version of this test used a lone `Bytes`-keyed node and was
-/// vacuous: with the guard forced open the probe builds
-/// `NodeKey("Blob", [String("deadbeef")])`, finds nothing, leaves `served`
-/// false, and returns `None` regardless. Only a **collision** distinguishes
-/// the two — a `String`-keyed and a `Bytes`-keyed node under one label,
-/// distinct in the nodes map, equal at runtime.
+/// That state is a **collision**: a `String`-keyed and a `Bytes`-keyed node
+/// under one label, distinct in the nodes map, equal at runtime.
 ///
 /// The collision is stored under an **untyped** label — which is legal —
 /// and the declaration is supplied through the source's own schema argument,

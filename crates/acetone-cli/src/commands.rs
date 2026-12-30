@@ -4,18 +4,21 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use acetone_core::graph::fsck::{Finding, MapId, Origin};
 use acetone_core::graph::merge::{ConflictMap, MergeConflict, MergeOutcome};
-use acetone_core::graph::{InitOptions, Repository};
+use acetone_core::graph::{GraphError, InitOptions, Repository};
 use acetone_core::model::Value;
 use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
 use acetone_core::model::records::{EdgeRecord, NodeRecord};
-use acetone_core::store::{ConsolidateOptions, ObjectFormat};
+use acetone_core::store::{ConsolidateOptions, ObjectFormat, StoreError};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::Command;
+use crate::documents;
+use crate::failure::{Exit, Failure};
 use crate::json::{emit_json, key_tuple_to_json, value_to_json};
 use crate::value::{
-    format_label, format_value, parse_kv, parse_value, sanitise_identifier, sanitise_line,
+    format_label, format_value, parse_kv, read_literal, sanitise_identifier, sanitise_line,
 };
 
 use crate::output::{errln, outln};
@@ -32,12 +35,13 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
         } => init(repo_path, &object_format, co_tenant.as_deref(), path),
         Command::Attach => attach(repo_path, graph),
         Command::Status { json } => status(repo_path, graph, json),
-        Command::Discard => discard(repo_path, graph),
+        Command::Discard { json } => discard(repo_path, graph, json),
         Command::Commit {
             message,
             trailer,
             allow_empty,
             author,
+            json,
         } => commit(
             repo_path,
             graph,
@@ -45,6 +49,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             &trailer,
             allow_empty,
             author.as_deref(),
+            json,
         ),
         Command::Log { all, oneline, json } => log(repo_path, graph, all, oneline, json),
         Command::Blame {
@@ -57,13 +62,14 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             name,
             refspec,
             delete,
+            force,
             json,
         } => branch(
             repo_path,
             graph,
             name.as_deref(),
             refspec.as_deref(),
-            delete.as_deref(),
+            delete.as_deref().map(|name| (name, force)),
             json,
         ),
         Command::Tag {
@@ -83,12 +89,13 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             delete.as_deref(),
             json,
         ),
-        Command::Checkout { branch: name } => checkout(repo_path, graph, &name),
+        Command::Checkout { branch: name, json } => checkout(repo_path, graph, &name, json),
         Command::Merge {
             refspec,
             message,
             author,
             abort,
+            json,
         } => merge(
             repo_path,
             graph,
@@ -96,27 +103,41 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             message.as_deref(),
             author.as_deref(),
             abort,
+            json,
         ),
         Command::Resolve {
             all_ours,
             all_theirs,
-        } => resolve(repo_path, graph, all_ours, all_theirs),
+            json,
+        } => resolve(repo_path, graph, all_ours, all_theirs, json),
         Command::DeclareLabel {
             label,
             key,
             r#type,
             require,
             unique,
-        } => declare_label(repo_path, graph, &label, &key, &r#type, &require, &unique),
-        Command::DeclareRelType { rtype, r#type } => {
-            declare_rel_type(repo_path, graph, &rtype, &r#type)
+            json,
+        } => {
+            let flags = LabelFlags {
+                key: &key,
+                types: &r#type,
+                require: &require,
+                unique: &unique,
+            };
+            declare_label(repo_path, graph, &label, flags, json)
         }
+        Command::DeclareRelType {
+            rtype,
+            r#type,
+            json,
+        } => declare_rel_type(repo_path, graph, &rtype, &r#type, json),
         Command::DeclareIndex {
             name,
             label,
             property,
-        } => declare_index(repo_path, graph, &name, &label, &property),
-        Command::Reindex => reindex(repo_path, graph),
+            json,
+        } => declare_index(repo_path, graph, &name, &label, &property, json),
+        Command::Reindex { json } => reindex(repo_path, graph, json),
         Command::Schema { action, at, json } => match action {
             Some(crate::cli::SchemaAction::Apply { file, dry_run }) => {
                 // The export flags would otherwise be silently ignored
@@ -136,7 +157,8 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             min_bytes,
             mask_bits,
             max_bytes,
-        } => migrate(repo_path, graph, min_bytes, mask_bits, max_bytes),
+            json,
+        } => migrate(repo_path, graph, min_bytes, mask_bits, max_bytes, json),
         Command::Export {
             format,
             label,
@@ -152,19 +174,26 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             out.as_deref(),
             spreadsheet,
         ),
-        Command::PutNode { label, key, prop } => put_node(repo_path, graph, &label, &key, &prop),
+        Command::PutNode {
+            label,
+            key,
+            prop,
+            json,
+        } => put_node(repo_path, graph, &label, &key, &prop, json),
         Command::Rekey {
             label,
             old_key,
             new_key,
             message,
-        } => rekey(repo_path, graph, &label, &old_key, &new_key, &message),
+            json,
+        } => rekey(repo_path, graph, &label, &old_key, &new_key, &message, json),
         Command::RenameRelType {
             old,
             new,
             merge,
             message,
-        } => rename_rel_type(repo_path, graph, &old, &new, merge, &message),
+            json,
+        } => rename_rel_type(repo_path, graph, &old, &new, merge, &message, json),
         Command::Diff { from, to, json } => diff(repo_path, graph, &from, &to, json),
         Command::Report { from, to, json } => report(repo_path, graph, &from, &to, json),
         Command::GetNode { label, key, json } => get_node(repo_path, graph, &label, &key, json),
@@ -174,8 +203,16 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             rtype,
             dst_label,
             dst_key,
+            disc,
+            json,
         } => put_edge(
-            repo_path, graph, &src_label, &src_key, &rtype, &dst_label, &dst_key,
+            repo_path,
+            graph,
+            (&src_label, &src_key),
+            &rtype,
+            (&dst_label, &dst_key),
+            disc.as_deref(),
+            json,
         ),
         Command::ListNodes { label, json } => list_nodes(repo_path, graph, label.as_deref(), json),
         Command::Query {
@@ -203,21 +240,33 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             stdio,
             max_concurrent,
             timeout,
-        } => match (socket, stdio) {
-            (Some(socket), false) => {
-                crate::serve::serve(repo_path, &socket, max_concurrent, timeout)
+        } => {
+            let target = crate::serve::Target {
+                repo_path: repo_path.to_path_buf(),
+                graph: graph.map(str::to_owned),
+            };
+            match (socket, stdio) {
+                (Some(socket), false) => {
+                    crate::serve::serve(target, &socket, max_concurrent, timeout)
+                }
+                (None, true) => crate::serve::serve_stdio(&target, max_concurrent, timeout),
+                // `--socket` + `--stdio` is refused by clap (conflicts_with).
+                (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
+                (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
             }
-            (None, true) => crate::serve::serve_stdio(repo_path, max_concurrent, timeout),
-            // `--socket` + `--stdio` is refused by clap (conflicts_with).
-            (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
-            (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
-        },
+        }
         Command::Shell { timeout } => crate::query::shell(repo_path, graph, timeout),
-        Command::Fsck => fsck(repo_path, graph),
+        Command::Fsck { json } => fsck(repo_path, graph, json),
         Command::Gc {
             grace_days,
             keep_unreachable,
-        } => gc(repo_path, graph, (!keep_unreachable).then_some(grace_days)),
+            json,
+        } => gc(
+            repo_path,
+            graph,
+            (!keep_unreachable).then_some(grace_days),
+            json,
+        ),
         Command::Import {
             format,
             source,
@@ -226,6 +275,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             from,
             to,
             disc,
+            labels,
             branch,
             message,
             author,
@@ -233,13 +283,14 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
         } => crate::import::run(
             repo_path,
             graph,
-            &format,
+            format.as_deref(),
             &source,
             label.as_deref(),
             edge.as_deref(),
             from.as_deref(),
             to.as_deref(),
             disc.as_deref(),
+            labels.as_deref(),
             branch.as_deref(),
             message.as_deref(),
             author.as_deref(),
@@ -250,7 +301,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
 
 fn graph_list(repo_path: &Path, json: bool) -> Result<()> {
     let names = Repository::list_graphs(repo_path)
-        .with_context(|| format!("listing graphs at {}", repo_path.display()))?;
+        .map_err(|e| not_opened(e, repo_path, "listing graphs"))?;
     if json {
         emit_json(&Json::Array(names.into_iter().map(Json::String).collect()));
     } else {
@@ -263,31 +314,64 @@ fn graph_list(repo_path: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn fsck(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+/// `finding` with the characters escaped that would hide in the names of its
+/// ref and its index, as every other name on the terminal has them.
+fn with_visible_names(finding: &Finding) -> Finding {
+    let mut finding = finding.clone();
+    match &mut finding.origin {
+        Origin::Workspace { reference }
+        | Origin::Commit { reference, .. }
+        | Origin::Ref { reference } => *reference = sanitise_identifier(reference),
+        Origin::File { path } => *path = sanitise_identifier(&path.display().to_string()).into(),
+    }
+    if let Some(MapId::Index(name)) = &mut finding.map {
+        *name = sanitise_identifier(name);
+    }
+    finding
+}
+
+fn fsck(repo_path: &Path, graph: Option<&str>, json: bool) -> Result<()> {
     // Open only the store (not a full Repository): fsck must run even when the
     // default workspace manifest is damaged — precisely when it is needed
     // (acetone-zhp). `Repository::open` would fail-fast decoding that manifest.
     // `--graph` scopes the check to one graph of a multi-graph repo.
     let report = acetone_core::graph::fsck::check_path_graph(repo_path, graph)
-        .with_context(|| format!("checking repository at {}", repo_path.display()))?;
+        .map_err(|e| not_opened(e, repo_path, "checking repository"))?;
+    if json {
+        let mut document = documents::fsck(&report);
+        document["findings"] = report.findings.iter().map(Finding::to_string).collect();
+        emit_json(&document);
+        if report.has_errors() {
+            return Err(damaged(Failure::after_result));
+        }
+        return Ok(());
+    }
     for finding in &report.findings {
         // Findings embed repository-controlled text (index names, ref
         // names, decode-error detail): sanitise at the terminal boundary.
-        outln!("{}", sanitise_line(&finding.to_string()));
+        outln!(
+            "{}",
+            sanitise_line(&with_visible_names(finding).to_string())
+        );
     }
     if report.is_clean() {
         outln!("fsck: clean");
     } else {
         outln!(
             "fsck: {} error(s), {} advisory(ies)",
-            report.errors().count(),
-            report.advisories().count()
+            report.error_count(),
+            report.advisory_count()
         );
     }
     if report.has_errors() {
-        bail!("repository has integrity errors");
+        return Err(damaged(Failure::new));
     }
     Ok(())
+}
+
+/// The failure of an `fsck` that found errors.
+fn damaged(failure: fn(Exit, &'static str) -> Failure) -> anyhow::Error {
+    failure(Exit::Damaged, "repository has integrity errors").into()
 }
 
 fn init(
@@ -346,9 +430,25 @@ fn init(
 pub(crate) fn open(repo_path: &Path, graph: Option<&str>) -> Result<Repository> {
     match graph {
         Some(name) => Repository::open_graph(repo_path, name)
-            .with_context(|| format!("opening graph {name:?} at {}", repo_path.display())),
-        None => Repository::open(repo_path)
-            .with_context(|| format!("opening repository at {}", repo_path.display())),
+            .map_err(|e| not_opened(e, repo_path, &format!("opening graph {name:?}"))),
+        None => {
+            Repository::open(repo_path).map_err(|e| not_opened(e, repo_path, "opening repository"))
+        }
+    }
+}
+
+/// Why `doing` failed, naming `path` once: the error of a directory with no
+/// repository names it, and so does the store's for a path that is no
+/// directory.
+fn not_opened(error: GraphError, path: &Path, doing: &str) -> anyhow::Error {
+    let at = format!("{doing} at {}", path.display());
+    match std::fs::metadata(path) {
+        Err(why) => anyhow::Error::new(why).context(at),
+        Ok(found) if !found.is_dir() => anyhow::anyhow!("not a directory").context(at),
+        Ok(_) if matches!(error, GraphError::Store(StoreError::NotARepository { .. })) => {
+            anyhow::Error::new(error).context(doing.to_owned())
+        }
+        Ok(_) => anyhow::Error::new(error).context(at),
     }
 }
 
@@ -360,6 +460,9 @@ pub(crate) struct StatusFacts {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub dirty: bool,
+    /// The commit the workspace is at, unchanged, when it is not `head`: an
+    /// interrupted checkout or merge, or a branch moved by something else.
+    pub workspace_commit: Option<String>,
     /// While a merge is in progress: how many conflicts remain, and whether
     /// any is a graph-level violation (which resolves by editing the graph,
     /// not by picking a side).
@@ -379,6 +482,7 @@ impl StatusFacts {
         });
         let head = repo.head_commit()?.map(|h| h.to_hex());
         let dirty = repo.is_dirty()?;
+        let workspace_commit = repo.workspace_commit()?.map(|h| h.to_hex());
         // Graph violations are re-derived live (ADR-0058), so a violation
         // left by a resolution shows up here too.
         let merge = if repo.merge_head()?.is_some() {
@@ -400,6 +504,7 @@ impl StatusFacts {
             branch,
             head,
             dirty,
+            workspace_commit,
             merge,
             nodes: snapshot.node_count()?,
             edges: snapshot.edge_count()?,
@@ -418,6 +523,7 @@ impl StatusFacts {
             "branch": self.branch,
             "head": self.head,
             "workspace": if self.dirty { "dirty" } else { "clean" },
+            "workspace_commit": self.workspace_commit,
             "nodes": self.nodes,
             "edges": self.edges,
             "schema_entries": self.schema_entries,
@@ -429,8 +535,8 @@ impl StatusFacts {
 /// `acetone attach` (acetone-gufe): reattach a cloned co-tenant graph and
 /// narrate exactly what was created — nothing, on an idempotent re-run.
 fn attach(repo_path: &Path, graph: Option<&str>) -> Result<()> {
-    let outcome =
-        Repository::attach_co_tenant(repo_path, graph).context("attaching a co-tenant graph")?;
+    let outcome = Repository::attach_co_tenant(repo_path, graph)
+        .map_err(|e| not_opened(e, repo_path, "attaching a co-tenant graph"))?;
     let name = sanitise_identifier(&outcome.graph);
     if !outcome.marker_written && !outcome.head_set && outcome.branches_created.is_empty() {
         outln!("graph {name} is already attached (nothing to do)");
@@ -462,6 +568,7 @@ pub(crate) fn status(repo_path: &Path, graph: Option<&str>, json: bool) -> Resul
         ref branch,
         ref head,
         dirty,
+        ref workspace_commit,
         merge,
         nodes,
         edges,
@@ -490,9 +597,28 @@ pub(crate) fn status(repo_path: &Path, graph: Option<&str>, json: bool) -> Resul
         None => outln!("HEAD: (no commits yet)"),
     }
     outln!("workspace: {}", if dirty { "dirty" } else { "clean" });
+    if let Some(at) = workspace_commit {
+        let way_out = match (branch, head) {
+            // There `discard` would leave the empty graph.
+            (Some(_), None) => {
+                "HEAD names a branch with no commits. If a merge into it was interrupted, \
+                 run it again to finish it; if not, check out the branch you meant"
+            }
+            _ => {
+                "If a checkout or a merge was interrupted, run it again to finish it. \
+                 `acetone discard` goes back to HEAD"
+            }
+        };
+        outln!("  the workspace is at commit {at}, with no changes of its own. {way_out}");
+    }
     // A merge in progress: show how many conflicts remain to resolve.
     if let Some(remaining) = merge_remaining {
-        if remaining == 0 {
+        if remaining == 0 && branch.is_none() {
+            outln!(
+                "merge: in progress, all conflicts resolved — point HEAD back at the branch \
+                 the merge was started on, then `acetone commit` to finish"
+            );
+        } else if remaining == 0 {
             outln!("merge: in progress, all conflicts resolved — run `acetone commit` to finish");
         } else if merge_has_graph {
             outln!(
@@ -519,6 +645,7 @@ pub(crate) fn commit(
     trailers: &[String],
     allow_empty: bool,
     author: Option<&str>,
+    json: bool,
 ) -> Result<()> {
     let author = crate::author::resolve(author)?;
     let repo = open(repo_path, graph)?;
@@ -541,11 +668,12 @@ pub(crate) fn commit(
             })
             .count();
         if cell_remaining > 0 {
-            bail!(
+            let message = format!(
                 "cannot commit: {cell_remaining} unresolved conflict(s) — \
                  resolve with `acetone resolve --all-ours|--all-theirs`, or SET or \
                  REMOVE each conflicted property"
             );
+            return Err(Failure::new(Exit::Conflicts, message).into());
         }
     }
     let trailers: Vec<(String, String)> = trailers
@@ -562,6 +690,10 @@ pub(crate) fn commit(
         txn.commit(message, &trailers, author)
     };
     let id = result.context("committing workspace")?;
+    if json {
+        emit_json(&documents::commit(&id));
+        return Ok(());
+    }
     outln!("committed {}", id.to_hex());
     Ok(())
 }
@@ -662,29 +794,45 @@ fn blame(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(label, key)?;
-    let commits = repo.blame(&node_key)?;
+    let snapshot = repo.workspace_snapshot()?;
+    let KeyReadings { names, new } = key_readings(&snapshot, label, key)?;
+    // The node in the workspace, or else the one that history has.
+    let mut found = None;
+    for key in &names {
+        if found.is_none() && snapshot.get_node(key)?.is_some() {
+            found = Some((key, repo.blame(key)?));
+        }
+    }
+    for key in &names {
+        if found.is_none() {
+            let commits = repo.blame(key)?;
+            found = (!commits.is_empty()).then_some((key, commits));
+        }
+    }
+    let (node_key, commits) = match (found, &new) {
+        (Some(found), _) => found,
+        (None, Ok(key)) => (key, Vec::new()),
+        (None, Err(_)) => return new.map(|_| ()),
+    };
     if commits.is_empty() {
         // Distinguish "never existed" (the get-node precedent: not found,
         // nonzero) from "exists only uncommitted in the workspace" (a real
         // fact with no history yet — say so, exit 0).
-        let exists = repo.workspace_snapshot()?.get_node(&node_key)?.is_some();
-        if !exists {
+        if snapshot.get_node(node_key)?.is_none() {
             if json {
                 emit_json(&Json::Null);
             }
-            bail!("not found");
+            return Err(Failure::after_result(Exit::Failed, "not found").into());
         }
         if json {
             emit_json(&Json::Array(Vec::new()));
         } else {
             // Echo the key actually probed, not the raw argument — a value
-            // the int-or-string heuristic reinterpreted ('007' -> 7) must
-            // not echo a key that was never looked up (the get-node and
-            // acetone.blame conventions).
+            // read as another type must not echo a key that was never looked
+            // up (the get-node convention).
             outln!(
                 "no committed history: {} exists only in the uncommitted workspace",
-                sanitise_line(&format_node_key(&node_key))
+                sanitise_line(&format_node_key(node_key))
             );
         }
         return Ok(());
@@ -761,17 +909,20 @@ fn branch(
     graph: Option<&str>,
     name: Option<&str>,
     refspec: Option<&str>,
-    delete: Option<&str>,
+    delete: Option<(&str, bool)>,
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    if let Some(name) = delete {
+    if let Some((name, force)) = delete {
         // Ref removal only: the commits stay in the store, reachable by
         // hash, until `gc`'s grace period is over. The library refuses to
-        // delete the checked-out branch.
-        let was = repo
-            .delete_branch(name)
-            .with_context(|| format!("deleting branch {name:?}"))?;
+        // delete the checked-out branch, and an unmerged one without `force`.
+        let deleted = if force {
+            repo.delete_branch(name)
+        } else {
+            repo.delete_merged_branch(name)
+        };
+        let was = deleted.with_context(|| format!("deleting branch {name:?}"))?;
         if json {
             emit_json(&json!({ "deleted": name, "hash": was.to_hex() }));
             return Ok(());
@@ -885,20 +1036,26 @@ fn tag(
     Ok(())
 }
 
-fn checkout(repo_path: &Path, graph: Option<&str>, name: &str) -> Result<()> {
+fn checkout(repo_path: &Path, graph: Option<&str>, name: &str, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
     repo.checkout_branch(name)
         .with_context(|| format!("checking out branch {name:?}"))?;
+    if json {
+        emit_json(&documents::checkout(name));
+        return Ok(());
+    }
     outln!("switched to branch {name:?}");
     Ok(())
 }
 
-fn discard(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+fn discard(repo_path: &Path, graph: Option<&str>, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    if repo
+    let discarded = repo
         .discard_workspace()
-        .context("discarding workspace changes")?
-    {
+        .context("discarding workspace changes")?;
+    if json {
+        emit_json(&documents::discard(discarded));
+    } else if discarded {
         outln!("discarded uncommitted changes — workspace restored to HEAD");
     } else {
         outln!("nothing to discard — workspace is clean");
@@ -913,10 +1070,15 @@ fn merge(
     message: Option<&str>,
     author: Option<&str>,
     abort: bool,
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     if abort {
         repo.abort_merge().context("aborting merge")?;
+        if json {
+            emit_json(&documents::merge_aborted());
+            return Ok(());
+        }
         outln!("merge aborted — workspace restored to the branch tip");
         return Ok(());
     }
@@ -926,10 +1088,25 @@ fn merge(
     let message = message
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Merge {refspec}"));
-    match repo
+    let outcome = repo
         .merge_with_author(refspec, &message, author)
-        .with_context(|| format!("merging {refspec:?}"))?
-    {
+        .with_context(|| format!("merging {refspec:?}"))?;
+    // Non-zero exit: the merge did not finish.
+    const LEFT: &str = "merge conflicts remain";
+    if json {
+        let stopped = matches!(outcome, MergeOutcome::Conflicts(_));
+        let document = documents::merge(&repo, &outcome);
+        if !stopped {
+            emit_json(&document?);
+            return Ok(());
+        }
+        // Whether or not they can be listed, the merge is in progress.
+        let document = document
+            .map_err(|e| Failure::new(Exit::Conflicts, format!("{LEFT}, not listed: {e:#}")))?;
+        emit_json(&document);
+        return Err(Failure::after_result(Exit::Conflicts, LEFT).into());
+    }
+    match outcome {
         MergeOutcome::AlreadyUpToDate => outln!("already up to date"),
         MergeOutcome::FastForward(head) => {
             outln!("fast-forwarded to {}", head.to_hex());
@@ -963,14 +1140,19 @@ fn merge(
                      `acetone merge --abort` to back out"
                 );
             }
-            // Non-zero exit: the merge did not finish.
-            bail!("merge conflicts remain");
+            return Err(Failure::new(Exit::Conflicts, LEFT).into());
         }
     }
     Ok(())
 }
 
-fn resolve(repo_path: &Path, graph: Option<&str>, all_ours: bool, all_theirs: bool) -> Result<()> {
+fn resolve(
+    repo_path: &Path,
+    graph: Option<&str>,
+    all_ours: bool,
+    all_theirs: bool,
+    json: bool,
+) -> Result<()> {
     let side = match (all_ours, all_theirs) {
         (true, false) => acetone_core::graph::repo::ResolveSide::Ours,
         (false, true) => acetone_core::graph::repo::ResolveSide::Theirs,
@@ -994,6 +1176,12 @@ fn resolve(repo_path: &Path, graph: Option<&str>, all_ours: bool, all_theirs: bo
             acetone_core::graph::conflicts::WorkspaceConflict::Cell { .. } => None,
         })
         .collect();
+    if json {
+        let mut document = documents::resolve(count);
+        document["violations"] = json!(violations);
+        emit_json(&document);
+        return Ok(());
+    }
     if violations.is_empty() {
         outln!("resolved {count} conflict(s) — run `acetone commit` to complete the merge");
     } else {
@@ -1057,9 +1245,111 @@ pub(crate) fn render_conflict(c: &MergeConflict) -> String {
     }
 }
 
-fn single_key(label: &str, key: &str) -> Result<NodeKey> {
-    NodeKey::new(label, vec![parse_value(key)])
-        .with_context(|| format!("building key for label {label:?}"))
+/// The declaration of `label`, if it has one.
+fn label_def(
+    snapshot: &acetone_core::Snapshot<'_>,
+    label: &str,
+) -> Result<Option<acetone_core::model::schema::LabelDef>> {
+    use acetone_core::model::schema::SchemaEntry;
+    Ok(snapshot
+        .schema_entries()?
+        .into_iter()
+        .find_map(|entry| match entry {
+            SchemaEntry::Label { name, def } if name == label => Some(def),
+            _ => None,
+        }))
+}
+
+/// What a key argument can name.
+struct KeyReadings {
+    /// The keys of the nodes it may name, the likeliest first.
+    names: Vec<NodeKey>,
+    /// The key that a new node has: the one the label's types make of it, or
+    /// why they cannot.
+    new: Result<NodeKey>,
+}
+
+/// Read `text` as a key of `label`: a literal, or a list of literals with one
+/// for each property of the key (ADR-0114).
+///
+/// It names first the node with the key exactly as it is written, then the one
+/// that the declared types make of it. An earlier version can have stored an
+/// integer in a `float` property, so there each number also stands for the one
+/// equal to it (ADR-0116).
+fn key_readings(
+    snapshot: &acetone_core::Snapshot<'_>,
+    label: &str,
+    text: &str,
+) -> Result<KeyReadings> {
+    use acetone_core::model::schema::PropertyType;
+    let reading = || format!("reading the key of label {label:?}");
+    let values = match read_literal(text, None).with_context(reading)? {
+        Value::List(values) => values,
+        value => vec![value],
+    };
+    let written = NodeKey::new(label, values.clone()).with_context(reading)?;
+    let Some(def) = label_def(snapshot, label)? else {
+        return Ok(KeyReadings {
+            names: vec![written.clone()],
+            new: Ok(written),
+        });
+    };
+    if values.len() != def.key().len() {
+        let names: Vec<String> = def.key().iter().map(|name| format_label(name)).collect();
+        bail!(
+            "label {} has the key ({}), which takes {} value(s), not {}{}",
+            format_label(label),
+            names.join(", "),
+            names.len(),
+            values.len(),
+            if names.len() > 1 {
+                "; give them as a list, such as '[\"a\", 1]'"
+            } else {
+                ""
+            }
+        );
+    }
+    let typed = |keep_integers: bool| {
+        values
+            .iter()
+            .zip(def.key())
+            .map(|(value, name)| {
+                let declared = def.types().get(name).copied();
+                let kept = keep_integers
+                    && declared == Some(PropertyType::Float)
+                    && matches!(value, Value::Int(_));
+                crate::value::typed(value.clone(), declared.filter(|_| !kept))
+                    .with_context(|| format!("key property {}", format_label(name)))
+            })
+            .collect::<Result<Vec<_>>>()
+            .and_then(|values| Ok(NodeKey::new(label, values)?))
+            .with_context(reading)
+    };
+    let mut names = vec![written];
+    if let Ok(key) = typed(true) {
+        for key in snapshot.node_key_spellings(&key)? {
+            if !names.contains(&key) {
+                names.push(key);
+            }
+        }
+    }
+    Ok(KeyReadings {
+        names,
+        new: typed(false),
+    })
+}
+
+/// The node that `text` names for `label`: the first in the workspace, or else
+/// the key that a new node would have.
+fn read_key(repo: &Repository, label: &str, text: &str) -> Result<NodeKey> {
+    let snapshot = repo.workspace_snapshot()?;
+    let KeyReadings { names, new } = key_readings(&snapshot, label, text)?;
+    for key in names {
+        if snapshot.get_node(&key)?.is_some() {
+            return Ok(key);
+        }
+    }
+    new
 }
 
 /// Parse the repeatable `--type <property>:<type>` flag.
@@ -1103,16 +1393,39 @@ fn parse_property_types(
     Ok(types)
 }
 
+/// What `declare-label` is told about the label, as given.
+pub(crate) struct LabelFlags<'a> {
+    pub key: &'a [String],
+    pub types: &'a [String],
+    pub require: &'a [String],
+    pub unique: &'a [String],
+}
+
+/// One declaration, as `schema --json` lists it.
+fn entry_to_json(entry: &acetone_core::model::schema::SchemaEntry) -> Json {
+    use acetone_core::model::schema::SchemaEntry;
+    let section = match entry {
+        SchemaEntry::Label { .. } => "labels",
+        SchemaEntry::RelType { .. } => "relationship_types",
+        SchemaEntry::Index { .. } => "indexes",
+    };
+    schema_document(std::slice::from_ref(entry))[section][0].take()
+}
+
 pub(crate) fn declare_label(
     repo_path: &Path,
     graph: Option<&str>,
     label: &str,
-    key: &[String],
-    types: &[String],
-    require: &[String],
-    unique: &[String],
+    flags: LabelFlags<'_>,
+    json: bool,
 ) -> Result<()> {
     use acetone_core::model::schema::{LabelDef, SchemaEntry};
+    let LabelFlags {
+        key,
+        types,
+        require,
+        unique,
+    } = flags;
     let types = parse_property_types(types)?;
     let def = LabelDef::new(key.to_vec(), types, require.to_vec(), unique.to_vec())
         .with_context(|| format!("declaring schema for label {label:?}"))?;
@@ -1155,6 +1468,10 @@ pub(crate) fn declare_label(
     let mut txn = repo.begin_write()?;
     txn.put_schema(&entry)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&entry_to_json(&entry));
+        return Ok(());
+    }
     // Escape every echoed name at the terminal boundary — key/require/unique
     // property names are user- (or schema-) controlled, like the label.
     let escaped = |names: &[String]| {
@@ -1182,6 +1499,7 @@ pub(crate) fn declare_rel_type(
     graph: Option<&str>,
     rtype: &str,
     type_specs: &[String],
+    json: bool,
 ) -> Result<()> {
     use acetone_core::model::schema::{RelTypeDef, SchemaEntry};
     let types = parse_property_types(type_specs)?;
@@ -1195,6 +1513,10 @@ pub(crate) fn declare_rel_type(
     let mut txn = repo.begin_write()?;
     txn.put_schema(&entry)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&entry_to_json(&entry));
+        return Ok(());
+    }
     outln!("declared relationship type {}", format_label(rtype));
     Ok(())
 }
@@ -1205,6 +1527,7 @@ pub(crate) fn declare_index(
     name: &str,
     label: &str,
     properties: &[String],
+    json: bool,
 ) -> Result<()> {
     use acetone_core::model::schema::{IndexDef, SchemaEntry};
     let def = IndexDef::new(label, properties.to_vec())
@@ -1219,6 +1542,10 @@ pub(crate) fn declare_index(
     // `idx/<name>` map from the current nodes (spec §3.3, Invariant #5).
     txn.put_schema(&entry)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&entry_to_json(&entry));
+        return Ok(());
+    }
     let props = properties
         .iter()
         .map(|p| format_label(p))
@@ -1233,9 +1560,13 @@ pub(crate) fn declare_index(
     Ok(())
 }
 
-fn reindex(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+fn reindex(repo_path: &Path, graph: Option<&str>, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
     repo.reindex().context("reindexing")?;
+    if json {
+        emit_json(&json!({ "reindexed": true }));
+        return Ok(());
+    }
     outln!("reindexed");
     Ok(())
 }
@@ -1253,7 +1584,7 @@ fn reindex(repo_path: &Path, graph: Option<&str>) -> Result<()> {
 /// `serde_json`'s `Map` silently last-wins them, which is inconsistent
 /// with this decoder's strict posture (unknown fields and duplicate entry
 /// names are refused; Phase 10 security review minor 3).
-fn parse_refusing_duplicate_keys(text: &str) -> Result<Json> {
+pub(crate) fn parse_refusing_duplicate_keys(text: &str) -> Result<Json> {
     struct V;
     impl<'de> serde::de::Visitor<'de> for V {
         type Value = Json;
@@ -1326,7 +1657,7 @@ pub(crate) enum SchemaApplyOutcome {
 pub(crate) const SCHEMA_DOCUMENT_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Read a schema document, up to [`SCHEMA_DOCUMENT_MAX_BYTES`].
-fn read_schema_document(source: impl std::io::Read, what: &str) -> Result<String> {
+pub(crate) fn read_schema_document(source: impl std::io::Read, what: &str) -> Result<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     source
@@ -1364,78 +1695,77 @@ pub(crate) fn schema_apply(
     Ok(())
 }
 
-/// Parse, diff and (unless `dry_run`) apply a schema document against `repo`'s
-/// workspace, emitting each plan line through `on_plan` — the CLI prints them,
-/// the daemon streams them as advisories. One logic path for both surfaces
-/// (acetone-pz0k.3): `text` is the document (from a file, stdin, or streamed
-/// chunk frames) and the repository is already opened and graph-selected.
-pub(crate) fn schema_apply_core(
-    repo: &Repository,
-    text: &str,
-    dry_run: bool,
-    mut on_plan: impl FnMut(String),
-) -> Result<SchemaApplyOutcome> {
-    use acetone_core::model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-    use std::collections::BTreeMap;
+/// Strict decoding of a JSON document: unknown fields are typo traps, refused.
+pub(crate) fn obj<'j>(v: &'j Json, what: &str) -> Result<&'j serde_json::Map<String, Json>> {
+    v.as_object()
+        .with_context(|| format!("{what} must be a JSON object"))
+}
 
-    let doc: Json = parse_refusing_duplicate_keys(text).context("parsing the schema document")?;
-
-    // --- strict manual decoding: unknown fields are typo traps, refused ---
-    fn obj<'j>(v: &'j Json, what: &str) -> Result<&'j serde_json::Map<String, Json>> {
-        v.as_object()
-            .with_context(|| format!("{what} must be a JSON object"))
-    }
-    fn check_keys(map: &serde_json::Map<String, Json>, allowed: &[&str], what: &str) -> Result<()> {
-        for key in map.keys() {
-            if !allowed.contains(&key.as_str()) {
-                anyhow::bail!(
-                    "unknown field {key:?} in {what} (allowed: {})",
-                    allowed.join(", ")
-                );
-            }
-        }
-        Ok(())
-    }
-    fn string_list(v: Option<&Json>, what: &str) -> Result<Vec<String>> {
-        match v {
-            None => Ok(Vec::new()),
-            Some(v) => v
-                .as_array()
-                .with_context(|| format!("{what} must be an array of strings"))?
-                .iter()
-                .map(|s| {
-                    s.as_str()
-                        .map(str::to_owned)
-                        .with_context(|| format!("{what} must contain only strings"))
-                })
-                .collect(),
+pub(crate) fn check_keys(
+    map: &serde_json::Map<String, Json>,
+    allowed: &[&str],
+    what: &str,
+) -> Result<()> {
+    for key in map.keys() {
+        if !allowed.contains(&key.as_str()) {
+            anyhow::bail!(
+                "unknown field {key:?} in {what} (allowed: {})",
+                allowed.join(", ")
+            );
         }
     }
-    fn required_str<'j>(
-        map: &'j serde_json::Map<String, Json>,
-        key: &str,
-        what: &str,
-    ) -> Result<&'j str> {
-        map.get(key)
-            .and_then(Json::as_str)
-            .with_context(|| format!("{what} needs a string {key:?} field"))
-    }
-    fn type_map(v: Option<&Json>, what: &str) -> Result<BTreeMap<String, PropertyType>> {
-        let mut out = BTreeMap::new();
-        if let Some(v) = v {
-            for (property, ty) in obj(v, &format!("{what}.types"))? {
-                let name = ty
-                    .as_str()
-                    .with_context(|| format!("{what}.types values must be type-name strings"))?;
-                let parsed = PropertyType::parse(name)
-                    .with_context(|| format!("{what}.types[{property:?}]"))?;
-                out.insert(property.clone(), parsed);
-            }
-        }
-        Ok(out)
-    }
+    Ok(())
+}
 
-    let root = obj(&doc, "the schema document")?;
+pub(crate) fn string_list(v: Option<&Json>, what: &str) -> Result<Vec<String>> {
+    match v {
+        None => Ok(Vec::new()),
+        Some(v) => v
+            .as_array()
+            .with_context(|| format!("{what} must be an array of strings"))?
+            .iter()
+            .map(|s| {
+                s.as_str()
+                    .map(str::to_owned)
+                    .with_context(|| format!("{what} must contain only strings"))
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn required_str<'j>(
+    map: &'j serde_json::Map<String, Json>,
+    key: &str,
+    what: &str,
+) -> Result<&'j str> {
+    map.get(key)
+        .and_then(Json::as_str)
+        .with_context(|| format!("{what} needs a string {key:?} field"))
+}
+
+fn type_map(
+    v: Option<&Json>,
+    what: &str,
+) -> Result<BTreeMap<String, acetone_core::model::schema::PropertyType>> {
+    let mut out = BTreeMap::new();
+    if let Some(v) = v {
+        for (property, ty) in obj(v, &format!("{what}.types"))? {
+            let name = ty
+                .as_str()
+                .with_context(|| format!("{what}.types values must be type-name strings"))?;
+            let parsed = acetone_core::model::schema::PropertyType::parse(name)
+                .with_context(|| format!("{what}.types[{property:?}]"))?;
+            out.insert(property.clone(), parsed);
+        }
+    }
+    Ok(out)
+}
+
+/// The entries of a schema document, the shape `schema --json` prints.
+pub(crate) fn decode_schema(doc: &Json) -> Result<Vec<acetone_core::model::schema::SchemaEntry>> {
+    use acetone_core::model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+
+    let root = obj(doc, "the schema document")?;
     check_keys(
         root,
         &["labels", "relationship_types", "indexes"],
@@ -1542,6 +1872,25 @@ pub(crate) fn schema_apply_core(
             }
         }
     }
+    Ok(desired)
+}
+
+/// Parse, diff and (unless `dry_run`) apply a schema document against `repo`'s
+/// workspace, emitting each plan line through `on_plan` — the CLI prints them,
+/// the daemon streams them as advisories. One logic path for both surfaces
+/// (acetone-pz0k.3): `text` is the document (from a file, stdin, or streamed
+/// chunk frames) and the repository is already opened and graph-selected.
+pub(crate) fn schema_apply_core(
+    repo: &Repository,
+    text: &str,
+    dry_run: bool,
+    mut on_plan: impl FnMut(String),
+) -> Result<SchemaApplyOutcome> {
+    use acetone_core::model::schema::SchemaEntry;
+
+    let doc: Json = parse_refusing_duplicate_keys(text).context("parsing the schema document")?;
+
+    let desired = decode_schema(&doc)?;
 
     // --- diff against the current schema ---
     let snapshot = repo.workspace_snapshot()?;
@@ -1622,6 +1971,11 @@ pub(crate) fn schema_apply_core(
         let existing = current
             .iter()
             .find(|c| describe(c) == (kind.clone(), name.clone()));
+        if let SchemaEntry::RelType { name, def } = entry
+            && existing != Some(entry)
+        {
+            acetone_core::graph::constraints::check_rel_type_def(name, def)?;
+        }
         match existing {
             None => {
                 on_plan(format!("{kind} {}: add", format_label(&name)));
@@ -1809,6 +2163,15 @@ pub(crate) fn schema(
 
     if json {
         emit_json(&schema_document(&entries));
+        // The document is what `schema apply` reads, so the mark is not in it.
+        for (name, def) in &rel_types {
+            if !def.exists().is_empty() {
+                errln!(
+                    "note: the required properties of relationship type {} are not enforced",
+                    format_label(name)
+                );
+            }
+        }
         return Ok(());
     }
 
@@ -1886,7 +2249,10 @@ pub(crate) fn schema(
                 clauses.push(format!("types ({})", pairs.join(", ")));
             }
             if !def.exists().is_empty() {
-                clauses.push(format!("required {}", name_list(def.exists())));
+                clauses.push(format!(
+                    "required {} (not enforced)",
+                    name_list(def.exists())
+                ));
             }
             if clauses.is_empty() {
                 outln!("  {}", format_label(name));
@@ -1926,6 +2292,7 @@ fn migrate(
     min_bytes: Option<u32>,
     mask_bits: Option<u32>,
     max_bytes: Option<u32>,
+    json: bool,
 ) -> Result<()> {
     use acetone_core::graph::{Rechunk, rewrite_history};
 
@@ -1944,6 +2311,22 @@ fn migrate(
     let transform = Rechunk::from_raw(min_bytes, mask_bits, max_bytes)
         .context("invalid target chunk parameters")?;
     let report = rewrite_history(&repo, &transform).context("rewriting history")?;
+    if json {
+        let recovered = report.recovered.as_ref().map(|journal| {
+            json!({
+                "transform": journal.transform,
+                "backup": journal.backup_prefix(repo.namespace()),
+            })
+        });
+        emit_json(&json!({
+            "commits_rewritten": report.commits_rewritten,
+            "refs_updated": report.refs_updated,
+            "tags_rewritten": report.tags_rewritten,
+            "backup": report.backup_prefix,
+            "recovered": recovered,
+        }));
+        return Ok(());
+    }
     if let Some(journal) = &report.recovered {
         outln!(
             "migrate: finished an interrupted migration ({})",
@@ -1975,7 +2358,7 @@ fn migrate(
     Ok(())
 }
 
-fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<()> {
+fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let mut options = ConsolidateOptions::default();
     options.expire_unreachable =
@@ -1983,6 +2366,22 @@ fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<
     let stats = repo
         .gc_with(options)
         .context("consolidating the object store")?;
+    if json {
+        emit_json(&json!({
+            "objects": stats.objects,
+            "deltas": stats.deltas,
+            "whole": stats.whole,
+            "pack_bytes": stats.pack_bytes,
+            "pruned_loose": stats.pruned_loose,
+            "pruned_packs": stats.pruned_packs,
+            "unpacked": stats.unpacked,
+            "kept_packs": stats.kept_packs,
+            "expired": stats.expired,
+            "unexpired": stats.unexpired,
+            "expiry_skipped": stats.expiry_skipped,
+        }));
+        return Ok(());
+    }
     let mut notes = String::new();
     if stats.unpacked > 0 {
         notes += &format!("; unpacked {} unreachable object(s)", stats.unpacked);
@@ -2020,21 +2419,23 @@ fn rekey(
     old_key: &str,
     new_key: &str,
     message: &str,
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let old = single_key(label, old_key)?;
-    let new = single_key(label, new_key)?;
-    let rekeyed = repo.rekey(&old, &new, message);
-    if let Err(acetone_core::graph::GraphError::KeyLengthMismatch { key, .. }) = &rekeyed {
-        let names: Vec<String> = key.iter().map(|name| format_label(name)).collect();
-        bail!(
-            "cannot rekey a {} node: this command takes a key of one property, and the label's \
-             key is ({})",
-            format_label(label),
-            names.join(", ")
-        );
+    let old = read_key(&repo, label, old_key)?;
+    // The key the node will have, whatever is stored: rekeying `1` to `1`
+    // replaces an integer in a float key.
+    let new = key_readings(&repo.workspace_snapshot()?, label, new_key)?.new?;
+    let commit = repo
+        .rekey(&old, &new, message)
+        .with_context(|| format!("rekeying {}", format_node_key(&old)))?;
+    if json {
+        let mut document = documents::commit(&commit);
+        document["old"] = node_key_to_json(&old);
+        document["new"] = node_key_to_json(&new);
+        emit_json(&document);
+        return Ok(());
     }
-    let commit = rekeyed.with_context(|| format!("rekeying {}", format_node_key(&old)))?;
     outln!(
         "rekeyed {} -> {} in {}",
         format_node_key(&old),
@@ -2051,6 +2452,7 @@ fn rename_rel_type(
     new: &str,
     merge: bool,
     message: &str,
+    json: bool,
 ) -> Result<()> {
     use acetone_core::graph::repo::RenamePolicy;
     let repo = open(repo_path, graph)?;
@@ -2062,6 +2464,13 @@ fn rename_rel_type(
     let commit = repo
         .rename_rel_type(old, new, policy, message)
         .with_context(|| format!("renaming relationship type {old:?} to {new:?}"))?;
+    if json {
+        let mut document = documents::commit(&commit);
+        document["old"] = json!(old);
+        document["new"] = json!(new);
+        emit_json(&document);
+        return Ok(());
+    }
     outln!(
         "renamed relationship type {} -> {} in {}",
         sanitise_identifier(old),
@@ -2077,13 +2486,25 @@ fn put_node(
     label: &str,
     key: &str,
     props: &[String],
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(label, key)?;
+    let node_key = read_key(&repo, label, key)?;
+    let def = label_def(&repo.workspace_snapshot()?, label)?;
     let mut properties = BTreeMap::new();
     for raw in props {
         let (name, value) = parse_kv(raw, "--prop")?;
-        properties.insert(name.to_owned(), parse_value(value));
+        let declared = def.as_ref().and_then(|def| def.types().get(name).copied());
+        let value = read_literal(value, declared).with_context(|| match declared {
+            Some(ty) => format!("--prop {} (declared {})", format_label(name), ty.as_str()),
+            None => format!("--prop {}", format_label(name)),
+        })?;
+        // A null property is one that is not there, as in Cypher.
+        if value == Value::Null {
+            properties.remove(name);
+            continue;
+        }
+        properties.insert(name.to_owned(), value);
     }
     let record = NodeRecord::new(std::iter::empty::<String>(), properties);
     // Constraint guard (acetone-9gw, PR #184 review): plumbing must not
@@ -2093,10 +2514,7 @@ fn put_node(
     // refuses it: its nodes would have no key to be found by (ADR-0094).
     {
         let snapshot = repo.workspace_snapshot()?;
-        let declared = snapshot.schema_entries()?.iter().any(|entry| {
-            matches!(entry, acetone_core::model::schema::SchemaEntry::Label { name, .. } if name == label)
-        });
-        if !declared {
+        if def.is_none() {
             bail!(
                 "unknown label {} (not declared in the schema): declare it and its key first, \
                  with `acetone declare-label`",
@@ -2116,6 +2534,10 @@ fn put_node(
     let mut txn = repo.begin_write()?;
     txn.put_node(&node_key, &record)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&node_to_json(&node_key, &record));
+        return Ok(());
+    }
     outln!("put node {}", format_node_key(&node_key));
     Ok(())
 }
@@ -2170,20 +2592,9 @@ fn diff(repo_path: &Path, graph: Option<&str>, from: &str, to: &str, json: bool)
             }));
         }
         for change in &diff.edges {
-            let key = &change.key;
-            changes.push(json!({
-                "kind": rel_kind(change.kind),
-                "rel_type": key.rtype(),
-                "src": json!({
-                    "label": key.src().label(),
-                    "key": key_tuple_to_json(key.src().key()),
-                }),
-                "dst": json!({
-                    "label": key.dst().label(),
-                    "key": key_tuple_to_json(key.dst().key()),
-                }),
-                "disc": value_to_json(key.disc()),
-            }));
+            let mut fields = edge_key_to_json(&change.key);
+            fields.insert("kind".to_owned(), json!(rel_kind(change.kind)));
+            changes.push(Json::Object(fields));
         }
         emit_json(&json!({
             "from": from,
@@ -2249,7 +2660,7 @@ fn get_node(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(label, key)?;
+    let node_key = read_key(&repo, label, key)?;
     let snapshot = repo.workspace_snapshot()?;
     match snapshot.get_node(&node_key)? {
         // Absence is a non-zero exit so scripts can detect it. On the JSON
@@ -2260,17 +2671,14 @@ fn get_node(
             if json {
                 emit_json(&Json::Null);
             }
-            bail!("not found");
+            return Err(Failure::after_result(Exit::Failed, "not found").into());
         }
         Some(record) => {
             if json {
                 emit_json(&node_to_json(&node_key, &record));
                 return Ok(());
             }
-            // Echo the canonical parsed key, not the raw argument: the two
-            // agree today (single-column keys only), but this stays
-            // correct if a richer key grammar ever changes how a raw
-            // argument maps to a value.
+            // Echo the key that was looked up, not the raw argument.
             outln!("node: {}", format_node_key(&node_key));
             // Secondary labels are repository-controlled and content-
             // unvalidated: escape each like every other label.
@@ -2287,6 +2695,21 @@ fn get_node(
         }
     }
     Ok(())
+}
+
+/// A node's identity as a JSON object.
+fn node_key_to_json(key: &NodeKey) -> Json {
+    json!({ "label": key.label(), "key": key_tuple_to_json(key.key()) })
+}
+
+/// A relationship's identity as the fields of a JSON object.
+fn edge_key_to_json(key: &EdgeKey) -> serde_json::Map<String, Json> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("rel_type".to_owned(), json!(key.rtype()));
+    fields.insert("src".to_owned(), node_key_to_json(key.src()));
+    fields.insert("dst".to_owned(), node_key_to_json(key.dst()));
+    fields.insert("disc".to_owned(), value_to_json(key.disc()));
+    fields
 }
 
 /// A node's identity and record as a JSON object, shared by `get-node` and
@@ -2313,27 +2736,88 @@ fn node_to_json(key: &NodeKey, record: &NodeRecord) -> Json {
 fn put_edge(
     repo_path: &Path,
     graph: Option<&str>,
-    src_label: &str,
-    src_key: &str,
+    (src_label, src_key): (&str, &str),
     rtype: &str,
-    dst_label: &str,
-    dst_key: &str,
+    (dst_label, dst_key): (&str, &str),
+    disc: Option<&str>,
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let src = single_key(src_label, src_key)?;
-    let dst = single_key(dst_label, dst_key)?;
-    let edge_key = EdgeKey::new(src, rtype, dst, Value::Null).context("building edge key")?;
-    let record = EdgeRecord::new(BTreeMap::new());
+    // Everything below is read from the workspace this transaction locked.
     let mut txn = repo.begin_write()?;
+    let src = read_key(&repo, src_label, src_key)?;
+    let dst = read_key(&repo, dst_label, dst_key)?;
+    let disc = edge_discriminator(&repo, rtype, disc)?;
+    let integer = match acetone_core::model::coerce::equal_number(&disc) {
+        Some(integer @ Value::Int(_)) => Some(integer),
+        _ => None,
+    };
+    let mut edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
+    let record = EdgeRecord::new(BTreeMap::new());
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
-    outln!(
-        "put edge {} -{}-> {}",
-        format_node_key(edge_key.src()),
-        format_label(edge_key.rtype()),
-        format_node_key(edge_key.dst()),
-    );
+    // One stored under an integer discriminator keeps it (ADR-0116).
+    if let Some(integer) = integer
+        && repo.workspace_snapshot()?.get_edge(&edge_key)?.is_none()
+    {
+        let (src, dst) = (edge_key.src().clone(), edge_key.dst().clone());
+        edge_key = EdgeKey::new(src, rtype, dst, integer).context("building edge key")?;
+    }
+    if json {
+        emit_json(&Json::Object(edge_key_to_json(&edge_key)));
+        return Ok(());
+    }
+    outln!("put edge {}", format_edge_key(&edge_key));
     Ok(())
+}
+
+/// The discriminator of a relationship of type `rtype`, by the rule Cypher and
+/// `import` follow (spec §2): a type that declares one needs a value, and no
+/// other type takes one.
+fn edge_discriminator(repo: &Repository, rtype: &str, given: Option<&str>) -> Result<Value> {
+    use acetone_core::model::schema::{PropertyType, SchemaEntry};
+    let def = repo
+        .workspace_snapshot()?
+        .schema_entries()?
+        .into_iter()
+        .find_map(|entry| match entry {
+            SchemaEntry::RelType { name, def } if name == rtype => Some(def),
+            _ => None,
+        });
+    let declared = def
+        .as_ref()
+        .and_then(|def| Some((def.discriminator()?, def)));
+    let ((name, def), given) = match (declared, given) {
+        (None, None) => return Ok(Value::Null),
+        (None, Some(_)) => bail!(
+            "relationship type {rtype:?} declares no discriminator, so its relationships \
+             cannot carry one: declare one with `schema apply`, or leave out --disc"
+        ),
+        (Some((name, _)), None) => bail!(
+            "relationship type {rtype:?} declares discriminator property {name:?}: give \
+             its value with --disc"
+        ),
+        (Some(declared), Some(given)) => (declared, given),
+    };
+    let declared = def.types().get(name).copied();
+    if !matches!(
+        declared,
+        None | Some(
+            PropertyType::Bool | PropertyType::Int | PropertyType::Float | PropertyType::String
+        )
+    ) {
+        bail!(
+            "discriminator property {name:?} of relationship type {rtype:?} is declared \
+             with a type that cannot form relationship identity: discriminators must be \
+             boolean, integer, float or string"
+        );
+    }
+    let value = read_literal(given, declared)
+        .with_context(|| format!("reading the discriminator {name:?}"))?;
+    if value == Value::Null {
+        bail!("discriminator property {name:?} of relationship type {rtype:?} cannot be null");
+    }
+    Ok(value)
 }
 
 fn list_nodes(
@@ -2344,21 +2828,47 @@ fn list_nodes(
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let snapshot = repo.workspace_snapshot()?;
-    let nodes = snapshot.nodes()?;
+    let nodes = match label {
+        Some(label) => snapshot
+            .nodes_of_label(label)?
+            .collect::<Result<Vec<_>, _>>()?,
+        None => snapshot.nodes()?,
+    };
     if json {
         let rows: Vec<Json> = nodes
             .iter()
-            .filter(|(key, _)| !label.is_some_and(|l| l != key.label()))
             .map(|(key, record)| node_to_json(key, record))
             .collect();
         emit_json(&Json::Array(rows));
         return Ok(());
     }
     for (key, _record) in &nodes {
-        if label.is_some_and(|l| l != key.label()) {
-            continue;
-        }
         outln!("{}", format_node_key(key));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acetone_core::graph::fsck::{FindingKind, Severity};
+
+    #[test]
+    fn a_finding_shows_an_invisible_character_in_its_index_and_file() {
+        let finding = with_visible_names(&Finding {
+            severity: Severity::Advisory,
+            kind: FindingKind::IndexInconsistency,
+            origin: Origin::File {
+                path: "a\u{200b}b".into(),
+            },
+            map: Some(MapId::Index("by\u{200b}name".to_owned())),
+            chunk: None,
+            detail: "wrong".to_owned(),
+            stands_for: 1,
+        });
+        assert_eq!(
+            finding.to_string(),
+            "[advisory] file a\\u{200b}b / index by\\u{200b}name: wrong"
+        );
+    }
 }

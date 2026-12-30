@@ -247,9 +247,8 @@ fn numeric_cross_type_query_matches_a_scan_end_to_end() {
         "scan baseline wrong"
     );
 
-    // f64 precision boundary: a large integer whose float-rounding equals the
-    // pin (2^53+1 rounds to 2^53) must still match via the scan fallback for a
-    // large integral float pin — the seek must not silently under-select.
+    // Past 2^53 not every integer is a float: 2^53+1 rounds to the pin, and
+    // does not equal it (ADR-0122).
     let big_stored = vec![(
         NodeKey::new("M", vec![ModelValue::String("c".into())]).expect("k"),
         NodeRecord::new(
@@ -267,7 +266,7 @@ fn numeric_cross_type_query_matches_a_scan_end_to_end() {
     );
     assert_eq!(
         count(q3, &schema_without, &without3),
-        1,
+        0,
         "scan baseline wrong"
     );
 }

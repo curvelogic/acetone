@@ -16,16 +16,21 @@ name = "acetone-cli"
 version = "0.7.0"
 dependencies = [
  "acetone-core",
+ "acetone-graph",
+ "acetone-model",
+ "acetone-prolly",
  "anyhow",
  "clap",
  "csv",
  "insta",
+ "proptest",
  "rustyline",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
  "tempfile",
+ "unicode-normalization",
  "unicode-width",
 ]
 
@@ -45,6 +50,7 @@ version = "0.7.0"
 dependencies = [
  "acetone-graph",
  "acetone-model",
+ "acetone-prolly",
  "insta",
  "proptest",
  "tempfile",
@@ -83,6 +89,8 @@ dependencies = [
  "getrandom 0.4.3",
  "gix",
  "proptest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.18",
 ]
 

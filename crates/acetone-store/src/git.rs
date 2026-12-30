@@ -26,14 +26,20 @@
 //! What reduced trust does *not* do: it cannot stop gix parsing the
 //! repo-local config file itself, and object/ref decoding still runs on
 //! untrusted bytes — which is why every decode path here returns `Result`
-//! and object sizes are checked against a hard cap before materialisation.
+//! and object sizes are checked against a hard cap: from the header, before
+//! materialisation, except for a chunk, whose read is bounded by gix's own
+//! limit for reduced trust (`GitStore::read_blob`).
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bytes::Bytes;
 
 use crate::error::{StoreError, reason};
 use crate::hash::Hash;
+use crate::read_cache::ReadCache;
 use crate::store::{
     ChunkStore, Commit, CommitStore, NewCommit, RefStore, RefSwing, RewriteCommit, TagObject,
 };
@@ -56,9 +62,14 @@ pub const MAX_SYMREF_DEPTH: usize = 10;
 ///
 /// Prolly chunks target ~4 KiB (spec §3.2) and manifests are small, so any
 /// legitimate acetone object is orders of magnitude below this; a hostile
-/// multi-GiB blob is rejected from its header before allocation. Override
+/// multi-GiB blob is refused before it is allocated. Override
 /// via [`GitStoreOptions::max_chunk_size`] if a deployment needs more.
 pub const DEFAULT_MAX_CHUNK_SIZE: u64 = 64 * 1024 * 1024;
+
+/// How many bytes of chunks a [`GitStore`] keeps in memory once read, unless
+/// [`GitStore::remembering_reads`] says otherwise: room for the upper levels of
+/// every map of a large graph, and for the leaves in use.
+const READ_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// The object format (hash function) of a repository (spec §3.1: SHA-1
 /// default, SHA-256 supported).
@@ -83,9 +94,10 @@ pub enum ObjectFormat {
 #[non_exhaustive]
 pub struct GitStoreOptions {
     /// Hard cap in bytes on any single object read or written; see
-    /// [`DEFAULT_MAX_CHUNK_SIZE`]. Enforced by [`ChunkStore::put`] and, on
-    /// every read path, checked against the object header *before* the
-    /// object is materialised.
+    /// [`DEFAULT_MAX_CHUNK_SIZE`]. Enforced by [`ChunkStore::put`] and on
+    /// every read path: against the object header before a commit, tree or tag
+    /// is read, and on the bytes of a chunk. Reading a chunk never allocates
+    /// more than gix allows an untrusted repository (16 MiB), whatever this is.
     pub max_chunk_size: u64,
     /// Object format for newly created repositories (ignored on open).
     pub object_format: ObjectFormat,
@@ -146,9 +158,14 @@ pub struct GitStore {
     /// Whether every object body read is hashed and compared with its
     /// address; see [`GitStore::verifying_reads`].
     verify_reads: bool,
+    /// Chunks already read; see [`GitStore::remembering_reads`].
+    read_cache: Option<RefCell<ReadCache>>,
     /// The handle `is_packed_now` asks, and the time the pack directory had
     /// changed last when it was opened.
     packs: std::cell::RefCell<Option<(Option<std::time::SystemTime>, gix::odb::Handle)>>,
+    /// When the pack directory had changed last, the last time a missed lookup
+    /// was repeated and missed again; see [`GitStore::look_up`].
+    settled: std::cell::Cell<Option<std::time::SystemTime>>,
 }
 
 impl std::fmt::Debug for GitStore {
@@ -158,6 +175,28 @@ impl std::fmt::Debug for GitStore {
             .field("max_chunk_size", &self.max_chunk_size)
             .finish()
     }
+}
+
+/// The chunks an anchor tree lists. Its parts are shared with the
+/// [`AnchorCache`] it was read through.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnchorSet {
+    /// One set for each shard tree, in tree order.
+    shards: Vec<Arc<BTreeSet<Hash>>>,
+}
+
+impl AnchorSet {
+    /// Every chunk listed.
+    pub fn iter(&self) -> impl Iterator<Item = Hash> + '_ {
+        self.shards.iter().flat_map(|shard| shard.iter().copied())
+    }
+}
+
+/// Shard trees read so far, by address, for [`GitStore::commit_anchors`]. Only
+/// sound ones are kept, so a faulty one is reported each time it is met.
+#[derive(Debug, Default)]
+pub struct AnchorCache {
+    shards: HashMap<Hash, Arc<BTreeSet<Hash>>>,
 }
 
 /// What a workspace ref's object offers as gc anchors (acetone-2ck.11).
@@ -186,7 +225,17 @@ impl GitStore {
     /// [`GitStoreOptions::object_format`] selects the repository's hash
     /// function; SHA-1 repositories carry no `objectFormat` extension for
     /// maximum interoperability, SHA-256 ones declare it as git does.
+    ///
+    /// A directory that holds anything is refused with
+    /// [`StoreError::DirectoryNotEmpty`].
     pub fn create_with(path: &Path, options: GitStoreOptions) -> Result<Self, StoreError> {
+        // An unreadable or absent directory is left for `init` to report or
+        // create.
+        if std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some()) {
+            return Err(StoreError::DirectoryNotEmpty {
+                path: path.to_owned(),
+            });
+        }
         let create_options = gix::create::Options {
             destination_must_be_empty: None,
             fs_capabilities: None,
@@ -227,7 +276,9 @@ impl GitStore {
             repo,
             max_chunk_size: options.max_chunk_size,
             verify_reads: false,
+            read_cache: Some(RefCell::new(ReadCache::new(READ_CACHE_BYTES))),
             packs: Default::default(),
+            settled: Default::default(),
         })
     }
 
@@ -245,8 +296,21 @@ impl GitStore {
             repo: self.repo.clone(),
             max_chunk_size: self.max_chunk_size,
             verify_reads: true,
+            read_cache: None,
             packs: Default::default(),
+            settled: Default::default(),
         }
+    }
+
+    /// This handle, keeping up to `bytes` of the chunks it reads in memory, so
+    /// that one read again soon costs nothing. An ordinary handle keeps 32 MiB;
+    /// one from [`GitStore::verifying_reads`] keeps none unless told to here,
+    /// since its caller may need to notice damage done after the first read. A
+    /// chunk kept is one that passed every check this handle makes, and its
+    /// file is not looked at again.
+    pub fn remembering_reads(mut self, bytes: usize) -> Self {
+        self.read_cache = Some(RefCell::new(ReadCache::new(bytes)));
+        self
     }
 
     /// Open the git repository that **encloses** `path`, discovering it by
@@ -421,13 +485,22 @@ impl GitStore {
     ///
     /// [`read_head`]: RefStore::read_head
     pub fn head_commit_id(&self, pointer: &str) -> Result<Option<Hash>, StoreError> {
-        // git HEAD fast path — byte-identical standalone behaviour (ADR-0050).
+        // git HEAD is not under refs/, so gix reads it. Its branch is then read
+        // as the generic pointer's is, so that a branch `read_ref` refuses,
+        // such as one that is itself symbolic, is an error here too and not an
+        // unborn branch.
         if pointer == "HEAD" {
             let head = self
                 .repo
                 .head()
                 .map_err(|e| StoreError::backend("reading HEAD", e))?;
-            return Ok(head.id().map(|id| Hash::from_oid(id.detach())));
+            return match head.kind {
+                gix::head::Kind::Detached { target, .. } => Ok(Some(Hash::from_oid(target))),
+                gix::head::Kind::Symbolic(reference) => {
+                    self.read_ref(&reference.name.as_bstr().to_string())
+                }
+                gix::head::Kind::Unborn(_) => Ok(None),
+            };
         }
         // Generic named pointer. Resolve it to the commit its current branch
         // points at, distinguishing "no commit" from store damage — unlike a
@@ -464,6 +537,28 @@ impl GitStore {
     /// `None` when no object `id` exists; a non-commit object errors with
     /// [`StoreError::WrongObjectKind`], as [`CommitStore::read_commit`] does.
     pub fn commit_manifest_id(&self, id: &Hash) -> Result<Option<Hash>, StoreError> {
+        let Some(tree_data) = self.commit_root_tree(id)? else {
+            return Ok(None);
+        };
+        let tree = gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
+            .map_err(|e| StoreError::corrupt("commit tree", reason(&e)))?;
+        self.root_manifest_hash(&tree, "commit tree").map(Some)
+    }
+
+    /// Whether `id` is a sound commit that holds no graph: its root tree
+    /// reads, and has no `.acetone` entry. Such a commit is somebody's code,
+    /// not a damaged version of a graph. `false` for anything else, an absent
+    /// or unreadable object included, whose own error says what is wrong.
+    pub fn is_commit_without_graph(&self, id: &Hash) -> bool {
+        let Ok(Some(tree_data)) = self.commit_root_tree(id) else {
+            return false;
+        };
+        gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
+            .is_ok_and(|tree| tree.entries.iter().all(|e| e.filename != ACETONE_DIR))
+    }
+
+    /// The body of commit `id`'s root tree; `None` when no object `id` exists.
+    fn commit_root_tree(&self, id: &Hash) -> Result<Option<Vec<u8>>, StoreError> {
         let Some(header) = self.find_header(id)? else {
             return Ok(None);
         };
@@ -474,11 +569,8 @@ impl GitStore {
         let tree_header = self
             .find_header(&tree_hash)?
             .ok_or_else(|| StoreError::corrupt("commit tree", "tree object is missing"))?;
-        let tree_data =
-            self.read_object_checked(&tree_hash, &tree_header, gix::object::Kind::Tree, "tree")?;
-        let tree = gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt("commit tree", reason(&e)))?;
-        self.root_manifest_hash(&tree, "commit tree").map(Some)
+        self.read_object_checked(&tree_hash, &tree_header, gix::object::Kind::Tree, "tree")
+            .map(Some)
     }
 
     /// Build a workspace tree `{.acetone/: {chunks/: <anchor tree>, manifest:
@@ -506,11 +598,146 @@ impl GitStore {
         start: Option<&WorkspaceStart>,
     ) -> Result<Hash, StoreError> {
         let manifest_id = self.write_blob_capped(manifest, "writing workspace manifest")?;
-        let mut entries = self.acetone_entries(manifest_id.oid(), anchors)?;
+        let mut entries = acetone_entries(manifest_id.oid(), self.write_anchor_tree(anchors)?);
         if let Some(start) = start {
             entries.insert(0, self.write_start_entry(start)?);
         }
         self.write_workspace_root(entries)
+    }
+
+    /// [`write_workspace_tree_from`](Self::write_workspace_tree_from) with an
+    /// anchor tree that is already in the store.
+    pub fn write_workspace_tree_over(
+        &self,
+        manifest: &[u8],
+        anchors: Option<AnchorTree>,
+        start: Option<&WorkspaceStart>,
+    ) -> Result<Hash, StoreError> {
+        let manifest_id = self.write_blob_capped(manifest, "writing workspace manifest")?;
+        let mut entries = acetone_entries(manifest_id.oid(), anchors);
+        if let Some(start) = start {
+            entries.insert(0, self.write_start_entry(start)?);
+        }
+        self.write_workspace_root(entries)
+    }
+
+    /// The manifest and the anchor tree of a commit, or of a workspace tree.
+    /// `None` if there is no anchor tree: `version` is a bare manifest blob, or
+    /// anchors nothing. Neither is read, so a damaged one is not noticed here.
+    pub fn version_anchors(
+        &self,
+        version: &Hash,
+    ) -> Result<Option<(Hash, AnchorTree)>, StoreError> {
+        const WHAT: &str = "anchor tree";
+        let header = self
+            .find_header(version)?
+            .ok_or_else(|| StoreError::corrupt(WHAT, "the version is not in the store"))?;
+        let root = if header.kind() == gix::object::Kind::Commit {
+            let data = self.read_object_checked(version, &header, header.kind(), WHAT)?;
+            let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
+                .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
+            Hash::from_oid(commit.tree())
+        } else {
+            *version
+        };
+        let Some(entries) = self.workspace_entries(&root)? else {
+            return Ok(None);
+        };
+        let find = |name: &str| entries.iter().find(|entry| entry.filename == name);
+        Ok(match (find(MANIFEST_ENTRY), find(ANCHORS_ENTRY)) {
+            (Some(manifest), Some(anchors)) if anchors.mode.is_tree() => {
+                Some((Hash::from_oid(manifest.oid), AnchorTree(anchors.oid)))
+            }
+            _ => None,
+        })
+    }
+
+    /// `tree` without the chunks in `removed` and with those in `added`,
+    /// writing only the shards that change. `None` if `tree` does not hold all
+    /// of `removed`, or is not laid out as an anchor tree: it does not anchor
+    /// what the caller thinks, and must be built afresh.
+    ///
+    /// The result is the same tree that building it from the whole list gives.
+    /// Each chunk in `added` must be in the store; the others are not looked
+    /// at.
+    pub fn change_anchor_tree(
+        &self,
+        tree: AnchorTree,
+        removed: &[Hash],
+        added: &[Hash],
+    ) -> Result<Option<AnchorTree>, StoreError> {
+        use gix::objs::tree::{Entry, EntryKind};
+
+        const WHAT: &str = "anchor tree";
+        let read = |oid: gix::ObjectId| -> Result<Vec<Entry>, StoreError> {
+            let hash = Hash::from_oid(oid);
+            let header = self
+                .find_header(&hash)?
+                .ok_or_else(|| StoreError::corrupt(WHAT, "tree object is missing"))?;
+            let data = self.read_object_checked(&hash, &header, gix::object::Kind::Tree, WHAT)?;
+            let tree = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
+                .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
+            Ok(tree.entries.iter().map(|e| (*e).into()).collect())
+        };
+        // Every name in a well laid out tree is lower-case hexadecimal of one
+        // length, so git's order is the order of the names.
+        let mut shards: BTreeMap<Vec<u8>, gix::ObjectId> = BTreeMap::new();
+        for entry in read(tree.0)? {
+            if !entry.mode.is_tree() || entry.filename.len() != 2 {
+                return Ok(None);
+            }
+            shards.insert(entry.filename.into(), entry.oid);
+        }
+
+        let mut changes: BTreeMap<String, Vec<(Hash, bool)>> = BTreeMap::new();
+        for (hashes, wanted) in [(removed, false), (added, true)] {
+            for hash in hashes {
+                if wanted {
+                    self.check_anchor(hash)?;
+                }
+                let shard = hash.to_hex()[..2].to_owned();
+                changes.entry(shard).or_default().push((*hash, wanted));
+            }
+        }
+        for (shard, changes) in changes {
+            let mut entries: BTreeMap<Vec<u8>, gix::ObjectId> = BTreeMap::new();
+            if let Some(oid) = shards.get(shard.as_bytes()) {
+                for entry in read(*oid)? {
+                    if !entry.mode.is_blob() {
+                        return Ok(None);
+                    }
+                    entries.insert(entry.filename.into(), entry.oid);
+                }
+            }
+            for (hash, wanted) in changes {
+                let name = hash.to_hex().as_bytes()[2..].to_vec();
+                if wanted {
+                    entries.insert(name, hash.oid());
+                } else if entries.remove(&name).is_none() {
+                    return Ok(None);
+                }
+            }
+            if entries.is_empty() {
+                shards.remove(shard.as_bytes());
+                continue;
+            }
+            let entries = entries.into_iter().map(|(name, oid)| Entry {
+                mode: EntryKind::Blob.into(),
+                filename: name.into(),
+                oid,
+            });
+            let shard_id = self.write_anchor_shard(entries.collect())?;
+            shards.insert(shard.into_bytes(), shard_id);
+        }
+        if shards.is_empty() {
+            return Ok(None);
+        }
+        let top = shards.into_iter().map(|(name, oid)| Entry {
+            mode: EntryKind::Tree.into(),
+            filename: name.into(),
+            oid,
+        });
+        self.write_anchor_top(top.collect()).map(Some)
     }
 
     /// The commit the workspace at `ref_value` started from: `None` when the
@@ -683,6 +910,43 @@ impl GitStore {
             "tag object",
             format!("annotated tag chain exceeds {MAX_TAG_PEEL_DEPTH} levels"),
         ))
+    }
+
+    /// The commits whose hash starts with the hex digits `prefix`, in either
+    /// case, in hash order. An annotated tag's hash stands for the commit
+    /// underneath. Other objects are passed over.
+    ///
+    /// Git's rule for a short hash: at least four digits. Anything else that
+    /// cannot begin a hash here (fewer digits, as many as a whole hash or more,
+    /// another character) begins none.
+    pub fn commits_with_prefix(&self, prefix: &str) -> Result<Vec<Hash>, StoreError> {
+        let digits = self.repo.object_hash().len_in_hex();
+        if !(gix::hash::Prefix::MIN_HEX_LEN..digits).contains(&prefix.len()) {
+            return Ok(Vec::new());
+        }
+        // Not `Prefix::from_hex`, which guesses the kind of hash from the
+        // length: in a SHA-256 repository it would miss every loose object.
+        let Ok(start) = gix::ObjectId::from_hex(format!("{prefix:0<digits$}").as_bytes()) else {
+            return Ok(Vec::new());
+        };
+        let prefix = gix::hash::Prefix::new(&start, prefix.len())
+            .map_err(|e| StoreError::backend("reading a short hash", e))?;
+        let mut objects = std::collections::HashSet::new();
+        self.repo
+            .objects
+            .lookup_prefix(prefix, Some(&mut objects))
+            .map_err(|e| StoreError::backend("looking up a short hash", e))?;
+        let mut commits = BTreeSet::new();
+        for object in objects {
+            let peeled = self.peel_tag(&Hash::from_oid(object))?;
+            if self
+                .find_header(&peeled)?
+                .is_some_and(|header| header.kind() == gix::object::Kind::Commit)
+            {
+                commits.insert(peeled);
+            }
+        }
+        Ok(commits.into_iter().collect())
     }
 
     /// Read the annotated-tag object at `id`, or `None` when no object with
@@ -1019,7 +1283,7 @@ impl GitStore {
         };
         // A new copy replaces one that could not be touched. Where that is
         // refused too, no `gc` run by this user can delete the old one.
-        match self.repo.objects.write_buf(kind, &data) {
+        match self.repo.objects.write_buf_with_known_id(kind, &data, oid) {
             Err(_) if refused && self.repo.objects.exists(&oid) => Ok(oid),
             written => written.map_err(|e| StoreError::backend(what, e)),
         }
@@ -1301,6 +1565,8 @@ impl GitStore {
                 limit: self.max_chunk_size,
             });
         }
+        #[cfg(test)]
+        crate::consolidate::BODIES_READ.with_borrow_mut(|read| read.push(*hash));
         let object = self.find_object_settled(hash, "reading object for consolidation", true)?;
         let object = object.detach();
         Ok(Some((object.kind, object.data)))
@@ -1324,54 +1590,106 @@ impl GitStore {
     ///
     /// A hash of the other object format names nothing here, and gix
     /// asserts that it is never asked for one.
-    fn find_header(&self, hash: &Hash) -> Result<Option<gix::odb::find::Header>, StoreError> {
+    pub(crate) fn find_header(
+        &self,
+        hash: &Hash,
+    ) -> Result<Option<gix::odb::find::Header>, StoreError> {
         if hash.oid().kind() != self.repo.object_hash() {
             return Ok(None);
         }
-        let lookup = || {
+        self.look_up(|| {
             self.repo
                 .try_find_header(hash.oid())
                 .map_err(|e| StoreError::backend("reading object header", e))
-        };
+        })
+    }
+
+    /// Run `lookup`, repeating a miss before it is believed (see
+    /// [`LOOKUP_ATTEMPTS`]), unless the pack directory is as it was when a miss
+    /// was last repeated in vain. A lookup goes wrong when a pack is installed
+    /// that the handle has not loaded, and that changes the directory; a miss
+    /// loads every pack there is.
+    fn look_up<T>(
+        &self,
+        lookup: impl Fn() -> Result<Option<T>, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
         for _ in 1..LOOKUP_ATTEMPTS {
-            if let Some(header) = lookup()? {
-                return Ok(Some(header));
+            if let Some(found) = lookup()? {
+                return Ok(Some(found));
+            }
+            if self
+                .packs_settled_at()
+                .is_some_and(|at| self.settled.get() == Some(at))
+            {
+                return Ok(None);
             }
             std::thread::sleep(LOOKUP_RETRY_PAUSE);
         }
-        lookup()
+        // Asked before the lookup: a pack installed during it may be missed.
+        let at = self.packs_settled_at();
+        let found = lookup()?;
+        if found.is_none() {
+            self.settled.set(at);
+        }
+        Ok(found)
+    }
+
+    /// When the pack directory last changed, or `None` where that would not
+    /// show a later change: it changed so recently that another could bear the
+    /// same time, or there are packs in other directories too.
+    fn packs_settled_at(&self) -> Option<std::time::SystemTime> {
+        let objects = self.objects_dir();
+        if objects.join("info/alternates").exists() {
+            return None;
+        }
+        let at = std::fs::metadata(objects.join("pack"))
+            .and_then(|meta| meta.modified())
+            .ok()?;
+        // A time in the future is no elapsed time at all.
+        (at.elapsed().ok()? >= PACKS_SETTLE).then_some(at)
     }
 
     /// Read a whole object the caller has already found a header for,
     /// retrying a miss as [`find_header`](Self::find_header) does: between
     /// the header probe and this read, a concurrent `gc` may prune the
     /// loose copy into its freshly installed pack (acetone-d5is.2).
-    ///
-    /// Every object body this store returns comes through here, so `verify`
-    /// (compare the bytes with the address) covers all of them.
     fn find_object_settled(
         &self,
         hash: &Hash,
         context: &'static str,
         verify: bool,
     ) -> Result<gix::Object<'_>, StoreError> {
-        let mut found = None;
-        for _ in 1..LOOKUP_ATTEMPTS {
-            found = self
-                .repo
-                .try_find_object(hash.oid())
-                .map_err(|e| StoreError::backend(context, e))?;
-            if found.is_some() {
-                break;
-            }
-            std::thread::sleep(LOOKUP_RETRY_PAUSE);
-        }
-        let object = match found {
-            Some(object) => object,
+        match self.find_object(hash, context, verify)? {
+            Some(object) => Ok(object),
+            // Found a moment ago and gone now: gix words the error.
             None => self
                 .repo
                 .find_object(hash.oid())
-                .map_err(|e| StoreError::backend(context, e))?,
+                .map_err(|e| StoreError::backend(context, e)),
+        }
+    }
+
+    /// Read a whole object, or `None` if it is absent. A hash of the other
+    /// object format names nothing here.
+    ///
+    /// Every object body this store returns comes through here, so `verify`
+    /// (compare the bytes with the address) covers all of them.
+    fn find_object(
+        &self,
+        hash: &Hash,
+        context: &'static str,
+        verify: bool,
+    ) -> Result<Option<gix::Object<'_>>, StoreError> {
+        if hash.oid().kind() != self.repo.object_hash() {
+            return Ok(None);
+        }
+        let found = self.look_up(|| {
+            self.repo
+                .try_find_object(hash.oid())
+                .map_err(|e| StoreError::backend(context, e))
+        })?;
+        let Some(object) = found else {
+            return Ok(None);
         };
         if verify {
             let actual = gix::objs::compute_hash(hash.oid().kind(), object.kind, &object.data)
@@ -1383,7 +1701,7 @@ impl GitStore {
                 });
             }
         }
-        Ok(object)
+        Ok(Some(object))
     }
 
     /// Check an object header against the size cap and expected kind, then
@@ -1396,21 +1714,56 @@ impl GitStore {
         expected: gix::object::Kind,
         expected_name: &'static str,
     ) -> Result<Vec<u8>, StoreError> {
-        if header.kind() != expected {
+        self.check_kind_and_size(hash, header.kind(), header.size(), expected, expected_name)?;
+        let object = self.find_object_settled(hash, "reading object", self.verify_reads)?;
+        Ok(object.detach().data)
+    }
+
+    fn check_kind_and_size(
+        &self,
+        hash: &Hash,
+        kind: gix::object::Kind,
+        size: u64,
+        expected: gix::object::Kind,
+        expected_name: &'static str,
+    ) -> Result<(), StoreError> {
+        if kind != expected {
             return Err(StoreError::WrongObjectKind {
                 hash: *hash,
                 expected: expected_name,
-                actual: header.kind().to_string(),
+                actual: kind.to_string(),
             });
         }
-        if header.size() > self.max_chunk_size {
+        if size > self.max_chunk_size {
             return Err(StoreError::ObjectTooLarge {
-                size: header.size(),
+                size,
                 limit: self.max_chunk_size,
             });
         }
-        let object = self.find_object_settled(hash, "reading object", self.verify_reads)?;
-        Ok(object.detach().data)
+        Ok(())
+    }
+
+    /// Read a blob with one lookup: its kind and size are checked once it is in
+    /// memory. A blob of any size is safe to ask for, because gix refuses to
+    /// allocate more than 16 MiB for an object of a repository opened with
+    /// reduced trust. What it refused is then judged by its header.
+    fn read_blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, StoreError> {
+        let check = |kind, size| {
+            self.check_kind_and_size(hash, kind, size, gix::object::Kind::Blob, "blob")
+        };
+        match self.find_object(hash, "reading object", self.verify_reads) {
+            Ok(None) => Ok(None),
+            Ok(Some(object)) => {
+                check(object.kind, object.data.len() as u64)?;
+                Ok(Some(object.detach().data))
+            }
+            Err(error) => {
+                if let Ok(Some(header)) = self.find_header(hash) {
+                    check(header.kind(), header.size())?;
+                }
+                Err(error)
+            }
+        }
     }
 
     /// The chunk hashes a commit's `.acetone/chunks/` anchor tree lists —
@@ -1418,10 +1771,15 @@ impl GitStore {
     /// commit (fsck anchor-completeness, acetone-5a8). `Ok(None)` when
     /// the commit tree has no `chunks/` entry (a commit anchoring
     /// nothing — an empty graph — writes none).
+    ///
+    /// `cache` holds the parts of anchor trees read so far. Consecutive
+    /// commits share most of theirs, so a walk over history passes the same
+    /// one each time.
     pub fn commit_anchors(
         &self,
         id: &Hash,
-    ) -> Result<Option<std::collections::BTreeSet<Hash>>, StoreError> {
+        cache: &mut AnchorCache,
+    ) -> Result<Option<AnchorSet>, StoreError> {
         let what = "commit anchor tree";
         let header = self
             .find_header(id)?
@@ -1429,7 +1787,7 @@ impl GitStore {
         let data = self.read_object_checked(id, &header, gix::object::Kind::Commit, what)?;
         let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
             .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
-        self.anchors_under_root_tree(&Hash::from_oid(commit.tree()), what)
+        self.anchors_under_root_tree(&Hash::from_oid(commit.tree()), what, cache)
     }
 
     /// The anchor shape behind a WORKSPACE ref (ADR-0044/huo — the
@@ -1444,10 +1802,12 @@ impl GitStore {
         })?;
         match header.kind() {
             gix::object::Kind::Blob => Ok(WorkspaceAnchors::PreHuoBlob),
-            gix::object::Kind::Tree => match self.anchors_under_root_tree(ref_value, what)? {
-                Some(anchors) => Ok(WorkspaceAnchors::Anchored(anchors)),
-                None => Ok(WorkspaceAnchors::TreeUnanchored),
-            },
+            gix::object::Kind::Tree => {
+                match self.anchors_under_root_tree(ref_value, what, &mut AnchorCache::default())? {
+                    Some(anchors) => Ok(WorkspaceAnchors::Anchored(anchors.iter().collect())),
+                    None => Ok(WorkspaceAnchors::TreeUnanchored),
+                }
+            }
             other => Err(StoreError::corrupt(
                 what,
                 format!("unexpected object kind {other:?}"),
@@ -1462,7 +1822,8 @@ impl GitStore {
         &self,
         tree_hash: &Hash,
         what: &'static str,
-    ) -> Result<Option<std::collections::BTreeSet<Hash>>, StoreError> {
+        cache: &mut AnchorCache,
+    ) -> Result<Option<AnchorSet>, StoreError> {
         let read_tree = |hash: &Hash| -> Result<Vec<u8>, StoreError> {
             let header = self
                 .find_header(hash)?
@@ -1496,9 +1857,14 @@ impl GitStore {
             .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
         // Two-level sharding: each top entry is a shard tree whose blob
         // entries' object ids ARE the anchored chunk hashes.
-        let mut anchors = std::collections::BTreeSet::new();
+        let mut anchors = AnchorSet::default();
         for shard in &chunks_tree.entries {
             let shard_hash = Hash::from_oid(shard.oid.to_owned());
+            if let Some(known) = cache.shards.get(&shard_hash) {
+                anchors.shards.push(Arc::clone(known));
+                continue;
+            }
+            let mut hashes = BTreeSet::new();
             let shard_data = read_tree(&shard_hash)?;
             let shard_tree = gix::objs::TreeRef::from_bytes(&shard_data, self.repo.object_hash())
                 .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
@@ -1514,8 +1880,11 @@ impl GitStore {
                         "anchor shard contains a non-blob entry (two-level blobs-only layout is normative)",
                     ));
                 }
-                anchors.insert(Hash::from_oid(entry.oid.to_owned()));
+                hashes.insert(Hash::from_oid(entry.oid.to_owned()));
             }
+            let hashes = Arc::new(hashes);
+            cache.shards.insert(shard_hash, Arc::clone(&hashes));
+            anchors.shards.push(hashes);
         }
         Ok(Some(anchors))
     }
@@ -1526,27 +1895,18 @@ impl GitStore {
     /// the existing blobs, so this costs no chunk storage, and sharding by
     /// the first hex byte lets successive versions share unchanged shard
     /// trees. Every anchor is verified to exist as a blob so the resulting
-    /// commit is guaranteed connected under `git fsck`.
-    fn write_anchor_tree(&self, anchors: &[Hash]) -> Result<gix::ObjectId, StoreError> {
+    /// commit is guaranteed connected under `git fsck`. `None` when there is
+    /// nothing to anchor.
+    pub fn write_anchor_tree(&self, anchors: &[Hash]) -> Result<Option<AnchorTree>, StoreError> {
         use gix::objs::tree::{Entry, EntryKind};
 
+        if anchors.is_empty() {
+            return Ok(None);
+        }
         let mut oids: Vec<gix::ObjectId> = Vec::with_capacity(anchors.len());
         for hash in anchors {
-            match self.find_header(hash)? {
-                None => {
-                    return Err(StoreError::InvalidAnchor {
-                        hash: *hash,
-                        reason: "object is not in the store",
-                    });
-                }
-                Some(header) if header.kind() != gix::object::Kind::Blob => {
-                    return Err(StoreError::InvalidAnchor {
-                        hash: *hash,
-                        reason: "only blobs (chunks) can be anchored",
-                    });
-                }
-                Some(_) => oids.push(hash.oid()),
-            }
+            self.check_anchor(hash)?;
+            oids.push(hash.oid());
         }
         oids.sort_unstable();
         oids.dedup();
@@ -1570,20 +1930,44 @@ impl GitStore {
 
         let mut top_entries = Vec::with_capacity(shards.len());
         for (prefix, entries) in shards {
-            let shard_id =
-                self.write_git_object(&gix::objs::Tree { entries }, "writing anchor shard tree")?;
+            let shard_id = self.write_anchor_shard(entries)?;
             top_entries.push(Entry {
                 mode: EntryKind::Tree.into(),
                 filename: prefix.into(),
                 oid: shard_id,
             });
         }
-        self.write_git_object(
-            &gix::objs::Tree {
-                entries: top_entries,
-            },
-            "writing anchor tree",
-        )
+        self.write_anchor_top(top_entries).map(Some)
+    }
+
+    /// Refuse to anchor what is not a chunk in the store.
+    fn check_anchor(&self, hash: &Hash) -> Result<(), StoreError> {
+        let reason = match self.find_header(hash)? {
+            None => "object is not in the store",
+            Some(header) if header.kind() != gix::object::Kind::Blob => {
+                "only blobs (chunks) can be anchored"
+            }
+            Some(_) => return Ok(()),
+        };
+        Err(StoreError::InvalidAnchor {
+            hash: *hash,
+            reason,
+        })
+    }
+
+    fn write_anchor_shard(
+        &self,
+        entries: Vec<gix::objs::tree::Entry>,
+    ) -> Result<gix::ObjectId, StoreError> {
+        self.write_git_object(&gix::objs::Tree { entries }, "writing anchor shard tree")
+    }
+
+    fn write_anchor_top(
+        &self,
+        entries: Vec<gix::objs::tree::Entry>,
+    ) -> Result<AnchorTree, StoreError> {
+        self.write_git_object(&gix::objs::Tree { entries }, "writing anchor tree")
+            .map(AnchorTree)
     }
 
     /// Build the `.acetone/` subtree that holds acetone's machine-readable
@@ -1592,35 +1976,10 @@ impl GitStore {
     fn write_acetone_subtree(
         &self,
         manifest_oid: gix::ObjectId,
-        anchors: &[Hash],
+        anchors: Option<AnchorTree>,
     ) -> Result<gix::ObjectId, StoreError> {
-        let entries = self.acetone_entries(manifest_oid, anchors)?;
+        let entries = acetone_entries(manifest_oid, anchors);
         self.write_git_object(&gix::objs::Tree { entries }, "writing .acetone subtree")
-    }
-
-    /// The entries of an `.acetone/` directory, in git tree order.
-    fn acetone_entries(
-        &self,
-        manifest_oid: gix::ObjectId,
-        anchors: &[Hash],
-    ) -> Result<Vec<gix::objs::tree::Entry>, StoreError> {
-        use gix::objs::tree::{Entry, EntryKind};
-
-        // Git tree order: "chunks" < "manifest" byte-wise.
-        let mut entries = Vec::new();
-        if !anchors.is_empty() {
-            entries.push(Entry {
-                mode: EntryKind::Tree.into(),
-                filename: ANCHORS_ENTRY.into(),
-                oid: self.write_anchor_tree(anchors)?,
-            });
-        }
-        entries.push(Entry {
-            mode: EntryKind::Blob.into(),
-            filename: MANIFEST_ENTRY.into(),
-            oid: manifest_oid,
-        });
-        Ok(entries)
     }
 
     /// Write the commit tree `{.acetone/: {chunks/?, manifest}, README.md}`
@@ -1630,7 +1989,7 @@ impl GitStore {
         &self,
         manifest: &[u8],
         summary: &str,
-        anchors: &[Hash],
+        anchors: Option<AnchorTree>,
     ) -> Result<gix::ObjectId, StoreError> {
         use gix::objs::tree::{Entry, EntryKind};
 
@@ -1653,6 +2012,37 @@ impl GitStore {
             },
         ];
         self.write_git_object(&gix::objs::Tree { entries }, "writing commit tree")
+    }
+
+    /// The `README.md` of a commit, for a rewrite to carry over. `None` if its
+    /// tree has none, or one that is not a file of UTF-8 text, which acetone
+    /// never writes.
+    pub fn commit_summary(&self, id: &Hash) -> Result<Option<String>, StoreError> {
+        const WHAT: &str = "commit summary";
+        let read = |hash: &Hash, kind| -> Result<Vec<u8>, StoreError> {
+            let header = self
+                .find_header(hash)?
+                .ok_or_else(|| StoreError::corrupt(WHAT, format!("{hash} is missing")))?;
+            self.read_object_checked(hash, &header, kind, WHAT)
+        };
+        let data = read(id, gix::object::Kind::Commit)?;
+        let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
+            .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
+        let data = read(&Hash::from_oid(commit.tree()), gix::object::Kind::Tree)?;
+        let tree = gix::objs::TreeRef::from_bytes(&data, self.repo.object_hash())
+            .map_err(|e| StoreError::corrupt(WHAT, reason(&e)))?;
+        let entry = tree
+            .entries
+            .iter()
+            .find(|entry| entry.filename == SUMMARY_ENTRY && entry.mode.is_blob());
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let text = read(
+            &Hash::from_oid(entry.oid.to_owned()),
+            gix::object::Kind::Blob,
+        )?;
+        Ok(String::from_utf8(text).ok())
     }
 
     /// Rewrite one commit for a history migration (`acetone migrate`),
@@ -1681,7 +2071,11 @@ impl GitStore {
             });
         }
         let message = format!("{body}\n");
-        let tree_id = self.write_commit_tree_oid(spec.manifest, spec.summary, spec.anchors)?;
+        let tree_id = self.write_commit_tree_oid(
+            spec.manifest,
+            spec.summary,
+            self.write_anchor_tree(spec.anchors)?,
+        )?;
         let commit_object = gix::objs::Commit {
             tree: tree_id,
             parents: spec.parents.iter().map(Hash::oid).collect(),
@@ -1744,14 +2138,21 @@ impl ChunkStore for GitStore {
     }
 
     fn get(&self, hash: &Hash) -> Result<Option<Bytes>, StoreError> {
-        match self.find_header(hash)? {
-            None => Ok(None),
-            Some(header) => {
-                let data =
-                    self.read_object_checked(hash, &header, gix::object::Kind::Blob, "blob")?;
-                Ok(Some(Bytes::from(data)))
-            }
+        if let Some(cache) = &self.read_cache
+            && let Some(data) = cache.borrow_mut().get(hash)
+        {
+            return Ok(Some(data));
         }
+        let Some(data) = self.read_blob(hash)? else {
+            return Ok(None);
+        };
+        // A buffer that gix resolved a delta in has room for the base and the
+        // deltas too, and `Bytes` would keep all of it.
+        let data = Bytes::from(data.into_boxed_slice());
+        if let Some(cache) = &self.read_cache {
+            cache.borrow_mut().insert(*hash, data.clone());
+        }
+        Ok(Some(data))
     }
 
     fn max_chunk_size(&self) -> u64 {
@@ -2131,6 +2532,41 @@ const LOOKUP_ATTEMPTS: usize = 3;
 /// the error paths that miss genuinely.
 const LOOKUP_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
+/// How long ago the pack directory must have changed for its time to tell a
+/// later change apart. The coarsest file times in use are 2 seconds apart.
+const PACKS_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// An anchor tree in the store: the `chunks/` entry that keeps every chunk of
+/// a version reachable for git. The same set of chunks always gives the same
+/// tree. From [`GitStore::version_anchors`], [`GitStore::change_anchor_tree`] or
+/// [`GitStore::write_anchor_tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorTree(gix::ObjectId);
+
+/// The entries of an `.acetone/` directory, in git tree order.
+fn acetone_entries(
+    manifest_oid: gix::ObjectId,
+    anchors: Option<AnchorTree>,
+) -> Vec<gix::objs::tree::Entry> {
+    use gix::objs::tree::{Entry, EntryKind};
+
+    // Git tree order: "chunks" < "manifest" byte-wise.
+    let mut entries = Vec::new();
+    if let Some(AnchorTree(oid)) = anchors {
+        entries.push(Entry {
+            mode: EntryKind::Tree.into(),
+            filename: ANCHORS_ENTRY.into(),
+            oid,
+        });
+    }
+    entries.push(Entry {
+        mode: EntryKind::Blob.into(),
+        filename: MANIFEST_ENTRY.into(),
+        oid: manifest_oid,
+    });
+    entries
+}
+
 /// What a workspace started from: the state its uncommitted changes are
 /// changes *to*, and so the only branch tip they may be committed on
 /// (ADR-0089).
@@ -2260,10 +2696,7 @@ fn assemble_message(message: &str, trailers: &[(String, String)]) -> Result<Stri
     }
     let body = message.trim_end();
     if body.is_empty() {
-        return Err(StoreError::Corrupt {
-            context: "new commit",
-            reason: "commit message must not be empty".into(),
-        });
+        return Err(StoreError::EmptyMessage);
     }
     if trailers.is_empty() {
         let out = format!("{body}\n");
@@ -2336,8 +2769,11 @@ impl CommitStore for GitStore {
         let now = gix::date::Time::now_utc();
         let author = git_signature_at(&commit.author, now)?;
         let committer = git_signature_at(&commit.committer, now)?;
-        let tree_id =
-            self.write_commit_tree_oid(commit.manifest, commit.summary, commit.anchors)?;
+        let anchors = match commit.anchor_tree {
+            Some(tree) => Some(tree),
+            None => self.write_anchor_tree(commit.anchors)?,
+        };
+        let tree_id = self.write_commit_tree_oid(commit.manifest, commit.summary, anchors)?;
 
         let commit_object = gix::objs::Commit {
             tree: tree_id,
@@ -2421,9 +2857,7 @@ fn identity_from_ref(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        assemble_message, message_has_signature_block, validate_trailer, validated_ref_name,
-    };
+    use super::*;
 
     #[test]
     fn signature_blocks_of_every_git_format_are_detected() {
@@ -2543,5 +2977,139 @@ mod tests {
         assert!(validated_ref_name("refs/acetone/workspaces/default").is_ok());
         assert!(validated_ref_name("HEAD").is_err());
         assert!(validated_ref_name("refs/acetone/../escape").is_err());
+    }
+
+    /// Set when the pack directory changed last.
+    fn packs_changed(store: &GitStore, ago: std::time::Duration) {
+        std::fs::File::open(store.objects_dir().join("pack"))
+            .and_then(|dir| dir.set_modified(std::time::SystemTime::now() - ago))
+            .expect("set the time");
+    }
+
+    /// How many times one lookup that always misses is made.
+    fn attempts(store: &GitStore) -> usize {
+        let made = std::cell::Cell::new(0);
+        let found = store.look_up(|| {
+            made.set(made.get() + 1);
+            Ok(None::<()>)
+        });
+        assert!(found.expect("look up").is_none());
+        made.get()
+    }
+
+    #[test]
+    fn a_miss_is_repeated_until_the_packs_are_known_not_to_have_changed() {
+        const LONG: std::time::Duration = std::time::Duration::from_secs(3600);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("r.git")).expect("create");
+        packs_changed(&store, LONG);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS, "nothing is known yet");
+        assert_eq!(attempts(&store), 1);
+        assert_eq!(attempts(&store), 1);
+
+        packs_changed(&store, LONG / 2);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS, "a pack came or went");
+        assert_eq!(attempts(&store), 1);
+
+        // Another change could bear the same time.
+        packs_changed(&store, std::time::Duration::ZERO);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+
+        // Packs elsewhere change without a sign here.
+        packs_changed(&store, LONG);
+        std::fs::create_dir_all(store.objects_dir().join("info")).expect("info");
+        std::fs::write(store.objects_dir().join("info/alternates"), "/nowhere\n").expect("write");
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+    }
+
+    /// The race the repeats are for (acetone-d5is.2): the first lookup sees the
+    /// loose file and finds it gone, though a new pack holds the object.
+    #[test]
+    fn a_pack_installed_after_a_settled_miss_is_still_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("r.git")).expect("create");
+        packs_changed(&store, std::time::Duration::from_secs(3600));
+        attempts(&store);
+        assert_eq!(attempts(&store), 1, "settled");
+
+        let hash = store.put(b"moved into a pack").expect("put");
+        store.write_ref("refs/heads/x", None, &hash).expect("ref");
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(store.common_dir())
+            .args(["repack", "-adq"])
+            .status()
+            .expect("git");
+        assert!(git.success());
+        let raced = std::cell::Cell::new(false);
+        let found = store.look_up(|| {
+            if !raced.replace(true) {
+                return Ok(None);
+            }
+            store
+                .repo
+                .try_find_header(hash.oid())
+                .map_err(|e| StoreError::backend("test", e))
+        });
+        assert!(found.expect("look up").is_some());
+    }
+
+    /// The buffer a delta is resolved in is several times the size of the
+    /// chunk, and what is kept in memory is counted by the chunk.
+    #[test]
+    fn a_chunk_read_from_a_delta_holds_no_more_than_its_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("r.git")).expect("create");
+        let mut state = 1u64;
+        let mut chunk: Vec<u8> = std::iter::repeat_with(|| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 56) as u8
+        })
+        .take(4096)
+        .collect();
+        let mut hashes = Vec::new();
+        for n in 0..8 {
+            chunk[n * 400] ^= 0xff;
+            hashes.push(store.put(&chunk).expect("put"));
+        }
+        let anchors = store
+            .write_anchor_tree(&hashes)
+            .expect("anchor")
+            .expect("some");
+        store
+            .write_ref("refs/heads/x", None, &Hash::from_oid(anchors.0))
+            .expect("ref");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(store.common_dir())
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).expect("text")
+        };
+        git(&["repack", "-adfq"]);
+        let deltas = git(&[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objecttype) %(deltabase)",
+        ]);
+        let whole = format!("blob {}", "0".repeat(40));
+        assert!(deltas.lines().any(|l| l.starts_with("blob") && l != whole));
+
+        // Keeps nothing, so each chunk returned is the only holder of its bytes.
+        let store = GitStore::open(store.common_dir())
+            .expect("open")
+            .remembering_reads(0);
+        for hash in &hashes {
+            let chunk = store.get(hash).expect("get").expect("stored");
+            let held = chunk.try_into_mut().expect("sole holder").capacity();
+            assert_eq!(held, 4096);
+        }
     }
 }

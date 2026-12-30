@@ -5,6 +5,7 @@
 //! the ref-resolution plumbing).
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use crate::ast::Direction;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -21,6 +22,17 @@ pub trait GraphSource {
             .into_iter()
             .filter(|node| labels.iter().all(|l| node.labels.contains(l)))
             .collect()
+    }
+
+    /// Hand `f` the nodes of [`Self::nodes_by_labels`], in that order, until
+    /// it breaks. A source that can should read no further than that; the
+    /// default reads them all first.
+    fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
+        for node in self.nodes_by_labels(labels) {
+            if f(node).is_break() {
+                return;
+            }
+        }
     }
 
     /// Nodes an equality on the declared index `index_name` selects for
@@ -66,10 +78,25 @@ pub trait GraphSource {
     /// caller still filters — numeric cross-typing means a pin can match
     /// several stored keys (`{id: 1}` matches keys `Int(1)` and
     /// `Float(1.0)`, distinct identities). `None` means this source
-    /// cannot serve the seek — fall back to a label scan. There is no
-    /// "definitively absent" answer: a miss is `None`, never an empty
-    /// promise (PR #206 review finding 1).
+    /// cannot serve the seek — fall back to a label scan. An empty `Some`
+    /// says that no node of `label` has the key, so a source may give it only
+    /// when a scan would find nothing either (ADR-0120).
     fn nodes_by_key(&self, _label: &str, _key_values: &[Value]) -> Option<Vec<NodeValue>> {
+        None
+    }
+
+    /// Whether `key` names the key properties of `label` in this source, in
+    /// order. A query is bound against one version's schema and `AT` may run
+    /// it on another's, where the same values would look up a different key.
+    /// A source that can hold another version must answer for itself.
+    fn has_key(&self, _label: &str, _key: &[String]) -> bool {
+        true
+    }
+
+    /// The key properties of `label`, in order, if this source knows them.
+    /// A write statement needs them to look a key up among the nodes it has
+    /// changed; without them it scans once it has changed something.
+    fn key_names(&self, _label: &str) -> Option<&[String]> {
         None
     }
 

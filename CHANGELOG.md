@@ -29,10 +29,101 @@ fine.)
   `MERGE (a)-[:R]-(b)` matches one either way round, and creates one from left
   to right if there is none, as openCypher defines.
 
+- **`CALL acetone.diff` names what changed** (acetone-6jxh). A new last column,
+  `entity`, holds the changed node or relationship as typed fields, as in
+  `acetone.conflicts`, where a relationship had only its display text in `key`.
+  A script that does not name the columns in `YIELD` sees one more.
+  Library: `Snapshot::get_edge` and `ConflictBase::edge_property`.
+
+- **Import makes keys for a `KEY SURROGATE` label** (acetone-3r0z.5, ADR-0124).
+  A row whose `_id` is absent, an empty CSV cell or null was refused as
+  "missing key property"; it now makes a new node with a new ULID, as `CREATE`
+  does, and the summary says how many did. An `_id` that is given is kept, as
+  before. What to do: if you import the same source more than once, give it an
+  `_id` column, or each run makes its nodes again. The manual has a new section
+  on surrogate keys. Library: `ImportOutcome::Committed` gains `minted`, so a
+  pattern that lists every field needs it or `..`; the daemon's `import` reply
+  has it too.
+
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
   `SET (n).name = 'x'`.
 
 ### Changed
+
+- **Saving or committing one change no longer slows down as the graph grows**
+  (acetone-taf, ADR-0099). At 400,000 nodes a commit took 78 ms and now takes
+  4 ms, and a `put-node` went from 10 ms to 5 ms: about the same as on an empty
+  graph. The `README.md` in a commit's tree no longer says how many nodes and
+  relationships the version has, which took a scan of both; use `MATCH (n)
+  RETURN count(n)`. Existing commits keep theirs, through `migrate` too. If
+  `fsck` finds a workspace chunk that is not anchored, `reindex` now repairs it;
+  a save may not. Format impact: none. Library: new
+  `acetone_prolly::chunk_set_change`, `NewCommit::anchor_tree`,
+  `GitStore::commit_summary`, and `AnchorTree` with the `GitStore` methods that
+  make one.
+
+- **Breaking: null is no value** (acetone-h7j3, ADR-0061, ADR-0112). `CREATE`,
+  `MERGE`, import and the library's `put_node` and `put_edge` now leave out a
+  property given as null, as `SET` did; they used to store the null. `REQUIRE`
+  takes only a value, and two nulls no longer collide under `UNIQUE`. A null
+  already stored reads as absent, in queries and exports too, and goes when its
+  node or relationship is next written. **What to do:** run `fsck`: it names
+  the nodes that have null for a required property. Give each a value. The first
+  import of a source with nulls may make one commit that only drops them.
+  Format impact: none.
+
+- **Breaking: a relationship type cannot be declared with a required property**
+  (acetone-7qw.23, ADR-0121). Nothing ever enforced one. `schema apply`, the
+  daemon's `schema-apply`, an import of a whole-graph export and the library's
+  `put_schema` now refuse it. A schema that already has one still reads, and
+  `acetone schema` marks it as not enforced. **What to do:** take `required`
+  out of the relationship types of your schema documents, and out of the
+  manifest of an export you want to import. Library: new
+  `GraphError::RequiredOnRelType` and `constraints::check_rel_type_def`.
+  Format impact: none.
+
+- **Breaking: a `float` property stores floats, and `1` equals `1.0` under
+  `UNIQUE`** (acetone-3r0z.1, acetone-3r0z.2, ADR-0116). A query or a library
+  call that wrote `1` to a property, key or discriminator declared `float`
+  stored the integer, so `CREATE (:N {id: 1})` and `CREATE (:N {id: 1.0})` made
+  two nodes. They now name one, and an integer that no float equals is refused. If one is
+  already in such a property, its node or relationship cannot be changed until
+  the property has another value or is declared `int`.
+  `UNIQUE` takes `1` and `1.0` for one value, whatever type is declared, as
+  `DISTINCT` does. `acetone.blame` finds a float key by either number, and takes
+  a float. **What to do:** run `fsck`. It lists integers stored in float
+  properties, which are still found by either number, and values that now
+  collide. The manual gives the
+  [repair](docs/manual/src/working/schema-and-indexes.md#integers-in-a-float-property).
+  Library: new `PropertyType::stored_form`, `coerce::equal_number`,
+  `keys::equality_key`, `Snapshot::stored_node_keys` and
+  `GraphError::InexactFloat`. Format impact: none.
+
+- **A merge is no longer lost when another worktree of a co-tenant graph
+  checks out the merged branch** (acetone-dxhx.17, ADR-0089). The worktrees
+  share one `HEAD`. If the merge had been settled for the other side, the next
+  write and `commit` in its worktree landed on the merged branch as an ordinary
+  commit, and the merge was dropped without a word. `commit` now refuses.
+  **What to do:** check out the branch the merge began on, in the worktree that
+  moved, then commit.
+  Meanwhile `resolve --all-ours` and `acetone.conflicts` take "ours" from the
+  branch the merge began on, not from the one checked out. Format impact: none.
+
+- **Breaking: an integer and a float compare exactly** (acetone-7qw.18, ADR-0122).
+  `9007199254740993 = 9007199254740992.0` was true, because the integer was
+  rounded first; it is now false, and `<`, `IN`, `ORDER BY`, `min` and `max`
+  follow, as `DISTINCT` already did. Numbers up to 2^53 compare as before. A
+  key or index lookup of a float past 2^53 no longer scans the label. **What to
+  do:** in a query or a parameter, write an integer past 2^53 as an integer, not
+  as a float such as `9007199254740992.0`, or it finds only the integer that is
+  exactly that. Format impact: none.
+
+- **Following relationships, importing them and merging are faster**
+  (acetone-yljb.11, ADR-0125). An open repository now keeps up to 32 MiB of what
+  it has read in memory, so a lookup by key no longer reads the same data from
+  disk each time. On a graph of 200,000 nodes, following 300,000 relationships
+  took 54 s and takes 8 s, and importing 60,000 took 13 s and takes 1.8 s. A
+  merge no longer compares a map that only one side changed. Format impact: none.
 
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
@@ -56,6 +147,24 @@ fine.)
 
 - **`schema apply` reads at most 16 MiB**, as the daemon already did.
 
+- **The daemon refuses a request that it cannot follow to the letter**
+  (acetone-6dzw.1, ADR-0113). An unknown parameter or field, a value of the
+  wrong type, and parameters that contradict each other are now `bad-request`,
+  and nothing runs. They were ignored, so `{"dry_run": "true"}` applied the
+  schema. A refused `import` or `schema-apply` leaves the connection usable,
+  and a frame that is not JSON is answered before the connection closes.
+  **What to do:** send only the names in `docs/protocol.md`, and leave out a
+  parameter instead of sending `null` (only `author` may be `null`).
+
+- **One of the daemon's queries may hold 1 GiB** (ADR-0108), where the command
+  line and the library allow 4 GiB, because the daemon runs several at once. A
+  `MATCH` that names a small node meets it at some 400,000 matches, and at
+  fewer the more a node holds: about 100,000 for 9 KB of text. 0.7.0 had no
+  limit on memory, only one of 100,000 rows. **What to do**
+  if a query is refused with `query exceeded the memory resource limit`: match
+  less at a time, give no name to a node that is only counted, write in
+  batches, or run it with `acetone query`.
+
 - **`CALL` works in a query that writes** (acetone-i8z), as in
   `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
   fail with a message about a provider. A procedure reads what is saved, not
@@ -74,6 +183,22 @@ fine.)
   `edges_rev`. New: `acetone_prolly::build_sorted`, and
   `acetone_store::ChunkHasher` from `GitStore::chunk_hasher`.
 
+- **`acetone fsck` says what it did not check, names damaged pack files and
+  keeps its list short** (acetone-i0at.4). A check that cannot run used to be
+  passed over: now an advisory names each check that needs a damaged map, and
+  one that fails for another reason is an error. Every pack and pack index is
+  first compared with its checksum, so a truncated index is reported as that
+  file, not only as missing objects. The first 20 findings of a kind in a map
+  are listed and the rest counted, relationships without an end node included;
+  the totals, in the daemon's reply too, count them all. A long history is
+  quicker to check: 11 to 15% with small records, about half the time with
+  larger ones (5,000 nodes, 1,000 commits). Format impact: none.
+  **Breaking (library):** `Finding` gains `stands_for`; `FindingKind::PackFile`
+  and `Origin::File` are new; a finding of kind `Unverified` can be an error;
+  `GitStore::commit_anchors` takes an `AnchorCache` and returns an `AnchorSet`.
+  New: `FsckReport::error_count` and `advisory_count`, `GitStore::check_packs`
+  and `remembering_reads`, and `acetone_prolly::ChunkWalker`.
+
 - **The daemon serves others while a client is still sending a payload**
   (ADR-0090). Payloads arrive before `schema-apply` and `import` take a
   place among the running requests, and `status` and `schema` answer while
@@ -82,6 +207,29 @@ fine.)
   stays below 64 KiB a second, after 30 seconds, is disconnected, and
   `busy` can now answer a request too. **What to do:** collect a slow
   source before importing it over the socket, and retry on `busy`.
+
+- **An error from a `query` on the daemon means that nothing was saved**
+  (ADR-0117). A write that returned a row too large for one frame was saved and
+  then answered with an error; it is now refused before it is saved. For the
+  same reason a request's `id` may take at most 1 KiB, and a merge that stops on
+  more conflicts than one frame can list is answered with a `report` error,
+  where the connection just closed. An advisory over 1 MiB is cut short: one
+  too long for a frame closed the connection too, even after a write was saved.
+  **What to do:** return less from a write,
+  such as the key alone. Library: `Session::run_checked` lets a caller refuse a
+  write's result before it is saved. **Breaking (library):** `QueryError` gains
+  `Refused`.
+
+- **A daemon with idle clients stops at once on SIGTERM.** It waited for each
+  one, up to 30 seconds. A request in progress is still finished. A connection
+  with none in progress is no longer served a last one after the signal.
+
+- **`acetone --graph <NAME> serve` serves the graph it names**, and fails if
+  there is none. The flag was ignored, so a repository with several graphs could
+  not be served at all.
+
+- **The example Python client covers every verb** and sends a document in pieces
+  of 64 KiB, so one larger than a frame works.
 
 - **`serve --socket` refuses a path that holds anything but a socket**, and
   leaves it as it is.
@@ -132,6 +280,33 @@ fine.)
   do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
   A long chain of `WITH` clauses also no longer slows down with each clause.
 
+- **Breaking: a number that does not fit is refused, not rounded**
+  (ADR-0101). `import` turned a JSON integer past 64 bits into a rounded
+  float, so two records could become one node; it rounded a large integer in a
+  `float` column, and made `1e999` infinity. Import errors now name the row,
+  the column and the value. JSON's `-0` is now the integer 0. CSV, JSON and
+  the plumbing commands share one table of what each declared type takes.
+  `export --format csv` writes a float with its
+  fraction or exponent, `8.0` and not `8`. **What to do:** quote a large JSON
+  number to import it as text, or write it with an exponent to import a float.
+  Library: `PropertyType::coerce` is the table, and `SourceExtractor` has two
+  new methods with defaults.
+
+- **Breaking: the plumbing commands take literals, and keys of several
+  properties** (ADR-0114). `put-node --prop b=true --prop f=1.5` stored two
+  strings. Keys and `--prop` values are now Cypher literals, as `--param`'s
+  are, in `put-node`, `get-node`, `put-edge` (`--disc` too), `rekey` and
+  `blame`. A list names a node with a key of several properties, which these
+  commands could not reach: `get-node Port '["web1", 8080]'`. `CALL
+  acetone.blame` also takes a list, and a key of any type, and uses the key's
+  own type: `'7'` used to find the node 7 and never the node '7'. Where an
+  earlier version left both 8 and 8.0 under a `float` key, each is found as it
+  is written. **What to do:** put text in quotes,
+  `get-node Host '"web1"'` and not `get-node Host web1`, which is refused; pass
+  `acetone.blame` a number, not text, for a number key; and to store `true`,
+  `null` or a decimal number as text, quote it, since these now have their own
+  type. Library: new `Snapshot::node_key_spellings`.
+
 - **A match starts from its cheapest node, and lookups take values from
   earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
   the pattern written from `b`, where it used to read every node. A key or
@@ -153,6 +328,26 @@ fine.)
   as in `RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c`. **What to
   do:** project the variable too, here `n`.
 
+- **A `WHERE` applies while its `MATCH` is being searched, and a `LIMIT` stops
+  the search** (ADR-0104, acetone-yljb.4). Each condition joined by `AND`
+  applies as soon as the match has bound what it reads, so
+  `MATCH (a:N), (b:N) WHERE a.x = b.y` no longer holds every pair. A `LIMIT`
+  with no `ORDER BY`, `DISTINCT` or aggregate before it ends the match once it
+  has its rows, and an error that a later row would have raised is not seen.
+  A condition may now be evaluated before one written to its left, so a query
+  close to a work limit can in a rare case meet it. **What to do:** put the
+  first condition in an earlier `MATCH … WHERE`, or raise the limit.
+  Library: `GraphSource` has a new method, `visit_nodes`, with a default.
+
+- **Breaking: the row limit counts only the rows a query returns** (ADR-0104,
+  acetone-yljb.6). It counted every set of rows on the way, so the daemon
+  refused `MATCH (n:N) RETURN count(n)` over 100,000 nodes. The memory limit
+  bounds those rows now. Past its limit the daemon answers with the kind
+  `result-too-large`, not `exec`. **What to do:** a client that looks for
+  `exec` there should look for the new kind; a caller of the library that used
+  `max_result_rows` to bound a query's memory should set `max_memory_bytes`.
+  Library: `Governor::row` takes no argument.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 
@@ -162,6 +357,48 @@ fine.)
 
 - **Creating many nodes in one statement takes time in proportion to their
   number**, where it grew with the square of it (acetone-yljb.1).
+
+- **Checking a long query with many pattern comprehensions no longer copies
+  every name in scope for each** (acetone-yljb.13). A 789 KB query took 16 s
+  before any limit applied.
+
+- **A match on a label no longer decodes every other label's nodes**
+  (ADR-0115, acetone-yljb.2). On 200,000 nodes, counting another label's 4
+  took 0.59 s and now takes 0.06 s, and with `LIMIT 1` or `list-nodes --label`
+  3 ms. Without an `ORDER BY`, a node that bears the label as a secondary one
+  now comes after the others. Library: new `Snapshot::nodes_bearing`,
+  `Snapshot::nodes_of_label` and `NodeRecord::decode_secondary_labels`.
+
+- **Looking up a key that no node has no longer scans the label** (ADR-0120,
+  acetone-yljb.7). On 200,000 nodes one such lookup took 0.52 s and now takes
+  0.15 s, and 20 in one query took 2.1 s and now take the same 0.15 s; 200
+  passed the scan limit. A `MERGE` of a new key gains too. Library:
+  `GraphSource::nodes_by_key` may give an empty `Some`, for a key that no node
+  has; new `GraphSource::has_key`, with a default.
+
+- **A write no longer loads the whole graph** (ADR-0123, acetone-yljb.8,
+  acetone-yljb.9, acetone-yljb.10). On 200,000 nodes and as many relationships,
+  setting a property on one node took 1.7 s and now takes 0.01 s. Lookups also
+  see what the statement itself has changed, where they used to scan: merging
+  10,000 new keys into 50,000 nodes met the scan limit and now takes 0.6 s. A
+  statement that touches most of a graph loads it once that is cheaper: setting
+  a property on all 200,000 nodes takes about three fifths longer than before,
+  and no statement should take over twice as long. A write that finds a node by
+  its key no longer sees a second node that bears the label only as a secondary
+  one, just as a read does not; `import --labels` can write such a node. A write
+  that finds nodes by a range with a list as its bound, over an indexed
+  property, no longer misses lists whose numbers are of another type:
+  `n.v >= [1.0, 2]` missed `[1, 2]`.
+  Library: new `GraphSource::key_names`, with a default,
+  `Snapshot::estimate_edges` and `Snapshot::stored_edge_keys`.
+
+- **`AT` no longer misses rows where a label's key has since changed**
+  (ADR-0120). It looked up values of today's key property among the older
+  version's keys.
+
+- **A statement that writes to a label with an unindexed `UNIQUE` property
+  scans that label once**, not the whole graph for each node it writes
+  (ADR-0115, acetone-7qw.15).
 
 - **Breaking (library, `acetone-cypher`):** `Mutation` and
   `MutableGraph::into_log` are gone, as nothing read the log they exposed.
@@ -196,6 +433,121 @@ fine.)
   tagged `{"$type": …}` objects. The markdown report renders from those fields and no longer
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
+
+- **Breaking: a whole-graph export writes to two directories, all or nothing**
+  (ADR-0102): `nodes/<label>.<ext>` and `relationships/<type>.<ext>`, in place
+  of `<label>.<ext>` and `rel-<type>.<ext>`. A label `rel-K` and a type `K`
+  used to share a file, and the nodes were lost. An export that fails now
+  leaves the directory as it was. Two labels, or two types, that differ only
+  in case, or only in how an accent is encoded, are refused, by the daemon
+  too. A symbolic link at a table's place is replaced, not written through.
+  **What to do:** read the files from their new places, and export the names
+  that are refused one at a time.
+
+- **Breaking: stdout holds data alone** (ADR-0102, acetone-d5is.15).
+  `export` to stdout, and a `query` that writes with `--format json` or
+  `csv`, now print the line about the result (`exported 5 T edge(s)`,
+  `1 node created`) on stderr. A redirected table imports again, and piped
+  JSON parses. **What to do:** a script that reads that line beside data
+  should read stderr. The `table` format of `query` has not changed. A table
+  exported to stdout also keeps the spaces and blank cells at its end.
+
+- **Breaking: an import is judged by the state its whole source leaves**
+  (ADR-0110, acetone-rrbj.5), so `--batch-size` no longer changes whether a
+  source passes: rows may swap two unique values, or give a required property
+  in a later row for the same key. Rows that repeat a key still pass and the
+  last is used, but the summary now counts them, and counts each node and
+  relationship once. A CSV header that repeats a column, and a JSON object that
+  repeats a key, are refused; the last used to win in silence. One column can
+  name both endpoints of a relationship. A CSV row of the wrong length is
+  reported with its own line. **What to do:** rename or drop a repeated column.
+  Library: `ImportOutcome` has a `repeated` count in both variants. Daemon:
+  `import` answers with `repeated`. Import uses 16 to 32 more bytes of memory a
+  row, and also holds the key of each node that lacks a required property until
+  the source ends.
+
+- **Breaking: a whole-graph export describes itself** (ADR-0111,
+  acetone-6g5.9). `export --out <dir>` also writes `acetone-export.json`, with
+  the schema and the meaning of each table's columns, and `acetone import <dir>`
+  rebuilds the graph from it in one commit, to identical map roots from JSON or
+  NDJSON. An export now takes composite endpoint keys, types that connect
+  several pairs of labels (a table for each pair, in
+  `relationships/<type>/<from>/`), and properties named `src`, `dst` or `disc`.
+  It refuses a node whose label is not declared, or whose key has the wrong
+  number of values, which it wrote with key values missing.
+  Secondary labels, which it left out in silence, are in a `labels` column, and
+  `import --label` reads that with `--labels <FIELD>`. **What to do:** add
+  `--labels labels` where you import such a node table on its own; without it
+  the column becomes a property. Library: `ImportRecord::Node` has `labels` and
+  `ImportOptions` has `schema` (give both an empty list for what they did
+  before), and `acetone_graph::projection` builds the tables. Daemon: `import`
+  takes `labels`, and `table` frames say what `import` has to be told.
+
+- **Breaking: a value has one JSON form** (ADR-0105, acetone-rrbj.3), in
+  `query --format json`, the daemon's rows, exports and the change report, and
+  import reads it back. Bytes, dates, times, datetimes and durations are
+  objects such as `{"$type": "date", "days": 20000}` where `query` and `export`
+  gave bare hex or debugging text; CSV exports hold the text of that object. A
+  float that is not a number, or is infinite, is `{"$type": "float", "value":
+  "NaN"}`, where it was null or a string. A map with a key `$type` in a query
+  result is wrapped as `{"$type": "map", "entries": {…}}`. A whole float always
+  shows a fraction or an exponent, so 1e15 no longer reads as an integer, in
+  `toString` too, and `diff`, `get-node` and messages show the keys `1` and
+  `1.0` apart. The daemon sends a value nested past 128 levels, which used to
+  arrive as null. Import now takes lists in lists. **What to do:** a client that
+  reads these kinds of value should read the objects; `docs/protocol.md` lists
+  them. Format impact: none. Library: new `acetone_model::json`.
+
+- **Breaking: an empty CSV cell is an absent property** (ADR-0109,
+  acetone-rrbj.4). `import` used to read it as the empty string, or fail where
+  the column is a number. `""` in a cell is the empty string, and `export`
+  writes the two that way, so a sparse CSV with declared types reads back to
+  the same graph. **What to do:** where a source means the empty string, write
+  `""`. The first import of an unchanged file after upgrading drops the empty
+  strings that earlier imports stored. A row with an empty key, or an empty
+  `--disc` cell where the type declares a discriminator, is now refused; both
+  used to be the empty string.
+
+- **Breaking: the exit code says what kind of failure it was** (ADR-0118,
+  acetone-rrbj.7). 3 means that conflicts are left, by `merge` or in the way of
+  `commit`; 4 that `fsck` found errors; 5 that another writer was at work and
+  the command can be run again. All were 1, which is every other failure. A
+  shell that reads a script from a pipe or a file still runs all of it, but now
+  exits 1 at the end if a statement failed. **What to do:** test for not 0, or
+  for the new code, where a script tests for 1.
+
+- **Breaking: `branch --delete` keeps commits that nothing else reaches**
+  (ADR-0119, acetone-rrbj.7). It refuses a branch if no other branch or tag
+  reaches its last commit. **What to do:** add `--force` to delete it anyway.
+  The daemon's `branch` verb and the library's `delete_branch` have not changed;
+  the library's new `delete_merged_branch` makes the check.
+
+- **A merge in progress is no longer mistaken for a clean workspace**
+  (ADR-0119, acetone-rrbj.7). With every conflict settled by `resolve
+  --all-ours`, `checkout`, `merge` and `import` went ahead: another `merge`
+  dropped the one in progress, an import's commit became its merge commit, and
+  after a `checkout` the next commit on that branch did. All three now refuse
+  until the merge is committed or aborted. During any merge they say so, where
+  they said to commit first, and the daemon answers `merge-in-progress` instead
+  of `dirty-workspace`.
+
+- **A commit's hash can be shortened** (ADR-0119, acetone-rrbj.7) wherever a
+  commit is asked for, to four or more digits that begin no other commit's. A
+  branch or tag of that name comes first, so scripts should keep full hashes.
+
+- **Clearer refusals** (acetone-rrbj.7). An empty commit message is called
+  empty, not corrupt. `init` in a directory that is not empty says what is
+  there, and names `--co-tenant` for a git repository. `fsck` with a `--graph`
+  that a standalone repository does not have is refused; it used to check the
+  repository and say "clean". Library: `GraphError::DirectoryNotEmpty` and
+  `StoreError::EmptyMessage`.
+
+- **The commands that write take `--json`** (ADR-0118, acetone-rrbj.7):
+  `commit`, `checkout`, `discard`, `merge`, `resolve`, `reindex`, `fsck`, `gc`,
+  `migrate`, `rekey`, `rename-rel-type`, and the `declare-` and `put-` commands.
+  Where the daemon has the same verb, the answer is the same. A `--json` command
+  that fails, one that reads included, now prints `{"error": {"kind",
+  "message"}}` on stdout, which used to stay empty.
 
 - **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
   NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
@@ -408,11 +760,31 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **A conflict on a relationship shows its three values** (acetone-6jxh).
+  `base`, `ours` and `theirs` were null for a relationship's property in
+  `acetone.conflicts`, `report` and the daemon's `merge` reply. They hold the
+  value on each side now, as they do for a node.
+
+- **`put-edge` and `fsck` know about discriminators** (acetone-d5is.16,
+  acetone-d5is.17). `put-edge` stored a relationship without the discriminator
+  its type declares; it now refuses, and takes the value with the new `--disc`.
+  `fsck` reports such relationships already stored, as advisories: a repository
+  that was clean may now have some, and the manual says how to mend them
+  (*Parallel relationships*). The refusal to change a discriminator in use no
+  longer points to `migrate`, which cannot do it. **What to do:** add
+  `--disc <value>` where a script calls `put-edge` for such a type.
+
 - **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
   `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,
   whatever its `id`, and the properties of its relationships were ignored too.
   Such a pattern now also takes each relationship only once, as `MATCH` does.
   A query with one may return fewer rows than before.
+
+- **A long pattern takes no more stack than a short one.** The steps of a
+  pattern are walked from a list and not by nested calls, in `MATCH` and in a
+  `WHERE`. In a debug build, the longest chain of operators the parser accepts
+  now fits the stack a thread has by default. Answers, their order and the
+  limits do not change.
 
 - **`fsck` names a node that contradicts its label's key** (ADR-0094,
   acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
@@ -432,12 +804,52 @@ fine.)
   write, was refused with `DanglingEdge` if it also deleted one of the ends,
   though its result was sound. Format impact: none.
 
+- **A merge between branches that merged each other no longer drops a value in
+  silence** (ADR-0106, ADR-0107, acetone-dxhx.11, acetone-dxhx.16). If the two
+  had met a conflict and each settled it its own way, their next merge kept one
+  of the values and said nothing; which one depended on when the commits were
+  made. It now reports the conflict again, as git does, with a null `base`. The
+  same holds where one branch deleted what the other kept, or where they
+  repaired a dangling relationship or a constraint differently. What the
+  branches did not disagree on still merges cleanly, and some merges that
+  reported a conflict on such a value no longer do. Format impact: none.
+
+- **A detached worktree shows its commit** (acetone-dxhx.10). `status` said
+  "no commits yet", `log` and `blame` found nothing, and `HEAD` did not
+  resolve. `branch` and `tag` now also start from the detached commit. A
+  repository that holds code and no graph is no longer called corrupt:
+  every command, `fsck` included, says there is no graph and how to start one.
+  `fsck` used to call an empty repository clean, or one without the graph that
+  `--graph` names, and now refuses both. It also checks the commit of a
+  detached `HEAD`, and reports a `HEAD` that cannot be read.
+  In the library, `Repository::head_commit` gives a detached commit where it
+  gave `None`; ask `current_branch` whether a branch is checked out.
+  New: `Repository::merge_ours`.
+
+- **Clearer messages** (acetone-6g5.8, acetone-7bn.20, acetone-becn).
+  `branch`, `tag` and `import --branch` in a repository with no commit now say
+  that nothing is committed yet, not that a branch is missing; the library
+  returns `GraphError::NoCommits` and the daemon the kind `no-commits`, where
+  both had `NoCurrentBranch` for this: a program that matches on that one, or on
+  `no-current-branch`, should match the new one too. A path that cannot be opened is named
+  once. `fsck` escapes an invisible character in the name of a ref or an index.
+  A mistyped name is no longer compared with names of a very different length,
+  so a schema with an enormous name cannot slow down the error.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.
   `migrate` now compares every object it reads with its hash, names one that
   does not match and stops before it moves any branch or tag. If it does, see
   "A corrupt object" in the manual's recovery chapter. Format impact: none.
+
+- **`acetone gc` needs far less memory** (acetone-627). It writes the new pack
+  to disk as it goes, where it used to build it in memory, and reads each
+  object once: a first run over 300,000 nodes peaks at 20 MiB, down from 95.
+  It also cuts down its record of which chunk replaced which
+  (`acetone-pack-bases`), which used to grow with every write. In a repository
+  shared with code, `gc` no longer compares the project's own files with their
+  hashes, which git does. Format impact: none.
 
 - **`acetone gc` deletes unreachable objects after a grace period**
   (acetone-i0at.6, ADR-0095). Every save leaves the previous workspace
@@ -496,7 +908,7 @@ fine.)
   (acetone-i0at.1). An object left well formed but wrong by bit rot or a disk
   fault used to pass `fsck`, and `gc` packed it and deleted the original.
   `fsck` now reports it as an error, and `gc` names it and stops before
-  it writes a pack or deletes any object. Both take roughly a quarter longer.
+  it installs a pack or deletes any object. Both take roughly a quarter longer.
   Queries still do not check. Format impact: none. Library: new
   `GitStore::verifying_reads` and `StoreError::HashMismatch`.
 
@@ -525,6 +937,13 @@ fine.)
   spaces first, as git does.
 - **`serve --help` lists every verb.** It now names `schema`, `discard`
   and `report`.
+- **An interrupted merge can no longer be committed as ordinary work**
+  (ADR-0103). A clean merge killed halfway left the merged graph as
+  uncommitted changes, and the next `commit` recorded it without the other
+  side as a parent. That commit is now refused, and merging again finishes the
+  merge. `status` says when a checkout or merge was interrupted and what to do;
+  its JSON form, which the daemon shares, gains `workspace_commit`.
+  Library: new `Repository::workspace_commit`.
 - **An interrupted `merge --abort` can no longer turn the next commit
   into a spurious merge.** The abort cleared the merge head last, so a
   crash between its two steps left the branch tip under a live merge

@@ -14,14 +14,19 @@
 //! `NodeRecord`). Records are applied with `put_node`/`put_edge`, which
 //! *replace* the record for a key — import is **authoritative**: the source is
 //! the source of truth for the records it carries. That is exactly the
-//! semantic under which "unchanged source ⇒ no-op" holds.
+//! semantic under which "unchanged source ⇒ no-op" holds. The exception is a
+//! node of a `KEY SURROGATE` label without an `_id`: it is a new node each time
+//! (ADR-0124).
 
 use std::collections::BTreeMap;
 
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::keys::equality_key;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{
+    LabelDef, PropertyType, RelTypeDef, SURROGATE_KEY_PROPERTY, SchemaEntry, mint_surrogate_id,
+};
 use acetone_store::{Hash, Signature};
 
 use crate::error::GraphError;
@@ -40,15 +45,16 @@ pub enum ImportError {
     #[error("import mapping: {0}")]
     Mapping(String),
     /// The import was invoked in a way that cannot proceed (e.g. `--branch`
-    /// naming the current branch), or hit a hard limit of the import
+    /// naming the current branch, or a schema that differs from the
+    /// repository's), or hit a hard limit of the import
     /// machinery (id-space exhaustion). One variant for both because
     /// `ImportError` is public and not `#[non_exhaustive]` — a new variant
     /// would break downstream exhaustive matches (PR #253 review).
     #[error("import: {0}")]
     Config(String),
     /// The imported data violates declared schema constraints (existence or
-    /// UNIQUE, spec §2). The whole import is rejected before anything is
-    /// staged, so the workspace is untouched (acetone-9gw).
+    /// UNIQUE, spec §2). Nothing is committed, and the workspace goes back to
+    /// the checked-out commit (acetone-9gw, ADR-0110).
     #[error("import violates declared constraints — {0}")]
     Constraints(crate::constraints::ConstraintViolations),
 }
@@ -58,10 +64,16 @@ pub enum ImportError {
 /// separates key properties from the record.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImportRecord {
-    /// A node of `label` whose `properties` include its key properties.
+    /// A node of `label` whose `properties` include its key properties. A
+    /// `KEY SURROGATE` label's `_id` may be left out, or null: the node then
+    /// gets a new one (ADR-0124).
     Node {
         /// The node's primary label.
         label: String,
+        /// Its secondary labels, in any order. As anywhere else in the
+        /// library, they need not be declared (spec §2). Import is authoritative for
+        /// them too: a node that had others loses them.
+        labels: Vec<String>,
         /// All source fields, key and non-key alike.
         properties: BTreeMap<String, Value>,
     },
@@ -106,6 +118,76 @@ pub trait SourceExtractor {
     fn name(&self) -> &str;
     /// Pull the next canonical record; `Ok(None)` ends the source.
     fn next_record(&mut self) -> Result<Option<ImportRecord>, ImportError>;
+    /// Where in the source the record last pulled stands, such as
+    /// `"row 3 (line 4)"`: errors about a record start with it. `None`, the
+    /// default, if the source has no such places.
+    fn position(&self) -> Option<String> {
+        None
+    }
+    /// What the source calls the column that `field` was read from, so that
+    /// an error can name it. By default a property has its own name, and the
+    /// rest are described by their part in the relationship.
+    fn column(&self, field: SourceField<'_>) -> Option<String> {
+        match field {
+            SourceField::Property(name) => Some(name.to_owned()),
+            _ => None,
+        }
+    }
+}
+
+/// A part of an [`ImportRecord`], as [`SourceExtractor::column`] is asked
+/// about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SourceField<'a> {
+    /// The property of this name.
+    Property(&'a str),
+    /// The value at this place in the source endpoint's key.
+    SourceKey(usize),
+    /// The value at this place in the target endpoint's key.
+    TargetKey(usize),
+    /// The relationship's discriminator.
+    Discriminator,
+}
+
+/// Puts the place in the source into errors about the record last pulled.
+struct Locator<'a> {
+    extractor: &'a dyn SourceExtractor,
+}
+
+impl Locator<'_> {
+    /// An error about the whole record.
+    fn record(&self, message: impl std::fmt::Display) -> GraphError {
+        ImportError::Mapping(match self.extractor.position() {
+            Some(position) => format!("{position}: {message}"),
+            None => message.to_string(),
+        })
+        .into()
+    }
+
+    /// An error about one field of it.
+    fn field(&self, field: SourceField<'_>, message: impl std::fmt::Display) -> GraphError {
+        self.record(match (self.extractor.column(field), field) {
+            (Some(column), _) => format!("column {column:?}: {message}"),
+            (None, SourceField::Property(name)) => format!("property {name:?}: {message}"),
+            (None, SourceField::SourceKey(i)) => format!("source key value {}: {message}", i + 1),
+            (None, SourceField::TargetKey(i)) => format!("target key value {}: {message}", i + 1),
+            (None, SourceField::Discriminator) => format!("discriminator: {message}"),
+        })
+    }
+
+    /// `value` by the coercion table (ADR-0101), for `field`.
+    fn coerce(
+        &self,
+        value: Value,
+        declared: Option<&PropertyType>,
+        field: SourceField<'_>,
+    ) -> Result<Value, GraphError> {
+        match declared {
+            Some(declared) => declared.coerce(value).map_err(|e| self.field(field, e)),
+            None => Ok(value),
+        }
+    }
 }
 
 /// A whole-source extractor over an in-memory record list — the library
@@ -166,24 +248,39 @@ pub struct ImportOptions {
     pub author: Option<Signature>,
     /// Records staged per transaction batch; `None` means
     /// [`DEFAULT_IMPORT_BATCH`]. The final graph is batch-size independent
-    /// (identical roots — Invariant #1); the knob exists for memory
+    /// (identical roots — Invariant #1), new `_id`s apart; the knob exists for memory
     /// tuning and for the property tests that prove that independence.
     pub batch_size: Option<usize>,
+    /// Definitions that the source brings (ADR-0111). Those that the
+    /// repository lacks are declared in the import's own commit. One that
+    /// differs from the repository's is refused: an import adds to a schema
+    /// and never changes what it says.
+    pub schema: Vec<SchemaEntry>,
 }
 
 /// The result of an import run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportOutcome {
     /// The source produced no change to the graph — no commit was written.
-    NoChange,
+    NoChange {
+        /// Records whose key an earlier record of the source had.
+        repeated: usize,
+    },
     /// A commit was written.
     Committed {
         /// The new commit's address.
         commit: Hash,
-        /// Nodes upserted.
+        /// Nodes upserted, each counted once.
         nodes: usize,
-        /// Edges upserted.
+        /// Edges upserted, each counted once.
         edges: usize,
+        /// Records whose key an earlier record of the source had. The last
+        /// record for a key is the one that counts.
+        repeated: usize,
+        /// Nodes of a `KEY SURROGATE` label that the source gave no `_id`, so
+        /// that each got a new one (ADR-0124). Importing the source again adds
+        /// them again.
+        minted: usize,
     },
 }
 
@@ -199,6 +296,7 @@ pub fn run(
 ) -> Result<ImportOutcome, GraphError> {
     // A dirty workspace would fold pre-existing staged edits into the import
     // commit, muddying provenance and no-op detection. Refuse up front.
+    repo.check_no_merge_in_progress()?;
     if repo.is_dirty()? {
         return Err(GraphError::DirtyWorkspace);
     }
@@ -307,7 +405,9 @@ fn import_into_workspace(
     opts: &ImportOptions,
     trailers: &[(String, String)],
 ) -> Result<ImportOutcome, GraphError> {
-    let (nodes, edges) = match stream_batches(repo, extractor, opts) {
+    let counts = match declare_missing(repo, &opts.schema)
+        .and_then(|()| stream_batches(repo, extractor, opts))
+    {
         Ok(counts) => counts,
         Err(e) => {
             // Best-effort cleanup; the import error always wins over any
@@ -320,26 +420,102 @@ fn import_into_workspace(
     };
 
     if !repo.is_dirty()? {
-        return Ok(ImportOutcome::NoChange);
+        return Ok(ImportOutcome::NoChange {
+            repeated: counts.repeated,
+        });
     }
 
     let message = opts
         .message
         .clone()
-        .unwrap_or_else(|| default_message(&opts.provenance, nodes, edges));
+        .unwrap_or_else(|| default_message(&opts.provenance, counts.nodes, counts.edges));
 
     let txn = repo.begin_write()?;
     let commit = txn.commit(&message, trailers, opts.author.clone())?;
     Ok(ImportOutcome::Committed {
         commit,
-        nodes,
-        edges,
+        nodes: counts.nodes,
+        edges: counts.edges,
+        repeated: counts.repeated,
+        minted: counts.minted,
     })
 }
 
-/// Pull records, canonicalise, constraint-check and stage them in
-/// batches of `opts.batch_size` (ADR-0062). Returns `(nodes, edges)`
-/// counts of records staged. Referential integrity (dangling edges) is
+/// Save the definitions in `schema` that the workspace lacks, or refuse them
+/// all if it has one of them with another definition.
+fn declare_missing(repo: &Repository, schema: &[SchemaEntry]) -> Result<(), GraphError> {
+    if schema.is_empty() {
+        return Ok(());
+    }
+    let current: BTreeMap<Vec<u8>, SchemaEntry> = repo
+        .workspace_snapshot()?
+        .schema_entries()?
+        .into_iter()
+        .map(|entry| (entry.map_key(), entry))
+        .collect();
+    let mut txn = repo.begin_write()?;
+    for entry in schema {
+        match current.get(&entry.map_key()) {
+            None => txn.put_schema(entry)?,
+            Some(same) if same == entry => {}
+            Some(_) => {
+                let kind = match entry {
+                    SchemaEntry::Label { .. } => "label",
+                    SchemaEntry::RelType { .. } => "relationship type",
+                    SchemaEntry::Index { .. } => "index",
+                };
+                return Err(ImportError::Config(format!(
+                    "the source declares {kind} {:?} differently from this repository; \
+                     make the two agree first (`schema apply` changes a definition)",
+                    entry.name()
+                ))
+                .into());
+            }
+        }
+    }
+    if txn.is_dirty() {
+        txn.save()?;
+    }
+    Ok(())
+}
+
+/// What a source held: nodes and edges by distinct key, and the records whose
+/// key an earlier one had; and the nodes given a new `_id`.
+struct Counts {
+    nodes: usize,
+    edges: usize,
+    repeated: usize,
+    minted: usize,
+}
+
+/// Counts distinct keys, in 16 bytes a record.
+///
+/// It keeps two 64-bit hashes of each key, seeded at random, so a source
+/// cannot be written to make two keys look like one.
+#[derive(Default)]
+struct KeyCounter {
+    seeds: [std::hash::RandomState; 2],
+    seen: Vec<[u64; 2]>,
+}
+
+impl KeyCounter {
+    fn add(&mut self, key: &[u8]) {
+        use std::hash::BuildHasher;
+        self.seen.push([0, 1].map(|i| self.seeds[i].hash_one(key)));
+    }
+
+    /// How many distinct keys were added.
+    fn distinct(mut self) -> usize {
+        self.seen.sort_unstable();
+        self.seen.dedup();
+        self.seen.len()
+    }
+}
+
+/// Pull records, canonicalise and stage them in batches of
+/// `opts.batch_size` (ADR-0062), then check the constraints on the state the
+/// whole source leaves (ADR-0110), so that the size of a batch cannot change
+/// the answer. Referential integrity (dangling edges) is
 /// enforced by each batch's transaction on save (ADR-0028), which is
 /// where the extractor contract — nodes before the edges that reference
 /// them — is enforced.
@@ -347,12 +523,14 @@ fn stream_batches(
     repo: &Repository,
     extractor: &mut dyn SourceExtractor,
     opts: &ImportOptions,
-) -> Result<(usize, usize), GraphError> {
+) -> Result<Counts, GraphError> {
     let (labels, rtypes) = schema_maps(repo)?;
     let batch_size = opts.batch_size.unwrap_or(DEFAULT_IMPORT_BATCH).max(1);
-    let mut tracker = UniqueTracker::seed(repo, &labels)?;
-    let mut nodes = 0usize;
-    let mut edges = 0usize;
+    let mut tracker = ConstraintTracker::seed(repo, &labels)?;
+    let mut records = 0usize;
+    let mut minted = 0usize;
+    let mut node_keys = KeyCounter::default();
+    let mut edge_keys = KeyCounter::default();
     let mut done = false;
     while !done {
         // Canonicalise one batch — mapping failures surface before this
@@ -364,14 +542,24 @@ fn stream_batches(
                 done = true;
                 break;
             };
+            let at = Locator {
+                extractor: &*extractor,
+            };
             match record {
-                ImportRecord::Node { label, properties } => {
+                ImportRecord::Node {
+                    label,
+                    labels: secondary,
+                    mut properties,
+                } => {
                     let def = labels.get(&label).ok_or_else(|| {
                         ImportError::Mapping(format!(
                             "no schema for label {label:?}; declare it before importing"
                         ))
                     })?;
-                    node_puts.push(node_key_and_record(&label, def, properties)?);
+                    minted += usize::from(mint_missing_id(def, &mut properties));
+                    node_puts.push(node_key_and_record(
+                        &label, secondary, def, properties, &at,
+                    )?);
                 }
                 ImportRecord::Edge {
                     rtype,
@@ -380,16 +568,18 @@ fn stream_batches(
                     discriminator,
                     properties,
                 } => {
-                    let src_key = endpoint_key(&src, &labels)?;
-                    let dst_key = endpoint_key(&dst, &labels)?;
+                    let src_key = endpoint_key(&src, &labels, SourceField::SourceKey, &at)?;
+                    let dst_key = endpoint_key(&dst, &labels, SourceField::TargetKey, &at)?;
                     let def = rtypes.get(&rtype);
+                    let properties = crate::constraints::without_nulls(properties);
                     let discriminator =
-                        edge_discriminator(&rtype, def, discriminator, &properties)?;
+                        edge_discriminator(&rtype, def, discriminator, &properties, &at)?;
                     let props = match def {
-                        Some(def) => coerce_props(properties, def.types())?,
+                        Some(def) => coerce_props(properties, def.types(), &at)?,
                         None => properties,
                     };
-                    let edge = EdgeKey::new(src_key, rtype, dst_key, discriminator)?;
+                    let edge = EdgeKey::new(src_key, rtype, dst_key, discriminator)
+                        .map_err(|e| at.record(e))?;
                     edge_puts.push((edge, EdgeRecord::new(props)));
                 }
             }
@@ -398,36 +588,48 @@ fn stream_batches(
             continue;
         }
 
-        // Constraints (existence, UNIQUE — spec §2), per batch: the
-        // tracker sees the workspace plus every batch so far, with
-        // last-record-wins unclaiming, so the checks match the one-shot
-        // final-state semantics — except that a transient UNIQUE
-        // collision a *later* batch would have resolved is an error
-        // under streaming (recorded in ADR-0062).
-        let violations = tracker.apply_batch(&labels, &node_puts)?;
-        if !violations.is_empty() {
-            return Err(
-                ImportError::Constraints(crate::constraints::ConstraintViolations(violations))
-                    .into(),
-            );
-        }
-
         let mut txn = repo.begin_write()?;
-        for (key, record) in &node_puts {
+        let stored = repo.workspace_snapshot()?;
+        for (key, record) in &mut node_puts {
+            // The node this row replaces may be stored under the equal integer
+            // (ADR-0116), and its claims are under that key.
+            if let Some(def) = labels.get(key.label())
+                && def.types().values().any(|ty| *ty == PropertyType::Float)
+                && let Some(held) = stored.stored_node_keys(key, def)?.into_iter().next()
+            {
+                *key = held;
+            }
+            tracker.record(&labels, key, record)?;
+            node_keys.add(&key.encode()?);
             txn.put_node(key, record)?;
         }
         for (key, record) in &edge_puts {
+            edge_keys.add(&key.encode_fwd()?);
             txn.put_edge(key, record)?;
         }
         txn.save()?;
-        nodes += node_puts.len();
-        edges += edge_puts.len();
+        records += node_puts.len() + edge_puts.len();
     }
-    Ok((nodes, edges))
+    let violations = tracker.violations()?;
+    if !violations.is_empty() {
+        return Err(
+            ImportError::Constraints(crate::constraints::ConstraintViolations(violations)).into(),
+        );
+    }
+    let (nodes, edges) = (node_keys.distinct(), edge_keys.distinct());
+    Ok(Counts {
+        nodes,
+        edges,
+        repeated: records - nodes - edges,
+        minted,
+    })
 }
 
-/// Streaming constraint enforcement (ADR-0062). Existence (`REQUIRE`) is
-/// per record. UNIQUE claims are tracked compactly: `(label, property)`
+/// Streaming constraint enforcement (ADR-0062). Every record updates the
+/// tracker and nothing is judged until the source ends (ADR-0110), because a
+/// later record can put right what an earlier one broke. For existence
+/// (`REQUIRE`) it holds the nodes that lack a property. UNIQUE claims are
+/// tracked compactly: `(label, property)`
 /// pairs are interned to a small id, each distinct claimed value's
 /// canonical encoding is interned under a claim id (with the inverse
 /// table `claim_keys` holding a second copy for O(1) violation
@@ -440,39 +642,45 @@ fn stream_batches(
 /// unique-constrained label is met. Memory is O(nodes of
 /// unique-constrained labels), inherent without a persistent index
 /// (index-backed UNIQUE is acetone-ryg); with no UNIQUE constraints
-/// declared the tracker holds nothing.
-struct UniqueTracker {
+/// declared it holds no claims.
+struct ConstraintTracker {
     /// Interned `(label, property)` pairs; ids index this list.
     pairs: Vec<(String, String)>,
     pair_ids: BTreeMap<(String, String), u16>,
-    /// `(pair id, value encoding)` -> claim id.
+    /// `(pair id, equality key of the value)` -> claim id.
     claim_ids: BTreeMap<(u16, Vec<u8>), u32>,
-    /// Claim id -> `(pair id, value encoding)` — the inverse of
+    /// Claim id -> `(pair id, equality key of the value)` — the inverse of
     /// `claim_ids`, grown at the same single site (`claim_id`), so
     /// violation reconstruction is an index instead of a linear scan over
     /// every interned claim (acetone-7qw.2: that scan made violation
     /// handling O(violations × workspace unique values), minutes of stall
     /// from one malformed CSV against a large graph).
     claim_keys: Vec<(u16, Vec<u8>)>,
+    /// Claim id -> the first value claimed, for a report to show.
+    shown: Vec<Value>,
     /// Claim id -> owner key encodings, each flagged *imported*.
     owners: Vec<BTreeMap<Vec<u8>, bool>>,
     /// Owner key encoding -> the claim ids it currently holds.
     by_key: BTreeMap<Vec<u8>, Vec<u32>>,
+    /// Imported nodes that lack required properties, by key encoding.
+    missing: BTreeMap<Vec<u8>, Vec<String>>,
     active: bool,
 }
 
-impl UniqueTracker {
+impl ConstraintTracker {
     fn seed(
         repo: &Repository,
         labels: &BTreeMap<String, LabelDef>,
-    ) -> Result<UniqueTracker, GraphError> {
-        let mut tracker = UniqueTracker {
+    ) -> Result<ConstraintTracker, GraphError> {
+        let mut tracker = ConstraintTracker {
             pairs: Vec::new(),
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
+            shown: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
+            missing: BTreeMap::new(),
             active: labels.values().any(|def| !def.unique().is_empty()),
         };
         if !tracker.active {
@@ -516,12 +724,12 @@ impl UniqueTracker {
         Ok(id)
     }
 
-    fn claim_id(&mut self, pair: u16, value_enc: Vec<u8>) -> Result<u32, ImportError> {
-        if let Some(id) = self.claim_ids.get(&(pair, value_enc.clone())) {
+    fn claim_id(&mut self, pair: u16, value: &Value, same: Vec<u8>) -> Result<u32, ImportError> {
+        if let Some(id) = self.claim_ids.get(&(pair, same.clone())) {
             return Ok(*id);
         }
         // Three-way growth in lockstep: the id is minted from `owners.len()`
-        // but later indexes `claim_keys` (apply_batch), so desync would be
+        // but later indexes `claim_keys` (violations), so desync would be
         // a wrong report or an index panic, not a type error.
         debug_assert_eq!(self.claim_keys.len(), self.owners.len());
         // Practically unreachable (memory exhausts first) — but the same
@@ -531,115 +739,112 @@ impl UniqueTracker {
                 "more than u32::MAX distinct UNIQUE claims in one import".to_owned(),
             )
         })?;
-        self.claim_ids.insert((pair, value_enc.clone()), id);
-        self.claim_keys.push((pair, value_enc));
+        self.claim_ids.insert((pair, same.clone()), id);
+        self.claim_keys.push((pair, same));
+        self.shown.push(value.clone());
         self.owners.push(BTreeMap::new());
         Ok(id)
     }
 
     /// Register `(key, record)`'s unique-property claims, unclaiming
-    /// whatever the key held before (replace semantics). Returns the
-    /// claim ids this call touched.
+    /// whatever the key held before (replace semantics).
     fn claim(
         &mut self,
         labels: &BTreeMap<String, LabelDef>,
         key: &NodeKey,
         record: &NodeRecord,
         imported: bool,
-    ) -> Result<Vec<u32>, GraphError> {
+    ) -> Result<(), GraphError> {
         let Some(def) = labels.get(key.label()) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         if def.unique().is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let encoded = key.encode()?;
-        let mut touched = Vec::new();
-        if let Some(previous) = self.by_key.remove(&encoded) {
-            for claim in previous {
-                self.owners[claim as usize].remove(&encoded);
-                touched.push(claim);
-            }
+        for claim in self.by_key.remove(&encoded).unwrap_or_default() {
+            self.owners[claim as usize].remove(&encoded);
         }
         let mut held = Vec::new();
         for property in def.unique() {
             if let Some(value) = record.properties().get(property) {
-                let value_enc = acetone_model::values::encode_value(value)
-                    .map_err(acetone_model::records::RecordEncodeError::from)?;
+                let Some(same) = equality_key(value) else {
+                    continue;
+                };
                 let pair = self.pair_id(key.label(), property)?;
-                let claim = self.claim_id(pair, value_enc)?;
+                let claim = self.claim_id(pair, value, same)?;
                 self.owners[claim as usize].insert(encoded.clone(), imported);
-                touched.push(claim);
                 held.push(claim);
             }
         }
         self.by_key.insert(encoded, held);
-        Ok(touched)
+        Ok(())
     }
 
-    /// Apply one batch's node puts and report the violations they cause:
-    /// missing required properties, and UNIQUE claims that end the batch
-    /// with two or more owners *at least one of which is imported* — an
-    /// unclaim that merely shrinks a pre-existing breach reports
-    /// nothing. The last record for a key wins *before* the checks
-    /// (`put_node` replace semantics), and checks run in encoded-key
-    /// order so violation reports are deterministic — both matching the
-    /// former whole-source final-state check. (Across batches the
-    /// supersede window has passed: a violating record only corrected in
-    /// a later batch errors under streaming — ADR-0062.)
-    fn apply_batch(
+    /// Take account of one imported node. It replaces whatever the key held.
+    fn record(
         &mut self,
         labels: &BTreeMap<String, LabelDef>,
-        node_puts: &[(NodeKey, NodeRecord)],
-    ) -> Result<Vec<crate::constraints::ConstraintViolation>, GraphError> {
-        let mut surviving: BTreeMap<Vec<u8>, &(NodeKey, NodeRecord)> = BTreeMap::new();
-        for put in node_puts {
-            surviving.insert(put.0.encode()?, put);
+        key: &NodeKey,
+        record: &NodeRecord,
+    ) -> Result<(), GraphError> {
+        // A required property must be a key property or present in the record.
+        if let Some(def) = labels.get(key.label())
+            && !def.exists().is_empty()
+        {
+            let lacks = |property: &&String| {
+                !def.key().contains(property) && !record.properties().contains_key(*property)
+            };
+            let missing: Vec<String> = def.exists().iter().filter(lacks).cloned().collect();
+            if missing.is_empty() {
+                self.missing.remove(&key.encode()?);
+            } else {
+                self.missing.insert(key.encode()?, missing);
+            }
         }
+        if self.active {
+            self.claim(labels, key, record, true)?;
+        }
+        Ok(())
+    }
+
+    /// The violations that the whole source leaves: required properties that
+    /// imported nodes lack, in key order, then UNIQUE values with two or more
+    /// owners *at least one of which is imported*, by label, property and
+    /// value. A breach that was there before and that the source does not
+    /// touch, or only shrinks, is not reported.
+    fn violations(&self) -> Result<Vec<crate::constraints::ConstraintViolation>, GraphError> {
         let mut violations = Vec::new();
-        let mut touched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
-        for (key, record) in surviving.values() {
-            // Existence: a required property must be a key property or
-            // present in the record.
-            if let Some(def) = labels.get(key.label()) {
-                for property in def.exists() {
-                    let present = def.key().iter().any(|k| k == property)
-                        || record.properties().contains_key(property);
-                    if !present {
-                        violations.push(crate::constraints::ConstraintViolation::MissingRequired {
-                            node: key.clone(),
-                            property: property.clone(),
-                        });
-                    }
-                }
-            }
-            if self.active {
-                touched.extend(self.claim(labels, key, record, true)?);
+        for (encoded, properties) in &self.missing {
+            let node = NodeKey::decode(encoded)?;
+            for property in properties {
+                violations.push(crate::constraints::ConstraintViolation::MissingRequired {
+                    node: node.clone(),
+                    property: property.clone(),
+                });
             }
         }
-        for claim in touched {
-            let owners = &self.owners[claim as usize];
-            if owners.len() < 2 || !owners.values().any(|imported| *imported) {
-                continue;
-            }
-            // Reconstruct the report from the interned claim: the pair
-            // names, the value (decoded from its canonical encoding), and
-            // the owner keys (decoded from their encodings). O(1) via the
-            // inverse table — the former linear scan over `claim_ids` made
-            // this loop quadratic in workspace unique values
-            // (acetone-7qw.2).
-            let (pair, value_enc) = &self.claim_keys[claim as usize];
-            let (label, property) = &self.pairs[*pair as usize];
-            let value = acetone_model::values::decode_value(value_enc)
-                .map_err(|e| GraphError::Import(ImportError::Mapping(e.to_string())))?;
-            let mut nodes = Vec::new();
-            for encoded in owners.keys() {
-                nodes.push(NodeKey::decode(encoded)?);
-            }
+        // Claim ids follow the order of the source, so sort by what they mean.
+        let mut breached: Vec<_> = self
+            .claim_keys
+            .iter()
+            .zip(&self.shown)
+            .zip(&self.owners)
+            .filter(|(_, owners)| owners.len() > 1 && owners.values().any(|imported| *imported))
+            .map(|(((pair, same), shown), owners)| {
+                (&self.pairs[*pair as usize], &same[..], shown, owners)
+            })
+            .collect();
+        breached.sort_unstable_by_key(|(pair, same, ..)| (*pair, *same));
+        for ((label, property), _, value, owners) in breached {
+            let nodes = owners
+                .keys()
+                .map(|encoded| NodeKey::decode(encoded))
+                .collect::<Result<_, _>>()?;
             violations.push(crate::constraints::ConstraintViolation::Unique {
                 label: label.clone(),
                 property: property.clone(),
-                value,
+                value: value.clone(),
                 nodes,
             });
         }
@@ -670,38 +875,60 @@ fn schema_maps(repo: &Repository) -> Result<SchemaMaps, GraphError> {
     Ok((labels, rtypes))
 }
 
+/// Give a node of a `KEY SURROGATE` label an `_id` if its source gave none
+/// (spec §2, ADR-0124), and say whether it did. A null is none (ADR-0112).
+fn mint_missing_id(def: &LabelDef, properties: &mut BTreeMap<String, Value>) -> bool {
+    let supplied = properties
+        .get(SURROGATE_KEY_PROPERTY)
+        .is_some_and(|id| !matches!(id, Value::Null));
+    if !def.is_surrogate() || supplied {
+        return false;
+    }
+    properties.insert(
+        SURROGATE_KEY_PROPERTY.to_owned(),
+        Value::String(mint_surrogate_id()),
+    );
+    true
+}
+
 /// Split a node's property bag into `(NodeKey, NodeRecord)` using the label's
 /// declared key tuple, coercing each property to its declared type. Key
 /// properties are excluded from the record (Invariant #3).
 fn node_key_and_record(
     label: &str,
+    secondary: Vec<String>,
     def: &LabelDef,
     properties: BTreeMap<String, Value>,
+    at: &Locator<'_>,
 ) -> Result<(NodeKey, NodeRecord), GraphError> {
-    let properties = coerce_props(properties, def.types())?;
+    let properties = coerce_props(properties, def.types(), at)?;
 
     let key_names = def.key();
     let mut key_values = Vec::with_capacity(key_names.len());
     for name in key_names {
         let value = properties.get(name).cloned().ok_or_else(|| {
-            ImportError::Mapping(format!(
+            at.record(format!(
                 "record for {label:?} is missing key property {name:?}"
             ))
         })?;
+        check_key_value(&value, SourceField::Property(name), at)?;
         key_values.push(value);
     }
     // `NodeKey::new` rejects null/NaN/non-scalar keys (Invariant #3).
-    let node_key = NodeKey::new(label.to_owned(), key_values)?;
+    let node_key = NodeKey::new(label.to_owned(), key_values).map_err(|e| at.record(e))?;
 
     let record_props = properties
         .into_iter()
-        .filter(|(name, _)| !key_names.iter().any(|k| k == name))
+        .filter(|(name, value)| {
+            !matches!(value, Value::Null) && !key_names.iter().any(|k| k == name)
+        })
         .collect();
-    // Import sets a single primary label; no secondary labels.
-    Ok((
-        node_key,
-        NodeRecord::new(std::iter::empty::<String>(), record_props),
-    ))
+    if secondary.iter().any(String::is_empty) {
+        return Err(at.record("a secondary label is the empty string"));
+    }
+    // As on the Cypher write path, the primary label is not a secondary one.
+    let secondary = secondary.into_iter().filter(|name| name != label);
+    Ok((node_key, NodeRecord::new(secondary, record_props)))
 }
 
 /// Build an endpoint's `NodeKey`, coercing its key values to the endpoint
@@ -709,6 +936,8 @@ fn node_key_and_record(
 fn endpoint_key(
     endpoint: &EndpointRef,
     labels: &BTreeMap<String, LabelDef>,
+    field: fn(usize) -> SourceField<'static>,
+    at: &Locator<'_>,
 ) -> Result<NodeKey, GraphError> {
     let def = labels.get(&endpoint.label).ok_or_else(|| {
         ImportError::Mapping(format!(
@@ -727,10 +956,24 @@ fn endpoint_key(
         .into());
     }
     let mut values = Vec::with_capacity(key_names.len());
-    for (name, value) in key_names.iter().zip(endpoint.key.iter()) {
-        values.push(coerce(value.clone(), def.types().get(name).copied())?);
+    for (i, (name, value)) in key_names.iter().zip(endpoint.key.iter()).enumerate() {
+        let value = at.coerce(value.clone(), def.types().get(name), field(i))?;
+        check_key_value(&value, field(i), at)?;
+        values.push(value);
     }
-    Ok(NodeKey::new(endpoint.label.clone(), values)?)
+    NodeKey::new(endpoint.label.clone(), values).map_err(|e| at.record(e))
+}
+
+/// Refuse a value that no key may hold, naming its column. [`NodeKey::new`]
+/// has the same rule but cannot tell which value broke it.
+fn check_key_value(
+    value: &Value,
+    field: SourceField<'_>,
+    at: &Locator<'_>,
+) -> Result<(), GraphError> {
+    NodeKey::new("k", vec![value.clone()])
+        .map(drop)
+        .map_err(|e| at.field(field, e))
 }
 
 /// An imported relationship's discriminator, held to the rule the Cypher
@@ -742,44 +985,45 @@ fn endpoint_key(
 /// declared) takes no discriminator: parallel relationships MUST declare
 /// one. The value is coerced to `P`'s declared property type, if any, and
 /// must not be of a deferred type. An empty string is a value like any
-/// other (as for a Cypher discriminator or a node key), so a blank CSV
-/// cell imports as `""`.
+/// other (as for a Cypher discriminator or a node key).
 fn edge_discriminator(
     rtype: &str,
     def: Option<&RelTypeDef>,
     discriminator: Value,
     properties: &BTreeMap<String, Value>,
+    at: &Locator<'_>,
 ) -> Result<Value, GraphError> {
     let Some(name) = def.and_then(|d| d.discriminator()) else {
         if matches!(discriminator, Value::Null) {
             return Ok(discriminator);
         }
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "relationship type {rtype:?} declares no discriminator, so its \
              relationships cannot carry one (parallel relationships need a \
              declared discriminator; declare one with `schema apply`, or \
              import without --disc)"
-        ))
-        .into());
+        )));
     };
     if matches!(discriminator, Value::Null) {
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "relationship type {rtype:?} declares discriminator property \
              {name:?}: every imported relationship must supply a non-null \
              value (name its source field with --disc)"
-        ))
-        .into());
+        )));
     }
     if properties.contains_key(name) {
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "relationship type {rtype:?} declares discriminator property \
              {name:?}, which is also an ordinary field of the row: name that \
              field with --disc, or drop it"
-        ))
-        .into());
+        )));
     }
     let types = def.map(RelTypeDef::types);
-    let value = coerce(discriminator, types.and_then(|t| t.get(name)).copied())?;
+    let value = at.coerce(
+        discriminator,
+        types.and_then(|t| t.get(name)),
+        SourceField::Discriminator,
+    )?;
     // The deferred types do not form relationship identity, as on the
     // Cypher path (acetone-7vw): a `date`-typed discriminator coerces a
     // CSV string into one, and a library extractor can supply one.
@@ -792,12 +1036,11 @@ fn edge_discriminator(
         _ => None,
     };
     if let Some(type_name) = deferred {
-        return Err(ImportError::Mapping(format!(
+        return Err(at.record(format!(
             "discriminator property {name:?} of relationship type {rtype:?} has a \
              {type_name} value, which cannot form relationship identity: \
              discriminators must be boolean, integer, float or string"
-        ))
-        .into());
+        )));
     }
     Ok(value)
 }
@@ -806,91 +1049,14 @@ fn edge_discriminator(
 fn coerce_props(
     properties: BTreeMap<String, Value>,
     types: &BTreeMap<String, PropertyType>,
+    at: &Locator<'_>,
 ) -> Result<BTreeMap<String, Value>, GraphError> {
     let mut out = BTreeMap::new();
     for (name, value) in properties {
-        let coerced = coerce(value, types.get(&name).copied())?;
+        let coerced = at.coerce(value, types.get(&name), SourceField::Property(&name))?;
         out.insert(name, coerced);
     }
     Ok(out)
-}
-
-/// Coerce one value to a declared property type. `None` (no declared type)
-/// passes the value through unchanged. Coercion is total and deterministic:
-/// strings are parsed for scalar targets; a value already of the target type
-/// is kept; anything else is a mapping error. Temporal/bytes/list targets
-/// accept only an already-correct value in v0.1 (source parsing of those is
-/// deferred).
-fn coerce(value: Value, ptype: Option<PropertyType>) -> Result<Value, GraphError> {
-    let Some(ptype) = ptype else {
-        return Ok(value);
-    };
-    let coerced = match (ptype, value) {
-        // Null passes through for any type: existence/key checks catch a null
-        // where one is disallowed, with a clearer message than coercion would.
-        (_, Value::Null) => Value::Null,
-
-        (PropertyType::String, Value::String(s)) => Value::String(s),
-
-        (PropertyType::Int, Value::Int(i)) => Value::Int(i),
-        (PropertyType::Int, Value::String(s)) => {
-            Value::Int(parse_scalar(&s, "int", |s| s.trim().parse::<i64>().ok())?)
-        }
-
-        (PropertyType::Float, Value::Float(f)) => Value::Float(f),
-        (PropertyType::Float, Value::Int(i)) => Value::Float(i as f64),
-        (PropertyType::Float, Value::String(s)) => {
-            Value::Float(parse_scalar(&s, "float", |s| s.trim().parse::<f64>().ok())?)
-        }
-
-        (PropertyType::Bool, Value::Bool(b)) => Value::Bool(b),
-        (PropertyType::Bool, Value::String(s)) => {
-            Value::Bool(parse_scalar(&s, "bool", |s| match s.trim() {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => None,
-            })?)
-        }
-
-        (PropertyType::Bytes, v @ Value::Bytes(_)) => v,
-        (PropertyType::Date, v @ Value::Date(_)) => v,
-        (PropertyType::Time, v @ Value::Time(_)) => v,
-        (PropertyType::DateTime, v @ Value::DateTime(_)) => v,
-        (PropertyType::Duration, v @ Value::Duration(_)) => v,
-        (PropertyType::List, v @ Value::List(_)) => v,
-
-        (ptype, value) => {
-            return Err(ImportError::Mapping(format!(
-                "cannot coerce {} to {}",
-                value_kind(&value),
-                ptype.as_str()
-            ))
-            .into());
-        }
-    };
-    Ok(coerced)
-}
-
-/// Parse a scalar from a string, mapping failure to a mapping error.
-fn parse_scalar<T>(s: &str, ty: &str, parse: impl Fn(&str) -> Option<T>) -> Result<T, GraphError> {
-    parse(s).ok_or_else(|| ImportError::Mapping(format!("{s:?} is not a valid {ty}")).into())
-}
-
-/// A human-readable kind name for an actual value (for error messages).
-fn value_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::String(_) => "string",
-        Value::Bytes(_) => "bytes",
-        Value::Date(_) => "date",
-        Value::Time(_) => "time",
-        Value::DateTime(_) => "datetime",
-        Value::Duration(_) => "duration",
-        Value::List(_) => "list",
-    }
 }
 
 /// A default commit message when the caller supplies none.
@@ -910,13 +1076,15 @@ mod tests {
         // acetone-7qw.3 (Phase 9 security review finding 4): a hostile or
         // corrupted schema exceeding the u16 pair-id space must refuse,
         // never panic a library consumer's process.
-        let mut tracker = UniqueTracker {
+        let mut tracker = ConstraintTracker {
             pairs: Vec::new(),
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
+            shown: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
+            missing: BTreeMap::new(),
             active: true,
         };
         for i in 0..65536u32 {
@@ -937,13 +1105,15 @@ mod tests {
         // `claim_keys` by claim id; this pins the two structures growing in
         // lockstep at their single growth site, across re-interning of
         // existing claims and interleaved pairs.
-        let mut tracker = UniqueTracker {
+        let mut tracker = ConstraintTracker {
             pairs: Vec::new(),
             pair_ids: BTreeMap::new(),
             claim_ids: BTreeMap::new(),
             claim_keys: Vec::new(),
+            shown: Vec::new(),
             owners: Vec::new(),
             by_key: BTreeMap::new(),
+            missing: BTreeMap::new(),
             active: true,
         };
         let pair_a = tracker.pair_id("Host", "serial").expect("pair");
@@ -954,8 +1124,12 @@ mod tests {
         // distinct ids and distinct inverse entries (review minor 3).
         for i in 0..100u8 {
             let pair = if i % 2 == 0 { pair_a } else { pair_b };
-            let id = tracker.claim_id(pair, vec![i / 2]).expect("claim");
-            let again = tracker.claim_id(pair, vec![i / 2]).expect("claim");
+            let id = tracker
+                .claim_id(pair, &Value::Null, vec![i / 2])
+                .expect("claim");
+            let again = tracker
+                .claim_id(pair, &Value::Null, vec![i / 2])
+                .expect("claim");
             assert_eq!(id, again, "re-interning must return the same id");
         }
         assert_eq!(tracker.claim_ids.len(), tracker.claim_keys.len());
@@ -966,85 +1140,5 @@ mod tests {
                 "claim_keys must be the exact inverse of claim_ids"
             );
         }
-    }
-
-    fn coerce_ok(value: Value, ty: PropertyType) -> Value {
-        coerce(value, Some(ty)).expect("coercion should succeed")
-    }
-
-    fn coerce_err(value: Value, ty: PropertyType) {
-        assert!(
-            coerce(value, Some(ty)).is_err(),
-            "coercion should have failed"
-        );
-    }
-
-    #[test]
-    fn no_declared_type_passes_through() {
-        assert_eq!(
-            coerce(Value::String("x".into()), None).unwrap(),
-            Value::String("x".into())
-        );
-    }
-
-    #[test]
-    fn strings_parse_to_scalar_targets() {
-        assert_eq!(
-            coerce_ok(Value::String("42".into()), PropertyType::Int),
-            Value::Int(42)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("  -7 ".into()), PropertyType::Int),
-            Value::Int(-7)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("3.5".into()), PropertyType::Float),
-            Value::Float(3.5)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("true".into()), PropertyType::Bool),
-            Value::Bool(true)
-        );
-        assert_eq!(
-            coerce_ok(Value::String("false".into()), PropertyType::Bool),
-            Value::Bool(false)
-        );
-    }
-
-    #[test]
-    fn already_typed_values_are_kept() {
-        assert_eq!(coerce_ok(Value::Int(9), PropertyType::Int), Value::Int(9));
-        assert_eq!(
-            coerce_ok(Value::String("s".into()), PropertyType::String),
-            Value::String("s".into())
-        );
-    }
-
-    #[test]
-    fn int_widens_to_float_but_not_the_reverse() {
-        assert_eq!(
-            coerce_ok(Value::Int(4), PropertyType::Float),
-            Value::Float(4.0)
-        );
-        // A float is not silently narrowed to an int.
-        coerce_err(Value::Float(4.0), PropertyType::Int);
-    }
-
-    #[test]
-    fn unparseable_scalars_and_type_mismatches_error() {
-        coerce_err(Value::String("notanint".into()), PropertyType::Int);
-        coerce_err(Value::String("maybe".into()), PropertyType::Bool);
-        // A number where a string is declared is a mismatch, not a stringify.
-        coerce_err(Value::Int(3), PropertyType::String);
-        // Temporal/bytes targets accept only an already-correct value in v0.1.
-        coerce_err(Value::String("2020-01-01".into()), PropertyType::Date);
-    }
-
-    #[test]
-    fn null_passes_through_for_any_declared_type() {
-        // Null is left for the key/existence checks to reject with a clearer
-        // message than coercion would give.
-        assert_eq!(coerce_ok(Value::Null, PropertyType::Int), Value::Null);
-        assert_eq!(coerce_ok(Value::Null, PropertyType::String), Value::Null);
     }
 }

@@ -947,26 +947,26 @@ $ acetone query --at 'main^2' 'MATCH (h:Host {name: "app3"}) RETURN h.region'
 **Diff as rows.** `CALL acetone.diff(from, to)` yields the graph-level
 difference — the same information as `acetone diff`, but as data you can
 filter, count or join. Note the `_Added`/`_Modified` virtual labels on the
-node column:
+node column, and `entity`, which names the node or relationship as a map of
+typed fields, as it does for a conflict below:
 
 ```console
 $ acetone query 'CALL acetone.diff("7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33", "main")'
-┌──────────┬─────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┐
-│ kind     │ label   │ key                                                 │ node                                                             │
-├──────────┼─────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────┤
-│ added    │ Host    │ "Host" ["app3"]                                     │ (:_Added:Host {name: app3, os: linux, region: eu-west})          │
-│ modified │ Service │ "Service" ["postgres"]                              │ (:_Modified:Service {name: postgres, tier: data, version: 16.4}) │
-│ removed  │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app1"]  │ NULL                                                             │
-│ added    │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app3"]  │ NULL                                                             │
-│ removed  │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app1"] │ NULL                                                             │
-│ added    │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app3"] │ NULL                                                             │
-└──────────┴─────────┴─────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────┘
+┌──────────┬─────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ kind     │ label   │ key                                                 │ node                                                             │ entity                                                                                                   │
+├──────────┼─────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ added    │ Host    │ "Host" ["app3"]                                     │ (:_Added:Host {name: app3, os: linux, region: eu-west})          │ {key: [app3], label: Host}                                                                               │
+│ modified │ Service │ "Service" ["postgres"]                              │ (:_Modified:Service {name: postgres, tier: data, version: 16.4}) │ {key: [postgres], label: Service}                                                                        │
+│ removed  │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app1"]  │ NULL                                                             │ {disc: NULL, dst: {key: [app1], label: Host}, rel_type: RUNS_ON, src: {key: [billing], label: Service}}  │
+│ added    │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app3"]  │ NULL                                                             │ {disc: NULL, dst: {key: [app3], label: Host}, rel_type: RUNS_ON, src: {key: [billing], label: Service}}  │
+│ removed  │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app1"] │ NULL                                                             │ {disc: NULL, dst: {key: [app1], label: Host}, rel_type: RUNS_ON, src: {key: [identity], label: Service}} │
+│ added    │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app3"] │ NULL                                                             │ {disc: NULL, dst: {key: [app3], label: Host}, rel_type: RUNS_ON, src: {key: [identity], label: Service}} │
+└──────────┴─────────┴─────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 6 rows
 ```
 
 **Blame.** Which commits touched an entity — `CALL acetone.blame(label,
-key)` walks history for one node (for the single-property keys used
-throughout this manual, pass the key value directly), and the `subject`
+key)` walks history for one node, and the `subject`
 column answers "why is this fact here" in the same call. Postgres was
 written by the seed commit and the 16.4 upgrade:
 
@@ -981,7 +981,7 @@ $ acetone query 'CALL acetone.blame("Service", "postgres")'
 2 rows
 ```
 
-The same answer is a CLI one-liner — `acetone blame Service postgres`
+The same answer is a CLI one-liner — `acetone blame Service '"postgres"'`
 prints each commit as `log` prints it, provenance trailers included.
 
 **Conflicts.** During a merge that stopped on conflicts, `CALL
@@ -1004,7 +1004,8 @@ $ acetone query 'CALL acetone.conflicts()'
 ## Output for scripts: JSON and CSV
 
 `--format json` emits one object per row — lists stay lists, which makes
-`jq` pipelines pleasant:
+`jq` pipelines pleasant. Dates, bytes and the like come as
+[objects with a `$type`](importing.md#values-json-has-no-form-for):
 
 ```console
 $ acetone query --format json 'MATCH (t:Team)-[:OWNS]->(s:Service) RETURN t.name, collect(s.name) AS services ORDER BY t.name'

@@ -4,27 +4,35 @@
 //! crate; this module only turns a file plus mapping flags into a
 //! [`SourceExtractor`] and reports the outcome.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use acetone_core::graph::import::{
     EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,
-    SourceExtractor,
+    SourceExtractor, SourceField,
 };
 use acetone_core::model::Value;
+use acetone_core::model::json::{from_json, members};
 use anyhow::{Context, Result, bail};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
+use crate::manifest::{self, Manifest};
 use crate::output::outln;
 use acetone_core::graph::Repository;
+use acetone_core::model::schema::PropertyType;
 
 /// How source rows map to canonical records.
 #[derive(Debug, Clone)]
 pub enum Mapping {
-    /// Each row is a node of `label`; every field is a property.
-    Node { label: String },
+    /// Each row is a node of `label`; the `labels` field (if any) lists its
+    /// other labels, and every remaining field is a property.
+    Node {
+        label: String,
+        labels: Option<String>,
+    },
     /// Each row is an edge of `rtype`; the endpoint fields carry the endpoint
     /// keys, the discriminator field (if any) the discriminator, and every
     /// remaining field is an edge property.
@@ -78,6 +86,46 @@ struct FileExtractor {
     format: Format,
     mapping: Mapping,
     state: ExtractorState,
+    /// Rows pulled so far, so the number of the current one, from 1.
+    row_no: u64,
+    /// Where the current row starts, where the format has lines.
+    start: Option<RowStart>,
+}
+
+/// Where a row starts in its file.
+enum RowStart {
+    Line(u64),
+    /// Where the CSV reader began to look for the row, in a handle on the
+    /// file. Line ends that it had yet to pass come first.
+    Csv(csv::Position, std::rc::Rc<File>),
+}
+
+impl RowStart {
+    /// The line the row is on, counted from 1.
+    fn line(&self) -> Option<u64> {
+        match self {
+            RowStart::Line(line) => Some(*line),
+            RowStart::Csv(position, file) => line_after_breaks(file, position).ok(),
+        }
+    }
+}
+
+/// The line of the first character from `position` on that ends no line.
+///
+/// The CSV reader takes the `\n` of a `\r\n`, and blank lines, as part of the
+/// row that follows, so its own line number can be too small. This reads the
+/// file again at that place, for an error message only, and puts it back.
+fn line_after_breaks(mut file: &File, position: &csv::Position) -> std::io::Result<u64> {
+    let resume = file.stream_position()?;
+    file.seek(std::io::SeekFrom::Start(position.byte()))?;
+    let mut line = position.line();
+    let breaks = BufReader::new(file)
+        .bytes()
+        .map_while(Result::ok)
+        .take_while(|byte| matches!(byte, b'\n' | b'\r'));
+    line += breaks.filter(|byte| *byte == b'\n').count() as u64;
+    file.seek(std::io::SeekFrom::Start(resume))?;
+    Ok(line)
 }
 
 /// The per-record/per-line resident-memory bound (acetone-7qw.4): ADR-0062
@@ -87,20 +135,41 @@ struct FileExtractor {
 /// refusal naming the bound.
 const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
-/// A `Read` wrapper enforcing `MAX_RECORD_BYTES` between checkpoints — the
-/// csv crate has no record-size limit of its own, but a record cannot span
-/// more input bytes than were read since the last yielded record, so the
-/// record loop checkpoints after each yield and this wrapper errors when a
-/// single record's span exceeds the cap. Bounds allocation without touching
-/// the csv crate's quoting logic.
-struct CappedRead<R> {
-    inner: R,
-    since_checkpoint: std::rc::Rc<std::cell::Cell<u64>>,
+/// The CSV text read since the last row was taken, shared by the reader that
+/// passes it on and the loop that takes rows.
+#[derive(Default)]
+struct RowText {
+    bytes: Vec<u8>,
+    /// Where `bytes` starts in the file.
+    start: u64,
 }
 
-impl<R: Read> Read for CappedRead<R> {
+impl RowText {
+    /// The text up to `end`, a place in the file. The next call starts there.
+    fn take(&mut self, end: u64) -> Vec<u8> {
+        let len = usize::try_from(end.saturating_sub(self.start))
+            .unwrap_or(usize::MAX)
+            .min(self.bytes.len());
+        self.start += len as u64;
+        self.bytes.drain(..len).collect()
+    }
+}
+
+/// A `Read` wrapper that keeps the text of the row being read, because the
+/// csv crate does not say whether an empty cell was quoted ([`cell_texts`]).
+///
+/// It enforces `MAX_RECORD_BYTES` too — the csv crate has no record-size
+/// limit of its own, but a record cannot span more input bytes than were read
+/// since the last one was taken.
+struct RowTap<R> {
+    inner: R,
+    text: std::rc::Rc<std::cell::RefCell<RowText>>,
+}
+
+impl<R: Read> Read for RowTap<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.since_checkpoint.get() > MAX_RECORD_BYTES {
+        let mut text = self.text.borrow_mut();
+        if text.bytes.len() as u64 > MAX_RECORD_BYTES {
             return Err(std::io::Error::other(format!(
                 "a single record exceeds the {} MiB bound — split the record \
                  or re-shape the source; the bound is not configurable",
@@ -108,10 +177,82 @@ impl<R: Read> Read for CappedRead<R> {
             )));
         }
         let n = self.inner.read(buf)?;
-        self.since_checkpoint
-            .set(self.since_checkpoint.get() + n as u64);
+        text.bytes.extend_from_slice(&buf[..n]);
         Ok(n)
     }
+}
+
+/// The cells of one CSV row as they are written, quotes included. `row` may
+/// start with the line ends that the csv crate skips before a row.
+///
+/// The rules are the csv crate's: a quote opens a quoted part only at the
+/// start of a cell, and a doubled one inside it is a quote.
+fn cell_texts(row: &[u8]) -> Vec<&[u8]> {
+    let line_end = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    let begin = row.iter().position(|b| !line_end(b)).unwrap_or(row.len());
+    let row = &row[begin..];
+    #[derive(Clone, Copy, PartialEq)]
+    enum In {
+        Start,
+        Bare,
+        Quotes,
+        /// After a quote that ends the quoted part, unless it is doubled.
+        Closed,
+    }
+    let mut state = In::Start;
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for (at, byte) in row.iter().enumerate() {
+        state = match (state, byte) {
+            (In::Quotes, b'"') => In::Closed,
+            (In::Quotes, _) | (In::Start | In::Closed, b'"') => In::Quotes,
+            (_, b',') => {
+                cells.push(&row[start..at]);
+                start = at + 1;
+                In::Start
+            }
+            (_, byte) if line_end(byte) => {
+                cells.push(&row[start..at]);
+                return cells;
+            }
+            _ => In::Bare,
+        };
+    }
+    cells.push(&row[start..]);
+    cells
+}
+
+/// An error about CSV row number `row`. The csv crate's own text can give the
+/// wrong line ([`line_after_breaks`]) and counts the header as a row.
+fn csv_error(
+    error: &csv::Error,
+    row: u64,
+    headers: &csv::StringRecord,
+    file: &File,
+) -> ImportError {
+    let (at, message) = match error.kind() {
+        csv::ErrorKind::UnequalLengths {
+            pos,
+            expected_len,
+            len,
+        } => (
+            pos,
+            format!("the row has {len} column(s) and the header has {expected_len}"),
+        ),
+        csv::ErrorKind::Utf8 { pos, err } => (
+            pos,
+            match headers.get(err.field()) {
+                Some(column) => format!("column {column:?}: the text is not valid UTF-8"),
+                None => "the text is not valid UTF-8".to_owned(),
+            },
+        ),
+        _ => return ImportError::Extract(format!("reading CSV row: {error}")),
+    };
+    let line = at.as_ref().and_then(|at| line_after_breaks(file, at).ok());
+    ImportError::Extract(match line {
+        Some(line) => format!("row {row} (line {line}): {message}"),
+        None => format!("row {row}: {message}"),
+    })
 }
 
 /// Read one newline-terminated line, refusing past `MAX_RECORD_BYTES` —
@@ -145,12 +286,13 @@ fn bounded_line(reader: &mut BufReader<File>) -> std::io::Result<Option<String>>
 enum ExtractorState {
     Csv {
         headers: csv::StringRecord,
-        records: csv::StringRecordsIntoIter<BufReader<CappedRead<File>>>,
-        record_span: std::rc::Rc<std::cell::Cell<u64>>,
+        records: csv::StringRecordsIntoIter<BufReader<RowTap<File>>>,
+        text: std::rc::Rc<std::cell::RefCell<RowText>>,
+        file: std::rc::Rc<File>,
     },
     Ndjson {
         reader: BufReader<File>,
-        line_no: usize,
+        line_no: u64,
     },
     Json {
         rows: std::vec::IntoIter<Row>,
@@ -170,23 +312,42 @@ impl FileExtractor {
     ) -> Result<FileExtractor> {
         let state = match format {
             Format::Csv => {
-                let record_span = std::rc::Rc::new(std::cell::Cell::new(0u64));
-                let capped = CappedRead {
+                let again = file
+                    .try_clone()
+                    .with_context(|| format!("opening import source {}", shown(source)))?;
+                let text = std::rc::Rc::new(std::cell::RefCell::new(RowText::default()));
+                let tap = RowTap {
                     inner: file,
-                    since_checkpoint: std::rc::Rc::clone(&record_span),
+                    text: std::rc::Rc::clone(&text),
                 };
                 let mut reader = csv::ReaderBuilder::new()
                     .has_headers(true)
-                    .from_reader(BufReader::new(capped));
+                    .from_reader(BufReader::new(tap));
                 let headers = reader
                     .headers()
                     .map_err(|e| anyhow::anyhow!("reading CSV header: {e}"))?
                     .clone();
-                record_span.set(0);
+                // Which of two columns a property would come from is a guess.
+                let mut names = BTreeSet::new();
+                if let Some(twice) = headers.iter().find(|name| !names.insert(*name)) {
+                    bail!("the CSV header has the column {twice:?} twice");
+                }
+                // A row may lack the value, so a name that is wrong would drop
+                // the labels in silence.
+                if let Mapping::Node {
+                    labels: Some(column),
+                    ..
+                } = &mapping
+                    && !names.contains(&column[..])
+                {
+                    bail!("the CSV header has no column {column:?} for the labels");
+                }
+                text.borrow_mut().take(reader.position().byte());
                 ExtractorState::Csv {
                     headers,
                     records: reader.into_records(),
-                    record_span,
+                    text,
+                    file: std::rc::Rc::new(again),
                 }
             }
             Format::Ndjson => ExtractorState::Ndjson {
@@ -198,7 +359,7 @@ impl FileExtractor {
                 let mut reader = BufReader::new(file);
                 reader
                     .read_to_end(&mut bytes)
-                    .with_context(|| format!("reading import source {}", source.display()))?;
+                    .with_context(|| format!("reading import source {}", shown(source)))?;
                 ExtractorState::Json {
                     rows: parse_json(&bytes)
                         .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -210,6 +371,8 @@ impl FileExtractor {
             format,
             mapping,
             state,
+            row_no: 0,
+            start: None,
         })
     }
 }
@@ -249,16 +412,25 @@ impl SourceExtractor for FileExtractor {
             ExtractorState::Csv {
                 headers,
                 records,
-                record_span,
+                text,
+                file,
             } => match records.next() {
                 None => return Ok(None),
                 Some(record) => {
-                    // Checkpoint the byte-span guard: one record consumed.
-                    let record = record
-                        .map_err(|e| ImportError::Extract(format!("reading CSV row: {e}")))?;
-                    record_span.set(0);
+                    let record =
+                        record.map_err(|e| csv_error(&e, self.row_no + 1, headers, file))?;
+                    let text = text.borrow_mut().take(records.reader().position().byte());
+                    let cells = cell_texts(&text);
+                    self.start = record
+                        .position()
+                        .map(|at| RowStart::Csv(at.clone(), std::rc::Rc::clone(file)));
                     let mut row = Row::new();
-                    for (name, value) in headers.iter().zip(record.iter()) {
+                    for (i, (name, value)) in headers.iter().zip(record.iter()).enumerate() {
+                        // Nothing between two commas is no value; `""` is the
+                        // empty string.
+                        if value.is_empty() && cells.get(i).is_none_or(|cell| cell.is_empty()) {
+                            continue;
+                        }
                         row.insert(name.to_owned(), Value::String(value.to_owned()));
                     }
                     row
@@ -275,87 +447,89 @@ impl SourceExtractor for FileExtractor {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let value: serde_json::Value = serde_json::from_str(&line).map_err(|e| {
-                    ImportError::Extract(format!("parsing NDJSON line {line_no}: {e}"))
+                self.start = Some(RowStart::Line(*line_no));
+                break json_row(&line).map_err(|e| {
+                    let row = self.row_no + 1;
+                    ImportError::Extract(format!("row {row} (line {line_no}): {e}"))
                 })?;
-                break json_object_to_row(&value)?;
             },
             ExtractorState::Json { rows } => match rows.next() {
                 None => return Ok(None),
                 Some(row) => row,
             },
         };
-        map_row(row, &self.mapping).map(Some)
+        self.row_no += 1;
+        map_row(row, &self.mapping).map(Some).map_err(|e| match e {
+            ImportError::Mapping(message) => ImportError::Mapping(match self.position() {
+                Some(position) => format!("{position}: {message}"),
+                None => message,
+            }),
+            other => other,
+        })
+    }
+
+    fn position(&self) -> Option<String> {
+        Some(match self.start.as_ref().and_then(RowStart::line) {
+            Some(line) => format!("row {} (line {line})", self.row_no),
+            None => format!("row {}", self.row_no),
+        })
+    }
+
+    fn column(&self, field: SourceField<'_>) -> Option<String> {
+        match (&self.mapping, field) {
+            (_, SourceField::Property(name)) => Some(name.to_owned()),
+            (Mapping::Edge { from, .. }, SourceField::SourceKey(i)) => from.fields.get(i).cloned(),
+            (Mapping::Edge { to, .. }, SourceField::TargetKey(i)) => to.fields.get(i).cloned(),
+            (Mapping::Edge { disc, .. }, SourceField::Discriminator) => disc.clone(),
+            _ => None,
+        }
     }
 }
 
 /// Parse a JSON array of objects.
+///
+/// Values are kept as text until [`from_json`] reads them, because a parsed
+/// `serde_json` number no longer says whether it was written as an integer.
 fn parse_json(bytes: &[u8]) -> Result<Vec<Row>, ImportError> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| ImportError::Extract(format!("parsing JSON: {e}")))?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| ImportError::Extract("JSON import expects an array of objects".into()))?;
-    array.iter().map(json_object_to_row).collect()
+    let rows: Vec<&RawValue> = serde_json::from_slice(bytes)
+        .map_err(|e| ImportError::Extract(format!("parsing JSON (an array of objects): {e}")))?;
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            json_row(row.get()).map_err(|e| ImportError::Extract(format!("row {}: {e}", i + 1)))
+        })
+        .collect()
 }
 
-/// Convert a JSON object to a row, rejecting non-objects and nested objects.
-fn json_object_to_row(value: &serde_json::Value) -> Result<Row, ImportError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| ImportError::Extract("expected a JSON object".into()))?;
+/// One JSON object as a row. The error is a message without its place.
+fn json_row(text: &str) -> Result<Row, String> {
+    let fields = members(text).map_err(|e| format!("expected a JSON object: {e}"))?;
     let mut row = Row::new();
-    for (name, value) in object {
-        row.insert(name.clone(), json_to_value(value)?);
+    for (name, value) in fields {
+        let value = from_json(value.get()).map_err(|e| format!("column {name:?}: {e}"))?;
+        if row.contains_key(&name) {
+            return Err(format!("the object has the key {name:?} twice"));
+        }
+        row.insert(name, value);
     }
     Ok(row)
-}
-
-/// Convert a JSON scalar (or list of scalars) to an acetone [`Value`]. Nested
-/// objects are excluded from the v0.1 data model (spec §2).
-fn json_to_value(value: &serde_json::Value) -> Result<Value, ImportError> {
-    Ok(match value {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(b) => Value::Bool(*b),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Value::Int(i)
-            } else if let Some(f) = n.as_f64() {
-                Value::Float(f)
-            } else {
-                return Err(ImportError::Extract(format!(
-                    "number {n} is out of the supported i64/f64 range"
-                )));
-            }
-        }
-        serde_json::Value::String(s) => Value::String(s.clone()),
-        serde_json::Value::Array(items) => {
-            let mut list = Vec::with_capacity(items.len());
-            for item in items {
-                if item.is_array() || item.is_object() {
-                    return Err(ImportError::Extract(
-                        "nested lists and objects are not supported (spec §2)".into(),
-                    ));
-                }
-                list.push(json_to_value(item)?);
-            }
-            Value::List(list)
-        }
-        serde_json::Value::Object(_) => {
-            return Err(ImportError::Extract(
-                "nested objects are not supported (spec §2)".into(),
-            ));
-        }
-    })
 }
 
 /// Apply the mapping to one row.
 fn map_row(row: Row, mapping: &Mapping) -> Result<ImportRecord, ImportError> {
     match mapping {
-        Mapping::Node { label } => Ok(ImportRecord::Node {
-            label: label.clone(),
-            properties: row,
-        }),
+        Mapping::Node { label, labels } => {
+            let mut row = row;
+            let labels = match labels.as_ref().and_then(|c| Some((c, row.remove(c)?))) {
+                Some((column, value)) => secondary_labels(column, value)?,
+                None => Vec::new(),
+            };
+            Ok(ImportRecord::Node {
+                label: label.clone(),
+                labels,
+                properties: row,
+            })
+        }
         Mapping::Edge {
             rtype,
             from,
@@ -363,29 +537,48 @@ fn map_row(row: Row, mapping: &Mapping) -> Result<ImportRecord, ImportError> {
             disc,
         } => {
             let mut row = row;
-            let src = take_endpoint(&mut row, from)?;
-            let dst = take_endpoint(&mut row, to)?;
-            let discriminator = match disc {
-                Some(field) => row.remove(field).unwrap_or(Value::Null),
-                None => Value::Null,
-            };
+            // One column may serve more than one part, so read them all before
+            // taking them out: what is left is the edge's properties.
+            let src = endpoint(&row, from)?;
+            let dst = endpoint(&row, to)?;
+            let discriminator = disc.as_ref().and_then(|field| row.get(field).cloned());
+            let used = from.fields.iter().chain(&to.fields).chain(disc);
+            used.for_each(|field| drop(row.remove(field)));
             Ok(ImportRecord::Edge {
                 rtype: rtype.clone(),
                 src,
                 dst,
-                discriminator,
+                discriminator: discriminator.unwrap_or(Value::Null),
                 properties: row,
             })
         }
     }
 }
 
-/// Pull an endpoint's key values out of the row (consuming those fields, so
-/// they do not also become edge properties).
-fn take_endpoint(row: &mut Row, spec: &EndpointSpec) -> Result<EndpointRef, ImportError> {
+/// A list of label names, from the field `column`. In a CSV it is the text of a
+/// JSON list.
+fn secondary_labels(column: &str, value: Value) -> Result<Vec<String>, ImportError> {
+    let refuse = |why: String| ImportError::Mapping(format!("column {column:?}: {why}"));
+    let items = match value {
+        Value::Null => return Ok(Vec::new()),
+        value => match PropertyType::List.coerce(value) {
+            Ok(Value::List(items)) => items,
+            Ok(_) => return Err(refuse("not a list of labels".to_owned())),
+            Err(e) => return Err(refuse(e.to_string())),
+        },
+    };
+    let name = |item| match item {
+        Value::String(name) => Ok(name),
+        _ => Err(refuse("a label must be text".to_owned())),
+    };
+    items.into_iter().map(name).collect()
+}
+
+/// An endpoint's key values, from the columns that `spec` names.
+fn endpoint(row: &Row, spec: &EndpointSpec) -> Result<EndpointRef, ImportError> {
     let mut key = Vec::with_capacity(spec.fields.len());
     for field in &spec.fields {
-        let value = row.remove(field).ok_or_else(|| {
+        let value = row.get(field).cloned().ok_or_else(|| {
             ImportError::Mapping(format!(
                 "edge row is missing endpoint key field {field:?} for label {:?}",
                 spec.label
@@ -399,6 +592,16 @@ fn take_endpoint(row: &mut Row, spec: &EndpointSpec) -> Result<EndpointRef, Impo
     })
 }
 
+/// `source` as a message may show it: the last part of a table's path comes
+/// from an export's manifest, which can come from anyone.
+fn shown(source: &Path) -> String {
+    crate::value::sanitise_identifier(&source.display().to_string())
+}
+
+fn open_source(source: &Path) -> Result<File> {
+    File::open(source).with_context(|| format!("opening import source {}", shown(source)))
+}
+
 /// SHA-256 of the raw source bytes, lower-case hex — a git-object-format
 /// independent provenance hash (ADR-0021). Streamed in 64 KiB chunks so
 /// hashing a source larger than memory stays O(1) resident (ADR-0062);
@@ -410,20 +613,19 @@ fn source_hash(file: &mut File, source: &Path) -> Result<String> {
     loop {
         let n = file
             .read(&mut buffer)
-            .with_context(|| format!("reading import source {}", source.display()))?;
+            .with_context(|| format!("reading import source {}", shown(source)))?;
         if n == 0 {
             break;
         }
         hasher.update(&buffer[..n]);
     }
     file.seek(std::io::SeekFrom::Start(0))
-        .with_context(|| format!("rewinding import source {}", source.display()))?;
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    Ok(hex)
+        .with_context(|| format!("rewinding import source {}", shown(source)))?;
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Run the `import` subcommand.
@@ -431,13 +633,14 @@ fn source_hash(file: &mut File, source: &Path) -> Result<String> {
 pub fn run(
     repo_path: &Path,
     graph: Option<&str>,
-    format: &str,
+    format: Option<&str>,
     source: &Path,
     label: Option<&str>,
     edge: Option<&str>,
     from: Option<&str>,
     to: Option<&str>,
     disc: Option<&str>,
+    labels: Option<&str>,
     branch: Option<&str>,
     message: Option<&str>,
     author: Option<&str>,
@@ -446,41 +649,69 @@ pub fn run(
     // The CLI's authorship rule: --author, else GIT_AUTHOR_*, else neutral.
     let author = crate::author::resolve(author)?;
     let repo = crate::commands::open(repo_path, graph)?;
-    let outcome = import_core(
-        &repo,
-        format,
-        source,
-        &source.display().to_string(),
-        label,
-        edge,
-        from,
-        to,
-        disc,
-        branch,
-        message,
-        author,
-        batch_size,
-    )?;
+    let outcome = if source.is_dir() {
+        if format.is_some() || label.is_some() || edge.is_some() {
+            bail!(
+                "{} is a directory, so it is read as a whole-graph export, which says itself \
+                 what its tables are: leave out --format, --label and --edge",
+                source.display()
+            );
+        }
+        import_export(&repo, source, branch, message, author, batch_size)?
+    } else {
+        import_core(
+            &repo,
+            format.context("a source file needs --format csv, json or ndjson")?,
+            source,
+            &source.display().to_string(),
+            label,
+            edge,
+            from,
+            to,
+            disc,
+            labels,
+            branch,
+            message,
+            author,
+            batch_size,
+        )?
+    };
 
     let target = branch.unwrap_or("the current branch");
-    match outcome {
-        ImportOutcome::NoChange => {
+    let repeats = match outcome {
+        ImportOutcome::NoChange { repeated } => {
             // The no-op check is graph-level (workspace dirtiness after
             // applying the source), not source-level: the source may never
             // have been imported before and still change nothing, e.g. when
             // it repeats rows the graph already holds (acetone-cbl.3).
             outln!("import produced no graph changes; nothing to commit");
+            repeated
         }
         ImportOutcome::Committed {
             commit,
             nodes,
             edges,
+            repeated,
+            minted,
         } => {
             outln!(
                 "imported {nodes} node(s) and {edges} edge(s) onto {target}; commit {}",
                 commit.to_hex()
             );
+            if minted > 0 {
+                outln!(
+                    "{minted} row(s) had no _id, so each made a new node; importing them \
+                     again makes new nodes again"
+                );
+            }
+            repeated
         }
+    };
+    if repeats > 0 {
+        outln!(
+            "{repeats} row(s) repeated the key of an earlier row; the last row \
+             for each key was used"
+        );
     }
     Ok(())
 }
@@ -503,16 +734,16 @@ pub fn import_core(
     from: Option<&str>,
     to: Option<&str>,
     disc: Option<&str>,
+    labels: Option<&str>,
     branch: Option<&str>,
     message: Option<&str>,
     author: Option<acetone_core::store::Signature>,
     batch_size: Option<usize>,
 ) -> Result<ImportOutcome> {
     let format = Format::parse(format)?;
-    let mapping = build_mapping(label, edge, from, to, disc)?;
+    let mapping = build_mapping(label, edge, from, to, disc, labels)?;
 
-    let mut file = File::open(source)
-        .with_context(|| format!("opening import source {}", source.display()))?;
+    let mut file = open_source(source)?;
     let hash = source_hash(&mut file, source)?;
     let mut extractor = FileExtractor::from_file(format, file, source, mapping)?;
 
@@ -526,8 +757,158 @@ pub fn import_core(
         },
         author,
         batch_size,
+        schema: Vec::new(),
     };
     acetone_core::graph::import(repo, &mut extractor, opts).context("importing")
+}
+
+/// Import the whole-graph export in `dir` (ADR-0111): its schema and every
+/// table its manifest lists, in one commit.
+fn import_export(
+    repo: &Repository,
+    dir: &Path,
+    branch: Option<&str>,
+    message: Option<&str>,
+    author: Option<acetone_core::store::Signature>,
+    batch_size: Option<usize>,
+) -> Result<ImportOutcome> {
+    let (
+        Manifest {
+            format,
+            spreadsheet,
+            schema,
+            tables,
+        },
+        text,
+    ) = Manifest::read(dir)?;
+    if spreadsheet {
+        bail!(
+            "this export was made with --spreadsheet, which changes text, so it does not \
+             read back as it was; export again without it"
+        );
+    }
+    let mut extractor = ExportExtractor::new(dir, Format::parse(&format)?, tables)?;
+    let opts = ImportOptions {
+        branch: branch.map(str::to_owned),
+        message: message.map(str::to_owned),
+        provenance: Provenance {
+            source: dir.display().to_string(),
+            extractor: extractor.name().to_owned(),
+            source_hash: extractor.hash(&text),
+        },
+        author,
+        batch_size,
+        schema,
+    };
+    acetone_core::graph::import(repo, &mut extractor, opts).context("importing")
+}
+
+/// Reads the tables of a whole-graph export, one after another.
+struct ExportExtractor {
+    format: Format,
+    tables: std::vec::IntoIter<ListedTable>,
+    /// The table being read, and its name as it may be shown: the manifest can
+    /// come from anyone.
+    current: Option<(String, FileExtractor)>,
+}
+
+struct ListedTable {
+    name: String,
+    path: std::path::PathBuf,
+    mapping: Mapping,
+    /// Of its bytes, before anything was imported.
+    hash: String,
+}
+
+impl ExportExtractor {
+    /// Find and hash every table, so that one which is not there stops the
+    /// import before it starts.
+    fn new(dir: &Path, format: Format, tables: Vec<(String, Mapping)>) -> Result<Self> {
+        let table = |(name, mapping): (String, Mapping)| {
+            let path = manifest::table_path(dir, &name)?;
+            let mut file = open_source(&path)?;
+            let hash = source_hash(&mut file, &path)?;
+            Ok(ListedTable {
+                name,
+                path,
+                mapping,
+                hash,
+            })
+        };
+        let tables: Vec<_> = tables.into_iter().map(table).collect::<Result<_>>()?;
+        Ok(ExportExtractor {
+            format,
+            tables: tables.into_iter(),
+            current: None,
+        })
+    }
+
+    /// The hash of the whole source: of the manifest's hash and then each
+    /// table's, in hex, one a line.
+    fn hash(&self, manifest: &str) -> String {
+        let mut hashes = hex(&Sha256::digest(manifest)) + "\n";
+        for table in self.tables.as_slice() {
+            hashes += &table.hash;
+            hashes.push('\n');
+        }
+        hex(&Sha256::digest(hashes))
+    }
+
+    fn open(&self, table: ListedTable) -> Result<FileExtractor> {
+        let ListedTable {
+            path,
+            mapping,
+            hash,
+            ..
+        } = table;
+        let mut file = open_source(&path)?;
+        // The commit records the hash, so it must be of what is read here.
+        if source_hash(&mut file, &path)? != hash {
+            bail!("the file changed during the import");
+        }
+        FileExtractor::from_file(self.format, file, &path, mapping)
+    }
+}
+
+impl SourceExtractor for ExportExtractor {
+    fn name(&self) -> &str {
+        "acetone-export"
+    }
+
+    fn next_record(&mut self) -> Result<Option<ImportRecord>, ImportError> {
+        loop {
+            if let Some((name, table)) = &mut self.current {
+                let record = table.next_record().map_err(|e| match e {
+                    ImportError::Extract(why) => ImportError::Extract(format!("{name}: {why}")),
+                    ImportError::Mapping(why) => ImportError::Mapping(format!("{name}: {why}")),
+                    other => other,
+                })?;
+                if record.is_some() {
+                    return Ok(record);
+                }
+            }
+            let Some(table) = self.tables.next() else {
+                return Ok(None);
+            };
+            let name = crate::value::sanitise_identifier(&table.name);
+            let opened = self
+                .open(table)
+                .map_err(|e| ImportError::Extract(format!("{name}: {e:#}")))?;
+            self.current = Some((name, opened));
+        }
+    }
+
+    fn position(&self) -> Option<String> {
+        let (name, table) = self.current.as_ref()?;
+        Some(match table.position() {
+            Some(position) => format!("{name}: {position}"),
+            None => name.clone(),
+        })
+    }
+
+    fn column(&self, field: SourceField<'_>) -> Option<String> {
+        self.current.as_ref()?.1.column(field)
+    }
 }
 
 /// Turn the mutually-exclusive node/edge flags into a [`Mapping`].
@@ -537,10 +918,15 @@ fn build_mapping(
     from: Option<&str>,
     to: Option<&str>,
     disc: Option<&str>,
+    labels: Option<&str>,
 ) -> Result<Mapping> {
+    if labels.is_some() && label.is_none() {
+        bail!("--labels applies to --label (nodes) only");
+    }
     match (label, edge) {
         (Some(label), None) => Ok(Mapping::Node {
             label: label.to_owned(),
+            labels: labels.map(str::to_owned),
         }),
         (None, Some(rtype)) => {
             let from = from.context("--edge requires --from LABEL=field[,field...]")?;
@@ -571,7 +957,10 @@ mod tests {
     /// Pull every row through the streaming extractor under a node mapping.
     fn rows_via(format: Format, contents: &[u8]) -> Vec<Row> {
         let (_dir, path) = temp_source(contents);
-        let mapping = Mapping::Node { label: "N".into() };
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
         let file = File::open(&path).expect("open");
         let mut extractor = FileExtractor::from_file(format, file, &path, mapping).expect("open");
         let mut rows = Vec::new();
@@ -582,6 +971,50 @@ mod tests {
             }
         }
         rows
+    }
+
+    #[test]
+    fn a_table_that_changes_during_the_import_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("t.json");
+        std::fs::write(&path, "[]").expect("write");
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
+        let tables = vec![("t.json".to_owned(), mapping)];
+        let new = || ExportExtractor::new(dir.path(), Format::Json, tables.clone());
+        let mut same = new().expect("found");
+        assert_eq!(same.next_record().expect("read"), None);
+        let mut changed = new().expect("found");
+        std::fs::write(&path, r#"[{"id": 1}]"#).expect("write");
+        let error = changed.next_record().expect_err("refused").to_string();
+        assert!(
+            error.contains("t.json: the file changed during the import"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_without_its_control_characters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("\u{1b}[31mX.json");
+        let escaped = |error: anyhow::Error| {
+            let error = format!("{error:#}");
+            assert!(!error.contains('\u{1b}'), "{error:?}");
+            assert!(error.contains("\\u{1b}[31mX.json"), "{error}");
+        };
+        escaped(open_source(&path).expect_err("not there"));
+        // A directory opens and then cannot be read.
+        std::fs::create_dir(&path).expect("directory");
+        let mut file = File::open(&path).expect("opens");
+        escaped(source_hash(&mut file, &path).expect_err("not a file"));
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
+        let read = FileExtractor::from_file(Format::Json, file, &path, mapping);
+        escaped(read.err().expect("not a file"));
     }
 
     #[test]
@@ -636,6 +1069,82 @@ mod tests {
         );
         assert_eq!(nd.len(), 2);
         assert_eq!(nd[1].get("name"), Some(&Value::String("db1".into())));
+    }
+
+    #[test]
+    fn a_float_written_as_json_reads_back_as_the_same_float() {
+        let mut bits = 0x3ff0_0000_0000_0001u64;
+        for _ in 0..50_000 {
+            // A step that visits exponents and mantissas alike.
+            bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let float = f64::from_bits(bits);
+            if float.is_finite() {
+                let text = serde_json::to_string(&float).expect("json");
+                assert_eq!(from_json(&text), Ok(Value::Float(float)), "{text}");
+            }
+        }
+    }
+
+    /// The rows as the csv crate reads them, each with the text of its cells.
+    fn rows_and_texts(text: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        let shared = std::rc::Rc::new(std::cell::RefCell::new(RowText::default()));
+        let tap = RowTap {
+            inner: text.as_bytes(),
+            text: std::rc::Rc::clone(&shared),
+        };
+        let mut records = csv::ReaderBuilder::new()
+            .has_headers(false)
+            .flexible(true)
+            // So small that a row is read in many parts.
+            .buffer_capacity(3)
+            .from_reader(tap)
+            .into_records();
+        let mut rows = Vec::new();
+        while let Some(record) = records.next() {
+            let record = record.expect("a row");
+            let end = records.reader().position().byte();
+            let text = shared.borrow_mut().take(end);
+            let texts = cell_texts(&text)
+                .into_iter()
+                .map(|cell| String::from_utf8(cell.to_vec()).expect("utf-8"))
+                .collect();
+            rows.push((record.iter().map(str::to_owned).collect(), texts));
+        }
+        rows
+    }
+
+    #[test]
+    fn a_cell_is_split_from_its_row_with_its_quotes() {
+        let texts = |text| rows_and_texts(text).into_iter().map(|(_, texts)| texts);
+        assert_eq!(
+            texts("a,,\"\"\r\n\r\n\n\"x,\n\"\"y\",\n,\"\"").collect::<Vec<_>>(),
+            [
+                vec!["a", "", "\"\""],
+                vec!["\"x,\n\"\"y\"", ""],
+                vec!["", "\"\""],
+            ]
+        );
+    }
+
+    proptest::proptest! {
+        /// Read alone, the text of a cell is the cell, whatever the row.
+        #[test]
+        fn the_text_of_a_cell_reads_as_the_cell(text in "[a, \"\r\n]{0,24}") {
+            for (cells, texts) in rows_and_texts(&text) {
+                proptest::prop_assert_eq!(cells.len(), texts.len(), "{:?}", text);
+                for (cell, own) in cells.iter().zip(&texts) {
+                    // A second cell, so that an empty first one is not a
+                    // blank line.
+                    let alone = &rows_and_texts(&format!("{own},b"))[0].0;
+                    if own.matches('"').count() % 2 == 0 || !own.starts_with('"') {
+                        proptest::prop_assert_eq!(&alone[0], cell, "{:?}", text);
+                    }
+                    if cell.is_empty() {
+                        proptest::prop_assert!(own.is_empty() || own.starts_with('"'));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

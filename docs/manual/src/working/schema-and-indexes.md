@@ -62,7 +62,7 @@ change is modelled honestly as **delete-plus-create** — a new identity —
 recorded in one commit, with every incident edge rewritten onto the new key:
 
 ```console
-$ acetone rekey Team web webshop -m "team web renamed to webshop"
+$ acetone rekey Team '"web"' '"webshop"' -m "team web renamed to webshop"
 rekeyed "Team" ["web"] -> "Team" ["webshop"] in 19a5454a9271aec1c51f50535a6119b321881b96
 $ acetone query 'MATCH (t:Team {name: "webshop"})-[:OWNS]->(s:Service) RETURN s.name'
 ┌────────────┐
@@ -76,15 +76,16 @@ $ acetone query 'MATCH (t:Team {name: "webshop"})-[:OWNS]->(s:Service) RETURN s.
 Being just a commit, undoing it is the same operation the other way:
 
 ```console
-$ acetone rekey Team webshop web -m "revert: keep the team name web"
+$ acetone rekey Team '"webshop"' '"web"' -m "revert: keep the team name web"
 rekeyed "Team" ["webshop"] -> "Team" ["web"] in 1487065ec7ecaa45297ca5cb0cc333fc6e1ef672
 ```
 
 (One consequence worth understanding: to `diff`, `blame` and `merge`, the
 rekeyed node's history starts afresh — the old key's trail ends, the new
 key's begins. That is the honest reading of "identity changed". `rekey`
-handles keys of one property only. It makes a commit of its own, so commit or
-discard other changes, or finish a merge, first.)
+makes a commit of its own, so commit or discard other changes, or finish a
+merge, first. How to write a key, and one of several properties, is under
+[plumbing commands](../reference/cli.md#plumbing-commands).)
 
 ### Match-or-create: `MERGE`
 
@@ -108,6 +109,38 @@ $ acetone query 'MATCH (h:Host {name: "edge2"}) RETURN h.region, h.os'
 
 This idempotence is what makes re-imports clean diffs — the
 [import chapter](importing.md) leans on it heavily.
+
+### Surrogate keys
+
+Some things have no natural key: a note, a sighting, a comment. For those, a
+label can be declared with a **surrogate key**, through
+[`schema apply`](../reference/cli.md#acetone-schema-apply-file---dry-run):
+
+```json
+{"labels": [{"name": "Note", "surrogate": true}]}
+```
+
+The key is then one property, `_id`, and acetone makes up its value, a
+[ULID](https://github.com/ulid/spec) such as `01KDQ4Y8V3Q5T0JZ6W2M9XN7RB`, when
+a node is created without one:
+
+- `CREATE (n:Note {text: "hi"}) RETURN n._id` makes a new `_id` and returns it.
+  `MERGE` makes one only when nothing matches.
+- `import --label Note` makes one for each row whose `_id` is absent, an empty
+  CSV cell or `null`, and says how many. A cell that holds `""` is
+  [the empty string](importing.md#an-empty-csv-cell), an `_id` like any other,
+  so a file that writes `""` for "nothing" makes all those rows one node.
+- An `_id` that you give is kept, whatever its text. In Cypher one that is null
+  is refused, since it is more likely an unset parameter.
+
+From then on it is an ordinary key: `SET` cannot change it, `export` writes it,
+and an import that has it finds the same node again. `put-node` and the
+endpoints of `import --edge` name a node by its key, so they need it too.
+
+What a made-up key cannot do is tell that two things are one. The same note
+created on two branches is two nodes after the merge, not a conflict, and a file
+without `_id`s that is imported twice makes its nodes twice. If your source
+has an identifier of its own, use that as the label's key instead.
 
 ## Composite keys and constraints
 
@@ -135,6 +168,13 @@ The constraints are enforced **at write time**. A missing required property:
 $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mac: "02:42:0a:00:00:02"})'
 error: node "Interface" ["db1", "eth1"] is missing required property "mtu"
 ```
+
+Null is no value, so `mtu: null` is refused with the same words. Setting a
+property to null leaves it out, in `CREATE`, `MERGE` and `SET` and in an
+import, and nodes without a unique property never collide on it. Versions up to
+0.7.0 could store a null, and counted it as a value here. Such a null reads as
+absent; `declare-label --require` names the nodes that have one, and `fsck` those
+that lack what their label requires. Write a value to repair them.
 
 A duplicated unique property:
 
@@ -210,7 +250,7 @@ $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mtu: "9000", mac
 error: property "mtu" of "Interface" ["db1", "eth1"] is declared int but the value written is of type string. A declared type is enforced (ADR-0066) because index seeks rely on it: a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type int, or redeclare the property's type.
 ```
 
-A property that is absent, or explicitly null, satisfies any declared type —
+A property that is absent, which null means too, satisfies any declared type —
 presence is `--require`'s business, not the type's. And as with the other
 constraints, declaring a type over data that already contradicts it is
 refused with the offending nodes named, so backfill comes first.
@@ -301,6 +341,40 @@ not declare a property type at all until the same release that added
 enforcement, so a graph you built with `acetone` commands has never been able
 to reach this state. Neither can any graph written since, whatever built it.
 
+### Integers in a float property
+
+A `float` property stores floats: write `1` to it, by a query, a command, an
+import or the library, and it holds `1.0`. This matters most in a key, where `1`
+and `1.0` then name one node. An integer that no float equals, such as
+9007199254740993, is refused; if you have such keys, declare them `int`.
+
+Up to 0.7.0 a query stored the integer, and you can still declare `float` for a
+property that has integers. Reads and writes find them by either number, but
+they print and export as integers. `fsck` lists them:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / nodes: node "Sensor" [1] property "id" is declared float but holds the integer 1; rekey it to the float
+[advisory] workspace refs/worktree/acetone/workspace / nodes: node "Sensor" [1] property "x" is declared float but holds the integer 5; set it again
+fsck: 0 error(s), 2 advisory(ies)
+```
+
+- **A property**: set it to itself, `MATCH (n:Sensor) SET n.x = n.x`.
+- **A key**: commit, then `acetone rekey Sensor 1 1 -m "a float key"` for each
+  node. A key of several properties is a list,
+  `acetone rekey Reading '["web1", 1]' '["web1", 1]' -m "a float key"`.
+- **A discriminator**: delete the relationship and create it again with the
+  same properties.
+
+- **An integer that no float equals**: give the property another value, or
+  declare it `int`. Until then acetone refuses to change that node or
+  relationship in any other way. In a key it does not stand in the way.
+
+If `rekey` says that a node with that key already exists, there are two nodes, `1`
+and `1.0`. A match on `{id: 1}` finds both; `get-node Sensor 1` and
+`get-node Sensor 1.0` show each. Copy what you need from one to the other, then
+delete it: `MATCH (n:Sensor) WHERE toString(n.id) = '1' DETACH DELETE n`.
+
 ### A node that contradicts its key
 
 A node's key values live in its key, and its other properties beside it. Up to
@@ -316,16 +390,16 @@ $ acetone fsck
 fsck: 0 error(s), 1 advisory(ies)
 ```
 
-A null counts as another value, since it hides the key. So does a key with more
-or fewer values than the label declares.
+A null counts as another value, though a query reads it as absent and shows the
+key's. A key with more or fewer values than the label declares is named too.
 
-If the label's key is one property, and the node's key one value, `put-node`
-replaces the node and keeps its relationships. Give it every property the node
+If the node's key has as many values as the label's key has properties,
+`put-node` replaces the node and keeps its relationships. Give it every property the node
 should have, as it also drops those you leave out and the node's secondary
 labels:
 
 ```console
-$ acetone put-node Host db1 --prop os=linux
+$ acetone put-node Host '"db1"' --prop 'os="linux"'
 ```
 
 Otherwise delete the node in a query, then create it and its relationships

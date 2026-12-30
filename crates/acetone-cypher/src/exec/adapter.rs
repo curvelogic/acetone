@@ -41,14 +41,17 @@ pub struct GraphSnapshot {
     /// byte order == logical order within a type family).
     by_index: HashMap<String, std::collections::BTreeMap<Vec<u8>, Vec<usize>>>,
     /// `(label, runtime-faithful encoded key tuple)` → node indices
-    /// (KeySeek). Keyed by the concatenated per-component encoding of the
-    /// node's *runtime* key values — the same representation
+    /// (KeySeek), under every label the node bears, primary or secondary, so
+    /// that a miss means what a scan's would. Keyed by the concatenated
+    /// per-component encoding of the node's *runtime* key values — the same representation
     /// `node_satisfies` filters — so a seek and the filter agree on
     /// equality. Values are vectors: numeric cross-typing means distinct
     /// stored keys (`Int(1)`, `Float(1.0)`) can collide under runtime
     /// equality probes. Populated only when the schema names the label's
     /// key.
     by_key: HashMap<(String, Vec<u8>), Vec<usize>>,
+    /// Label → its declared key properties, in order.
+    key_names: HashMap<String, Vec<String>>,
     /// Index name → indexed property list (declared order), for
     /// validating hints bound against a different version's catalogue
     /// (PR #206 review finding 4).
@@ -171,21 +174,22 @@ impl GraphSnapshot {
         // the tuple encoding — matching what probes can compute from a
         // pattern's pinned values.
         let mut by_key: HashMap<(String, Vec<u8>), Vec<usize>> = HashMap::new();
-        for (index, (key, _)) in nodes.iter().enumerate() {
-            let Some(names) = key_names.get(key.label()) else {
-                continue;
-            };
-            let node = &node_values[index];
-            let encoded: Option<Vec<u8>> = names
-                .iter()
-                .map(|name| node.properties.get(name).and_then(encode_index_value))
-                .collect::<Option<Vec<Vec<u8>>>>()
-                .map(|parts| parts.concat());
-            if let Some(encoded) = encoded {
-                by_key
-                    .entry((key.label().to_owned(), encoded))
-                    .or_default()
-                    .push(index);
+        for (index, node) in node_values.iter().enumerate() {
+            for label in &node.labels {
+                let Some(names) = key_names.get(label) else {
+                    continue;
+                };
+                let encoded: Option<Vec<u8>> = names
+                    .iter()
+                    .map(|name| node.properties.get(name).and_then(encode_index_value))
+                    .collect::<Option<Vec<Vec<u8>>>>()
+                    .map(|parts| parts.concat());
+                if let Some(encoded) = encoded {
+                    by_key
+                        .entry((label.clone(), encoded))
+                        .or_default()
+                        .push(index);
+                }
             }
         }
 
@@ -201,6 +205,7 @@ impl GraphSnapshot {
             by_label,
             by_index,
             by_key,
+            key_names: key_names.clone(),
             index_properties,
             out_edges,
             in_edges,
@@ -362,9 +367,12 @@ pub(crate) fn rel_value(
     }
 }
 
+/// The properties of a stored record. A null, which versions before ADR-0112
+/// could store, reads as absent.
 fn convert_map(properties: &BTreeMap<String, ModelValue>) -> BTreeMap<String, Value> {
     properties
         .iter()
+        .filter(|(_, value)| !matches!(value, ModelValue::Null))
         .map(|(key, value)| (key.clone(), convert_value(value)))
         .collect()
 }
@@ -528,18 +536,19 @@ impl GraphSource for GraphSnapshot {
     }
 
     fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {
-        // Candidate-superset semantics (PR #206 review finding 1): the
-        // shared cartesian probe generalises the equality index's dual
-        // numeric probe; a complete miss means "cannot serve" (scan),
-        // never a definitive absence.
+        // `by_key` holds the values that the filter compares, for every node
+        // that bears the label, so when every probe misses a scan would find
+        // nothing either (ADR-0120). A node it leaves out has a null, NaN or
+        // unstorable key value, which equals no pin that has probes.
+        if self.key_names.get(label)?.len() != key_values.len() {
+            return None;
+        }
         let refs: Vec<&Value> = key_values.iter().collect();
         let probes = cartesian_probes(&refs)?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        let mut hit = false;
         for probe in probes {
             if let Some(indices) = self.by_key.get(&(label.to_owned(), probe)) {
-                hit = true;
                 for &i in indices {
                     if seen.insert(i) {
                         out.push(self.nodes[i].clone());
@@ -547,7 +556,15 @@ impl GraphSource for GraphSnapshot {
                 }
             }
         }
-        if hit { Some(out) } else { None }
+        Some(out)
+    }
+
+    fn has_key(&self, label: &str, key: &[String]) -> bool {
+        self.key_names.get(label).is_some_and(|names| names == key)
+    }
+
+    fn key_names(&self, label: &str) -> Option<&[String]> {
+        self.key_names.get(label).map(Vec::as_slice)
     }
 
     fn nodes_by_index_range(
@@ -564,37 +581,11 @@ impl GraphSource for GraphSnapshot {
             _ => return None,
         }
         let map = self.by_index.get(index_name)?;
-        let ranges = range_families(lower, upper)?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for (start, end) in ranges {
-            // An inverted range (`> 5 AND < 3`) selects nothing —
-            // BTreeMap::range would panic on it.
-            let start_bytes = match &start {
-                std::ops::Bound::Included(b) | std::ops::Bound::Excluded(b) => b.as_slice(),
-                std::ops::Bound::Unbounded => &[],
-            };
-            let end_bytes = match &end {
-                std::ops::Bound::Included(b) | std::ops::Bound::Excluded(b) => b.as_slice(),
-                std::ops::Bound::Unbounded => &[0xff],
-            };
-            if start_bytes > end_bytes {
-                continue;
-            }
-            if start_bytes == end_bytes
-                && matches!(
-                    (&start, &end),
-                    (std::ops::Bound::Excluded(_), _) | (_, std::ops::Bound::Excluded(_))
-                )
-            {
-                continue;
-            }
-            for (_, indices) in map.range((start, end)) {
-                for &i in indices {
-                    if seen.insert(i) {
-                        out.push(self.nodes[i].clone());
-                    }
-                }
+        for &i in in_value_range(map, lower, upper)?.into_iter().flatten() {
+            if seen.insert(i) {
+                out.push(self.nodes[i].clone());
             }
         }
         Some(out)
@@ -617,9 +608,9 @@ impl GraphSource for GraphSnapshot {
         }
         let map = self.by_index.get(index_name)?;
         // Cartesian per-component probes, exactly as `nodes_by_key`: any
-        // component with a possibly-incomplete probe set (list pin;
-        // integral float >= 2^53) bails to a scan — a candidate superset
-        // is safe, under-selection never is.
+        // component with a possibly-incomplete probe set (a list pin)
+        // bails to a scan — a candidate superset is safe,
+        // under-selection never is.
         let probes = cartesian_probes(values)?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
@@ -636,6 +627,42 @@ impl GraphSource for GraphSnapshot {
     }
 }
 
+/// What `map`, by encoded value, holds between the bounds, or `None` if a
+/// range cannot say (see [`range_families`]).
+pub(crate) fn in_value_range<'m, T>(
+    map: &'m BTreeMap<Vec<u8>, T>,
+    lower: Option<(&Value, bool)>,
+    upper: Option<(&Value, bool)>,
+) -> Option<Vec<&'m T>> {
+    use std::ops::Bound;
+    let mut out = Vec::new();
+    for (start, end) in range_families(lower, upper)? {
+        // An inverted range (`> 5 AND < 3`) selects nothing —
+        // BTreeMap::range would panic on it.
+        let start_bytes = match &start {
+            Bound::Included(b) | Bound::Excluded(b) => b.as_slice(),
+            Bound::Unbounded => &[],
+        };
+        let end_bytes = match &end {
+            Bound::Included(b) | Bound::Excluded(b) => b.as_slice(),
+            Bound::Unbounded => &[0xff],
+        };
+        if start_bytes > end_bytes {
+            continue;
+        }
+        if start_bytes == end_bytes
+            && matches!(
+                (&start, &end),
+                (Bound::Excluded(_), _) | (_, Bound::Excluded(_))
+            )
+        {
+            continue;
+        }
+        out.extend(map.range((start, end)).map(|(_, held)| held));
+    }
+    Some(out)
+}
+
 /// The bounded cartesian of per-component probe encodings for a pinned
 /// value tuple (key seek and single/composite index seek alike): each
 /// component contributes its runtime-equality-compatible encodings
@@ -648,8 +675,9 @@ impl GraphSource for GraphSnapshot {
 /// component has no encoding at all (null/NaN/unstorable) — such a pin
 /// is null-blind and matches nothing, so an empty candidate set is the
 /// correct, cheap answer.
-fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
-    if values.iter().any(|value| probe_set_incomplete(value)) {
+pub(crate) fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
+    // No exact byte key serves a list, whose elements each match either type.
+    if values.iter().any(|value| matches!(value, Value::List(_))) {
         return None;
     }
     let per_component: Vec<Vec<Vec<u8>>> = values
@@ -687,52 +715,28 @@ fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
     Some(probes)
 }
 
-/// Whether `index_lookup_keys`' probe set for `value` may be INCOMPLETE
-/// under openCypher equality — a float pin that is an integer at or
-/// beyond 2^53 has a non-unique i64 preimage (many integers round to the
-/// same f64 under `eq3`'s lossy comparison), so probing the single
-/// `f as i64` would under-select. Every seek caller must bail to a scan
-/// on this condition; sharing it here keeps the callers from diverging
-/// (PR #206 review NEW-1). Also true for list pins, whose element-wise
-/// cross-typing an exact-byte bucket cannot serve.
-fn probe_set_incomplete(value: &Value) -> bool {
-    match value {
-        Value::List(_) => true,
-        Value::Float(f) => f.fract() == 0.0 && f.abs() >= F64_EXACT_INT_LIMIT,
-        _ => false,
-    }
+/// The stored numbers that equal `value`: itself, and the equal number of the
+/// other type if there is one (`3 = 3.0`; ADR-0122). `None` if `value` is no
+/// number; empty for NaN, which equals nothing. Every seek probes these.
+pub(crate) fn equal_numbers(value: &Value) -> Option<Vec<ModelValue>> {
+    let own = match value {
+        Value::Int(n) => ModelValue::Int(*n),
+        Value::Float(f) if f.is_nan() => return Some(Vec::new()),
+        Value::Float(f) => ModelValue::Float(*f),
+        _ => return None,
+    };
+    let other = acetone_model::coerce::equal_number(&own);
+    Some([Some(own), other].into_iter().flatten().collect())
 }
 
 /// The index byte keys whose stored value could equal a seek `value` under
 /// openCypher equality. A number matches its own type *and* the other numeric
-/// type (`3 = 3.0`); everything else matches only its own encoding. Null, NaN
-/// and non-storable kinds yield no keys (select nothing — null/NaN-blind).
+/// type; everything else matches only its own encoding. Null, NaN and
+/// non-storable kinds yield no keys (select nothing — null/NaN-blind).
 fn index_lookup_keys(value: &Value) -> Vec<Vec<u8>> {
-    match value {
-        Value::Int(n) => [
-            encode_model_value(&ModelValue::Int(*n)),
-            encode_model_value(&ModelValue::Float(*n as f64)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        Value::Float(f) => {
-            let mut keys: Vec<Vec<u8>> = Vec::with_capacity(2);
-            if let Some(k) = encode_model_value(&ModelValue::Float(*f)) {
-                keys.push(k);
-            }
-            // An integer-valued float also equals the same integer.
-            if f.is_finite()
-                && f.fract() == 0.0
-                && *f >= i64::MIN as f64
-                && *f <= i64::MAX as f64
-                && let Some(k) = encode_model_value(&ModelValue::Int(*f as i64))
-            {
-                keys.push(k);
-            }
-            keys
-        }
-        other => encode_index_value(other).into_iter().collect(),
+    match equal_numbers(value) {
+        Some(numbers) => numbers.iter().filter_map(encode_model_value).collect(),
+        None => encode_index_value(value).into_iter().collect(),
     }
 }
 
@@ -759,6 +763,11 @@ pub(crate) fn range_families(
     };
     if degenerate(&lower) || degenerate(&upper) {
         return Some(Vec::new());
+    }
+    // Lists compare item by item, where 1 equals 1.0. Their encodings do not.
+    let list = |b: &Option<(&Value, bool)>| matches!(b, Some((Value::List(_), _)));
+    if list(&lower) || list(&upper) {
+        return None;
     }
     let fully_open = lower.is_none() && upper.is_none();
     if fully_open {
@@ -813,8 +822,8 @@ pub(crate) fn range_families(
     Some(vec![(start, end)])
 }
 
-/// Integers exactly representable as f64 end here; beyond it the
-/// Int↔Float bound conversions lose precision, so range pruning bails.
+/// Up to here every integer is a float exactly. Beyond it an integer bound may
+/// fall between two floats, so range pruning bails and the scan compares.
 const F64_EXACT_INT_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// The Int-family (tag 0x04) byte range for numeric bounds, or `None` on
@@ -940,7 +949,7 @@ fn index_value_bytes(node: &NodeValue, label: &str, property: &str) -> Option<Ve
 
 /// Encode a runtime [`Value`] as an index key value, or `None` when it is not
 /// index-eligible (null, NaN, or a non-storable kind — map/node/rel/path).
-fn encode_index_value(value: &Value) -> Option<Vec<u8>> {
+pub(crate) fn encode_index_value(value: &Value) -> Option<Vec<u8>> {
     encode_model_value(&model_value_of(value)?)
 }
 
@@ -1037,6 +1046,26 @@ mod tests {
             .expect("the edge must be reachable")
             .0
             .id
+    }
+
+    #[test]
+    fn a_stored_null_reads_as_absent_and_does_not_hide_the_key() {
+        use acetone_model::Value as Stored;
+        let stored = |names: &[&str]| -> BTreeMap<String, Stored> {
+            names
+                .iter()
+                .map(|n| ((*n).to_owned(), Stored::Null))
+                .collect()
+        };
+        let key = NodeKey::new("L", vec![Stored::Int(1)]).expect("key");
+        let names = HashMap::from([("L".to_owned(), vec!["id".to_owned()])]);
+        let record = NodeRecord::new([], stored(&["id", "a"]));
+        let node = node_value(&key, &record, &names);
+        assert_eq!(node.properties.len(), 1);
+        assert!(matches!(node.properties["id"], Value::Int(1)));
+        let edge = EdgeKey::new(key.clone(), "R", key, Stored::Null).expect("edge");
+        let rel = rel_value(&edge, &EdgeRecord::new(stored(&["a"])), &HashMap::new());
+        assert!(rel.properties.is_empty());
     }
 
     #[test]
@@ -1554,21 +1583,33 @@ mod tests {
             found[0].properties.get("cores"),
             Some(Value::Float(f)) if *f == 4.5
         ));
-        // A miss is NEVER a definitive absence — the caller scans
-        // (PR #206 review finding 1).
+        // A miss is an answer: no such node.
         assert!(
             snapshot
                 .nodes_by_key("Host", &[Value::String("nope".into())])
+                .is_some_and(|found| found.is_empty())
+        );
+        // A key of another shape is not a miss.
+        assert!(
+            snapshot
+                .nodes_by_key("Host", &[Value::Int(1), Value::Int(2)])
                 .is_none()
         );
+        assert!(snapshot.has_key("Host", &["hostname".to_owned()]));
+        assert!(!snapshot.has_key("Host", &["name".to_owned()]));
+        assert!(!snapshot.has_key("Software", &["hostname".to_owned()]));
         // A label the schema gave no key: cannot seek, fall back.
         assert!(
             snapshot
                 .nodes_by_key("Software", &[Value::Int(1)])
                 .is_none()
         );
-        // A null key value has no encoding: scan decides.
-        assert!(snapshot.nodes_by_key("Host", &[Value::Null]).is_none());
+        // Null equals nothing.
+        assert!(
+            snapshot
+                .nodes_by_key("Host", &[Value::Null])
+                .is_some_and(|found| found.is_empty())
+        );
     }
 
     /// Cross-type key pins through full execution: hinted results must
@@ -1629,11 +1670,11 @@ mod tests {
         }
     }
 
-    /// The precision edge (PR #206 review NEW-1): an integral float pin
-    /// at/beyond 2^53 has a non-unique i64 preimage, so the key seek must
-    /// bail to a scan — and end-to-end results must match the scan.
+    /// The precision edge: an integral float pin past 2^53 equals one integer,
+    /// though others round to it (ADR-0122). End to end the seek gives what a
+    /// scan does.
     #[test]
-    fn key_seek_bails_at_the_float_precision_edge() {
+    fn key_seek_is_exact_at_the_float_precision_edge() {
         use crate::exec::source::GraphSource;
         use acetone_model::schema::{LabelDef, SchemaEntry};
         const EDGE: i64 = 9_007_199_254_740_992; // 2^53
@@ -1652,13 +1693,10 @@ mod tests {
             def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).unwrap(),
         }];
         let snapshot = GraphSnapshot::from_records_with_schema(&nodes, &[], &schema);
-        // The float pin cannot be served: both stored Int keys are
-        // lossy-equal to it. Bail (scan), never a partial candidate set.
-        assert!(
-            snapshot
-                .nodes_by_key("Item", &[Value::Float(EDGE as f64)])
-                .is_none()
-        );
+        let found = snapshot
+            .nodes_by_key("Item", &[Value::Float(EDGE as f64)])
+            .expect("served");
+        assert_eq!(found.len(), 1);
         // End to end, hinted equals scanned.
         let with_schema = Catalogue::from_entries(schema);
         let query = "MATCH (i:Item {id: 9007199254740992.0}) RETURN i.id ORDER BY i.id";
@@ -1679,7 +1717,7 @@ mod tests {
             .unwrap();
             execute(&bound, &snapshot, &BTreeMap::new()).unwrap()
         };
-        assert_eq!(hinted.rows.len(), 2, "both lossy-equal keys match");
+        assert_eq!(hinted.rows.len(), 1, "only the equal key matches");
         assert_eq!(format!("{:?}", hinted.rows), format!("{:?}", scanned.rows));
     }
 

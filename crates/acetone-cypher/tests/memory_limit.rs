@@ -426,3 +426,65 @@ fn an_index_on_very_many_properties_falls_back_to_a_scan() {
         .expect("match");
     assert_eq!(outcome.result().rows.len(), 1);
 }
+
+/// Patterns are matched one inside another, so the rows in hand add up, and
+/// each is counted: for each pattern, one row at its first node, one at its
+/// second and one for the whole.
+#[test]
+fn nested_patterns_count_every_row_in_hand() {
+    let mut graph = MemoryGraph::new();
+    let node = graph.add_node(["N"], BTreeMap::new());
+    for _ in 0..12 {
+        graph.add_rel(&node, "R", &node, BTreeMap::new());
+    }
+    let runs_in = |patterns: usize, bytes: u64| {
+        let nested = vec!["(:N)-->()"; patterns].join(", ");
+        let query = format!(
+            "WITH range(1, 10000) AS xs MATCH {nested} WITH size(xs) AS s LIMIT 1 RETURN s"
+        );
+        let limits = QueryLimits::default().with_max_memory_bytes(bytes);
+        run_query_with_limits(&query, &graph, &BTreeMap::new(), &limits).is_ok()
+    };
+    let row = 960_000;
+    assert!(runs_in(2, 12 * row));
+    assert!(runs_in(12, 42 * row));
+    assert!(!runs_in(12, 36 * row));
+}
+
+/// A lookup files the nodes the statement has changed by the value looked up
+/// (ADR-0123), and that copy of the values counts from the next clause on.
+#[test]
+fn the_values_filed_for_a_lookup_are_counted() {
+    use acetone_cypher::bind::{BindMode, bind};
+    use acetone_cypher::exec::{
+        GraphSnapshot, SingleVersion, catalogue_from_schema, execute_write_with_limits,
+    };
+    const NODES: u64 = 500;
+    const BYTES: u64 = 4_000;
+    let run = |indexed: bool| {
+        let mut schema = vec![label("L", BTreeMap::new())];
+        if indexed {
+            schema.push(SchemaEntry::Index {
+                name: "v".into(),
+                def: IndexDef::new("L", vec!["v".into()]).expect("index"),
+            });
+        }
+        let text = format!(
+            "UNWIND range(1, {NODES}) AS i CREATE (:L {{id: i, v: $v}}) \
+             WITH count(*) AS c MATCH (n:L {{v: 'none'}}) WITH count(n) AS c RETURN c"
+        );
+        let parsed = acetone_cypher::parse(&text).expect("parses");
+        let catalogue = catalogue_from_schema(schema.clone());
+        let bound = bind(&text, &parsed, &catalogue, BindMode::Lenient).expect("binds");
+        let graph = GraphSnapshot::from_records_with_schema(&[], &[], &schema);
+        let parameters =
+            BTreeMap::from([("v".to_owned(), Value::String("x".repeat(BYTES as usize)))]);
+        // Room for the values of the created nodes twice, but for nothing else.
+        let limits = QueryLimits::default().with_max_memory_bytes(2 * NODES * BYTES);
+        execute_write_with_limits(&bound, &SingleVersion::new(&graph), &parameters, &limits)
+            .map(drop)
+    };
+    run(false).expect("a scan keeps no second copy");
+    let error = run(true).expect_err("a lookup keeps one");
+    assert!(error.to_string().contains("memory"), "{error}");
+}

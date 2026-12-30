@@ -61,7 +61,23 @@ signal-hook = "0.3"
 # this is a near-zero-cost direct adoption; confined to acetone-cli — the
 # library crates stay free of it.
 unicode-width = "0.2"
+# tempfile: the directory a whole-graph export is written to before it is
+# moved into place (ADR-0102): a fresh name that nothing else can have taken,
+# removed on every way out. MIT/Apache-2.0, maintained; already in the tree
+# through gix and every crate's tests.
+tempfile.workspace = true
+# unicode-normalization: tells whether two table names are one file name where
+# accents may be composed or decomposed (ADR-0102); std has no normalisation.
+# MIT/Apache-2.0, from the unicode-rs project; already in the tree through gix.
+unicode-normalization = "0.1"
 
 [dev-dependencies]
-tempfile.workspace = true
+# proptest: the CSV cell splitter against the csv crate's own reading. Already
+# a workspace dependency.
+proptest.workspace = true
 insta.workspace = true
+# This workspace's own crates: the helper that stores a definition as an earlier
+# version did, shared with acetone-graph's tests, names them.
+acetone-graph.workspace = true
+acetone-model.workspace = true
+acetone-prolly.workspace = true

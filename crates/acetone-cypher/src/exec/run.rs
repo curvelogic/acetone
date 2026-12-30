@@ -10,13 +10,14 @@
 //! within var-length expansions).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use crate::ast::{AtRef, Direction};
 use crate::bind::bound::*;
-use crate::bind::hints::conjuncts;
 use crate::exec::anchor::{Found, Step, Walk, choose, node_at};
 use crate::exec::eval::ResourceLimit;
-use crate::exec::eval::{EvalCtx, ExecError, Row, eval, eval_held, truth};
+use crate::exec::eval::{EvalCtx, ExecError, ExpandEntry, Row, eval, eval_held, truth};
+use crate::exec::filter::{Filter, Settled, When};
 use crate::exec::governor::{Governor, QueryLimits};
 use crate::exec::source::{
     GraphSource, NoProcedures, ProcedureProvider, SingleVersion, VersionResolver,
@@ -206,6 +207,8 @@ fn run_versioned(
         // Between clauses only the rows are alive. Starting each clause from
         // their size also means a slip in one clause's counting ends with it.
         governor.settle(0, rows.iter().map(Row::held_bytes).sum())?;
+        // A lookup among the changed nodes files them, so reads add to this.
+        governor.set_pending(graph.held_bytes())?;
         governor.poll_clock()?;
         match clause {
             BoundClause::Match {
@@ -239,6 +242,7 @@ fn run_versioned(
                     *optional,
                     patterns,
                     where_clause.as_ref(),
+                    demand(&query.clauses[index + 1..], &clause_ctx)?,
                     &clause_ctx,
                 )?;
             }
@@ -249,10 +253,9 @@ fn run_versioned(
                     identifier_vars.insert(*alias);
                 }
                 let ctx = EvalCtx::new(&graph, parameters, governor);
-                // When the immediately following WITH truncates the
-                // stream per row, UNWIND materialises (and charges) only
-                // the rows that survive it (acetone-2ck.5).
-                let cap = unwind_row_cap(query.clauses.get(index + 1), &ctx)?;
+                // UNWIND makes (and charges) only the rows that the clauses
+                // after it can use (acetone-2ck.5).
+                let demand = demand(&query.clauses[index + 1..], &ctx)?;
                 let mut out = Vec::new();
                 'rows: for row in rows {
                     // The list counts until its last item has a row.
@@ -263,12 +266,10 @@ fn run_versioned(
                         Value::Null => {} // UNWIND null produces no rows
                         Value::List(items) => {
                             for item in items {
-                                if let Some(cap) = cap
-                                    && out.len() >= cap
-                                {
+                                if out.len() >= demand.rows {
                                     break 'rows;
                                 }
-                                governor.row(out.len())?;
+                                governor.row()?;
                                 let mut next = row.clone();
                                 next.set(*alias, item);
                                 governor.hold(next.held_bytes())?;
@@ -423,7 +424,7 @@ fn run_versioned(
                                 continue;
                             }
                         }
-                        governor.row(produced.len())?;
+                        governor.row()?;
                         produced.push((next, tuple));
                     }
                 }
@@ -485,6 +486,9 @@ fn run_versioned(
             advisories: Vec::new(),
         });
     }
+    if let Some(result) = &result {
+        governor.result_rows(result.rows.len())?;
+    }
     let stats = graph.summary().clone();
     let mut result = result.unwrap_or(QueryResult {
         columns: Vec::new(),
@@ -539,7 +543,7 @@ fn create_clause(
             create_path(pattern, &mut row, graph, parameters, governor)?;
             governor.settle(mark, row.held_bytes())?;
         }
-        governor.row(out.len())?;
+        governor.row()?;
         out.push(row);
     }
     Ok(out)
@@ -671,15 +675,15 @@ fn merge_clause(
         // Try to match the whole pattern against the current graph.
         let matched: Vec<Row> = {
             let ctx = EvalCtx::new(&*graph, parameters, governor);
-            let state = MatchState {
-                row: row.clone(),
-                used_rels: HashSet::new(),
-            };
+            let state = MatchState::new(row.clone());
             governor.hold(state.held_bytes())?;
-            match_path(pattern, &[], state, &ctx)?
-                .into_iter()
-                .map(|state| state.row)
-                .collect()
+            let mut matched = Vec::new();
+            let _ = match_path(pattern, &Filter::none(), state, false, &ctx, &mut |state| {
+                governor.hold(state.row.held_bytes())?;
+                matched.push(state.row);
+                Ok(ControlFlow::Continue(()))
+            })?;
+            matched
         };
         if matched.is_empty() {
             // Create the pattern whole, then apply ON CREATE SET.
@@ -689,7 +693,7 @@ fn merge_clause(
                 apply_set_item(item, &mut created, graph, parameters, governor)?;
             }
             refresh_entities(&mut created, graph);
-            governor.row(out.len())?;
+            governor.row()?;
             governor.settle(mark, created.held_bytes())?;
             out.push(created);
         } else {
@@ -703,7 +707,7 @@ fn merge_clause(
                     apply_set_item(item, &mut matched_row, graph, parameters, governor)?;
                 }
                 refresh_entities(&mut matched_row, graph);
-                governor.row(out.len())?;
+                governor.row()?;
                 mark += matched_row.held_bytes();
                 governor.settle(mark, kept)?;
                 out.push(matched_row);
@@ -733,7 +737,7 @@ fn set_clause(
         }
         let before = row.held_bytes();
         refresh_entities(&mut row, graph);
-        governor.row(out.len())?;
+        governor.row()?;
         governor.recount(before, row.held_bytes())?;
         out.push(row);
     }
@@ -1131,9 +1135,20 @@ fn resolve_at_ref(at: &AtRef, parameters: &BTreeMap<String, Value>) -> Result<St
 pub(crate) struct MatchState {
     pub(crate) row: Row,
     pub(crate) used_rels: HashSet<EntityId>,
+    /// Which conjuncts of the `WHERE` this match has settled already.
+    pub(super) settled: Settled,
 }
 
 impl MatchState {
+    /// A match that has not started, from `row`.
+    pub(crate) fn new(row: Row) -> MatchState {
+        MatchState {
+            row,
+            used_rels: HashSet::new(),
+            settled: Settled::default(),
+        }
+    }
+
     /// Estimated bytes (ADR-0087). Constant time. An entry of `used_rels` is
     /// a shared pointer in a hash table with room to spare.
     pub(crate) fn held_bytes(&self) -> u64 {
@@ -1141,6 +1156,37 @@ impl MatchState {
             .held_bytes()
             .saturating_add(40 * self.used_rels.len() as u64)
     }
+
+    fn copy(&self) -> MatchState {
+        MatchState {
+            row: self.row.clone(),
+            used_rels: self.used_rels.clone(),
+            settled: self.settled,
+        }
+    }
+}
+
+/// What is done with each match as it is found: `Break` ends the search.
+pub(crate) type Sink<'s> = dyn FnMut(MatchState) -> Result<ControlFlow<()>, ExecError> + 's;
+
+/// How many nodes the patterns matched inside one another may have between
+/// them. Each takes stack, so a long list of patterns is matched in groups.
+const NODES_PER_GROUP: usize = 32;
+
+/// `patterns` in runs of at most [`NODES_PER_GROUP`] nodes, or one pattern.
+fn groups(patterns: &[BoundPathPattern]) -> Vec<&[BoundPathPattern]> {
+    let mut out = Vec::new();
+    let (mut from, mut nodes) = (0, 0);
+    for (at, pattern) in patterns.iter().enumerate() {
+        let more = pattern.steps.len() + 1;
+        if at > from && nodes + more > NODES_PER_GROUP {
+            out.push(&patterns[from..at]);
+            (from, nodes) = (at, 0);
+        }
+        nodes += more;
+    }
+    out.push(&patterns[from..]);
+    out
 }
 
 fn match_clause(
@@ -1148,6 +1194,7 @@ fn match_clause(
     optional: bool,
     patterns: &[BoundPathPattern],
     where_clause: Option<&BoundExpr>,
+    demand: Demand,
     ctx: &EvalCtx,
 ) -> Result<Vec<Row>, ExecError> {
     let governor = ctx.governor;
@@ -1165,104 +1212,120 @@ fn match_clause(
         }
     }
 
-    let conjuncts = conjuncts(where_clause);
-    let mut out = Vec::new();
+    let filter = Filter::new(where_clause, &mentioned);
+    let groups = groups(patterns);
+    let mut out: Vec<Row> = Vec::new();
     for row in rows {
+        if out.len() >= demand.rows {
+            break;
+        }
         governor.release(row.held_bytes());
         let mark = governor.held();
         governor.hold(row.held_bytes())?;
-        let mut states = vec![MatchState {
-            row: row.clone(),
-            used_rels: HashSet::new(),
-        }];
-        // The first pattern starts from a copy of `row`, counted here; each
+        // The first group starts from a copy of `row`, counted here; each
         // later one from states counted as they matched.
-        governor.hold(states[0].held_bytes())?;
-        for pattern in patterns {
+        let mut first = MatchState::new(row.clone());
+        governor.hold(first.held_bytes())?;
+        let before = out.len();
+        let mut states = Vec::new();
+        if filter.allows(&mut first, When::Bound, ctx)? {
+            states.push(first);
+        }
+        for (index, group) in groups.iter().enumerate() {
+            let last = index + 1 == groups.len();
             let mut next = Vec::new();
             for state in states {
                 let state_bytes = state.held_bytes();
-                // Bound the cross-pattern (cartesian) intermediate set too, not
-                // just each pattern's own matches and the final output.
-                for matched in match_path(pattern, &conjuncts, state, ctx)? {
-                    ctx.governor.row(next.len())?;
-                    next.push(matched);
-                }
+                let mut keep = |state: MatchState| {
+                    if !last {
+                        governor.row()?;
+                        governor.hold(state.held_bytes())?;
+                        next.push(state);
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    // The WHERE participates in the match (essential for
+                    // OPTIONAL).
+                    if !filter.passes(&state, ctx)? {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    governor.row()?;
+                    governor.hold(state.row.held_bytes())?;
+                    out.push(state.row);
+                    Ok(if out.len() >= demand.rows {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    })
+                };
+                let flow = match_patterns(group, &filter, state, demand.limited, ctx, &mut keep)?;
                 governor.release(state_bytes);
+                if flow.is_break() {
+                    break;
+                }
             }
             states = next;
         }
-        // The WHERE participates in the match (essential for OPTIONAL).
-        let mut matched = Vec::new();
-        for state in states {
-            if let Some(predicate) = where_clause
-                && truth(&eval(predicate, &state.row, ctx)?, predicate.span())? != Some(true)
-            {
-                continue;
-            }
-            matched.push(state.row);
-        }
-        let before = out.len();
-        if matched.is_empty() && optional {
+        if out.len() == before && optional {
             let mut nulled = row;
             for var in &mentioned {
                 if !nulled.contains(*var) {
                     nulled.set(*var, Value::Null);
                 }
             }
-            ctx.governor.row(out.len())?;
+            governor.row()?;
             out.push(nulled);
-        } else {
-            // Guard the cross-row multiplication: each incoming row can fan
-            // out to many matches, so the running `out` set is capped here.
-            for state_row in matched {
-                ctx.governor.row(out.len())?;
-                out.push(state_row);
-            }
         }
         governor.settle(mark, out[before..].iter().map(Row::held_bytes).sum())?;
     }
     Ok(out)
 }
 
-/// Every match of `pattern` that `state` allows. `conjuncts` are those of the
-/// `WHERE` its hints were made with; they narrow the lookup, and the caller
-/// still has to apply them.
+/// Hand `sink` every match of all `patterns` that `state` allows, each
+/// pattern matched inside each match of the one before. So nothing holds the
+/// whole of a cross product, and a search that has enough can stop.
+fn match_patterns(
+    patterns: &[BoundPathPattern],
+    filter: &Filter,
+    state: MatchState,
+    lazy: bool,
+    ctx: &EvalCtx,
+    sink: &mut Sink,
+) -> Result<ControlFlow<()>, ExecError> {
+    let Some((pattern, rest)) = patterns.split_first() else {
+        return sink(state);
+    };
+    match_path(pattern, filter, state, lazy, ctx, &mut |mut state| {
+        // The end of the clause applies what is left after the last one.
+        if !rest.is_empty() && !filter.allows(&mut state, When::PatternEnds, ctx)? {
+            return Ok(ControlFlow::Continue(()));
+        }
+        match_patterns(rest, filter, state, lazy, ctx, sink)
+    })
+}
+
+/// Hand `sink` every match of `pattern` that `state` allows. `filter` is of
+/// the `WHERE` the pattern's hints were made with: it narrows the lookup and
+/// drops matches early, and the caller still has to apply it at the end.
+/// `lazy` says that the search may well stop early, so a scan should read
+/// nodes only as they are needed.
 pub(crate) fn match_path(
     pattern: &BoundPathPattern,
-    conjuncts: &[&BoundExpr],
+    filter: &Filter,
     state: MatchState,
+    lazy: bool,
     ctx: &EvalCtx,
-) -> Result<Vec<MatchState>, ExecError> {
-    let (at, found) = choose(pattern, conjuncts, &state.row, ctx)?;
+    sink: &mut Sink,
+) -> Result<ControlFlow<()>, ExecError> {
+    let (at, found) = choose(pattern, &filter.conjuncts, &state.row, ctx)?;
     let start = node_at(pattern, at);
-    let mut pinned = false;
-    let owned: Vec<NodeValue>;
-    let shared: std::rc::Rc<Vec<NodeValue>>;
-    let anchors: &[NodeValue] = match found {
-        Found::Nothing => return Ok(Vec::new()),
-        Found::Bound(node) => {
-            pinned = true;
-            owned = vec![node];
-            &owned
-        }
-        // `node_satisfies` below still filters, so a lookup only needs to
-        // return a candidate superset.
-        Found::Candidates(nodes) => {
-            owned = nodes;
-            &owned
-        }
-        // Memoised per evaluation context (acetone-7qw.6): a fresh anchor in
-        // a pattern comprehension is evaluated once per row, and re-reading
-        // the node set from the store each time is what made the scan budget
-        // minutes of real work (ADR-0069). Lookups depend on the row, and
-        // stay uncached.
-        Found::Scan => {
-            shared = ctx
-                .scans
-                .nodes_by_labels(ctx.graph, &start.labels, ctx.governor);
-            &shared
-        }
+    let mut search = Search {
+        walk: Walk {
+            pattern,
+            anchor: at,
+        },
+        filter,
+        ctx,
+        sink,
     };
     // Examining anchor candidates is work whether or not any survives
     // filtering. A pattern comprehension may introduce a FRESH anchor and is
@@ -1273,43 +1336,47 @@ pub(crate) fn match_path(
     // changes where the time goes, never where a limit trips (ADR-0069). A
     // PINNED anchor is a lookup, not a scan: charging it would let an
     // ordinary row-by-row match burn the scan budget (PR #219 review
-    // finding 6).
-    if !pinned {
-        ctx.governor.scan(anchors.len())?;
+    // finding 6). Each candidate is charged as it is reached, so a search
+    // that stops early pays for what it examined.
+    let mut examine = |anchor: &NodeValue| {
+        ctx.governor.scan(1)?;
+        search.start_at(anchor, start, &state)
+    };
+    match found {
+        Found::Nothing => Ok(ControlFlow::Continue(())),
+        Found::Bound(node) => search.start_at(&node, start, &state),
+        // `node_satisfies` still filters, so a lookup only needs to return a
+        // candidate superset.
+        Found::Candidates(nodes) => each(&nodes, examine),
+        // Memoised per evaluation context (acetone-7qw.6): a fresh anchor in
+        // a pattern comprehension is evaluated once per row, and re-reading
+        // the node set from the store each time is what made the scan budget
+        // minutes of real work (ADR-0069). Lookups depend on the row, and
+        // stay uncached.
+        Found::Scan if lazy => {
+            ctx.scans
+                .visit_by_labels(ctx.graph, &start.labels, ctx.governor, &mut examine)
+        }
+        Found::Scan => {
+            let nodes = ctx
+                .scans
+                .nodes_by_labels(ctx.graph, &start.labels, ctx.governor);
+            each(&nodes, examine)
+        }
     }
+}
 
-    let mut results = Vec::new();
-    for anchor in anchors {
-        if !node_satisfies(anchor, start, &state.row, ctx)? {
-            continue;
+/// `f` for each node in turn, until it says to stop.
+pub(super) fn each(
+    nodes: &[NodeValue],
+    mut f: impl FnMut(&NodeValue) -> Result<ControlFlow<()>, ExecError>,
+) -> Result<ControlFlow<()>, ExecError> {
+    for node in nodes {
+        if f(node)?.is_break() {
+            return Ok(ControlFlow::Break(()));
         }
-        let mut row = state.row.clone();
-        if let Some(var) = start.var {
-            row.set(var, Value::Node(anchor.clone()));
-        }
-        let path_state = PathBuild {
-            nodes: vec![anchor.clone()],
-            rels: Vec::new(),
-            turn: None,
-            bytes: anchor.held_bytes(),
-        };
-        walk_steps(
-            Walk {
-                pattern,
-                anchor: at,
-            },
-            0,
-            anchor.clone(),
-            MatchState {
-                row,
-                used_rels: state.used_rels.clone(),
-            },
-            path_state,
-            ctx,
-            &mut results,
-        )?;
     }
-    Ok(results)
+    Ok(ControlFlow::Continue(()))
 }
 
 /// The nodes and relationships walked so far, in the order they were walked.
@@ -1351,121 +1418,463 @@ impl PathBuild {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk_steps(
-    walk: Walk,
-    at: usize,
-    from: NodeValue,
-    state: MatchState,
-    mut path: PathBuild,
-    ctx: &EvalCtx,
-    results: &mut Vec<MatchState>,
-) -> Result<(), ExecError> {
-    let Some(step) = walk.step(at) else {
-        let mut done = state;
-        if let Some(var) = walk.pattern.path_var {
+/// One search for a pattern's matches from one chosen anchor.
+struct Search<'s, 'c> {
+    walk: Walk<'s>,
+    filter: &'s Filter<'s>,
+    ctx: &'s EvalCtx<'c>,
+    sink: &'s mut Sink<'s>,
+}
+
+impl<'s> Search<'s, '_> {
+    /// Search from `anchor`, a candidate for the pattern's node `start`.
+    fn start_at(
+        &mut self,
+        anchor: &NodeValue,
+        start: &BoundNodePattern,
+        state: &MatchState,
+    ) -> Result<ControlFlow<()>, ExecError> {
+        if !node_satisfies(anchor, start, &state.row, self.ctx)? {
+            return Ok(ControlFlow::Continue(()));
+        }
+        let mut state = state.copy();
+        if let Some(var) = start.var {
+            state.row.set(var, Value::Node(anchor.clone()));
+        }
+        if !self.filter.allows(&mut state, When::Bound, self.ctx)? {
+            return Ok(ControlFlow::Continue(()));
+        }
+        let path = PathBuild {
+            nodes: vec![anchor.clone()],
+            rels: Vec::new(),
+            turn: None,
+            bytes: anchor.held_bytes(),
+        };
+        // Patterns nest, so what each has in hand adds up.
+        let bytes = state.held_bytes().saturating_add(path.bytes);
+        self.ctx.governor.hold(bytes)?;
+        let flow = self.walk(Box::new(Arrival {
+            at: 0,
+            from: anchor.clone(),
+            state,
+            path,
+            held: 0,
+        }))?;
+        self.ctx.governor.release(bytes);
+        Ok(flow)
+    }
+
+    /// Hand the sink every match that goes on from `first`, depth first. The
+    /// steps under way are kept in a list and not in nested calls, because a
+    /// pattern may have as many steps as fit in a query's text. Arrivals are
+    /// boxed to keep this frame small, since a pattern in the sink's
+    /// expressions is walked on top of it.
+    fn walk(&mut self, first: Box<Arrival>) -> Result<ControlFlow<()>, ExecError> {
+        let mut under_way: Vec<Expanding> = Vec::new();
+        let mut arrival = Some(first);
+        loop {
+            if let Some(here) = arrival.take() {
+                if here.at < self.walk.pattern.steps.len() {
+                    self.expand_from(here, &mut under_way)?;
+                } else if self.matched(here)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+            let Some(last) = under_way.last_mut() else {
+                return Ok(ControlFlow::Continue(()));
+            };
+            arrival = match last {
+                Expanding::Edges(edges) => self.next_edge(edges)?,
+                Expanding::Hops(hops) => self.next_hops(hops)?,
+            };
+            if arrival.is_none() {
+                self.ctx.governor.release(last.held());
+                under_way.pop();
+            }
+        }
+    }
+
+    /// Hand over a match of the whole pattern.
+    fn matched(&mut self, here: Box<Arrival>) -> Result<ControlFlow<()>, ExecError> {
+        let governor = self.ctx.governor;
+        let Arrival {
+            state: mut done,
+            path,
+            held,
+            ..
+        } = *here;
+        if let Some(var) = self.walk.pattern.path_var {
             done.row.set(var, Value::Path(path.written_order()));
         }
-        ctx.governor.row(results.len())?;
-        ctx.governor.hold(done.held_bytes())?;
-        results.push(done);
-        return Ok(());
-    };
+        governor.row()?;
+        let bytes = done.held_bytes();
+        governor.hold(bytes)?;
+        let flow = (self.sink)(done)?;
+        governor.release(bytes);
+        governor.release(held);
+        Ok(flow)
+    }
 
-    let (rel_pattern, node_pattern) = (step.rel, step.to);
-    let from = if step.leftwards && step.from_anchor {
-        path.turn = Some(path.rels.len());
-        path.nodes[0].clone()
-    } else {
-        from
-    };
-
-    match rel_pattern.var_length {
-        None => {
+    /// Start on the next step from `here`, if there is one.
+    fn expand_from(
+        &self,
+        here: Box<Arrival>,
+        under_way: &mut Vec<Expanding<'s>>,
+    ) -> Result<(), ExecError> {
+        let Some(step) = self.walk.step(here.at) else {
+            return Ok(());
+        };
+        let ctx = self.ctx;
+        let Arrival {
+            at,
+            from,
+            state,
+            mut path,
+            held,
+        } = *here;
+        let from = if step.leftwards && step.from_anchor {
+            path.turn = Some(path.rels.len());
+            path.nodes[0].clone()
+        } else {
+            from
+        };
+        let Some(bounds) = step.rel.var_length else {
             // An expansion is a store read, or a walk over a write's pending
             // relationships: slow beside the one unit an edge is charged.
             ctx.governor.poll_clock()?;
+            let edges = ctx.scans.expand(
+                ctx.graph,
+                &from.id,
+                step.direction,
+                &step.rel.types,
+                ctx.governor,
+            );
+            under_way.push(Expanding::Edges(Edges {
+                at,
+                step,
+                state,
+                path,
+                edges,
+                next: 0,
+                held,
+            }));
+            return Ok(());
+        };
+        let pinned = match pinned_hops(&step, &state.row) {
+            Pinned::Not => None,
+            Pinned::To(ids) => Some(ids),
+            Pinned::Never => {
+                under_way.push(Expanding::Hops(Hops {
+                    at,
+                    step,
+                    pinned: None,
+                    min: 0,
+                    max: 0,
+                    current: None,
+                    stack: Vec::new(),
+                    held,
+                }));
+                return Ok(());
+            }
+        };
+        let first = VarHopFrame {
+            from,
+            state,
+            path,
+            hops: Vec::new(),
+            hops_bytes: 0,
+        };
+        ctx.governor.hold(first.held_bytes())?;
+        under_way.push(Expanding::Hops(Hops {
+            at,
+            step,
+            pinned,
+            min: bounds.min.unwrap_or(1) as usize,
+            max: bounds.max.map(|m| m as usize).unwrap_or(usize::MAX),
+            current: None,
+            stack: vec![first],
+            held,
+        }));
+        Ok(())
+    }
+
+    /// Where the next relationship that matches leads.
+    fn next_edge(&self, edges: &mut Edges) -> Result<Option<Box<Arrival>>, ExecError> {
+        let ctx = self.ctx;
+        let (rel_pattern, node_pattern) = (edges.step.rel, edges.step.to);
+        let state = &edges.state;
+        while let Some((rel, neighbour)) = edges.edges.get(edges.next) {
+            edges.next += 1;
+            // Every edge traversal is an expansion step, so a dense
+            // fixed-length pattern is bounded like a var-length one.
+            // Charged on cache hits too (ADR-0069).
+            ctx.governor.hop()?;
+            if state.used_rels.contains(&rel.id) {
+                continue;
+            }
+            if !rel_satisfies(rel, rel_pattern, &state.row, ctx)? {
+                continue;
+            }
+            if !node_satisfies(neighbour, node_pattern, &state.row, ctx)? {
+                continue;
+            }
+            // Before the row is copied, so that an edge that does not
+            // match costs no more than the unit it is charged.
+            if !rel_is_the_bound_one(rel, rel_pattern.var, &state.row) {
+                continue;
+            }
+            let mut next = state.copy();
+            next.used_rels.insert(rel.id.clone());
+            if let Some(var) = rel_pattern.var
+                && !next.row.contains(var)
+            {
+                next.row.set(var, Value::Relationship(rel.clone()));
+            }
+            // One already bound is this neighbour: `node_satisfies`.
+            if let Some(var) = node_pattern.var
+                && !next.row.contains(var)
+            {
+                next.row.set(var, Value::Node(neighbour.clone()));
+            }
+            if !self.filter.allows(&mut next, When::Bound, ctx)? {
+                continue;
+            }
+            let mut path = edges.path.clone();
+            path.push(rel, neighbour);
+            // Counted while the rest of the pattern is walked from here.
+            let held = next.held_bytes().saturating_add(path.bytes);
+            ctx.governor.hold(held)?;
+            return Ok(Some(Box::new(Arrival {
+                at: edges.at + 1,
+                from: neighbour.clone(),
+                state: next,
+                path,
+                held,
+            })));
+        }
+        Ok(None)
+    }
+
+    /// The next place that a variable-length relationship leads to. A `*`
+    /// over a large or cyclic graph can be thousands of hops long, so the
+    /// hops outstanding are a list too. A node's expansions go on it in
+    /// reverse, so that they are taken in their own order.
+    fn next_hops(&self, walk: &mut Hops) -> Result<Option<Box<Arrival>>, ExecError> {
+        let ctx = self.ctx;
+        let rel_pattern = walk.step.rel;
+        loop {
+            // A node is expanded once every match that ends there has been
+            // walked to its end.
+            let frame = match walk.current.take() {
+                Some(frame) => frame,
+                None => {
+                    let Some(frame) = walk.stack.pop() else {
+                        return Ok(None);
+                    };
+                    ctx.governor.poll_clock()?;
+                    if let Some(state) = self.hops_end(walk, &frame)? {
+                        let arrival = Arrival {
+                            at: walk.at + 1,
+                            from: frame.from.clone(),
+                            state,
+                            path: frame.path.clone(),
+                            held: 0,
+                        };
+                        walk.current = Some(frame);
+                        return Ok(Some(Box::new(arrival)));
+                    }
+                    frame
+                }
+            };
+            let frame_bytes = frame.held_bytes();
+            let VarHopFrame {
+                from,
+                state,
+                path,
+                hops,
+                hops_bytes,
+            } = frame;
+            if hops.len() >= walk.max {
+                ctx.governor.release(frame_bytes);
+                continue;
+            }
+            let from_here = walk.stack.len();
             for (rel, neighbour) in ctx
                 .scans
                 .expand(
                     ctx.graph,
                     &from.id,
-                    step.direction,
+                    walk.step.direction,
                     &rel_pattern.types,
                     ctx.governor,
                 )
                 .iter()
             {
-                // Every edge traversal is an expansion step, so a dense
-                // fixed-length pattern is bounded like a var-length one.
-                // Charged on cache hits too (ADR-0069).
+                // Charge every edge considered — this is the primary bound on an
+                // unbounded `*` walk over a dense or cyclic graph. Charged on
+                // cache hits too (ADR-0069).
                 ctx.governor.hop()?;
+                // A pinned sequence prunes to its next relationship (and to
+                // its own length: past the end, nothing expands).
+                if let Some(ids) = &walk.pinned {
+                    match ids.get(hops.len()) {
+                        Some(id) if *id == rel.id => {}
+                        _ => continue,
+                    }
+                }
                 if state.used_rels.contains(&rel.id) {
                     continue;
                 }
                 if !rel_satisfies(rel, rel_pattern, &state.row, ctx)? {
                     continue;
                 }
-                if !node_satisfies(neighbour, node_pattern, &state.row, ctx)? {
-                    continue;
-                }
-                // Before the row is copied, so that an edge that does not
-                // match costs no more than the unit it is charged.
-                if !rel_is_the_bound_one(rel, rel_pattern.var, &state.row) {
-                    continue;
-                }
-                let mut next = MatchState {
-                    row: state.row.clone(),
-                    used_rels: state.used_rels.clone(),
-                };
-                next.used_rels.insert(rel.id.clone());
-                if let Some(var) = rel_pattern.var
-                    && !next.row.contains(var)
-                {
-                    next.row.set(var, Value::Relationship(rel.clone()));
-                }
-                // One already bound is this neighbour: `node_satisfies`.
-                if let Some(var) = node_pattern.var
-                    && !next.row.contains(var)
-                {
-                    next.row.set(var, Value::Node(neighbour.clone()));
-                }
+                let mut next_state = state.copy();
+                next_state.used_rels.insert(rel.id.clone());
                 let mut next_path = path.clone();
                 next_path.push(rel, neighbour);
-                // Counted while the rest of the pattern is walked from here.
-                let step_bytes = next.held_bytes().saturating_add(next_path.bytes);
-                ctx.governor.hold(step_bytes)?;
-                walk_steps(
-                    walk,
-                    at + 1,
-                    neighbour.clone(),
-                    next,
-                    next_path,
-                    ctx,
-                    results,
-                )?;
-                ctx.governor.release(step_bytes);
+                let mut next_hops = hops.clone();
+                next_hops.push(rel.clone());
+                let child = VarHopFrame {
+                    from: neighbour.clone(),
+                    state: next_state,
+                    path: next_path,
+                    hops: next_hops,
+                    hops_bytes: hops_bytes.saturating_add(rel.held_bytes()),
+                };
+                ctx.governor.hold(child.held_bytes())?;
+                walk.stack.push(child);
             }
-        }
-        Some(bounds) => {
-            let min = bounds.min.unwrap_or(1) as usize;
-            let max = bounds.max.map(|m| m as usize).unwrap_or(usize::MAX);
-            expand_var_length(
-                walk,
-                at,
-                &step,
-                from,
-                state,
-                path,
-                Vec::new(),
-                min,
-                max,
-                ctx,
-                results,
-            )?;
+            ctx.governor.release(frame_bytes);
+            walk.stack[from_here..].reverse();
         }
     }
-    Ok(())
+
+    /// The match so far if the variable-length relationship ends at `frame`,
+    /// or `None` if it may not.
+    fn hops_end(&self, walk: &Hops, frame: &VarHopFrame) -> Result<Option<MatchState>, ExecError> {
+        let ctx = self.ctx;
+        let (rel_pattern, node_pattern) = (walk.step.rel, walk.step.to);
+        let VarHopFrame {
+            from, state, hops, ..
+        } = frame;
+        let pinned_complete = walk.pinned.as_ref().is_none_or(|ids| {
+            ids.len() == hops.len() && ids.iter().zip(hops).all(|(id, hop)| *id == hop.id)
+        });
+        if hops.len() < walk.min
+            || !pinned_complete
+            || !node_satisfies(from, node_pattern, &state.row, ctx)?
+        {
+            return Ok(None);
+        }
+        let mut next = state.copy();
+        if let Some(var) = rel_pattern.var
+            && walk.pinned.is_none()
+        {
+            let mut rels: Vec<Value> = hops.iter().cloned().map(Value::Relationship).collect();
+            if walk.step.leftwards {
+                rels.reverse();
+            }
+            next.row.set(var, Value::List(rels));
+        }
+        let target_ok = match node_pattern.var {
+            Some(var) if next.row.contains(var) => {
+                matches!(next.row.get_ref(var), Value::Node(bound) if bound.id == from.id)
+            }
+            Some(var) => {
+                next.row.set(var, Value::Node(from.clone()));
+                true
+            }
+            None => true,
+        };
+        Ok((target_ok && self.filter.allows(&mut next, When::Bound, ctx)?).then_some(next))
+    }
+}
+
+/// A match of the pattern's steps before `at`.
+struct Arrival {
+    at: usize,
+    /// The node the walk has come to.
+    from: NodeValue,
+    state: MatchState,
+    path: PathBuild,
+    /// Estimated bytes counted for this until all that follows from it has
+    /// been walked.
+    held: u64,
+}
+
+/// A step of the pattern whose expansions are being walked one by one.
+enum Expanding<'p> {
+    Edges(Edges<'p>),
+    Hops(Hops<'p>),
+}
+
+impl Expanding<'_> {
+    /// As [`Arrival::held`], for the arrival this step left from.
+    fn held(&self) -> u64 {
+        match self {
+            Expanding::Edges(edges) => edges.held,
+            Expanding::Hops(hops) => hops.held,
+        }
+    }
+}
+
+/// A step of one relationship.
+struct Edges<'p> {
+    at: usize,
+    step: Step<'p>,
+    state: MatchState,
+    path: PathBuild,
+    edges: ExpandEntry,
+    /// Which of `edges` is next.
+    next: usize,
+    held: u64,
+}
+
+/// A step of a variable number of relationships.
+struct Hops<'p> {
+    at: usize,
+    step: Step<'p>,
+    /// The hops to take, if the relationship's variable is already bound.
+    pinned: Option<Vec<EntityId>>,
+    min: usize,
+    max: usize,
+    /// What the match now being walked onwards ends at, still to be expanded.
+    current: Option<VarHopFrame>,
+    stack: Vec<VarHopFrame>,
+    held: u64,
+}
+
+/// What a row says about the hops of a variable-length relationship.
+enum Pinned {
+    Not,
+    To(Vec<EntityId>),
+    /// The variable is bound to something that no path matches.
+    Never,
+}
+
+/// A rel variable already bound in the incoming row pins the exact hop
+/// sequence (openCypher bound relationships, TCK Match4 [8]): the pattern
+/// matches only the path traversing that list, in order.
+fn pinned_hops(step: &Step, row: &Row) -> Pinned {
+    let Some(var) = step.rel.var.filter(|var| row.contains(*var)) else {
+        return Pinned::Not;
+    };
+    // Bound null or a non-list matches nothing.
+    let Value::List(items) = row.get_ref(var) else {
+        return Pinned::Never;
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Value::Relationship(rel) => ids.push(rel.id.clone()),
+            // A non-relationship element matches nothing.
+            _ => return Pinned::Never,
+        }
+    }
+    if step.leftwards {
+        ids.reverse();
+    }
+    Pinned::To(ids)
 }
 
 /// One outstanding node to expand in the variable-length walk.
@@ -1487,169 +1896,6 @@ impl VarHopFrame {
             .saturating_add(self.path.bytes)
             .saturating_add(self.hops_bytes)
     }
-}
-
-/// Explore a variable-length relationship pattern by an explicit-stack DFS
-/// rather than per-hop recursion: a `*` pattern over a large or cyclic graph can
-/// reach path lengths in the thousands, which would overflow the call stack
-/// (SIGABRT) on untrusted input. The stack lives on the heap; `walk_steps` (the
-/// remainder of the pattern) still recurses, but only over the fixed number of
-/// pattern steps, not the path length. Children are pushed in reverse so they
-/// pop in forward order, preserving the pre-order DFS match order of the former
-/// recursive form.
-#[allow(clippy::too_many_arguments)]
-fn expand_var_length(
-    walk: Walk,
-    at: usize,
-    step: &Step,
-    from: NodeValue,
-    state: MatchState,
-    path: PathBuild,
-    hops: Vec<RelValue>,
-    min: usize,
-    max: usize,
-    ctx: &EvalCtx,
-    results: &mut Vec<MatchState>,
-) -> Result<(), ExecError> {
-    let (rel_pattern, node_pattern) = (step.rel, step.to);
-    // A rel variable already bound in the incoming row pins the exact
-    // hop sequence (openCypher bound relationships, TCK Match4 [8]): the
-    // pattern matches only the path traversing that list, in order.
-    let pinned: Option<Vec<EntityId>> = match rel_pattern.var {
-        Some(var) if state.row.contains(var) => match state.row.get_ref(var) {
-            Value::List(items) => {
-                let mut ids = Vec::with_capacity(items.len());
-                for item in items {
-                    match item {
-                        Value::Relationship(rel) => ids.push(rel.id.clone()),
-                        // A non-relationship element matches nothing.
-                        _ => return Ok(()),
-                    }
-                }
-                if step.leftwards {
-                    ids.reverse();
-                }
-                Some(ids)
-            }
-            // Bound null or a non-list matches nothing.
-            _ => return Ok(()),
-        },
-        _ => None,
-    };
-    let first = VarHopFrame {
-        from,
-        state,
-        path,
-        hops,
-        hops_bytes: 0,
-    };
-    ctx.governor.hold(first.held_bytes())?;
-    let mut stack = vec![first];
-    while let Some(frame) = stack.pop() {
-        ctx.governor.poll_clock()?;
-        let frame_bytes = frame.held_bytes();
-        let VarHopFrame {
-            from,
-            state,
-            path,
-            hops,
-            hops_bytes,
-        } = frame;
-        let pinned_complete = pinned.as_ref().is_none_or(|ids| {
-            ids.len() == hops.len() && ids.iter().zip(&hops).all(|(id, hop)| *id == hop.id)
-        });
-        if hops.len() >= min
-            && pinned_complete
-            && node_satisfies(&from, node_pattern, &state.row, ctx)?
-        {
-            let mut next = MatchState {
-                row: state.row.clone(),
-                used_rels: state.used_rels.clone(),
-            };
-            if let Some(var) = rel_pattern.var
-                && pinned.is_none()
-            {
-                let mut rels: Vec<Value> = hops.iter().cloned().map(Value::Relationship).collect();
-                if step.leftwards {
-                    rels.reverse();
-                }
-                next.row.set(var, Value::List(rels));
-            }
-            let target_ok = match node_pattern.var {
-                Some(var) if next.row.contains(var) => {
-                    matches!(next.row.get_ref(var), Value::Node(bound) if bound.id == from.id)
-                }
-                Some(var) => {
-                    next.row.set(var, Value::Node(from.clone()));
-                    true
-                }
-                None => true,
-            };
-            if target_ok {
-                walk_steps(walk, at + 1, from.clone(), next, path.clone(), ctx, results)?;
-            }
-        }
-        if hops.len() >= max {
-            ctx.governor.release(frame_bytes);
-            continue;
-        }
-        // Collect this node's expansions, then push them in reverse so the DFS
-        // visits them in the same (forward) order the recursive form did.
-        let mut children = Vec::new();
-        for (rel, neighbour) in ctx
-            .scans
-            .expand(
-                ctx.graph,
-                &from.id,
-                step.direction,
-                &rel_pattern.types,
-                ctx.governor,
-            )
-            .iter()
-        {
-            // Charge every edge considered — this is the primary bound on an
-            // unbounded `*` walk over a dense or cyclic graph. Charged on
-            // cache hits too (ADR-0069).
-            ctx.governor.hop()?;
-            // A pinned sequence prunes to its next relationship (and to
-            // its own length: past the end, nothing expands).
-            if let Some(ids) = &pinned {
-                match ids.get(hops.len()) {
-                    Some(id) if *id == rel.id => {}
-                    _ => continue,
-                }
-            }
-            if state.used_rels.contains(&rel.id) {
-                continue;
-            }
-            if !rel_satisfies(rel, rel_pattern, &state.row, ctx)? {
-                continue;
-            }
-            let mut next_state = MatchState {
-                row: state.row.clone(),
-                used_rels: state.used_rels.clone(),
-            };
-            next_state.used_rels.insert(rel.id.clone());
-            let mut next_path = path.clone();
-            next_path.push(rel, neighbour);
-            let mut next_hops = hops.clone();
-            next_hops.push(rel.clone());
-            let child = VarHopFrame {
-                from: neighbour.clone(),
-                state: next_state,
-                path: next_path,
-                hops: next_hops,
-                hops_bytes: hops_bytes.saturating_add(rel.held_bytes()),
-            };
-            ctx.governor.hold(child.held_bytes())?;
-            children.push(child);
-        }
-        ctx.governor.release(frame_bytes);
-        for child in children.into_iter().rev() {
-            stack.push(child);
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn node_satisfies(
@@ -1810,7 +2056,7 @@ fn project(
                 let value = eval_with_group(&item.expr, &group, representative, ctx)?;
                 out.set(item.var, value);
             }
-            ctx.governor.row(merged.len())?;
+            ctx.governor.row()?;
             ctx.governor.settle(mark, out.held_bytes())?;
             ctx.governor.release(group_bytes);
             merged.push(out);
@@ -1824,7 +2070,7 @@ fn project(
                 let value = eval_held(&item.expr, &row, ctx)?;
                 out.set(item.var, value);
             }
-            ctx.governor.row(merged.len())?;
+            ctx.governor.row()?;
             ctx.governor.settle(mark, out.held_bytes())?;
             ctx.governor.release(row.held_bytes());
             merged.push(out);
@@ -1848,7 +2094,7 @@ fn project(
             let key_bytes = key.len() as u64;
             ctx.governor.hold(key_bytes)?;
             if seen.insert(key) {
-                ctx.governor.row(kept.len())?;
+                ctx.governor.row()?;
                 kept.push(row);
             } else {
                 ctx.governor.release(key_bytes);
@@ -1934,33 +2180,68 @@ fn output_row(row: &Row, keep_scope: bool) -> Row {
     }
 }
 
-/// The row bound a following `WITH` imposes on an UNWIND's
-/// materialisation: `WITH <per-row items> [SKIP s] LIMIT k` with no
-/// DISTINCT, no ORDER BY and no aggregation consumes at most `s + k`
-/// input rows. A WHERE no longer disables the cap: since acetone-2ck.9
-/// `project()` filters AFTER SKIP/LIMIT (openCypher's WHERE-last
-/// order), so the truncation point depends only on `s + k` regardless
-/// of the predicate. `None` when the next clause imposes no bound
-/// (sorting, de-duplication and aggregation genuinely need the full
-/// expansion). Note the cap also stops evaluating later input rows
-/// entirely, so an error one of them would have raised never surfaces —
-/// lazy-engine behaviour, but adjacency-dependent here.
-fn unwind_row_cap(next: Option<&BoundClause>, ctx: &EvalCtx) -> Result<Option<usize>, ExecError> {
-    let Some(BoundClause::With(projection)) = next else {
-        return Ok(None);
-    };
-    if projection.distinct || projection.aggregating || !projection.order_by.is_empty() {
-        return Ok(None);
-    }
-    let Some(limit) = &projection.limit else {
-        return Ok(None);
+/// How many of a clause's rows the clauses after it can use.
+#[derive(Clone, Copy)]
+struct Demand {
+    rows: usize,
+    /// Whether a `LIMIT` sets that, and not the cap on a query's result.
+    limited: bool,
+}
+
+/// How many rows `after`, the clauses after a `MATCH` or `UNWIND`, can use.
+///
+/// A projection with no `DISTINCT`, `ORDER BY` or aggregate turns each row it
+/// is given into one row, so its `SKIP` and `LIMIT` bound what it is given.
+/// With neither a `LIMIT` nor a `WHERE` it passes on the bound of the clause
+/// after it. A `WHERE` comes after the `LIMIT` (acetone-2ck.9), so it does not
+/// matter to one. The `RETURN` can use one row more than a result may have,
+/// which is enough to refuse it. Sorting, `DISTINCT` and aggregates need every
+/// row, as does any other clause.
+///
+/// An error that a row beyond the bound would have raised never surfaces.
+fn demand(after: &[BoundClause], ctx: &EvalCtx) -> Result<Demand, ExecError> {
+    let all = Demand {
+        rows: usize::MAX,
+        limited: false,
     };
     let constant = Row::default();
-    let mut cap = usize_bound(eval(limit, &constant, ctx)?, limit.span())?;
-    if let Some(skip) = &projection.skip {
-        cap = cap.saturating_add(usize_bound(eval(skip, &constant, ctx)?, skip.span())?);
+    let mut skipped: usize = 0;
+    for clause in after {
+        let (projection, returns) = match clause {
+            BoundClause::With(projection) => (projection, false),
+            BoundClause::Return(projection) => (projection, true),
+            _ => return Ok(all),
+        };
+        if projection.distinct || projection.aggregating || !projection.order_by.is_empty() {
+            return Ok(all);
+        }
+        if let Some(skip) = &projection.skip {
+            let skip = usize_bound(eval(skip, &constant, ctx)?, skip.span())?;
+            skipped = skipped.saturating_add(skip);
+        }
+        let most = if returns {
+            ctx.governor.most_result_rows().saturating_add(1)
+        } else {
+            usize::MAX
+        };
+        if let Some(limit) = &projection.limit {
+            let limit = usize_bound(eval(limit, &constant, ctx)?, limit.span())?;
+            return Ok(Demand {
+                rows: skipped.saturating_add(limit.min(most)),
+                limited: limit < most,
+            });
+        }
+        if returns {
+            return Ok(Demand {
+                rows: skipped.saturating_add(most),
+                limited: false,
+            });
+        }
+        if projection.where_clause.is_some() {
+            return Ok(all);
+        }
     }
-    Ok(Some(cap))
+    Ok(all)
 }
 
 fn usize_bound(value: Value, span: crate::span::Span) -> Result<usize, ExecError> {

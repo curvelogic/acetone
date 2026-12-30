@@ -92,7 +92,9 @@ The epic's five exit criteria:
 2. **A property/fuzz regime proves no query exceeds the caps** — ✅, *after* the
    milestone-review HIGH below is fixed (acetone-8ln): the governor now bounds
    `DISTINCT` too, and the governor tests drive the pathologies to a bounded
-   `ResourceExceeded`.
+   `ResourceExceeded`. *Correction, 2026-12-30: this did not hold for memory.
+   The caps counted rows and items, not their size. ADR-0087 and ADR-0108
+   added the missing limit.*
 3. **Relationship identity + value-domain contract stable enough to freeze** —
    ✅ (rid + vdc).
 4. **Cell-level merge demonstrated on the divergent-property case** — ✅ (clm).

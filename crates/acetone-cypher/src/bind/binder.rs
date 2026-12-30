@@ -1205,6 +1205,11 @@ impl<'a> Binder<'a> {
 
     // --- expressions ---------------------------------------------------------
 
+    /// Bind one node. Operators can be chained [`MAX_AST_DEPTH`] deep, so what
+    /// needs more than a line has a function of its own, which keeps this one's
+    /// stack frame small, as in `exec::eval`.
+    ///
+    /// [`MAX_AST_DEPTH`]: crate::parser::MAX_AST_DEPTH
     fn expr(&mut self, expr: &ast::Expr, ctx: ExprCtx) -> Result<BoundExpr, BindError> {
         match expr {
             ast::Expr::Literal { value, span } => Ok(BoundExpr::Literal {
@@ -1215,38 +1220,24 @@ impl<'a> Binder<'a> {
                 name: name.clone(),
                 span: *span,
             }),
-            ast::Expr::Variable { name, span } => match self.scope.get(name) {
-                Some(&id) => {
-                    self.check_readable(id, name, *span)?;
-                    Ok(BoundExpr::Variable { id, span: *span })
-                }
-                None => Err(BindError::UndefinedVariable {
-                    name: name.clone(),
-                    span: *span,
-                }),
-            },
+            ast::Expr::Variable { name, span } => self.variable(name, *span),
             ast::Expr::Property { base, key, span } => Ok(BoundExpr::Property {
-                base: Box::new(self.expr(base, ctx)?),
+                base: self.operand(base, ctx)?,
                 key: key.clone(),
                 span: *span,
             }),
             ast::Expr::Unary { op, operand, span } => Ok(BoundExpr::Unary {
                 op: *op,
-                operand: Box::new(self.expr(operand, ctx)?),
+                operand: self.operand(operand, ctx)?,
                 span: *span,
             }),
-            ast::Expr::Binary { op, lhs, rhs, span } => Ok(BoundExpr::Binary {
-                op: *op,
-                lhs: Box::new(self.expr(lhs, ctx)?),
-                rhs: Box::new(self.expr(rhs, ctx)?),
-                span: *span,
-            }),
+            ast::Expr::Binary { op, lhs, rhs, span } => self.binary(*op, lhs, rhs, *span, ctx),
             ast::Expr::IsNull {
                 operand,
                 negated,
                 span,
             } => Ok(BoundExpr::IsNull {
-                operand: Box::new(self.expr(operand, ctx)?),
+                operand: self.operand(operand, ctx)?,
                 negated: *negated,
                 span: *span,
             }),
@@ -1254,62 +1245,13 @@ impl<'a> Binder<'a> {
                 subject,
                 labels,
                 span,
-            } => {
-                if self.mode == BindMode::Strict && !self.catalogue.is_empty() {
-                    for label in labels {
-                        // `x:NAME` on a relationship subject is a rel-type
-                        // test at eval time, so a declared rel type is not
-                        // suspicious in this position.
-                        if self.catalogue.label(label).is_none()
-                            && self.catalogue.rel_type(label).is_none()
-                        {
-                            self.undeclared_expr_labels.push(label.clone());
-                        }
-                    }
-                }
-                Ok(BoundExpr::HasLabels {
-                    subject: Box::new(self.expr(subject, ctx)?),
-                    labels: labels.clone(),
-                    span: *span,
-                })
-            }
+            } => self.has_labels(subject, labels, *span, ctx),
             ast::Expr::PatternComprehension {
                 pattern,
                 where_clause,
                 map,
                 span,
-            } => {
-                // Fresh pattern variables (including the path variable)
-                // are visible to the WHERE and map expressions only;
-                // outer bindings referenced by name anchor the pattern.
-                // Restore the whole scope afterwards so nothing leaks.
-                // Aggregates are never valid inside the comprehension —
-                // the map runs once per match, outside any grouping —
-                // so both sub-expressions bind NO_AGG regardless of the
-                // surrounding context (openCypher InvalidAggregation).
-                let saved_scope = self.scope.clone();
-                let first_new = self.variables.len() as u32;
-                let mut bound_pattern = self.path_pattern(pattern, true)?;
-                self.comprehension_vars
-                    .extend(pattern_vars(&bound_pattern).filter(|var| *var >= first_new));
-                let bound_where = match where_clause {
-                    Some(expr) => Some(Box::new(self.expr(expr, NO_AGG)?)),
-                    None => None,
-                };
-                let bound_map = Box::new(self.expr(map, NO_AGG)?);
-                hints::attach(
-                    std::slice::from_mut(&mut bound_pattern),
-                    bound_where.as_deref(),
-                    self.catalogue,
-                );
-                self.scope = saved_scope;
-                Ok(BoundExpr::PatternComprehension {
-                    pattern: Box::new(bound_pattern),
-                    where_clause: bound_where,
-                    map: bound_map,
-                    span: *span,
-                })
-            }
+            } => self.pattern_comprehension(pattern, where_clause.as_deref(), map, *span),
             ast::Expr::FunctionCall {
                 name,
                 distinct,
@@ -1322,97 +1264,29 @@ impl<'a> Binder<'a> {
                 whens,
                 else_expr,
                 span,
-            } => {
-                let operand = match operand {
-                    Some(expr) => Some(Box::new(self.expr(expr, ctx)?)),
-                    None => None,
-                };
-                let mut bound_whens = Vec::new();
-                for (condition, value) in whens {
-                    bound_whens.push((self.expr(condition, ctx)?, self.expr(value, ctx)?));
-                }
-                let else_expr = match else_expr {
-                    Some(expr) => Some(Box::new(self.expr(expr, ctx)?)),
-                    None => None,
-                };
-                Ok(BoundExpr::Case {
-                    operand,
-                    whens: bound_whens,
-                    else_expr,
-                    span: *span,
-                })
-            }
-            ast::Expr::ListLiteral { items, span } => {
-                let items: Result<Vec<_>, _> =
-                    items.iter().map(|item| self.expr(item, ctx)).collect();
-                Ok(BoundExpr::ListLiteral {
-                    items: items?,
-                    span: *span,
-                })
-            }
+            } => self.case(operand.as_deref(), whens, else_expr.as_deref(), *span, ctx),
+            ast::Expr::ListLiteral { items, span } => self.list_literal(items, *span, ctx),
             ast::Expr::ListComprehension {
                 variable,
                 list,
                 where_clause,
                 map,
                 span,
-            } => {
-                let list = Box::new(self.expr(list, ctx)?);
-                // The comprehension variable shadows any outer binding
-                // for the where/map sub-expressions.
-                let shadowed = self.scope.get(variable).copied();
-                let id = self.declare(variable, EntityKind::Value, vec![]);
-                // The where/map bodies run per element, outside any
-                // grouping, so an aggregate inside them is openCypher
-                // InvalidAggregation (acetone-2ck.7) — the list operand
-                // above stays in the surrounding context (aggregating
-                // over the group INTO the list is legal).
-                let where_clause = match where_clause {
-                    Some(expr) => Some(Box::new(self.expr(expr, NO_AGG)?)),
-                    None => None,
-                };
-                let map = match map {
-                    Some(expr) => Some(Box::new(self.expr(expr, NO_AGG)?)),
-                    None => None,
-                };
-                match shadowed {
-                    Some(outer) => {
-                        self.scope.insert(variable.clone(), outer);
-                    }
-                    None => {
-                        self.scope.remove(variable);
-                    }
-                }
-                Ok(BoundExpr::ListComprehension {
-                    variable: id,
-                    list,
-                    where_clause,
-                    map,
-                    span: *span,
-                })
-            }
+            } => self.list_comprehension(
+                variable,
+                list,
+                where_clause.as_deref(),
+                map.as_deref(),
+                *span,
+                ctx,
+            ),
             ast::Expr::Quantifier {
                 kind,
                 variable,
                 list,
                 predicate,
                 span,
-            } => {
-                let list = Box::new(self.expr(list, ctx)?);
-                let shadowed = self.scope.get(variable).copied();
-                let id = self.declare(variable, EntityKind::Value, vec![]);
-                // Per-element predicate: aggregates are
-                // InvalidAggregation here (acetone-2ck.7).
-                let predicate = Box::new(self.expr(predicate, NO_AGG)?);
-                self.restore(variable, shadowed);
-                Ok(BoundExpr::Quantifier {
-                    kind: *kind,
-                    variable: id,
-                    list,
-                    predicate,
-                    span: *span,
-                })
-            }
+            } => self.quantifier(*kind, variable, list, predicate, *span, ctx),
             ast::Expr::Reduce {
                 accumulator,
                 init,
@@ -1420,69 +1294,324 @@ impl<'a> Binder<'a> {
                 list,
                 expr,
                 span,
-            } => {
-                let init = Box::new(self.expr(init, ctx)?);
-                let list = Box::new(self.expr(list, ctx)?);
-                // The accumulator and element variables scope the body.
-                let shadowed_acc = self.scope.get(accumulator).copied();
-                let acc_id = self.declare(accumulator, EntityKind::Value, vec![]);
-                let shadowed_var = self.scope.get(variable).copied();
-                let var_id = self.declare(variable, EntityKind::Value, vec![]);
-                // Per-element body: aggregates are InvalidAggregation
-                // here (acetone-2ck.7); init and list stay in the
-                // surrounding context.
-                let body = Box::new(self.expr(expr, NO_AGG)?);
-                self.restore(variable, shadowed_var);
-                self.restore(accumulator, shadowed_acc);
-                Ok(BoundExpr::Reduce {
-                    accumulator: acc_id,
-                    init,
-                    variable: var_id,
-                    list,
-                    expr: body,
-                    span: *span,
-                })
-            }
-            ast::Expr::MapLiteral { entries, span } => {
-                let mut bound = Vec::new();
-                for (key, value) in entries {
-                    bound.push((key.clone(), self.expr(value, ctx)?));
-                }
-                Ok(BoundExpr::MapLiteral {
-                    entries: bound,
-                    span: *span,
-                })
-            }
-            ast::Expr::Index { base, index, span } => Ok(BoundExpr::Index {
-                base: Box::new(self.expr(base, ctx)?),
-                index: Box::new(self.expr(index, ctx)?),
-                span: *span,
-            }),
+            } => self.reduce((accumulator, init), (variable, list), expr, *span, ctx),
+            ast::Expr::MapLiteral { entries, span } => self.map_literal(entries, *span, ctx),
+            ast::Expr::Index { base, index, span } => self.index(base, index, *span, ctx),
             ast::Expr::Slice {
                 base,
                 from,
                 to,
                 span,
-            } => Ok(BoundExpr::Slice {
-                base: Box::new(self.expr(base, ctx)?),
-                from: match from {
-                    Some(expr) => Some(Box::new(self.expr(expr, ctx)?)),
-                    None => None,
-                },
-                to: match to {
-                    Some(expr) => Some(Box::new(self.expr(expr, ctx)?)),
-                    None => None,
-                },
-                span: *span,
+            } => self.slice(base, from.as_deref(), to.as_deref(), *span, ctx),
+            ast::Expr::PatternPredicate { pattern, span } => self.pattern_predicate(pattern, *span),
+        }
+    }
+
+    fn operand(&mut self, expr: &ast::Expr, ctx: ExprCtx) -> Result<Box<BoundExpr>, BindError> {
+        Ok(Box::new(self.expr(expr, ctx)?))
+    }
+
+    fn variable(&mut self, name: &str, span: Span) -> Result<BoundExpr, BindError> {
+        match self.scope.get(name) {
+            Some(&id) => {
+                self.check_readable(id, name, span)?;
+                Ok(BoundExpr::Variable { id, span })
+            }
+            None => Err(BindError::UndefinedVariable {
+                name: name.to_owned(),
+                span,
             }),
-            ast::Expr::PatternPredicate { pattern, span } => {
-                let bound = self.path_pattern(pattern, false)?;
-                Ok(BoundExpr::PatternPredicate {
-                    pattern: Box::new(bound),
-                    span: *span,
-                })
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: ast::BinaryOp,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        Ok(BoundExpr::Binary {
+            op,
+            lhs: self.operand(lhs, ctx)?,
+            rhs: self.operand(rhs, ctx)?,
+            span,
+        })
+    }
+
+    fn index(
+        &mut self,
+        base: &ast::Expr,
+        index: &ast::Expr,
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        Ok(BoundExpr::Index {
+            base: self.operand(base, ctx)?,
+            index: self.operand(index, ctx)?,
+            span,
+        })
+    }
+
+    fn pattern_predicate(
+        &mut self,
+        pattern: &ast::PathPattern,
+        span: Span,
+    ) -> Result<BoundExpr, BindError> {
+        Ok(BoundExpr::PatternPredicate {
+            pattern: Box::new(self.path_pattern(pattern, false)?),
+            span,
+        })
+    }
+
+    fn has_labels(
+        &mut self,
+        subject: &ast::Expr,
+        labels: &[String],
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        if self.mode == BindMode::Strict && !self.catalogue.is_empty() {
+            for label in labels {
+                // `x:NAME` on a relationship subject is a rel-type
+                // test at eval time, so a declared rel type is not
+                // suspicious in this position.
+                if self.catalogue.label(label).is_none() && self.catalogue.rel_type(label).is_none()
+                {
+                    self.undeclared_expr_labels.push(label.clone());
+                }
             }
         }
+        Ok(BoundExpr::HasLabels {
+            subject: self.operand(subject, ctx)?,
+            labels: labels.to_vec(),
+            span,
+        })
+    }
+
+    fn pattern_comprehension(
+        &mut self,
+        pattern: &ast::PathPattern,
+        where_clause: Option<&ast::Expr>,
+        map: &ast::Expr,
+        span: Span,
+    ) -> Result<BoundExpr, BindError> {
+        // Fresh pattern variables (including the path variable)
+        // are visible to the WHERE and map expressions only;
+        // outer bindings referenced by name anchor the pattern.
+        // Take them out of scope afterwards so nothing leaks: no copy of
+        // the scope, which a long query makes large (acetone-yljb.13).
+        // Aggregates are never valid inside the comprehension —
+        // the map runs once per match, outside any grouping —
+        // so both sub-expressions bind NO_AGG regardless of the
+        // surrounding context (openCypher InvalidAggregation).
+        let first_new = self.variables.len() as u32;
+        let mut bound_pattern = self.path_pattern(pattern, true)?;
+        let introduced: Vec<u32> = pattern_vars(&bound_pattern)
+            .filter(|var| *var >= first_new)
+            .collect();
+        self.comprehension_vars.extend(&introduced);
+        let bound_where = match where_clause {
+            Some(expr) => Some(self.operand(expr, NO_AGG)?),
+            None => None,
+        };
+        let bound_map = self.operand(map, NO_AGG)?;
+        hints::attach(
+            std::slice::from_mut(&mut bound_pattern),
+            bound_where.as_deref(),
+            self.catalogue,
+        );
+        // A pattern only introduces names that were not in scope, so none of
+        // these hides an outer one.
+        for var in introduced {
+            self.scope.remove(&self.variables[var as usize].name);
+        }
+        Ok(BoundExpr::PatternComprehension {
+            pattern: Box::new(bound_pattern),
+            where_clause: bound_where,
+            map: bound_map,
+            span,
+        })
+    }
+
+    fn case(
+        &mut self,
+        operand: Option<&ast::Expr>,
+        whens: &[(ast::Expr, ast::Expr)],
+        else_expr: Option<&ast::Expr>,
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        let operand = match operand {
+            Some(expr) => Some(self.operand(expr, ctx)?),
+            None => None,
+        };
+        let mut bound_whens = Vec::new();
+        for (condition, value) in whens {
+            bound_whens.push((self.expr(condition, ctx)?, self.expr(value, ctx)?));
+        }
+        let else_expr = match else_expr {
+            Some(expr) => Some(self.operand(expr, ctx)?),
+            None => None,
+        };
+        Ok(BoundExpr::Case {
+            operand,
+            whens: bound_whens,
+            else_expr,
+            span,
+        })
+    }
+
+    fn list_literal(
+        &mut self,
+        items: &[ast::Expr],
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        let items: Result<Vec<_>, _> = items.iter().map(|item| self.expr(item, ctx)).collect();
+        Ok(BoundExpr::ListLiteral {
+            items: items?,
+            span,
+        })
+    }
+
+    fn list_comprehension(
+        &mut self,
+        variable: &str,
+        list: &ast::Expr,
+        where_clause: Option<&ast::Expr>,
+        map: Option<&ast::Expr>,
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        let list = self.operand(list, ctx)?;
+        // The comprehension variable shadows any outer binding
+        // for the where/map sub-expressions.
+        let shadowed = self.scope.get(variable).copied();
+        let id = self.declare(variable, EntityKind::Value, vec![]);
+        // The where/map bodies run per element, outside any
+        // grouping, so an aggregate inside them is openCypher
+        // InvalidAggregation (acetone-2ck.7) — the list operand
+        // above stays in the surrounding context (aggregating
+        // over the group INTO the list is legal).
+        let where_clause = match where_clause {
+            Some(expr) => Some(self.operand(expr, NO_AGG)?),
+            None => None,
+        };
+        let map = match map {
+            Some(expr) => Some(self.operand(expr, NO_AGG)?),
+            None => None,
+        };
+        match shadowed {
+            Some(outer) => {
+                self.scope.insert(variable.to_owned(), outer);
+            }
+            None => {
+                self.scope.remove(variable);
+            }
+        }
+        Ok(BoundExpr::ListComprehension {
+            variable: id,
+            list,
+            where_clause,
+            map,
+            span,
+        })
+    }
+
+    fn quantifier(
+        &mut self,
+        kind: ast::QuantifierKind,
+        variable: &str,
+        list: &ast::Expr,
+        predicate: &ast::Expr,
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        let list = self.operand(list, ctx)?;
+        let shadowed = self.scope.get(variable).copied();
+        let id = self.declare(variable, EntityKind::Value, vec![]);
+        // Per-element predicate: aggregates are
+        // InvalidAggregation here (acetone-2ck.7).
+        let predicate = self.operand(predicate, NO_AGG)?;
+        self.restore(variable, shadowed);
+        Ok(BoundExpr::Quantifier {
+            kind,
+            variable: id,
+            list,
+            predicate,
+            span,
+        })
+    }
+
+    fn reduce(
+        &mut self,
+        (accumulator, init): (&str, &ast::Expr),
+        (variable, list): (&str, &ast::Expr),
+        expr: &ast::Expr,
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        let init = self.operand(init, ctx)?;
+        let list = self.operand(list, ctx)?;
+        // The accumulator and element variables scope the body.
+        let shadowed_acc = self.scope.get(accumulator).copied();
+        let acc_id = self.declare(accumulator, EntityKind::Value, vec![]);
+        let shadowed_var = self.scope.get(variable).copied();
+        let var_id = self.declare(variable, EntityKind::Value, vec![]);
+        // Per-element body: aggregates are InvalidAggregation
+        // here (acetone-2ck.7); init and list stay in the
+        // surrounding context.
+        let body = self.operand(expr, NO_AGG)?;
+        self.restore(variable, shadowed_var);
+        self.restore(accumulator, shadowed_acc);
+        Ok(BoundExpr::Reduce {
+            accumulator: acc_id,
+            init,
+            variable: var_id,
+            list,
+            expr: body,
+            span,
+        })
+    }
+
+    fn map_literal(
+        &mut self,
+        entries: &[(String, ast::Expr)],
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        let mut bound = Vec::new();
+        for (key, value) in entries {
+            bound.push((key.clone(), self.expr(value, ctx)?));
+        }
+        Ok(BoundExpr::MapLiteral {
+            entries: bound,
+            span,
+        })
+    }
+
+    fn slice(
+        &mut self,
+        base: &ast::Expr,
+        from: Option<&ast::Expr>,
+        to: Option<&ast::Expr>,
+        span: Span,
+        ctx: ExprCtx,
+    ) -> Result<BoundExpr, BindError> {
+        Ok(BoundExpr::Slice {
+            base: self.operand(base, ctx)?,
+            from: match from {
+                Some(expr) => Some(self.operand(expr, ctx)?),
+                None => None,
+            },
+            to: match to {
+                Some(expr) => Some(self.operand(expr, ctx)?),
+                None => None,
+            },
+            span,
+        })
     }
 
     fn function_call(

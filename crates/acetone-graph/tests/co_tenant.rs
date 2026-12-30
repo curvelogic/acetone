@@ -276,6 +276,29 @@ fn gc_scopes_to_the_graph_and_leaves_code_storage_untouched() {
     );
 }
 
+/// `gc` does not compare the project's own files with their hashes. That is
+/// for git to do.
+#[test]
+fn a_damaged_project_file_does_not_stop_gc() {
+    let (project, _dir, _commit, code_blob) = code_repo();
+    let graph =
+        Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init_co_tenant");
+    seed_graph(&graph, 50);
+    // The stored file of another object under this one's name.
+    let objects = project.join(".git/objects");
+    let file = |hash: &str| objects.join(&hash[..2]).join(&hash[2..]);
+    let path = file(&code_blob);
+    std::fs::write(project.join("other"), "other contents").expect("write");
+    let other = git(&project, &["hash-object", "-w", "other"]);
+    let bytes = std::fs::read(file(other.trim())).expect("read");
+    std::fs::remove_file(&path).expect("remove");
+    std::fs::write(&path, &bytes).expect("write");
+
+    let stats = graph.gc().expect("gc");
+    assert!(stats.objects > 0);
+    assert_eq!(std::fs::read(&path).expect("read"), bytes);
+}
+
 /// ADR-0095: with no grace period, `gc` deletes the graph's old workspaces and
 /// leaves the user's own unreachable objects.
 #[test]
@@ -1639,6 +1662,37 @@ fn multi_graph_check_path_walks_the_union_not_the_users_branches() {
     );
 }
 
+/// The refs that graphs share are walked once for each graph. Their faults are
+/// counted once, and each graph's own are counted too, past the limit on how
+/// many are listed.
+#[test]
+fn faults_in_shared_refs_are_counted_once_beyond_the_limit() {
+    use acetone_graph::fsck::check_path;
+
+    let (project, _dir, _commit, _blob) = code_repo();
+    for graph in ["g", "h"] {
+        let repo = Repository::init_co_tenant(&project, graph, InitOptions::default())
+            .expect("init_co_tenant");
+        seed_graph(&repo, 3);
+    }
+    // A tree of the project's, which holds no manifest.
+    let tree = git(&project, &["rev-parse", "refs/heads/main^{tree}"]);
+    let point = |name: &str| git(&project, &["update-ref", name, tree.trim()]);
+    let before = check_path(&project).expect("fsck");
+    assert_eq!(before.error_count(), 0, "{:?}", before.findings);
+    for n in 0..25 {
+        point(&format!("refs/acetone/workspaces/w{n:02}"));
+    }
+    assert_eq!(check_path(&project).expect("fsck").error_count(), 25);
+    for (own, total) in [("h", 26), ("g", 27)] {
+        point(&format!("refs/worktree/acetone/{own}/workspace"));
+        let report = check_path(&project).expect("fsck");
+        assert_eq!(report.error_count(), total, "{:?}", report.findings);
+        // Twenty named, and one line for the rest.
+        assert_eq!(report.errors().count(), 21);
+    }
+}
+
 /// An invalid graph marker must not abort the union diagnostic (PR #288
 /// review F1 — the acetone-zhp discipline): the valid graphs are still
 /// checked and the unverifiable namespace is NAMED as a finding.
@@ -1687,5 +1741,106 @@ fn an_invalid_marker_does_not_abort_the_union_fsck() {
         }),
         "the unverifiable marker is named, not silently skipped: {:?}",
         report.findings
+    );
+}
+
+/// acetone-rrbj.7: every worktree of a co-tenant graph shares its `HEAD`, so
+/// another can check out the very branch this one is merging. The merge is
+/// unfinished all the same, however it was settled.
+#[test]
+fn a_merge_survives_another_worktrees_checkout() {
+    use acetone_graph::GraphError;
+    use acetone_graph::repo::ResolveSide;
+    let put = |repo: &Repository, id: i64, v: i64| {
+        let mut tx = repo.begin_write().expect("begin");
+        let props = BTreeMap::from([("v".to_owned(), Value::Int(v))]);
+        tx.put_node(&node(id), &NodeRecord::new([], props))
+            .expect("put");
+        tx.commit("put", &[], None).expect("commit")
+    };
+    // With a node that only `main` has, a merge settled for `other` differs
+    // from both sides. Without it, it equals `other`.
+    for (side, own_node) in [
+        (ResolveSide::Theirs, true),
+        (ResolveSide::Theirs, false),
+        (ResolveSide::Ours, true),
+    ] {
+        let case = format!("{side:?}, {own_node}");
+        let (project, dir, _c, _b) = code_repo();
+        let a = Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init");
+        seed_graph(&a, 1);
+        a.create_branch("other", None).expect("branch");
+        a.checkout_branch("other").expect("checkout");
+        let theirs = put(&a, 0, 1);
+        a.checkout_branch("main").expect("checkout");
+        let mut ours = put(&a, 0, 2);
+        if own_node {
+            ours = put(&a, 7, 7);
+        }
+        let second = dir.path().join("second");
+        let second = second.to_str().expect("path");
+        git(&project, &["worktree", "add", "-q", "--detach", second]);
+        let b = Repository::open_graph(Path::new(second), "g").expect("open");
+
+        a.merge("other", "merge").expect("merge");
+        a.resolve_all(side).expect("resolve");
+        b.checkout_branch("other")
+            .expect("the other worktree moves");
+        for (what, result) in [
+            ("checkout", a.checkout_branch("main")),
+            ("merge", a.merge("main", "m").map(|_| ())),
+        ] {
+            assert!(
+                matches!(result, Err(GraphError::MergeInProgress)),
+                "{case}, {what}: {result:?}"
+            );
+        }
+        assert_eq!(a.merge_head().expect("head"), Some(theirs), "{case}");
+
+        // Back on `main`, the merge completes as one.
+        b.checkout_branch("main").expect("back");
+        let tx = a.begin_write().expect("begin");
+        let merged = tx.commit("merged", &[], None).expect("commit");
+        let commit = acetone_store::CommitStore::read_commit(a.store(), &merged);
+        let commit = commit.expect("read").expect("a commit");
+        assert_eq!(commit.parents, [ours, theirs], "{case}");
+    }
+}
+
+/// Nor is a merge finished here when another worktree commits the same merge
+/// settled the other way.
+#[test]
+fn a_merge_committed_elsewhere_with_another_outcome_is_still_in_progress() {
+    use acetone_graph::GraphError;
+    use acetone_graph::repo::ResolveSide;
+    let (project, dir, _c, _b) = code_repo();
+    let a = Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init");
+    seed_graph(&a, 1);
+    let set = |v: i64| {
+        let mut tx = a.begin_write().expect("begin");
+        let props = BTreeMap::from([("v".to_owned(), Value::Int(v))]);
+        tx.put_node(&node(0), &NodeRecord::new([], props))
+            .expect("put");
+        tx.commit("set", &[], None).expect("commit")
+    };
+    a.create_branch("other", None).expect("branch");
+    a.checkout_branch("other").expect("checkout");
+    set(1);
+    a.checkout_branch("main").expect("checkout");
+    set(2);
+    let second = dir.path().join("second");
+    let second = second.to_str().expect("path");
+    git(&project, &["worktree", "add", "-q", "--detach", second]);
+    let b = Repository::open_graph(Path::new(second), "g").expect("open");
+    for (repo, side) in [(&a, ResolveSide::Theirs), (&b, ResolveSide::Ours)] {
+        repo.merge("other", "merge").expect("merge");
+        repo.resolve_all(side).expect("resolve");
+    }
+    let tx = b.begin_write().expect("begin");
+    tx.commit("merged", &[], None).expect("commit");
+    let refused = a.checkout_branch("other");
+    assert!(
+        matches!(refused, Err(GraphError::MergeInProgress)),
+        "{refused:?}"
     );
 }

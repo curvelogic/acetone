@@ -10,6 +10,53 @@ use acetone_store::{Hash, StoreError};
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// What [`Repository::init`](crate::repo::Repository::init) found in a
+/// directory it was to put a new repository in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DirectoryContents {
+    /// A repository that holds an acetone graph.
+    AcetoneRepository,
+    /// A git repository with no acetone graph.
+    GitRepository,
+    /// Anything else.
+    Files,
+}
+
+impl std::fmt::Display for DirectoryContents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DirectoryContents::AcetoneRepository => "it already holds an acetone graph",
+            DirectoryContents::GitRepository => {
+                "it already holds a git repository — `acetone init --co-tenant <name>` adds a \
+                 graph to that one"
+            }
+            DirectoryContents::Files => {
+                "the directory is not empty — `acetone init <directory>` takes a new or empty one"
+            }
+        })
+    }
+}
+
+/// The most commits [`GraphError::AmbiguousHash`] lists.
+const MAX_LISTED_COMMITS: usize = 5;
+
+fn ambiguous_hash_message(prefix: &str, commits: &[Hash]) -> String {
+    let mut listed: Vec<String> = commits
+        .iter()
+        .take(MAX_LISTED_COMMITS)
+        .map(Hash::to_hex)
+        .collect();
+    if let Some(more @ 1..) = commits.len().checked_sub(MAX_LISTED_COMMITS) {
+        listed.push(format!("{more} more"));
+    }
+    format!(
+        "{prefix:?} begins the hash of {} commits — give more of it: {}",
+        commits.len(),
+        listed.join(", ")
+    )
+}
+
 /// Errors from repository operations.
 ///
 /// **Non-exhaustive.** New variants are added as the repository layer grows
@@ -132,9 +179,15 @@ pub enum GraphError {
         /// Branch name.
         name: String,
     },
-    /// The named workspace does not exist (repository not initialised
-    /// with acetone, or wrong directory).
-    #[error("no acetone workspace {name:?} in this repository — run acetone init?")]
+    /// The repository has no graph checked out: no workspace, and either no
+    /// commit yet or one that holds no graph (a repository acetone never
+    /// initialised, or the wrong directory).
+    #[error(
+        "no acetone graph is checked out in this repository — `acetone init \
+         --co-tenant <name>` adds one to it, `acetone attach` finds one that \
+         came with a clone, and `acetone init <directory>` starts a new \
+         repository"
+    )]
     NoWorkspace {
         /// Workspace name.
         name: String,
@@ -155,6 +208,21 @@ pub enum GraphError {
         tag: String,
         /// The branch's full ref path.
         branch: String,
+    },
+    /// A short hash begins more than one commit's.
+    #[error("{}", ambiguous_hash_message(prefix, commits))]
+    AmbiguousHash {
+        /// The digits given.
+        prefix: String,
+        /// The commits they begin, in hash order.
+        commits: Vec<Hash>,
+    },
+    /// [`Repository::init`](crate::repo::Repository::init) was given a
+    /// directory that already holds something.
+    #[error("{found}")]
+    DirectoryNotEmpty {
+        /// What it holds.
+        found: DirectoryContents,
     },
     /// A new branch or tag was given a name that a refspec already reads as
     /// something else (ADR-0085).
@@ -189,6 +257,10 @@ pub enum GraphError {
     /// Committing requires the checked-out ref to be a branch.
     #[error("cannot commit: the checked-out ref is not a branch")]
     NoCurrentBranch,
+    /// A new branch or tag starts at the checked-out commit, and there is none:
+    /// nothing has been committed on the branch.
+    #[error("nothing is committed yet, so a branch or tag has nowhere to start: commit first")]
+    NoCommits,
     /// The workspace has uncommitted changes that the operation would
     /// discard.
     #[error("workspace has uncommitted changes; commit them first")]
@@ -203,10 +275,11 @@ pub enum GraphError {
          to record one deliberately"
     )]
     NothingToCommit,
-    /// The workspace is mid-merge (`conflicts` map present); this
-    /// operation is not available until the merge completes (Phase 4
-    /// delivers merge completion).
-    #[error("workspace is in a merge; resolve and complete it first")]
+    /// A merge is in progress, and this operation is not available until it
+    /// is completed or aborted.
+    #[error(
+        "a merge is in progress; resolve and `commit` it, or drop it with `merge --abort`, first"
+    )]
     MergeInProgress,
     /// A workspace discard was asked for while a merge is in progress
     /// (acetone-omk). Discarding would drop the partial merge but leave
@@ -251,6 +324,19 @@ pub enum GraphError {
     BranchCheckedOut {
         /// Branch name.
         name: String,
+    },
+    /// The branch has commits that no other branch or tag of the graph
+    /// reaches, so deleting it would leave them to be collected
+    /// ([`Repository::delete_merged_branch`](crate::repo::Repository::delete_merged_branch)).
+    #[error(
+        "branch {name:?} has commits that no other branch or tag reaches, the last of them \
+         {tip} — merge or tag them first, or delete it anyway with `--force`"
+    )]
+    BranchNotMerged {
+        /// Branch name.
+        name: String,
+        /// The commit the branch points at.
+        tip: Hash,
     },
     /// Another worktree has the branch checked out, so this one may neither
     /// check it out nor delete it (ADR-0089).
@@ -305,12 +391,12 @@ pub enum GraphError {
         merging: bool,
     },
     /// A node lookup supplied the wrong number of key values for the label's
-    /// declared key tuple (e.g. `CALL acetone.blame` on a composite-key label
-    /// with the CLI's single-column key plumbing). Without this guard the
+    /// declared key tuple (e.g. `CALL acetone.blame` with one value for a
+    /// composite key). Without this guard the
     /// lookup would silently find nothing (acetone-596).
     #[error(
         "label {label:?} declares a {expected}-column key {columns}, but {got} key value(s) \
-         were given — pass one value per key column"
+         were given — pass a list with one value per key column"
     )]
     KeyArityMismatch {
         /// The label whose key tuple was mismatched.
@@ -422,9 +508,10 @@ pub enum GraphError {
     #[error(
         "cannot change relationship type {rtype:?}'s discriminator while relationships of \
          that type exist: the discriminator decides which stored position a declared type \
-         governs and which parallel relationships are distinct, so changing it needs an \
-         explicit migrate (note `declare-rel-type` cannot express a discriminator, so \
-         redeclaring a discriminated type through the CLI would silently drop it)"
+         governs and which parallel relationships are distinct. Delete the relationships, \
+         change the declaration with `schema apply`, and create them again \
+         (`declare-rel-type` cannot express a discriminator, so redeclaring a \
+         discriminated type with it would drop the discriminator)"
     )]
     RelDiscriminatorChanged {
         /// The relationship type whose discriminator would change.
@@ -538,6 +625,33 @@ pub enum GraphError {
         /// The written value's type name.
         actual: &'static str,
     },
+    /// A declaration gives a relationship type a required property, which
+    /// nothing enforces (ADR-0121).
+    #[error(
+        "cannot declare relationship type {name:?} with required properties {properties:?}: \
+         acetone does not enforce them on relationships. Leave them out (in a schema \
+         document, leave out \"required\")"
+    )]
+    RequiredOnRelType {
+        /// The relationship type.
+        name: String,
+        /// The properties it was to require.
+        properties: Vec<String>,
+    },
+    /// An integer was written to a property declared `float`, and no float
+    /// equals it (ADR-0116).
+    #[error(
+        "cannot write {place}: property {property:?} is declared float, and {reason}. Write a \
+         float, or declare the property int"
+    )]
+    InexactFloat {
+        /// The node or relationship, rendered and escaped for display.
+        place: String,
+        /// The property declared `float`.
+        property: String,
+        /// Which integer, and why it is refused.
+        reason: acetone_model::coerce::CoercionError,
+    },
     /// A history rewrite (`acetone migrate`) hit an internal inconsistency
     /// (a cycle in the commit graph, or a reachable commit that vanished), or
     /// a commit whose graph version it cannot rewrite.
@@ -547,6 +661,9 @@ pub enum GraphError {
     /// a canonical node/edge record (spec §7, ADR-0021).
     #[error(transparent)]
     Import(#[from] crate::import::ImportError),
+    /// The graph has no faithful projection into tables (spec §9).
+    #[error(transparent)]
+    Projection(#[from] crate::projection::ProjectionError),
     /// A linked worktree's git-dir basename (its worktree id) is not usable
     /// as a ref-name component, so its durability anchor (ADR-0044) cannot be
     /// written. Failing the save loudly is deliberate: silently skipping the
@@ -737,7 +854,10 @@ fn branch_moved_message(
     // `checkout` refuse; with no branch, `merge --abort` refuses and `discard`
     // would leave the empty graph.
     let way_out = match (merging, tip) {
-        (true, Some(_)) => "run `acetone merge --abort`, then merge again".to_owned(),
+        (true, Some(_)) => "if another worktree checked this branch out, check out there the \
+                            one the merge began on, then commit; otherwise run `acetone merge \
+                            --abort`, then merge again"
+            .to_owned(),
         (true, None) => "a merge is in progress: point HEAD back at the branch it began on, or \
                          restore that branch, then commit"
             .to_owned(),

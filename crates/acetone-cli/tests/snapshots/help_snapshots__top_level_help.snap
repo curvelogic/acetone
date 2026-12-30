@@ -35,11 +35,11 @@ Commands:
   fsck              Verify repository integrity
   gc                Consolidate the object store into a packfile
   migrate           Rewrite all history under new chunk parameters
-  put-node          Insert or replace a node (plumbing; single-column keys only)
+  put-node          Insert or replace a node (plumbing)
   get-node          Look up a node by label and key
-  put-edge          Insert or replace an edge (plumbing; no properties, no discriminator)
+  put-edge          Insert or replace an edge (plumbing; no properties)
   list-nodes        List nodes, in key order
-  rekey             Change a node's key (single-column keys)
+  rekey             Change a node's key
   rename-rel-type   Rename a relationship type, healing near-duplicate predicates that autodeclare accumulates (acetone-lwv2). Rewrites every edge of OLD to NEW in one commit and moves its schema declaration. If NEW already exists, edges that would collide onto an identical key are refused unless `--merge` is given (which unions their properties, still refusing a property the two edges disagree on). Refused while the workspace has uncommitted changes or a merge is in progress
   help              Print this message or the help of the given subcommand(s)
 

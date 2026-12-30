@@ -4,7 +4,9 @@
 
 pub mod adapter;
 mod anchor;
+mod changed_nodes;
 pub mod eval;
+mod filter;
 pub mod functions;
 pub mod governor;
 pub mod run;
@@ -12,6 +14,7 @@ pub mod source;
 pub mod store_source;
 pub mod value;
 pub mod write;
+pub(crate) mod write_source;
 
 pub use adapter::{GraphSnapshot, catalogue_from_schema, key_names_from_schema, virtual_diff_node};
 pub use eval::{ExecError, ResourceLimit, Row};
@@ -163,14 +166,14 @@ mod tests {
             ("toInteger('inf')", "null"),
             ("toInteger('-Infinity')", "null"),
             ("toInteger('nan')", "null"),
-            ("round(2.5)", "3"),
-            ("round(-2.5)", "-2"),
-            ("round(-1.5)", "-1"),
-            ("round(-2.51)", "-3"),
-            ("round(-2.49)", "-2"),
-            ("round(0.49999999999999994)", "0"),
-            ("round(4503599627370497.0)", "4503599627370497"),
-            ("round(7)", "7"),
+            ("round(2.5)", "3.0"),
+            ("round(-2.5)", "-2.0"),
+            ("round(-1.5)", "-1.0"),
+            ("round(-2.51)", "-3.0"),
+            ("round(-2.49)", "-2.0"),
+            ("round(0.49999999999999994)", "0.0"),
+            ("round(4503599627370497.0)", "4503599627370497.0"),
+            ("round(7)", "7.0"),
         ] {
             assert_eq!(ok(expr), expected, "{expr}");
         }
@@ -1012,19 +1015,21 @@ mod tests {
 
     #[test]
     fn call_binds_yields_and_applies_where() {
-        // acetone.diff yields (kind, label, key, node); the provider returns
-        // two rows, one added and one removed (node column unused here).
+        // acetone.diff yields (kind, label, key, node, entity); the provider
+        // returns two rows, one added and one removed (the last two unused).
         let provider = FixedProcedures(vec![
             vec![
                 Value::String("added".into()),
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 Value::Null,
+                Value::Null,
             ],
             vec![
                 Value::String("removed".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
+                Value::Null,
                 Value::Null,
             ],
         ]);
@@ -1047,11 +1052,13 @@ mod tests {
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 Value::Null,
+                Value::Null,
             ],
             vec![
                 Value::String("removed".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
+                Value::Null,
                 Value::Null,
             ],
         ]);
@@ -1075,6 +1082,7 @@ mod tests {
             Value::String("N".into()),
             Value::String("k1".into()),
             Value::Null,
+            Value::Null,
         ]]);
         let result = call_with(
             "CALL acetone.diff('a', 'b') YIELD kind AS key, key AS kind RETURN key, kind",
@@ -1095,6 +1103,7 @@ mod tests {
             Value::String("N".into()),
             Value::String("k1".into()),
             Value::Null,
+            Value::Null,
         ]]);
         let result = call_with(
             "CALL acetone.diff('a', 'b') YIELD kind AS a, kind AS b RETURN a, b",
@@ -1113,11 +1122,13 @@ mod tests {
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 Value::Null,
+                Value::Null,
             ],
             vec![
                 Value::String("removed".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
+                Value::Null,
                 Value::Null,
             ],
         ]);
@@ -1125,7 +1136,10 @@ mod tests {
             "CALL acetone.diff('a', 'b') YIELD * WHERE kind = 'added'",
             &provider,
         );
-        assert_eq!(result.columns, vec!["kind", "label", "key", "node"]);
+        assert_eq!(
+            result.columns,
+            vec!["kind", "label", "key", "node", "entity"]
+        );
         assert_eq!(result.rows.len(), 1);
         assert!(matches!(&result.rows[0][2], Value::String(s) if s == "k1"));
     }
@@ -1170,6 +1184,7 @@ mod tests {
             Value::String("added".into()),
             Value::String("N".into()),
             Value::String("k1".into()),
+            Value::Null,
             Value::Null,
         ]]);
         let result = call_with(
@@ -1260,10 +1275,9 @@ mod tests {
     fn unwind_streams_into_a_following_with_limit() {
         // UNWIND materialises only SKIP+LIMIT rows when the next WITH
         // truncates the stream per row (TCK Aggregation3 [2] at full
-        // scale): the row governor must not trip on rows LIMIT would
-        // discard anyway.
+        // scale): no limit may trip on rows LIMIT would discard anyway.
         let tight = QueryLimits {
-            max_result_rows: 50,
+            max_work_units: 1_100,
             ..QueryLimits::default()
         };
         let result = run_query_with_limits(
@@ -1641,12 +1655,14 @@ mod tests {
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 node(1, "_Modified"),
+                Value::Null,
             ],
             vec![
                 Value::String("added".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
                 node(2, "_Added"),
+                Value::Null,
             ],
         ]);
         let result = call_with(
@@ -1678,6 +1694,7 @@ mod tests {
             Value::String("added".into()),
             Value::String("N".into()),
             Value::String("k1".into()),
+            Value::Null,
             Value::Null,
         ]]);
         let result = call_with("CALL acetone.diff('a', 'b') YIELD kind, key", &provider);
@@ -1748,9 +1765,16 @@ mod tests {
             Value::String("N".into()),
             Value::String("k1".into()),
             Value::Null,
+            Value::Null,
         ]]);
         let result = call_with("CALL acetone.diff('a', 'b')", &provider);
-        assert_eq!(result.columns, vec!["kind", "label", "key", "node"]);
-        assert_eq!(result.identifier_columns, vec![false, true, false, false]);
+        assert_eq!(
+            result.columns,
+            vec!["kind", "label", "key", "node", "entity"]
+        );
+        assert_eq!(
+            result.identifier_columns,
+            vec![false, true, false, false, false]
+        );
     }
 }

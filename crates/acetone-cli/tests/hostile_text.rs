@@ -44,9 +44,9 @@ fn hostile_repo(dir: &Path) {
     ok(dir, &["init"]);
     ok(dir, &["declare-label", LABEL, "--key", "id"]);
     ok(dir, &["commit", "-m", "schema"]);
-    let prop = format!("{PROP}={VALUE}");
-    ok(dir, &["put-node", LABEL, "a", "--prop", &prop]);
-    ok(dir, &["put-node", LABEL, "b"]);
+    let prop = format!("{PROP}='{VALUE}'");
+    ok(dir, &["put-node", LABEL, "'a'", "--prop", &prop]);
+    ok(dir, &["put-node", LABEL, "'b'"]);
     let quoted = |name: &str| format!("`{}`", name.replace('`', "``"));
     ok(
         dir,
@@ -80,9 +80,9 @@ fn no_command_shows_a_misleading_character() {
         &["status"],
         &["branch"],
         &["schema"],
-        &["get-node", LABEL, "a"],
+        &["get-node", LABEL, "'a'"],
         &["list-nodes"],
-        &["blame", LABEL, "a"],
+        &["blame", LABEL, "'a'"],
         &["fsck"],
         &["query", all],
         &["query", "-f", "csv", all],
@@ -154,7 +154,13 @@ fn csv_for_a_spreadsheet_holds_no_formula() {
     ] {
         ok(
             dir,
-            &["put-node", "Cell", id, "--prop", &format!("v={value}")],
+            &[
+                "put-node",
+                "Cell",
+                &format!("'{id}'"),
+                "--prop",
+                &format!("v='{value}'"),
+            ],
         );
     }
     let rows = "a,'=1+1\nb,'+x\nc,'-x\nd,'@x\ne,-5\nf,a=b\ng,\"'=\"\"a\"\",b\"\n";

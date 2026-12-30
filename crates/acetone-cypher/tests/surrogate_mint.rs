@@ -195,3 +195,51 @@ fn surrogate_plus_natural_label_is_refused() {
         "ambiguous identity must refuse: {err}"
     );
 }
+
+/// An `_id` that is null is more likely an unset parameter than a wish for a
+/// new node, so a query is refused where an import mints (ADR-0124).
+#[test]
+fn a_null_id_is_refused() {
+    let (_d, repo) = repo_with_note();
+    for clause in ["CREATE", "MERGE"] {
+        let err = Session::new(&repo)
+            .run(&format!("{clause} (n:Note {{_id: null, text: 'x'}})"))
+            .expect_err(clause);
+        assert_eq!(
+            err.to_string(),
+            "null is not permitted in a node key tuple",
+            "{clause}"
+        );
+    }
+}
+
+/// `MERGE` sees its own branch only, so the same text on two branches is two
+/// nodes after a merge.
+#[test]
+fn merge_on_two_branches_makes_two_nodes() {
+    let (_d, repo) = repo_with_note();
+    let commit = |message: &str| {
+        let txn = repo.begin_write().expect("begin");
+        txn.commit(message, &[], None).expect("commit");
+    };
+    let merge_note = || {
+        Session::new(&repo)
+            .run("MERGE (n:Note {text: 'same'})")
+            .expect("merge")
+    };
+    commit("schema");
+    repo.create_branch("other", None).expect("branch");
+    merge_note();
+    commit("ours");
+    repo.checkout_branch("other").expect("checkout");
+    merge_note();
+    commit("theirs");
+    repo.checkout_branch("main").expect("checkout");
+    let outcome = repo.merge("other", "both").expect("merge");
+    assert!(matches!(
+        outcome,
+        acetone_graph::merge::MergeOutcome::Merged(_)
+    ));
+    let nodes = repo.workspace_snapshot().expect("snapshot").nodes();
+    assert_eq!(nodes.expect("nodes").len(), 2);
+}

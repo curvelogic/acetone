@@ -99,8 +99,9 @@ arranged so that byte order equals logical order, making range scans equal
 label and prefix scans. Any change to it is a `format_version` bump.
 
 **natural key** — the schema-declared key properties that give a node its
-identity. Natural keys are mandatory in acetone: there are no synthetic
-internal node ids, so identity survives export, import and merge.
+identity. Every label declares one unless it opts for a *surrogate key*, and
+acetone has no hidden internal node ids, so identity survives export, import
+and merge.
 
 **primary label** — the label that, together with the key tuple, forms a
 node's identity: `(primary label, key tuple)` — a load-bearing invariant.
@@ -127,6 +128,11 @@ versioned with everything else: each label's key tuple and constraints
 **snapshot** — an immutable read view of one version. Readers are pinned to
 a root hash, so unlimited concurrent readers see stable state while the
 single writer advances the workspace (snapshot isolation by construction).
+
+**surrogate key** — a key that acetone makes up, for a label whose nodes have no
+natural key: the property `_id`, a ULID made when a node is created or imported
+without one. It is visible, and a key like any other. Nodes made on two branches
+have different ones, so a merge keeps both.
 
 **TCK** — the openCypher Technology Compatibility Kit: the executable
 scenario corpus acetone's conformance is measured against on every commit.

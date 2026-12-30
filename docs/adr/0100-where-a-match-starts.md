@@ -32,6 +32,7 @@ apart, so a composite key or index with one property in each was not used.
 4. **A pattern whose maps read its own variables**, as in
    `(a)-->(b {k: a.k})`, starts at its left end until those are bound.
 5. **Patterns separated by commas run in written order.** So do clauses.
+   *(ADR-0104 matches each inside the one before.)*
 6. **A pin that cannot be evaluated is not used.** The scan then meets the
    same error, if any node gets as far as the comparison.
 
@@ -57,6 +58,6 @@ apart, so a composite key or index with one property in each was not used.
 - A lookup by key does not see a node that bears the label as a secondary one
   (`acetone-ujss.11`). That was so for literals; it now reaches joins and `IN`
   as well. Cypher cannot write such a node, only the library can.
-- A lookup by key that finds nothing still scans the label, and so does any
-  lookup after the statement's first change. Merging many *new* keys is
-  therefore no faster yet (`acetone-yljb.7`, `acetone-yljb.10`).
+- A lookup by key that finds nothing still scans the label (until ADR-0120),
+  and so does any lookup after the statement's first change. Merging many
+  *new* keys is therefore no faster until ADR-0123.

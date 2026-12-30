@@ -410,6 +410,32 @@ fn storing_an_object_again_starts_its_grace_period_again() {
     assert!(!loose_path(&repo, &other.to_hex()).exists());
 }
 
+/// A changed anchor tree that is stored already counts as written again, shards
+/// included.
+#[test]
+fn changing_an_anchor_tree_touches_what_it_finds_stored() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let chunks = [b"one", b"two"].map(|c| store.put(c).expect("put"));
+    let base = store.write_anchor_tree(&chunks[..1]).expect("anchors");
+    let base = base.expect("not empty");
+    let before = loose(&repo);
+    let change = || store.change_anchor_tree(base, &[], &chunks[1..]);
+    let changed = change().expect("change");
+    // The new shard and the new top.
+    let written: Vec<String> = loose(&repo).difference(&before).cloned().collect();
+    assert_eq!(written.len(), 2);
+
+    age_files(&repo, 15 * DAY);
+    assert_eq!(change().expect("change"), changed);
+    for hex in written {
+        let path = loose_path(&repo, &hex);
+        let at = std::fs::metadata(path).and_then(|m| m.modified());
+        let age = at.expect("mtime").elapsed().expect("past");
+        assert!(age < DAY, "{hex}");
+    }
+}
+
 /// A handle goes on using a pack index it has loaded. Asked whether an object is
 /// stored, it can say yes long after the pack and then the object are gone.
 #[test]
