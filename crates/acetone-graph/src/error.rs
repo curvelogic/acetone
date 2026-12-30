@@ -428,9 +428,10 @@ pub enum GraphError {
     #[error(
         "cannot change relationship type {rtype:?}'s discriminator while relationships of \
          that type exist: the discriminator decides which stored position a declared type \
-         governs and which parallel relationships are distinct, so changing it needs an \
-         explicit migrate (note `declare-rel-type` cannot express a discriminator, so \
-         redeclaring a discriminated type through the CLI would silently drop it)"
+         governs and which parallel relationships are distinct. Delete the relationships, \
+         change the declaration with `schema apply`, and create them again \
+         (`declare-rel-type` cannot express a discriminator, so redeclaring a \
+         discriminated type with it would drop the discriminator)"
     )]
     RelDiscriminatorChanged {
         /// The relationship type whose discriminator would change.
@@ -553,6 +554,9 @@ pub enum GraphError {
     /// a canonical node/edge record (spec §7, ADR-0021).
     #[error(transparent)]
     Import(#[from] crate::import::ImportError),
+    /// The graph has no faithful projection into tables (spec §9).
+    #[error(transparent)]
+    Projection(#[from] crate::projection::ProjectionError),
     /// A linked worktree's git-dir basename (its worktree id) is not usable
     /// as a ref-name component, so its durability anchor (ADR-0044) cannot be
     /// written. Failing the save loudly is deliberate: silently skipping the

@@ -447,20 +447,21 @@ pub enum Command {
     /// Requires a clean workspace — declare and `commit` the target label's
     /// schema (and any relationship type) before importing.
     Import {
-        /// Source format.
+        /// The format of a source file. Not for a whole-graph export.
         #[arg(short = 'f', long, value_parser = ["csv", "json", "ndjson"])]
-        format: String,
-        /// Path to the source file.
+        format: Option<String>,
+        /// Path to the source file, or to the directory of a whole-graph
+        /// export (`export --out <dir>`), which says itself what it holds: it
+        /// takes no mapping options, and its schema is declared too.
         source: PathBuf,
         /// Node mode: the primary label for every imported row. The label's
         /// declared key selects which fields form the node key.
-        #[arg(
-            short = 'l',
-            long,
-            required_unless_present = "edge",
-            conflicts_with = "edge"
-        )]
+        #[arg(short = 'l', long, conflicts_with = "edge")]
         label: Option<String>,
+        /// Node mode: the field with the list of a node's other labels
+        /// (optional). A node imported without it keeps none.
+        #[arg(long, value_name = "FIELD", requires = "label")]
+        labels: Option<String>,
         /// Edge mode: the relationship type for every imported row. Requires
         /// `--from` and `--to`.
         #[arg(long)]
@@ -495,8 +496,8 @@ pub enum Command {
     /// Export a graph version as per-label and per-type tables.
     ///
     /// Exports node tables per label and edge tables per type (spec §7, §9).
-    /// The inverse of `import`: exporting then importing into a fresh repo with
-    /// the same schema reproduces identical map roots.
+    /// The inverse of `import`: a whole-graph export in JSON or NDJSON,
+    /// imported into a fresh repo, reproduces identical map roots.
     Export {
         /// Output format.
         #[arg(short = 'f', long, value_parser = ["csv", "json", "ndjson"])]
@@ -509,8 +510,9 @@ pub enum Command {
         edge: Option<String>,
         /// Output file (single table) or, with neither `--label` nor `--edge`,
         /// the directory to write one table per label and type into, as
-        /// `nodes/<label>` and `relationships/<type>`. A single table with no
-        /// `--out` goes to stdout.
+        /// `nodes/<label>` and `relationships/<type>`, with the schema and a
+        /// list of the tables in `acetone-export.json`: `import <dir>` reads
+        /// them all back. A single table with no `--out` goes to stdout.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
         /// With `--format csv`, write a file for a spreadsheet: text that
@@ -674,7 +676,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Insert or replace an edge (plumbing; no properties, no discriminator).
+    /// Insert or replace an edge (plumbing; no properties).
     PutEdge {
         /// Source node's primary label.
         src_label: String,
@@ -686,6 +688,11 @@ pub enum Command {
         dst_label: String,
         /// Destination node's key value.
         dst_key: String,
+        /// The value of the discriminator, for a relationship type that
+        /// declares one (same parsing rule as a key). Such a type needs it, and
+        /// any other type refuses it.
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
+        disc: Option<String>,
     },
     /// List nodes, in key order.
     ListNodes {

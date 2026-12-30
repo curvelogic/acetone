@@ -1223,9 +1223,7 @@ fn run_export(
     request: &Json,
     id: &Json,
 ) -> Result<()> {
-    use crate::export::{
-        Format, TableKind, edge_table, key_names, node_table, render_table, whole_graph,
-    };
+    use crate::export::{Format, TableKind, one_label, one_type, render_table, whole_graph};
 
     let format = match request.pointer("/params/format").and_then(Json::as_str) {
         None => {
@@ -1262,17 +1260,17 @@ fn run_export(
     // Build every table first (announcement, text); stream only on success.
     let built = (|| -> anyhow::Result<(Vec<(Json, String)>, Json)> {
         let snapshot = repo.workspace_snapshot()?;
-        let schema = snapshot.schema_entries()?;
-        let nodes = snapshot.nodes()?;
-        let edges = snapshot.edges()?;
         match (label, edge) {
             (Some(label), None) => {
-                let table = node_table(&nodes, &key_names(&schema), label);
-                let ok = json!({"rows": table.rows.len()});
-                Ok((vec![(Json::Null, render_table(&table, format))], ok))
+                let nodes = one_label(&snapshot, label)?;
+                let mut ok = json!({"rows": nodes.table.rows.len()});
+                if let Some(column) = &nodes.labels {
+                    ok["labels"] = json!(column);
+                }
+                Ok((vec![(Json::Null, render_table(&nodes.table, format))], ok))
             }
             (None, Some(rtype)) => {
-                let table = edge_table(&edges, rtype)?;
+                let table = one_type(&snapshot, rtype)?.table;
                 let ok = json!({"rows": table.rows.len()});
                 Ok((vec![(Json::Null, render_table(&table, format))], ok))
             }
@@ -1280,16 +1278,27 @@ fn run_export(
                 // The CLI's own plan, refusals included (PR #277 review): a
                 // peer that writes a file for each table must not be given
                 // names that the CLI would not write.
-                let tables: Vec<_> = whole_graph(&nodes, &edges, &schema, format)?
+                let tables: Vec<_> = whole_graph(&snapshot, format)?
+                    .tables
                     .iter()
                     .map(|t| {
                         let kind = match t.kind {
                             TableKind::Nodes => "nodes",
                             TableKind::Edges => "edges",
                         };
-                        let announce =
-                            json!({"name": t.name, "kind": kind, "rows": t.table.rows.len()});
-                        (announce, render_table(&t.table, format))
+                        // `from`, `to`, `disc` and `labels`, as in the CLI's
+                        // manifest: what `import` has to be told.
+                        let mut announce = t
+                            .mapping
+                            .as_ref()
+                            .map(crate::manifest::describe)
+                            .unwrap_or_default();
+                        announce.remove("label");
+                        announce.remove("type");
+                        announce.insert("name".to_owned(), json!(t.name));
+                        announce.insert("kind".to_owned(), json!(kind));
+                        announce.insert("rows".to_owned(), json!(t.table.rows.len()));
+                        (Json::Object(announce), render_table(&t.table, format))
                     })
                     .collect();
                 let ok = json!({"tables": tables.len()});
@@ -1715,6 +1724,7 @@ fn run_import(
             param("from"),
             param("to"),
             param("disc"),
+            param("labels"),
             param("branch"),
             param("message"),
             author.clone(),

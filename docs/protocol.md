@@ -132,7 +132,7 @@ Streamed frame vocabulary (each carries the request's `id`):
 | `{"chunk": <string>}` | in | a piece of a streamed text/bytes payload |
 | `{"chunk_end": true}` | in | ends an inbound payload stream |
 | `{"chunk": <string>}` | out | a piece of a streamed result (export, report) |
-| `{"table": {"name", "kind", "rows"}}` | out | announces a whole-graph export table |
+| `{"table": {"name", "kind", "rows", …}}` | out | announces a whole-graph export table |
 | `{"finding": <string>}` | out | one fsck finding |
 
 ## Values
@@ -224,7 +224,7 @@ nested past 128 levels arrived as `null`.
   run). Refused while a merge is unresolved (by design). **No paths
   cross the wire** (ADR-0074 §4) — this and `import` receive bytes,
   never file names.
-- **`import`** `{format, label?|edge?, from?, to?, disc?, branch?,
+- **`import`** `{format, label?|edge?, from?, to?, disc?, labels?, branch?,
   message?, author?, batch_size?}` + inbound chunks — the source streams to a
   daemon-private file the peer never names; terminal `ok` carries
   `{"imported": true, "commit", "nodes", "edges", "repeated"}` or
@@ -290,7 +290,13 @@ nested past 128 levels arrived as `null`.
   on the wire too, as are two labels, or two types, that differ only in
   case or in how an accent is encoded (an explicitly named single-table export is the escape hatch, as
   in the CLI). A label and a type can have the same name: `kind` tells
-  their tables apart.
+  their tables apart. A type that connects several pairs of labels has a
+  table for each pair (since 0.8). A `table` frame also says what `import`
+  has to be told (since 0.8, ADR-0111): `from` and `to`, each `{"label",
+  "columns"}`, for a type that has relationships, `disc` for the column with
+  the discriminator, and `labels` for the one with secondary labels, where
+  the table has them. With `label`, the terminal `ok` has `labels` in the
+  same way. The CLI's manifest is not sent: `schema` gives the schema.
 - **`fsck`** `{}` — findings stream as `finding` frames (raw strings —
   sanitising for a terminal is the displaying side's job); terminal
   `ok {"clean", "errors", "advisories"}`. Integrity errors are data.

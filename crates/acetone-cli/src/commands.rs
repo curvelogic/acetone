@@ -174,8 +174,14 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             rtype,
             dst_label,
             dst_key,
+            disc,
         } => put_edge(
-            repo_path, graph, &src_label, &src_key, &rtype, &dst_label, &dst_key,
+            repo_path,
+            graph,
+            (&src_label, &src_key),
+            &rtype,
+            (&dst_label, &dst_key),
+            disc.as_deref(),
         ),
         Command::ListNodes { label, json } => list_nodes(repo_path, graph, label.as_deref(), json),
         Command::Query {
@@ -226,6 +232,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             from,
             to,
             disc,
+            labels,
             branch,
             message,
             author,
@@ -233,13 +240,14 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
         } => crate::import::run(
             repo_path,
             graph,
-            &format,
+            format.as_deref(),
             &source,
             label.as_deref(),
             edge.as_deref(),
             from.as_deref(),
             to.as_deref(),
             disc.as_deref(),
+            labels.as_deref(),
             branch.as_deref(),
             message.as_deref(),
             author.as_deref(),
@@ -1356,7 +1364,7 @@ fn reindex(repo_path: &Path, graph: Option<&str>) -> Result<()> {
 /// `serde_json`'s `Map` silently last-wins them, which is inconsistent
 /// with this decoder's strict posture (unknown fields and duplicate entry
 /// names are refused; Phase 10 security review minor 3).
-fn parse_refusing_duplicate_keys(text: &str) -> Result<Json> {
+pub(crate) fn parse_refusing_duplicate_keys(text: &str) -> Result<Json> {
     struct V;
     impl<'de> serde::de::Visitor<'de> for V {
         type Value = Json;
@@ -1429,7 +1437,7 @@ pub(crate) enum SchemaApplyOutcome {
 pub(crate) const SCHEMA_DOCUMENT_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Read a schema document, up to [`SCHEMA_DOCUMENT_MAX_BYTES`].
-fn read_schema_document(source: impl std::io::Read, what: &str) -> Result<String> {
+pub(crate) fn read_schema_document(source: impl std::io::Read, what: &str) -> Result<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     source
@@ -1467,78 +1475,77 @@ pub(crate) fn schema_apply(
     Ok(())
 }
 
-/// Parse, diff and (unless `dry_run`) apply a schema document against `repo`'s
-/// workspace, emitting each plan line through `on_plan` — the CLI prints them,
-/// the daemon streams them as advisories. One logic path for both surfaces
-/// (acetone-pz0k.3): `text` is the document (from a file, stdin, or streamed
-/// chunk frames) and the repository is already opened and graph-selected.
-pub(crate) fn schema_apply_core(
-    repo: &Repository,
-    text: &str,
-    dry_run: bool,
-    mut on_plan: impl FnMut(String),
-) -> Result<SchemaApplyOutcome> {
-    use acetone_core::model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-    use std::collections::BTreeMap;
+/// Strict decoding of a JSON document: unknown fields are typo traps, refused.
+pub(crate) fn obj<'j>(v: &'j Json, what: &str) -> Result<&'j serde_json::Map<String, Json>> {
+    v.as_object()
+        .with_context(|| format!("{what} must be a JSON object"))
+}
 
-    let doc: Json = parse_refusing_duplicate_keys(text).context("parsing the schema document")?;
-
-    // --- strict manual decoding: unknown fields are typo traps, refused ---
-    fn obj<'j>(v: &'j Json, what: &str) -> Result<&'j serde_json::Map<String, Json>> {
-        v.as_object()
-            .with_context(|| format!("{what} must be a JSON object"))
-    }
-    fn check_keys(map: &serde_json::Map<String, Json>, allowed: &[&str], what: &str) -> Result<()> {
-        for key in map.keys() {
-            if !allowed.contains(&key.as_str()) {
-                anyhow::bail!(
-                    "unknown field {key:?} in {what} (allowed: {})",
-                    allowed.join(", ")
-                );
-            }
-        }
-        Ok(())
-    }
-    fn string_list(v: Option<&Json>, what: &str) -> Result<Vec<String>> {
-        match v {
-            None => Ok(Vec::new()),
-            Some(v) => v
-                .as_array()
-                .with_context(|| format!("{what} must be an array of strings"))?
-                .iter()
-                .map(|s| {
-                    s.as_str()
-                        .map(str::to_owned)
-                        .with_context(|| format!("{what} must contain only strings"))
-                })
-                .collect(),
+pub(crate) fn check_keys(
+    map: &serde_json::Map<String, Json>,
+    allowed: &[&str],
+    what: &str,
+) -> Result<()> {
+    for key in map.keys() {
+        if !allowed.contains(&key.as_str()) {
+            anyhow::bail!(
+                "unknown field {key:?} in {what} (allowed: {})",
+                allowed.join(", ")
+            );
         }
     }
-    fn required_str<'j>(
-        map: &'j serde_json::Map<String, Json>,
-        key: &str,
-        what: &str,
-    ) -> Result<&'j str> {
-        map.get(key)
-            .and_then(Json::as_str)
-            .with_context(|| format!("{what} needs a string {key:?} field"))
-    }
-    fn type_map(v: Option<&Json>, what: &str) -> Result<BTreeMap<String, PropertyType>> {
-        let mut out = BTreeMap::new();
-        if let Some(v) = v {
-            for (property, ty) in obj(v, &format!("{what}.types"))? {
-                let name = ty
-                    .as_str()
-                    .with_context(|| format!("{what}.types values must be type-name strings"))?;
-                let parsed = PropertyType::parse(name)
-                    .with_context(|| format!("{what}.types[{property:?}]"))?;
-                out.insert(property.clone(), parsed);
-            }
-        }
-        Ok(out)
-    }
+    Ok(())
+}
 
-    let root = obj(&doc, "the schema document")?;
+pub(crate) fn string_list(v: Option<&Json>, what: &str) -> Result<Vec<String>> {
+    match v {
+        None => Ok(Vec::new()),
+        Some(v) => v
+            .as_array()
+            .with_context(|| format!("{what} must be an array of strings"))?
+            .iter()
+            .map(|s| {
+                s.as_str()
+                    .map(str::to_owned)
+                    .with_context(|| format!("{what} must contain only strings"))
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn required_str<'j>(
+    map: &'j serde_json::Map<String, Json>,
+    key: &str,
+    what: &str,
+) -> Result<&'j str> {
+    map.get(key)
+        .and_then(Json::as_str)
+        .with_context(|| format!("{what} needs a string {key:?} field"))
+}
+
+fn type_map(
+    v: Option<&Json>,
+    what: &str,
+) -> Result<BTreeMap<String, acetone_core::model::schema::PropertyType>> {
+    let mut out = BTreeMap::new();
+    if let Some(v) = v {
+        for (property, ty) in obj(v, &format!("{what}.types"))? {
+            let name = ty
+                .as_str()
+                .with_context(|| format!("{what}.types values must be type-name strings"))?;
+            let parsed = acetone_core::model::schema::PropertyType::parse(name)
+                .with_context(|| format!("{what}.types[{property:?}]"))?;
+            out.insert(property.clone(), parsed);
+        }
+    }
+    Ok(out)
+}
+
+/// The entries of a schema document, the shape `schema --json` prints.
+pub(crate) fn decode_schema(doc: &Json) -> Result<Vec<acetone_core::model::schema::SchemaEntry>> {
+    use acetone_core::model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+
+    let root = obj(doc, "the schema document")?;
     check_keys(
         root,
         &["labels", "relationship_types", "indexes"],
@@ -1645,6 +1652,25 @@ pub(crate) fn schema_apply_core(
             }
         }
     }
+    Ok(desired)
+}
+
+/// Parse, diff and (unless `dry_run`) apply a schema document against `repo`'s
+/// workspace, emitting each plan line through `on_plan` — the CLI prints them,
+/// the daemon streams them as advisories. One logic path for both surfaces
+/// (acetone-pz0k.3): `text` is the document (from a file, stdin, or streamed
+/// chunk frames) and the repository is already opened and graph-selected.
+pub(crate) fn schema_apply_core(
+    repo: &Repository,
+    text: &str,
+    dry_run: bool,
+    mut on_plan: impl FnMut(String),
+) -> Result<SchemaApplyOutcome> {
+    use acetone_core::model::schema::SchemaEntry;
+
+    let doc: Json = parse_refusing_duplicate_keys(text).context("parsing the schema document")?;
+
+    let desired = decode_schema(&doc)?;
 
     // --- diff against the current schema ---
     let snapshot = repo.workspace_snapshot()?;
@@ -2419,27 +2445,67 @@ fn node_to_json(key: &NodeKey, record: &NodeRecord) -> Json {
 fn put_edge(
     repo_path: &Path,
     graph: Option<&str>,
-    src_label: &str,
-    src_key: &str,
+    (src_label, src_key): (&str, &str),
     rtype: &str,
-    dst_label: &str,
-    dst_key: &str,
+    (dst_label, dst_key): (&str, &str),
+    disc: Option<&str>,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
+    // Everything below is read from the workspace this transaction locked.
+    let mut txn = repo.begin_write()?;
     let src = single_key(&repo, src_label, src_key)?;
     let dst = single_key(&repo, dst_label, dst_key)?;
-    let edge_key = EdgeKey::new(src, rtype, dst, Value::Null).context("building edge key")?;
+    let disc = edge_discriminator(&repo, rtype, disc)?;
+    let edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
-    let mut txn = repo.begin_write()?;
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
-    outln!(
-        "put edge {} -{}-> {}",
-        format_node_key(edge_key.src()),
-        format_label(edge_key.rtype()),
-        format_node_key(edge_key.dst()),
-    );
+    outln!("put edge {}", format_edge_key(&edge_key));
     Ok(())
+}
+
+/// The discriminator of a relationship of type `rtype`, by the rule Cypher and
+/// `import` follow (spec §2): a type that declares one needs a value, and no
+/// other type takes one.
+fn edge_discriminator(repo: &Repository, rtype: &str, given: Option<&str>) -> Result<Value> {
+    use acetone_core::model::schema::{PropertyType, SchemaEntry};
+    let def = repo
+        .workspace_snapshot()?
+        .schema_entries()?
+        .into_iter()
+        .find_map(|entry| match entry {
+            SchemaEntry::RelType { name, def } if name == rtype => Some(def),
+            _ => None,
+        });
+    let declared = def
+        .as_ref()
+        .and_then(|def| Some((def.discriminator()?, def)));
+    let ((name, def), given) = match (declared, given) {
+        (None, None) => return Ok(Value::Null),
+        (None, Some(_)) => bail!(
+            "relationship type {rtype:?} declares no discriminator, so its relationships \
+             cannot carry one: declare one with `schema apply`, or leave out --disc"
+        ),
+        (Some((name, _)), None) => bail!(
+            "relationship type {rtype:?} declares discriminator property {name:?}: give \
+             its value with --disc"
+        ),
+        (Some(declared), Some(given)) => (declared, given),
+    };
+    let declared = def.types().get(name).copied();
+    if !matches!(
+        declared,
+        None | Some(
+            PropertyType::Bool | PropertyType::Int | PropertyType::Float | PropertyType::String
+        )
+    ) {
+        bail!(
+            "discriminator property {name:?} of relationship type {rtype:?} is declared \
+             with a type that cannot form relationship identity: discriminators must be \
+             boolean, integer, float or string"
+        );
+    }
+    parse_value(given, declared).with_context(|| format!("reading the discriminator {name:?}"))
 }
 
 fn list_nodes(

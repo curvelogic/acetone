@@ -312,6 +312,23 @@ fine.)
   row, and also holds the key of each node that lacks a required property until
   the source ends.
 
+- **Breaking: a whole-graph export describes itself** (ADR-0111,
+  acetone-6g5.9). `export --out <dir>` also writes `acetone-export.json`, with
+  the schema and the meaning of each table's columns, and `acetone import <dir>`
+  rebuilds the graph from it in one commit, to identical map roots from JSON or
+  NDJSON. An export now takes composite endpoint keys, types that connect
+  several pairs of labels (a table for each pair, in
+  `relationships/<type>/<from>/`), and properties named `src`, `dst` or `disc`.
+  It refuses a node whose label is not declared, or whose key has the wrong
+  number of values, which it wrote with key values missing.
+  Secondary labels, which it left out in silence, are in a `labels` column, and
+  `import --label` reads that with `--labels <FIELD>`. **What to do:** add
+  `--labels labels` where you import such a node table on its own; without it
+  the column becomes a property. Library: `ImportRecord::Node` has `labels` and
+  `ImportOptions` has `schema` (give both an empty list for what they did
+  before), and `acetone_graph::projection` builds the tables. Daemon: `import`
+  takes `labels`, and `table` frames say what `import` has to be told.
+
 - **Breaking: a value has one JSON form** (ADR-0105, acetone-rrbj.3), in
   `query --format json`, the daemon's rows, exports and the change report, and
   import reads it back. Bytes, dates, times, datetimes and durations are
@@ -545,6 +562,15 @@ fine.)
   and `fsck` now share one check that a chunk lies where the tree says, so a
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
+
+- **`put-edge` and `fsck` know about discriminators** (acetone-d5is.16,
+  acetone-d5is.17). `put-edge` stored a relationship without the discriminator
+  its type declares; it now refuses, and takes the value with the new `--disc`.
+  `fsck` reports such relationships already stored, as advisories: a repository
+  that was clean may now have some, and the manual says how to mend them
+  (*Parallel relationships*). The refusal to change a discriminator in use no
+  longer points to `migrate`, which cannot do it. **What to do:** add
+  `--disc <value>` where a script calls `put-edge` for such a type.
 
 - **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
   `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,

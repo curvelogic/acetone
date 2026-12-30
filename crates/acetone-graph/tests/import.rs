@@ -97,12 +97,14 @@ fn opts(branch: Option<&str>) -> ImportOptions {
         provenance: provenance(),
         author: None,
         batch_size: BATCH_SIZE.get(),
+        schema: Vec::new(),
     }
 }
 
 fn node_record(label: &str, props: &[(&str, Value)]) -> ImportRecord {
     ImportRecord::Node {
         label: label.into(),
+        labels: Vec::new(),
         properties: props
             .iter()
             .map(|(k, v)| ((*k).to_owned(), v.clone()))
@@ -373,6 +375,7 @@ fn invalid_provenance_fails_before_staging_leaving_workspace_clean() {
         },
         author: None,
         batch_size: None,
+        schema: Vec::new(),
     };
     assert!(import(&repo, &mut mock, bad).is_err());
     // Workspace untouched, still on the original branch.

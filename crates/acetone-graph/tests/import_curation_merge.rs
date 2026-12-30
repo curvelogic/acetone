@@ -73,6 +73,7 @@ fn import_opts(branch: Option<&str>) -> ImportOptions {
         provenance: provenance(),
         author: None,
         batch_size: None,
+        schema: Vec::new(),
     }
 }
 
@@ -83,6 +84,7 @@ fn host(name: &str, props: &[(&str, &str)]) -> ImportRecord {
     }
     ImportRecord::Node {
         label: "Host".into(),
+        labels: Vec::new(),
         properties,
     }
 }

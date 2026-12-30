@@ -347,7 +347,12 @@ fn a_label_and_a_relationship_type_never_share_a_file() {
     ok(export_to(&repo, &out), "export");
     assert_eq!(
         files(&out),
-        ["nodes/K.csv", "nodes/rel-K.csv", "relationships/K.csv"]
+        [
+            "acetone-export.json",
+            "nodes/K.csv",
+            "nodes/rel-K.csv",
+            "relationships/K.csv"
+        ]
     );
     let read = |name: &str| fs::read_to_string(out.join(name)).expect("read");
     assert_eq!(read("nodes/rel-K.csv"), "id\n1\n");
@@ -394,19 +399,6 @@ fn names_that_some_filesystems_take_for_one_stop_the_export_before_it_writes() {
 }
 
 #[test]
-fn a_composite_key_endpoint_stops_the_export_before_it_writes() {
-    let (_dir, repo, out) = repo_with(&[
-        &["declare-label", "A", "--key", "id"],
-        &["declare-label", "P", "--key", "a", "--key", "b"],
-        &["declare-rel-type", "R"],
-        &["query", "CREATE (:A {id: 1})-[:R]->(:P {a: 1, b: 2})"],
-    ]);
-    let run = export_to(&repo, &out);
-    assert!(!run.status.success());
-    assert!(!out.exists(), "nothing written: {}", stdout(&run));
-}
-
-#[test]
 fn an_export_that_cannot_be_placed_leaves_what_was_there() {
     let (_dir, repo, out) = repo_with(&[
         &["declare-label", "A", "--key", "id"],
@@ -436,6 +428,7 @@ fn an_export_that_cannot_be_placed_leaves_what_was_there() {
     assert_eq!(
         files(&out),
         [
+            "acetone-export.json",
             "nodes/A.csv",
             "nodes/AA.csv",
             "nodes/B.csv",
