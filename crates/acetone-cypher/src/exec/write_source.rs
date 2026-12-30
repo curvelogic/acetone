@@ -1,4 +1,4 @@
-//! What a write statement reads the stored graph through (ADR-0121).
+//! What a write statement reads the stored graph through (ADR-0123).
 
 use std::cell::{Cell, OnceCell};
 use std::ops::ControlFlow;

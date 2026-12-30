@@ -60,4 +60,4 @@ apart, so a composite key or index with one property in each was not used.
   as well. Cypher cannot write such a node, only the library can.
 - A lookup by key that finds nothing still scans the label (until ADR-0120),
   and so does any lookup after the statement's first change. Merging many
-  *new* keys is therefore no faster until ADR-0121.
+  *new* keys is therefore no faster until ADR-0123.

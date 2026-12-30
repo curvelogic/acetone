@@ -1,6 +1,6 @@
 # ADR-0120: A key that no node has
 
-*Status: accepted (Phase 14, `acetone-yljb.7`) · Date: 2026-12-30 · Amends: ADR-0100 · Amended by: ADR-0121 (what a write reads)*
+*Status: accepted (Phase 14, `acetone-yljb.7`) · Date: 2026-12-30 · Amends: ADR-0100 · Amended by: ADR-0123 (what a write reads)*
 
 ## Context
 

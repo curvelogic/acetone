@@ -328,7 +328,7 @@ fine.)
   `GraphSource::nodes_by_key` may give an empty `Some`, for a key that no node
   has; new `GraphSource::has_key`, with a default.
 
-- **A write no longer loads the whole graph** (ADR-0121, acetone-yljb.8,
+- **A write no longer loads the whole graph** (ADR-0123, acetone-yljb.8,
   acetone-yljb.9, acetone-yljb.10). On 200,000 nodes and as many
   relationships, setting a property on one node took 1.7 s and now takes
   0.01 s. Lookups also see what the statement itself has changed, where they

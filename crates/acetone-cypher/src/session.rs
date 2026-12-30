@@ -482,7 +482,7 @@ fn catalogue_and_mode(schema: &[SchemaEntry]) -> (Catalogue, BindMode) {
 
 /// A version resolver whose base reads the store lazily: a
 /// [`StoreBackedSource`] for a read (ADR-0040), a [`WriteSource`] for a write
-/// (ADR-0121). Clause-group `AT <ref>` still materialises a
+/// (ADR-0123). Clause-group `AT <ref>` still materialises a
 /// [`GraphSnapshot`]: a boxed `GraphSource` must own its data, so it cannot
 /// borrow a per-call snapshot.
 struct StoreResolver<'r, 's> {

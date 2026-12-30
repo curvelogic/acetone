@@ -196,7 +196,7 @@ fn a_query_on_a_label_leaves_other_nodes_unread() {
         .expect_err("a query on every node reads them all");
 }
 
-/// A write reads what it touches, and no more (ADR-0121).
+/// A write reads what it touches, and no more (ADR-0123).
 #[test]
 fn a_write_by_key_leaves_other_nodes_unread() {
     let (_d, repo) = repo();
@@ -216,7 +216,7 @@ fn a_write_by_key_leaves_other_nodes_unread() {
 }
 
 /// A read that fails answers as if nothing were there, which a write must not
-/// act on: here that would delete some nodes and create one (ADR-0121).
+/// act on: here that would delete some nodes and create one (ADR-0123).
 #[test]
 fn a_write_whose_read_failed_saves_nothing() {
     let (_d, repo) = repo();
@@ -239,7 +239,7 @@ fn a_write_whose_read_failed_saves_nothing() {
 }
 
 /// Each row of a statement finds its key by a lookup, though the rows before it
-/// have changed nodes: scans would pass the limit here (ADR-0121).
+/// have changed nodes: scans would pass the limit here (ADR-0123).
 #[test]
 fn a_statement_that_merges_many_keys_scans_for_none() {
     let (_d, repo) = repo();

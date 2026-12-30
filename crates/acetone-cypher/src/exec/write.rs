@@ -622,7 +622,7 @@ impl MutableGraph<'_> {
             .filter(|node| !self.deleted_nodes.contains(&node.id))
     }
 
-    /// The answer to a lookup (ADR-0121): what the base found, less the nodes
+    /// The answer to a lookup (ADR-0123): what the base found, less the nodes
     /// changed since, and the changed nodes that match now. In id order, which
     /// is a scan's.
     fn with_changed(&self, in_base: Vec<NodeValue>, changed: BTreeSet<EntityId>) -> Vec<NodeValue> {

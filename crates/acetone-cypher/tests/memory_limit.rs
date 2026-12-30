@@ -452,7 +452,7 @@ fn nested_patterns_count_every_row_in_hand() {
 }
 
 /// A lookup files the nodes the statement has changed by the value looked up
-/// (ADR-0121), and that copy of the values counts from the next clause on.
+/// (ADR-0123), and that copy of the values counts from the next clause on.
 #[test]
 fn the_values_filed_for_a_lookup_are_counted() {
     use acetone_cypher::bind::{BindMode, bind};

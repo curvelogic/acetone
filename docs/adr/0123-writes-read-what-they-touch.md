@@ -1,4 +1,4 @@
-# ADR-0121: Writes read what they touch
+# ADR-0123: Writes read what they touch
 
 *Status: accepted (Phase 14, `acetone-yljb.8`, `.9`, `.10`) · Date: 2026-12-30 · Amends: ADR-0040, ADR-0120*
 

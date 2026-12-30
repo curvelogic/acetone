@@ -1,4 +1,4 @@
-//! Lookups among the nodes a statement has changed (ADR-0121).
+//! Lookups among the nodes a statement has changed (ADR-0123).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
