@@ -79,6 +79,9 @@ canonical tree for its contents
 referencing an absent endpoint.
 A derived index or the reverse edge map disagreeing with its source is an
 error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
+So is a chunk that its version does not anchor (*incomplete anchor tree*): it is
+still there, but a `git gc` could delete it. Run `acetone reindex` for one in the
+workspace, `acetone migrate` for one in a commit.
 The advisory kinds are constraint breaches, nodes that contradict their label's
 key, and "nothing to verify" refs.
 

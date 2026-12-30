@@ -27,8 +27,9 @@ no anchors or cannot be read, when a chunk that has to go is not in them, and by
 
 **The commit's `README.md` no longer gives counts.** It says what the commit is
 and how to read it. Keeping the counts up to date would have meant reading them
-back out of text written for people. `MATCH (n) RETURN count(n)` gives them. `migrate` carries each commit's own text
-over, so old commits keep theirs, and their hashes.
+back out of text written for people. `MATCH (n) RETURN count(n)` gives them.
+`migrate` carries each commit's own text over, so old commits keep theirs, and
+their hashes.
 
 ## Consequences
 
