@@ -35,7 +35,8 @@ earlier than `docs/conformance.md` and gave a different pass rate.
    Whether it writes is read from the parsed query.
 4. **An error when the query runs is compared by class** (`TypeError`,
    `ArgumentError`, `ArithmeticError`), because acetone's run-time errors carry
-   no finer name that matches the TCK's. No error where the TCK demands one is a failure.
+   no finer name that matches the TCK's. No error where the TCK demands one is
+   a failure.
 5. **Giving a different error from the one demanded stays unsupported**, on a
    line of its own. acetone gives no wrong answer there, but it does not match
    the TCK, so it is not a pass.
