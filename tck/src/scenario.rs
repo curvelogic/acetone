@@ -5,6 +5,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use acetone_cypher::exec::Value;
+
 use crate::vocabulary::{ErrorPhase, StepKind, match_step};
 
 #[derive(Debug)]
@@ -74,8 +76,8 @@ pub struct ScenarioPlan {
     pub setup_queries: Vec<String>,
     /// True when the scenario needs a pre-built named fixture graph.
     pub named_graph: Option<String>,
-    /// True when the scenario supplies query parameters.
-    pub has_parameters: bool,
+    /// The query parameters the scenario supplies.
+    pub parameters: std::collections::BTreeMap<String, Value>,
     /// True when the scenario registers stub procedures.
     pub needs_procedures: bool,
     /// The query under test.
@@ -311,7 +313,7 @@ fn reduce_scenario(
         scenario_name: name.to_string(),
         setup_queries: Vec::new(),
         named_graph: None,
-        has_parameters: false,
+        parameters: std::collections::BTreeMap::new(),
         needs_procedures: false,
         query: None,
         expectation: Expectation::None,
@@ -331,7 +333,26 @@ fn reduce_scenario(
             StepKind::EmptyGraph | StepKind::AnyGraph => {}
             StepKind::NamedGraph(graph) => plan.named_graph = Some(graph),
             StepKind::HavingExecuted(query) => plan.setup_queries.push(query),
-            StepKind::Parameters => plan.has_parameters = true,
+            StepKind::Parameters => {
+                for row in step.table.iter().flat_map(|table| &table.rows) {
+                    // Each row is `| <name> | <literal> |`. A row that does
+                    // not parse is a malformed fixture, not a silent skip.
+                    let parameter = match row.as_slice() {
+                        [name, value] => acetone_cypher::parse_literal(value.trim())
+                            .ok()
+                            .map(|value| (name.trim().to_string(), value)),
+                        _ => None,
+                    };
+                    let Some((parameter, value)) = parameter else {
+                        return Err(HarnessError::UnknownStep {
+                            path: path.to_path_buf(),
+                            scenario: name.to_string(),
+                            step: format!("parameter row {row:?}"),
+                        });
+                    };
+                    plan.parameters.insert(parameter, value);
+                }
+            }
             StepKind::ProcedureExists => plan.needs_procedures = true,
             StepKind::ExecutingQuery(query) => plan.query = Some(query),
             // A control query verifies the graph *after* the query under

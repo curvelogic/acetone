@@ -5,14 +5,15 @@
 //! as the TCK's graphs are schema-free. The rules:
 //!
 //! - **Passed**: the rows, side effects and control queries matched, or the
-//!   TCK demanded a compile-time error and acetone gave it. A binder error is
-//!   checked against the error the TCK names. A parse error is not, because
-//!   the parser has no such name to give.
+//!   TCK demanded an error and acetone gave it. A binder error is checked
+//!   against the error the TCK names, and an error when the query runs against
+//!   its class ([`error_class`]). A parse error is checked against neither,
+//!   because the parser has no such name to give.
 //! - **Failed**: acetone disagrees with the TCK. It accepted a query the TCK
 //!   refuses at compile time, refused a query the TCK accepts, or gave a
-//!   wrong result ([`FailureKind`]).
+//!   wrong result, such as no error where one is due ([`FailureKind`]).
 //! - **Unsupported**: acetone declined a construct it does not claim to
-//!   support, refused an invalid query with a different error, or the harness
+//!   support, gave a different error from the one demanded, or the harness
 //!   cannot run the scenario ([`UnsupportedReason`]).
 //!
 //! A refusal counts as a decline only where it names a deferred function or
@@ -23,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use acetone_cypher::bind::{BindError, BindMode, Catalogue, bind};
 use acetone_cypher::exec::value::{EntityId, Value};
 use acetone_cypher::exec::{
-    self, EmptyGraph, ExecError, GraphSource, MemoryGraph, SingleVersion, execute_write,
+    self, ExecError, GraphSource, MemoryGraph, SingleVersion, execute_write,
 };
 use acetone_cypher::lex::{TokenKind, lex};
 
@@ -70,7 +71,8 @@ pub enum FailureKind {
     AcceptedInvalid,
     /// Refused to compile a query the TCK requires to compile.
     RefusedValid,
-    /// Ran a valid query and got the wrong rows, side effects or an error.
+    /// Ran a query and got the wrong rows or side effects, an error where
+    /// none is due, or no error where one is.
     WrongResult,
 }
 
@@ -88,16 +90,68 @@ fn wrong_result(reason: String) -> Verdict {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a scenario counts neither for acetone nor against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UnsupportedReason {
-    /// The harness cannot run or check the scenario, or the executor
-    /// declined it as unsupported.
-    Executor,
-    /// Acetone refuses the query at compile time, as the TCK demands, but
-    /// with a different error from the one the TCK names.
-    CompileClassification,
     /// Acetone refuses syntax or a function it does not claim to support.
     DeferredSyntax,
+    /// Acetone gives an error, as the TCK demands, but not the one it names.
+    DifferentError,
+    /// Acetone compiled the query and then said, when it ran, that it does
+    /// not implement part of it.
+    DeclinedWhenRun,
+    /// Acetone refused one of the scenario's own set-up or control queries.
+    FixtureRefused,
+    /// The scenario registers a procedure of its own, which the harness
+    /// cannot do.
+    StubProcedure,
+    /// The scenario starts from a named graph, which the vendored corpus does
+    /// not include.
+    NamedGraph,
+    /// The harness cannot read the result the scenario expects.
+    UnreadableResult,
+}
+
+impl UnsupportedReason {
+    /// The reason as the conformance statement and the summary name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            UnsupportedReason::DeferredSyntax => "deferred syntax",
+            UnsupportedReason::DifferentError => "different error",
+            UnsupportedReason::DeclinedWhenRun => "declined when run",
+            UnsupportedReason::FixtureRefused => "set-up refused",
+            UnsupportedReason::StubProcedure => "stub procedure",
+            UnsupportedReason::NamedGraph => "named graph",
+            UnsupportedReason::UnreadableResult => "unreadable result",
+        }
+    }
+
+    pub fn meaning(self) -> &'static str {
+        match self {
+            UnsupportedReason::DeferredSyntax => {
+                "acetone refused syntax or a function it does not claim to support"
+            }
+            UnsupportedReason::DifferentError => {
+                "the TCK demands an error, and acetone gave a different one"
+            }
+            UnsupportedReason::DeclinedWhenRun => {
+                "acetone said, when it ran the query, that it does not implement part of it"
+            }
+            UnsupportedReason::FixtureRefused => {
+                "acetone refused one of the scenario's own set-up or control queries"
+            }
+            UnsupportedReason::StubProcedure => {
+                "the scenario registers a procedure of its own, which the harness cannot do"
+            }
+            UnsupportedReason::NamedGraph => {
+                "the scenario starts from a named graph that the vendored corpus does not include"
+            }
+            UnsupportedReason::UnreadableResult => {
+                "the harness cannot read the result the scenario expects"
+            }
+        }
+    }
 }
 
 /// Whether the query uses syntax outside the v0.1 subset: `FOREACH` and the
@@ -191,7 +245,7 @@ fn is_deferred_bind_error(error: &BindError) -> bool {
 pub fn classify(plan: &ScenarioPlan) -> Verdict {
     let Some(query) = &plan.query else {
         // No `When executing query:` step, so nothing to judge.
-        return Verdict::Unsupported(UnsupportedReason::Executor);
+        return Verdict::Unsupported(UnsupportedReason::UnreadableResult);
     };
     // Parse, then bind leniently against an empty catalogue: TCK graphs are
     // schema-free.
@@ -202,12 +256,10 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
             // executor-side procedure infrastructure; the binder refusing
             // the unregistered name is not a defect.
             Err(BindError::ProcedureNotFound { .. }) if plan.needs_procedures => {
-                return Verdict::Unsupported(UnsupportedReason::Executor);
+                return Verdict::Unsupported(UnsupportedReason::StubProcedure);
             }
             Err(e) => FrontEnd::BindRejected(e),
-            Ok(_) => FrontEnd::Accepted {
-                writes: parsed.clauses.iter().any(|clause| clause.is_write()),
-            },
+            Ok(_) => FrontEnd::Accepted,
         },
     };
 
@@ -233,9 +285,7 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
             // delivered one. (The rejection *reason* is not verified —
             // the parser cannot know it.)
             FrontEnd::ParseRejected(_) if error_type == "SyntaxError" => Verdict::Passed,
-            FrontEnd::ParseRejected(_) => {
-                Verdict::Unsupported(UnsupportedReason::CompileClassification)
-            }
+            FrontEnd::ParseRejected(_) => Verdict::Unsupported(UnsupportedReason::DifferentError),
             // The binder rejected: Passed only on a detail-verified match
             // (SyntaxError covers post-parse compile errors in TCK
             // vocabulary; ProcedureError maps to ProcedureNotFound).
@@ -247,12 +297,12 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
                 };
                 match e.tck_detail() {
                     Some(our_detail) if class_matches && our_detail == detail => Verdict::Passed,
-                    _ => Verdict::Unsupported(UnsupportedReason::CompileClassification),
+                    _ => Verdict::Unsupported(UnsupportedReason::DifferentError),
                 }
             }
             // An error when the query runs would not count either: whether
             // one comes depends on the data, and the TCK demands it before.
-            FrontEnd::Accepted { .. } => Verdict::Failed {
+            FrontEnd::Accepted => Verdict::Failed {
                 kind: FailureKind::AcceptedInvalid,
                 reason: format!(
                     "TCK requires {error_type} ({detail}) at compile time, acetone accepted the query"
@@ -279,136 +329,155 @@ pub fn classify(plan: &ScenarioPlan) -> Verdict {
             FrontEnd::ParseRejected(_) | FrontEnd::BindRejected(_) => {
                 Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
             }
-            FrontEnd::Accepted { .. } => Verdict::Unsupported(UnsupportedReason::Executor),
+            FrontEnd::Accepted => run_scenario(plan, query),
         },
         Expectation::Error {
             phase: ErrorPhase::AnyTime,
             ..
         } => match &front_end {
-            // "Any time" allows compile-time rejection, but the TCK still
-            // pins the error class, which we do not verify here.
+            // "Any time" allows a refusal at compile time, but the TCK still
+            // names a class, and the front end's errors have none to compare.
             FrontEnd::ParseRejected(_) | FrontEnd::BindRejected(_) => {
-                Verdict::Unsupported(UnsupportedReason::CompileClassification)
+                Verdict::Unsupported(UnsupportedReason::DifferentError)
             }
-            FrontEnd::Accepted { .. } => Verdict::Unsupported(UnsupportedReason::Executor),
+            FrontEnd::Accepted => run_scenario(plan, query),
         },
-        expectation @ (Expectation::Rows { .. } | Expectation::EmptyResult | Expectation::None) => {
-            match &front_end {
-                FrontEnd::ParseRejected(e) if !uses_deferred_syntax(query) => refused_valid(
-                    format!("TCK requires this query to be valid, parser rejected it: {e}"),
-                ),
-                FrontEnd::BindRejected(e)
-                    if !uses_deferred_syntax(query) && !is_deferred_bind_error(e) =>
-                {
-                    refused_valid(format!(
-                        "TCK requires this query to be valid, binder rejected it: {e}"
-                    ))
-                }
-                FrontEnd::ParseRejected(_) | FrontEnd::BindRejected(_) => {
-                    Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
-                }
-                // Write scenarios (acetone-1h7) run their setup graph and
-                // the query under test in memory, then verify both the
-                // returned rows and the openCypher side effects.
-                FrontEnd::Accepted { writes: true } => fixture_verify(plan, query, expectation),
-                FrontEnd::Accepted { writes: false } => {
-                    execute_and_verify(plan, query, expectation)
-                }
+        Expectation::Rows { .. } | Expectation::EmptyResult | Expectation::None => match &front_end
+        {
+            FrontEnd::ParseRejected(e) if !uses_deferred_syntax(query) => refused_valid(format!(
+                "TCK requires this query to be valid, parser rejected it: {e}"
+            )),
+            FrontEnd::BindRejected(e)
+                if !uses_deferred_syntax(query) && !is_deferred_bind_error(e) =>
+            {
+                refused_valid(format!(
+                    "TCK requires this query to be valid, binder rejected it: {e}"
+                ))
             }
-        }
+            FrontEnd::ParseRejected(_) | FrontEnd::BindRejected(_) => {
+                Verdict::Unsupported(UnsupportedReason::DeferredSyntax)
+            }
+            FrontEnd::Accepted => run_scenario(plan, query),
+        },
     }
 }
 
-/// Execute a front-end-accepted scenario when its fixtures need nothing
-/// the executor lacks (named fixture graphs, parameter tables and stub
-/// procedures need harness plumbing), and verify the result against the
-/// expected table. A read scenario carrying `having executed:` setup or
-/// control queries routes through the same fixture machinery as the
-/// write path (acetone-cbl.2): the setup graph is built statement by
-/// statement, the read runs against it, and the "no side effects"
-/// assertion stays load-bearing.
-fn execute_and_verify(plan: &ScenarioPlan, query: &str, expectation: &Expectation) -> Verdict {
-    let executable = plan.named_graph.is_none() && !plan.has_parameters && !plan.needs_procedures;
-    if !executable {
-        return Verdict::Unsupported(UnsupportedReason::Executor);
-    }
-    if !plan.setup_queries.is_empty() || !plan.controls.is_empty() {
-        return fixture_verify(plan, query, expectation);
-    }
-    let outcome = exec::run_query(query, &EmptyGraph, &std::collections::BTreeMap::new());
-    let result = match outcome {
-        // Feature gaps stay Unsupported; genuine runtime failures on a
-        // scenario the TCK requires to succeed are defects.
-        Err(exec::QueryError::Exec(ExecError::Unsupported { .. })) => {
-            return Verdict::Unsupported(UnsupportedReason::Executor);
-        }
-        Err(e) => {
-            return wrong_result(format!(
-                "TCK requires this query to succeed, execution failed: {e}"
-            ));
-        }
-        Ok(result) => result,
-    };
-    verify_rows(expectation, &result)
-}
-
-/// A write query's execution failure, distinguishing a front-end rejection
-/// (only reachable for setup statements) from an executor error.
-enum WriteRunError {
-    Front,
+/// Why a query did not run to the end.
+enum RunError {
+    /// The parser or the binder refused it.
+    Refused {
+        /// It uses syntax or a function acetone does not claim to support.
+        deferred: bool,
+    },
     Exec(ExecError),
 }
 
 /// Parse, bind (leniently, schema-free like the rest of the TCK backend)
-/// and execute one write statement against `graph`, returning its result
-/// and net changes.
-fn run_write_once(
+/// and execute one statement, a read or a write, against `graph`, returning
+/// its result and net changes.
+fn run_once(
     query: &str,
     graph: &MemoryGraph,
-    params: &std::collections::BTreeMap<String, acetone_cypher::exec::Value>,
-) -> Result<(exec::QueryResult, exec::WriteChanges), WriteRunError> {
-    let parsed = acetone_cypher::parse(query).map_err(|_| WriteRunError::Front)?;
-    let bound = bind(query, &parsed, &Catalogue::empty(), BindMode::Lenient)
-        .map_err(|_| WriteRunError::Front)?;
+    params: &BTreeMap<String, Value>,
+) -> Result<(exec::QueryResult, exec::WriteChanges), RunError> {
+    let parsed = acetone_cypher::parse(query).map_err(|_| RunError::Refused {
+        deferred: uses_deferred_syntax(query),
+    })?;
+    let bound = bind(query, &parsed, &Catalogue::empty(), BindMode::Lenient).map_err(|e| {
+        RunError::Refused {
+            deferred: uses_deferred_syntax(query) || is_deferred_bind_error(&e),
+        }
+    })?;
     let resolver = SingleVersion::new(graph);
-    execute_write(&bound, &resolver, params).map_err(WriteRunError::Exec)
+    execute_write(&bound, &resolver, params).map_err(RunError::Exec)
 }
 
-/// Run a fixture-backed scenario end to end in memory (acetone-1h7 for
-/// writes; acetone-cbl.2 extends it to reads): build the setup graph one
-/// statement at a time, execute the query under test, and verify its
-/// rows, its openCypher side effects (a read must show none) and any
-/// control queries. Fixtures needing a named graph, parameters or stub
-/// procedures remain beyond the harness.
+/// The TCK's name for the class of an error raised when a query runs, or
+/// `None` where the TCK has no such class.
+fn error_class(error: &ExecError) -> Option<&'static str> {
+    match error {
+        ExecError::Type { .. } => Some("TypeError"),
+        ExecError::Overflow { .. } | ExecError::DivisionByZero { .. } => Some("ArithmeticError"),
+        ExecError::InvalidArgument { .. } => Some("ArgumentError"),
+        ExecError::MissingParameter { .. } => Some("ParameterMissing"),
+        ExecError::Unsupported { .. } | ExecError::ResourceExceeded { .. } => None,
+    }
+}
+
+/// The verdict on an error given when a query ran, where the TCK demands one.
+fn verify_error(error_type: &str, error: &ExecError) -> Verdict {
+    if error_class(error) == Some(error_type) {
+        Verdict::Passed
+    } else {
+        Verdict::Unsupported(UnsupportedReason::DifferentError)
+    }
+}
+
+/// The verdict on a query that ran to the end where the TCK demands an error.
+fn no_error(error_type: &str, detail: &str, result: &exec::QueryResult) -> Verdict {
+    wrong_result(format!(
+        "TCK requires {error_type} ({detail}) when the query runs, \
+         acetone gave no error and {} rows",
+        result.rows.len()
+    ))
+}
+
+/// A set-up or control query that acetone did not run says nothing about the
+/// query under test.
+fn fixture_refused(error: &RunError) -> Verdict {
+    Verdict::Unsupported(match error {
+        RunError::Refused { deferred: true } => UnsupportedReason::DeferredSyntax,
+        _ => UnsupportedReason::FixtureRefused,
+    })
+}
+
+/// Run a scenario whose query acetone accepts, end to end in memory: build
+/// the set-up graph one statement at a time, execute the query under test
+/// with the scenario's parameters, and verify its rows or its error, its
+/// openCypher side effects (a read must show none) and any control queries.
 ///
 /// Side effects are read from the *graph delta* (state before the query vs
 /// state after its changes are applied), not from the executor's per-op
 /// counters, because openCypher counts graph-state changes: distinct label
 /// tokens (`CREATE (:L),(:L)` is `+labels 1`), net node identities
 /// (`CREATE (n) DELETE n` is `+nodes 0`) and net property values.
-fn fixture_verify(plan: &ScenarioPlan, query: &str, expectation: &Expectation) -> Verdict {
-    if plan.named_graph.is_some() || plan.has_parameters || plan.needs_procedures {
-        return Verdict::Unsupported(UnsupportedReason::Executor);
+fn run_scenario(plan: &ScenarioPlan, query: &str) -> Verdict {
+    if plan.needs_procedures {
+        return Verdict::Unsupported(UnsupportedReason::StubProcedure);
     }
-    let params = BTreeMap::new();
+    if plan.named_graph.is_some() {
+        return Verdict::Unsupported(UnsupportedReason::NamedGraph);
+    }
     let mut graph = MemoryGraph::new();
-    // A setup statement the front end or executor cannot handle means the
-    // fixture cannot be built — Unsupported, not a defect in the query.
     for setup in &plan.setup_queries {
-        match run_write_once(setup, &graph, &params) {
+        match run_once(setup, &graph, &BTreeMap::new()) {
             Ok((_, changes)) => graph.apply(&changes),
-            Err(_) => return Verdict::Unsupported(UnsupportedReason::Executor),
+            Err(e) => return fixture_refused(&e),
         }
     }
     let before = GraphMetrics::of(&graph);
-    let (result, changes) = match run_write_once(query, &graph, &params) {
+    let outcome = run_once(query, &graph, &plan.parameters);
+    if let Err(RunError::Exec(ExecError::Unsupported { .. })) = outcome {
+        return Verdict::Unsupported(UnsupportedReason::DeclinedWhenRun);
+    }
+    if let Expectation::Error {
+        error_type, detail, ..
+    } = &plan.expectation
+    {
+        return match outcome {
+            Err(RunError::Exec(e)) => verify_error(error_type, &e),
+            Err(RunError::Refused { .. }) => {
+                Verdict::Unsupported(UnsupportedReason::DifferentError)
+            }
+            Ok((result, _)) => no_error(error_type, detail, &result),
+        };
+    }
+    let (result, changes) = match outcome {
         Ok(pair) => pair,
-        Err(WriteRunError::Exec(ExecError::Unsupported { .. })) | Err(WriteRunError::Front) => {
-            return Verdict::Unsupported(UnsupportedReason::Executor);
-        }
-        Err(WriteRunError::Exec(e)) => {
+        Err(RunError::Refused { .. }) => unreachable!("the caller has parsed and bound it"),
+        Err(RunError::Exec(e)) => {
             return wrong_result(format!(
-                "TCK requires this write to succeed, execution failed: {e}"
+                "TCK requires this query to succeed, execution failed: {e}"
             ));
         }
     };
@@ -421,30 +490,33 @@ fn fixture_verify(plan: &ScenarioPlan, query: &str, expectation: &Expectation) -
             return wrong_result(reason);
         }
     }
-    let main = verify_rows(expectation, &result);
+    let main = verify_rows(&plan.expectation, &result);
     if main != Verdict::Passed {
         return main;
     }
     // Control queries verify the graph the write left behind: each runs
     // read-only against the post-write state, with its own expectation.
     for check in &plan.controls {
-        if matches!(
-            check.expectation,
-            Expectation::Error { .. } | Expectation::None
-        ) {
-            // No control table the harness models — not verifiable.
-            return Verdict::Unsupported(UnsupportedReason::Executor);
-        }
-        let (control_result, _) = match run_write_once(&check.query, &graph, &params) {
+        let (control_result, _) = match run_once(&check.query, &graph, &plan.parameters) {
             Ok(pair) => pair,
-            Err(WriteRunError::Exec(ExecError::Unsupported { .. })) | Err(WriteRunError::Front) => {
-                return Verdict::Unsupported(UnsupportedReason::Executor);
+            Err(e @ (RunError::Refused { .. } | RunError::Exec(ExecError::Unsupported { .. }))) => {
+                return fixture_refused(&e);
             }
-            Err(WriteRunError::Exec(e)) => {
-                return wrong_result(format!("control query failed to execute: {e}"));
-            }
+            Err(RunError::Exec(e)) => match &check.expectation {
+                Expectation::Error { error_type, .. } => match verify_error(error_type, &e) {
+                    Verdict::Passed => continue,
+                    other => return other,
+                },
+                _ => return wrong_result(format!("control query failed to execute: {e}")),
+            },
         };
-        match verify_rows(&check.expectation, &control_result) {
+        let verdict = match &check.expectation {
+            Expectation::Error {
+                error_type, detail, ..
+            } => no_error(error_type, detail, &control_result),
+            expectation => verify_rows(expectation, &control_result),
+        };
+        match verdict {
             Verdict::Passed => {}
             Verdict::Failed { reason, .. } => {
                 return wrong_result(format!("control query: {reason}"));
@@ -593,38 +665,30 @@ fn verify_rows(expectation: &Expectation, result: &exec::QueryResult) -> Verdict
             rows,
             ordered,
             lists_unordered,
-        } => {
-            if *lists_unordered {
-                // List-order-insensitive comparison is not modelled yet.
-                return Verdict::Unsupported(UnsupportedReason::Executor);
+        } => match expected::parse_table(header, rows, *ordered, *lists_unordered) {
+            Err(expected::ExpectedError::UnsupportedNotation(_)) => {
+                Verdict::Unsupported(UnsupportedReason::UnreadableResult)
             }
-            match expected::parse_table(header, rows, *ordered) {
-                Err(expected::ExpectedError::UnsupportedNotation(_)) => {
-                    Verdict::Unsupported(UnsupportedReason::Executor)
-                }
-                Err(expected::ExpectedError::Malformed(cell)) => {
-                    wrong_result(format!("harness cannot parse expected cell {cell:?}"))
-                }
-                Ok(table) => match expected::compare(&table, result) {
-                    None => Verdict::Passed,
-                    Some(mismatch) => wrong_result(format!("result mismatch: {mismatch}")),
-                },
+            Err(expected::ExpectedError::Malformed(cell)) => {
+                wrong_result(format!("harness cannot parse expected cell {cell:?}"))
             }
+            Ok(table) => match expected::compare(&table, result) {
+                None => Verdict::Passed,
+                Some(mismatch) => wrong_result(format!("result mismatch: {mismatch}")),
+            },
+        },
+        // No outcome to compare rows with: executing without error is all we
+        // can check, which is not verification.
+        Expectation::None | Expectation::Error { .. } => {
+            Verdict::Unsupported(UnsupportedReason::UnreadableResult)
         }
-        // No modelled outcome: executing without error is all we can
-        // check, which is not verification.
-        Expectation::None => Verdict::Unsupported(UnsupportedReason::Executor),
-        Expectation::Error { .. } => unreachable!("handled by caller"),
     }
 }
 
 enum FrontEnd {
     ParseRejected(acetone_cypher::ParseError),
     BindRejected(BindError),
-    Accepted {
-        /// The query has a clause that writes to the graph.
-        writes: bool,
-    },
+    Accepted,
 }
 
 /// Parse statistics over the corpus's queries-under-test: how much of the
@@ -696,7 +760,7 @@ mod tests {
             scenario_name: "test".into(),
             setup_queries: vec![],
             named_graph: None,
-            has_parameters: false,
+            parameters: BTreeMap::new(),
             needs_procedures: false,
             query: Some(query.into()),
             expectation,
@@ -858,7 +922,7 @@ mod tests {
         let verdict = classify(&plan("MATCH (n) RETURN m", compile_error("SyntaxError")));
         assert_eq!(
             verdict,
-            Verdict::Unsupported(UnsupportedReason::CompileClassification)
+            Verdict::Unsupported(UnsupportedReason::DifferentError)
         );
     }
 
@@ -997,5 +1061,110 @@ mod tests {
         ] {
             assert!(!uses_deferred_syntax(ordinary), "{ordinary}");
         }
+    }
+
+    fn runtime_error(error_type: &str) -> Expectation {
+        Expectation::Error {
+            error_type: error_type.into(),
+            phase: ErrorPhase::Runtime,
+            detail: "whatever".into(),
+        }
+    }
+
+    #[test]
+    fn an_error_when_the_query_runs_is_compared_by_class() {
+        let query = "WITH 1 AS x RETURN {a: 1}[x]";
+        let verdict = classify(&plan(query, runtime_error("TypeError")));
+        assert_eq!(verdict, Verdict::Passed);
+        let verdict = classify(&plan(query, runtime_error("ArgumentError")));
+        assert_eq!(
+            verdict,
+            Verdict::Unsupported(UnsupportedReason::DifferentError)
+        );
+        // `range` with a step of zero is a bad argument, not a bad type.
+        let verdict = classify(&plan(
+            "RETURN range(1, 3, 0)",
+            runtime_error("ArgumentError"),
+        ));
+        assert_eq!(verdict, Verdict::Passed);
+        // Arithmetic errors have a class of their own.
+        for query in ["RETURN 1 / 0", "RETURN 9223372036854775807 + 1"] {
+            let verdict = classify(&plan(query, runtime_error("ArithmeticError")));
+            assert_eq!(verdict, Verdict::Passed, "{query}");
+        }
+        // No error at all is a failure.
+        let verdict = classify(&plan("RETURN 1 AS x", runtime_error("TypeError")));
+        assert_eq!(failed_as(&verdict), Some(FailureKind::WrongResult));
+        // An error that depends on the graph needs the set-up run first.
+        let mut p = plan("MATCH (n) RETURN {a: 1}[n.i]", runtime_error("TypeError"));
+        p.setup_queries = vec!["CREATE ({i: 1})".into()];
+        assert_eq!(classify(&p), Verdict::Passed);
+    }
+
+    #[test]
+    fn a_control_query_that_must_fail_is_judged_like_the_main_one() {
+        let verdict = |query: &str, error_type: &str| {
+            let mut p = plan("RETURN 1 AS x", rows(&["x"], &[&["1"]], false));
+            p.controls.push(crate::scenario::ControlCheck {
+                query: query.into(),
+                expectation: runtime_error(error_type),
+            });
+            classify(&p)
+        };
+        let failing = "WITH 1 AS x RETURN {a: 1}[x]";
+        assert_eq!(verdict(failing, "TypeError"), Verdict::Passed);
+        assert_eq!(
+            verdict(failing, "ArgumentError"),
+            Verdict::Unsupported(UnsupportedReason::DifferentError)
+        );
+        let no_error = verdict("RETURN 1 AS x", "TypeError");
+        assert_eq!(failed_as(&no_error), Some(FailureKind::WrongResult));
+    }
+
+    #[test]
+    fn a_query_gets_the_parameters_of_its_scenario() {
+        let mut p = plan("RETURN $list[$i] AS x", rows(&["x"], &[&["'b'"]], false));
+        // Without them the query fails, and that is an error of its own class.
+        assert_eq!(failed_as(&classify(&p)), Some(FailureKind::WrongResult));
+        for (name, literal) in [("list", "['a', 'b']"), ("i", "1")] {
+            let value = acetone_cypher::parse_literal(literal).unwrap();
+            p.parameters.insert(name.into(), value);
+        }
+        assert_eq!(classify(&p), Verdict::Passed);
+        // A control query gets them too.
+        p.controls.push(crate::scenario::ControlCheck {
+            query: "RETURN $i AS i".into(),
+            expectation: rows(&["i"], &[&["1"]], false),
+        });
+        assert_eq!(classify(&p), Verdict::Passed);
+    }
+
+    #[test]
+    fn a_scenario_that_cannot_be_checked_says_why() {
+        let one = || rows(&["x"], &[&["1"]], false);
+        let reason = |p: &ScenarioPlan| match classify(p) {
+            Verdict::Unsupported(reason) => reason,
+            other => panic!("expected an unsupported scenario, got {other:?}"),
+        };
+        let mut p = plan("RETURN 1 AS x", one());
+        p.needs_procedures = true;
+        assert_eq!(reason(&p), UnsupportedReason::StubProcedure);
+        let mut p = plan("RETURN 1 AS x", one());
+        p.named_graph = Some("some-graph".into());
+        assert_eq!(reason(&p), UnsupportedReason::NamedGraph);
+        // A set-up query acetone defers, and one it refuses for another reason.
+        let mut p = plan("RETURN 1 AS x", one());
+        p.setup_queries = vec!["CREATE ({d: date('2026-01-01')})".into()];
+        assert_eq!(reason(&p), UnsupportedReason::DeferredSyntax);
+        p.setup_queries = vec!["CREATE (".into()];
+        assert_eq!(reason(&p), UnsupportedReason::FixtureRefused);
+        let p = plan("RETURN 1 AS x", rows(&["x"], &[&["?"]], false));
+        assert_eq!(reason(&p), UnsupportedReason::UnreadableResult);
+        let mut p = plan(
+            "MATCH (n) WHERE (n)-[:T*]->() RETURN n",
+            rows(&["n"], &[], false),
+        );
+        p.setup_queries = vec!["CREATE ()".into()];
+        assert_eq!(reason(&p), UnsupportedReason::DeclinedWhenRun);
     }
 }
