@@ -266,9 +266,8 @@ To change a discriminator on a type in use, delete its relationships, change
 the declaration with `schema apply`, and re-create them. For a large set,
 export the type as JSON first (`export -f json --edge DEPENDS_ON -o
 deps.json`), edit it, and re-import it with `--disc disc`. Use JSON rather
-than CSV: CSV cannot tell an absent property from an empty string, so a CSV
-round trip turns absent properties into `""` (see
-[Importing data end to end](importing.md)).
+than CSV unless the type declares the types of its properties: a CSV cell is
+text (see [Importing data end to end](importing.md)).
 
 The [CLI reference](../reference/cli.md) documents `schema apply`,
 `import --disc` and the plumbing `put-edge` (which sets no discriminator).

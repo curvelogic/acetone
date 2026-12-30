@@ -280,6 +280,16 @@ fine.)
   reads these kinds of value should read the objects; `docs/protocol.md` lists
   them. Format impact: none. Library: new `acetone_model::json`.
 
+- **Breaking: an empty CSV cell is an absent property** (ADR-0106,
+  acetone-rrbj.4). `import` used to read it as the empty string, or fail where
+  the column is a number. `""` in a cell is the empty string, and `export`
+  writes the two that way, so a sparse CSV with declared types reads back to
+  the same graph. **What to do:** where a source means the empty string, write
+  `""`. The first import of an unchanged file after upgrading drops the empty
+  strings that earlier imports stored. A row with an empty key, or an empty
+  `--disc` cell where the type declares a discriminator, is now refused; both
+  used to be the empty string.
+
 - **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
   NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
   used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to

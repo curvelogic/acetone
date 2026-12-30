@@ -20,6 +20,7 @@ dependencies = [
  "clap",
  "csv",
  "insta",
+ "proptest",
  "rustyline",
  "serde",
  "serde_json",

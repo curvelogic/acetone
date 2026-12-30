@@ -591,6 +591,8 @@ fn to_csv(table: &Table, spreadsheet: bool) -> String {
             .columns
             .iter()
             .map(|col| match row.get(col) {
+                // An empty cell is an absent property, and this is not.
+                Some(Value::String(s)) if s.is_empty() => "\"\"".to_owned(),
                 Some(v @ Value::String(_)) => csv_field(&text_cell(csv_cell(v))),
                 Some(v) => csv_field(&csv_cell(v)),
                 None => String::new(),

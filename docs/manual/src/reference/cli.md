@@ -388,8 +388,8 @@ and the value.
   and a non-null value in every row, and its declared property may not
   also arrive as an ordinary field; a type that declares none refuses
   `--disc`. A discriminator must be a boolean, integer, float or string; an
-  empty string is a value like any other, so a blank `--disc` cell imports
-  as `""` (and two blank rows for one pair are one relationship, the last
+  empty string is a value like any other, written `""` in a CSV cell, where
+  an empty cell is no value (and two such rows for one pair are one relationship, the last
   row winning, as for node rows sharing a key). A refused row fails the
   whole import and leaves the graph as it was.
 - `--branch <BRANCH>` imports onto that branch in isolation, leaving the
@@ -414,7 +414,8 @@ it is a symbolic link, the link is replaced, not the file it points to.
 The line that says what was exported goes to stderr when the table goes to
 stdout.
 
-CSV cells hold the exact text by default. `--spreadsheet` makes a CSV for a
+CSV cells hold the exact text by default. An absent property is an empty
+cell, and the empty string is `""`. `--spreadsheet` makes a CSV for a
 spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or
 `@`) gets a leading apostrophe, so such a file does not import back exactly.
 Open it with the comma as the only separator: a spreadsheet that splits at

@@ -217,8 +217,7 @@ fn json_round_trip_reproduces_identical_map_roots() {
 
 #[test]
 fn csv_round_trip_reproduces_identical_map_roots_for_string_properties() {
-    // CSV cells are untyped; without a typed schema (the CLI cannot declare
-    // property types yet), only string-valued properties round-trip exactly.
+    // CSV cells are text, so without declared types only strings come back.
     let src = tempfile::tempdir().expect("tmp");
     let dst = tempfile::tempdir().expect("tmp");
     let src_repo = src.path().join("repo");

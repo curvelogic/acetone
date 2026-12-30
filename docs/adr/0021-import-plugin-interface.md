@@ -1,6 +1,6 @@
 # ADR-0021: Import plugin interface, provenance and no-op detection
 
-*Status: accepted — ratified by Greg at the Phase 5 boundary (2026-07-09) · Date: 2026-07-08 · Bead: acetone-6g5.1 · Amended by: ADR-0101 (values and their types), ADR-0105 (their JSON form)*
+*Status: accepted — ratified by Greg at the Phase 5 boundary (2026-07-09) · Date: 2026-07-08 · Bead: acetone-6g5.1 · Amended by: ADR-0101 (values and their types), ADR-0105 (their JSON form), ADR-0106 (empty CSV cells)*
 
 > **Phase 5 boundary outcome (2026-07-09).** Placement (extractors in the CLI)
 > accepted. Authoritative-replace accepted for now, with the human-curation
