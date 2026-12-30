@@ -29,8 +29,9 @@ command line's limit stay at 4 GiB.
   all its rows at once. So one that names a node is refused at some 400,000
   matches, and at fewer the more a node holds: about 100,000 for 9 KB of text.
   0.7.0 refused any `MATCH` of over 100,000 rows, but had no limit on memory,
-  so what is refused now and was not then is rows as large as that. A condition in its `WHERE` counts only the rows that pass, and a node with no
-  name in the pattern, as in `MATCH (:N) RETURN count(*)`, holds nothing.
+  so what is refused now and was not then is rows as large as that. With a
+  `WHERE`, only the rows that pass count, and a node with no name in the
+  pattern, as in `MATCH (:N) RETURN count(*)`, holds nothing.
 - A write may save about a quarter of what it can from the command line. The
   `import` verb is not a query and keeps its own bounds.
 - The limit is an estimate, which real memory has been seen to pass by a
