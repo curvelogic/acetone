@@ -99,6 +99,16 @@ fine.)
   `keys::equality_key`, `Snapshot::stored_node_keys` and
   `GraphError::InexactFloat`. Format impact: none.
 
+- **A merge is no longer lost when another worktree of a co-tenant graph
+  checks out the merged branch** (acetone-dxhx.17, ADR-0089). The worktrees
+  share one `HEAD`. If the merge had been settled for the other side, the next
+  write and `commit` in its worktree landed on the merged branch as an ordinary
+  commit, and the merge was dropped without a word. `commit` now refuses.
+  **What to do:** check out the branch the merge began on, in the worktree that
+  moved, then commit.
+  Meanwhile `resolve --all-ours` and `acetone.conflicts` take "ours" from the
+  branch the merge began on, not from the one checked out. Format impact: none.
+
 - **Breaking: an integer and a float compare exactly** (acetone-7qw.18, ADR-0122).
   `9007199254740993 = 9007199254740992.0` was true, because the integer was
   rounded first; it is now false, and `<`, `IN`, `ORDER BY`, `min` and `max`
