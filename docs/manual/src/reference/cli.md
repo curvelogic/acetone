@@ -450,7 +450,8 @@ data as parameters. And the query's rows and values may hold at most 4 GiB at
 once, by acetone's own estimate. A query that fails with `query exceeded the
 memory resource limit` is usually collecting or returning whole nodes where a
 few properties would do, or creating too much in one statement: return less,
-or do it in batches.
+or do it in batches. `acetone serve` allows each query 1 GiB, because several run
+at once.
 
 `--autodeclare` opts this invocation into **relationship-type autodeclare**
 (ADR-0060, off by default): a write may use a relationship type the schema
@@ -482,7 +483,8 @@ frame. Verbs: `query` (read and write), `status`, `schema-apply`,
 `import`, `commit`, `branch`, `checkout`, `merge`, `resolve`, `export`,
 `fsck` and `report`. `--max-concurrent` (default 4) bounds
 simultaneously executing queries — each already carries the CLI's
-per-query budgets; this bounds their sum. **One daemon per worktree**,
+per-query budgets, with 1 GiB of memory where the CLI allows 4; this bounds
+their sum. **One daemon per worktree**,
 enforced by a kernel lock released on process death (ADR-0077): a
 second `serve` on the same worktree is refused at startup, naming the
 running holder. A socket daemon replaces a dead daemon's leftover socket

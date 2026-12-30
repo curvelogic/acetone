@@ -4,7 +4,8 @@
 security-model principles were discussed with Greg in-session 2026-08-06
 and are recorded on `acetone-pz0k`; flagged for Phase 11 boundary review)
 · Date: 2026-08-06 · Bead: acetone-pz0k ·
-Amended by: ADR-0105 (the JSON form of values in rows)*
+Amended by: ADR-0105 (the JSON form of values in rows), ADR-0108 (memory
+per query)*
 
 ## Context
 
@@ -75,8 +76,8 @@ already have as a process, and removes the temptation to add any.*
    process-per-command does — so the worst case at `--max-concurrent`
    is that peak *summed*. The daemon therefore caps result rows at
    **100,000** (well below the library default of 1,000,000) *(ADR-0104:
-   that counts the rows returned; the memory limit of ADR-0087 bounds the
-   rest)*; the host,
+   that counts the rows returned; a memory limit bounds the rest, 1 GiB for
+   each query by ADR-0108)*; the host,
    which owns admission, sets the concurrency. A truly incremental
    (non-materialising) result path is future work if the ceiling binds.
 7. **Lifecycle.** The host starts and stops the daemon. On start: bind

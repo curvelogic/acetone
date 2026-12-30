@@ -287,6 +287,39 @@ fn the_row_cap_counts_what_a_query_returns() {
     assert_eq!(frame["error"]["kind"], "result-too-large", "{frame}");
 }
 
+/// The daemon's limit on what a query holds is lower than the command line's
+/// (ADR-0108). The second list is refused before it is made, so neither query
+/// takes a gigabyte.
+#[test]
+fn a_query_may_hold_less_than_from_the_command_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let mut last_frame = |cypher: &str| {
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": "query", "params": {"cypher": cypher}}),
+        );
+        loop {
+            let frame = read_frame(&mut s);
+            if frame.get("row").is_none() {
+                return frame;
+            }
+        }
+    };
+    let frame = last_frame("WITH range(1, 1000000) AS a RETURN size(a), size(range(1, 1000000))");
+    assert_eq!(frame["ok"]["rows"], 1, "{frame}");
+    let frame = last_frame("WITH range(1, 1500000) AS a RETURN size(a), size(range(1, 10000000))");
+    assert_eq!(frame["error"]["kind"], "exec", "{frame}");
+    let message = frame["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("memory resource limit"), "{message}");
+    // The daemon goes on.
+    let frame = last_frame("RETURN 1");
+    assert_eq!(frame["ok"]["rows"], 1, "{frame}");
+}
+
 #[test]
 fn a_stale_socket_from_a_dead_daemon_is_reclaimed() {
     let dir = tempfile::tempdir().expect("tempdir");

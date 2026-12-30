@@ -68,6 +68,13 @@ fine.)
 
 - **`schema apply` reads at most 16 MiB**, as the daemon already did.
 
+- **One of the daemon's queries may hold 1 GiB** (ADR-0108), where the command
+  line and the library allow 4 GiB, because the daemon runs several at once. A
+  `MATCH` that names a node meets it at some 400,000 matches. **What to do**
+  if a query is refused with `query exceeded the memory resource limit`: match
+  less at a time, give no name to a node that is only counted, write in
+  batches, or run it with `acetone query`.
+
 - **`CALL` works in a query that writes** (acetone-i8z), as in
   `CALL acetone.log() YIELD subject CREATE (:Note {id: subject})`. It used to
   fail with a message about a provider. A procedure reads what is saved, not

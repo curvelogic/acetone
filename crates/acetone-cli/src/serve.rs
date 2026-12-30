@@ -334,6 +334,11 @@ fn drain_grace() -> std::time::Duration {
 /// and its peak is summed across `--max-concurrent` (ADR-0074 §6).
 const DAEMON_MAX_RESULT_ROWS: u64 = 100_000;
 
+/// The most memory one of the daemon's queries may hold: a quarter of the
+/// library default, because `--max-concurrent` of them run at once, four
+/// unless the host says otherwise (ADR-0108).
+const DAEMON_MAX_QUERY_MEMORY: u64 = 1 << 30;
+
 pub fn serve(
     repo_path: &Path,
     socket: &Path,
@@ -913,10 +918,11 @@ fn run_query(
     // long-lived process does not hand back the peak the way
     // process-per-command does; at `--max-concurrent` the worst case is
     // that peak SUMMED. So the daemon caps the rows a query returns well
-    // below the library default (1,000,000). What the query holds on the way
-    // there is bounded by its memory limit (ADR-0074 §6, ADR-0104).
-    let limits =
-        crate::query::cli_limits(timeout_secs).with_max_result_rows(DAEMON_MAX_RESULT_ROWS);
+    // below the library default (1,000,000), and what a query holds on the
+    // way there (ADR-0074 §6, ADR-0104, ADR-0108).
+    let limits = crate::query::cli_limits(timeout_secs)
+        .with_max_result_rows(DAEMON_MAX_RESULT_ROWS)
+        .with_max_memory_bytes(DAEMON_MAX_QUERY_MEMORY);
     // Daemon-only stale-writer-lock recovery (ADR-0074 §8): a write that hit
     // a lock left by a SIGKILLed writer would otherwise crash-loop the daemon
     // — break a dead-pid lock and retry once (the same helper the ref verbs

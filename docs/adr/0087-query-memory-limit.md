@@ -1,7 +1,8 @@
 # ADR-0087: A limit on the memory a query holds, on its text, and on time spent writing
 
 *Status: accepted — agent decision within Phase 14 (ADR-0084), on the
-owner's answer to the 0.8.0 review · Date: 2026-12-29 · Amends ADR-0036*
+owner's answer to the 0.8.0 review · Date: 2026-12-29 · Amends ADR-0036 ·
+Amended by: ADR-0108 (1 GiB in the daemon)*
 
 ## Context
 
