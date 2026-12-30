@@ -325,6 +325,35 @@ fn an_early_condition_raises_no_error() {
     }
 }
 
+/// What a condition had in hand when it failed is no longer counted once its
+/// error has been put aside.
+#[test]
+fn a_failed_condition_leaves_nothing_counted() {
+    let graph = chain(300);
+    let query = "MATCH (n:N), (m:N {i: 1}) \
+                 WHERE all(x IN range(0, 2000 + n.i) WHERE 10 / x > 1) AND m.i < 0 \
+                 RETURN n.i";
+    let limits = QueryLimits::default().with_max_memory_bytes(2_000_000);
+    let result = run_with(query, &graph, limits).0;
+    assert!(result.unwrap_or_else(|e| panic!("{e}")).rows.is_empty());
+}
+
+/// A costly condition is not evaluated for a match that one written before it
+/// has yet to pass.
+#[test]
+fn a_costly_condition_waits_for_those_before_it() {
+    let graph = chain(300);
+    for costly in [
+        "all(x IN range(0, 2000 + n.i) WHERE x >= 0)",
+        "size(range(0, 2000 + n.i)) > 0",
+    ] {
+        let query = format!("MATCH (n:N), (m:N {{i: 1}}) WHERE m.i < 0 AND {costly} RETURN n.i");
+        let (result, work) = run_with(&query, &graph, QueryLimits::default());
+        assert!(result.expect("answers").rows.is_empty(), "{query}");
+        assert!(work < 200_000, "{query}: {work}");
+    }
+}
+
 /// Patterns are matched one inside another, which must not take stack without
 /// bound.
 #[test]

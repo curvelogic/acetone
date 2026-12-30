@@ -420,8 +420,7 @@ mod tests {
             ..QueryLimits::unbounded()
         };
         let gov = Governor::new(limits);
-        // A set may grow up to the cap: pushing into a set of size 0 and 1 is
-        // fine, pushing into a set already at 2 is rejected.
+        // A result may hold as many rows as the cap, and no more.
         assert!(gov.result_rows(2).is_ok());
         assert_eq!(
             limit(gov.result_rows(3).unwrap_err()),

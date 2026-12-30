@@ -175,6 +175,9 @@ fine.)
   `MATCH (a:N), (b:N) WHERE a.x = b.y` no longer holds every pair. A `LIMIT`
   with no `ORDER BY`, `DISTINCT` or aggregate before it ends the match once it
   has its rows, and an error that a later row would have raised is not seen.
+  A condition may now be evaluated before one written to its left, so a query
+  close to a work limit can in a rare case meet it. **What to do:** put the
+  first condition in an earlier `MATCH … WHERE`, or raise the limit.
   Library: `GraphSource` has a new method, `visit_nodes`, with a default.
 
 - **Breaking: the row limit counts only the rows a query returns** (ADR-0101,

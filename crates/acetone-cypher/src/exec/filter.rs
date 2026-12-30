@@ -44,8 +44,8 @@ pub(crate) enum When {
 /// What an early conjunct waits for.
 struct Wait {
     vars: Vec<VarId>,
-    /// Whether it walks patterns or lists, which costs too much to do for
-    /// each step of a match that may come to nothing.
+    /// Whether it walks a pattern or a list, or makes a range, which costs too
+    /// much to do for each step of a match that may come to nothing.
     walks: bool,
 }
 
@@ -101,7 +101,7 @@ impl<'w> Filter<'w> {
             let bit = 1u64 << index;
             let Some(wait) = wait else { continue };
             if (state.settled.holds | state.settled.failed) & bit != 0
-                || (wait.walks && when == When::Bound)
+                || (wait.walks && !self.may_walk(index, state, when))
                 || !wait.vars.iter().all(|var| state.row.contains(*var))
             {
                 continue;
@@ -116,9 +116,24 @@ impl<'w> Filter<'w> {
         Ok(true)
     }
 
+    /// Whether a costly conjunct may be evaluated yet: once a pattern has
+    /// ended, and every conjunct written before it holds. One of those may be
+    /// there to guard it.
+    fn may_walk(&self, index: usize, state: &MatchState, when: When) -> bool {
+        let before = (1u64 << index) - 1;
+        when == When::PatternEnds && state.settled.holds & before == before
+    }
+
     fn holds(&self, index: usize, state: &MatchState, ctx: &EvalCtx) -> Result<bool, ExecError> {
         let conjunct = self.conjuncts[index];
-        Ok(truth(&eval(conjunct, &state.row, ctx)?, conjunct.span())? == Some(true))
+        let mark = ctx.governor.held();
+        let held = eval(conjunct, &state.row, ctx).and_then(|v| truth(&v, conjunct.span()));
+        if held.is_err() {
+            // An evaluation that fails leaves counted what it had in hand, and
+            // the caller may put the error aside and go on.
+            ctx.governor.settle(mark, 0)?;
+        }
+        Ok(held? == Some(true))
     }
 
     /// Whether the `WHERE` holds for a whole match: what [`Self::allows`] did
@@ -174,7 +189,10 @@ fn wait(conjunct: &BoundExpr, clause_vars: &std::collections::HashSet<VarId>) ->
             }
             BoundExpr::HasLabels { subject, .. } => stack.push(subject),
             BoundExpr::Binary { lhs, rhs, .. } => stack.extend([&**lhs, &**rhs]),
-            BoundExpr::Function { args, .. } => stack.extend(args),
+            BoundExpr::Function { def, args, .. } => {
+                wait.walks |= def.name == "range";
+                stack.extend(args);
+            }
             BoundExpr::Aggregate { arg, .. } => stack.extend(arg.as_deref()),
             BoundExpr::ListLiteral { items, .. } => stack.extend(items),
             BoundExpr::MapLiteral { entries, .. } => {

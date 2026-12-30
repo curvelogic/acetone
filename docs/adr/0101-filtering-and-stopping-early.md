@@ -14,8 +14,10 @@ through the daemon, whose limit is 100,000 rows, though it returns one.
 ## Decision
 
 1. **Each condition joined by `AND` applies once the match has bound what it
-   reads.** One that walks a pattern or a list waits for the end of the
-   pattern that binds it, since it can cost more than the steps it saves. Past
+   reads.** One that walks a pattern or a list, or makes a `range()`, waits
+   for the end of the pattern that binds it, and for every condition written
+   before it to hold: it can cost more than the steps it saves, and those
+   before it may be there to guard it. Past
    the first 64 conditions, or for one that reads more than 8 of the clause's
    variables, it waits for the end of the clause.
 2. **An early condition never raises an error.** `WHERE b.ok AND 10 / a.x > 1`
@@ -56,9 +58,9 @@ lower ceiling lowers `--max-concurrent`.
 
 - An error that only a row past a `LIMIT` would raise is not seen, as was so
   already for `UNWIND` before a `LIMIT`.
-- What a query is charged changes, mostly down. A condition that is dear and
-  drops little can cost more than before, as it may be evaluated for a match
-  that another condition or a later step would have dropped.
+- What a query is charged changes, mostly down. A condition can be evaluated
+  for a match that a condition written before it, or a later step, would have
+  dropped. So a query near a limit on work may in a rare case now meet it.
 - `Governor::row` takes no argument, and `GraphSource` has a new method,
   `visit_nodes`, with a default.
 - Load-Bearing Invariants 1 to 5 are untouched: nothing stored changes.
