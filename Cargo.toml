@@ -50,7 +50,8 @@ gix = { version = "0.90", default-features = false, features = [
 # ChunkStore::get — the prolly layer caches and shares chunks without copying.
 # MIT, maintained by the tokio team.
 bytes = "1"
-# tempfile (dev): temporary repositories in tests. MIT/Apache-2.0.
+# tempfile: temporary repositories in tests, and the CLI's staged export
+# (ADR-0102). MIT/Apache-2.0.
 tempfile = "3"
 # insta (dev): snapshot testing for user-facing text — Cypher error messages
 # and CLI help/failure output — so wording changes surface as reviewable diffs
@@ -90,8 +91,10 @@ csv = "1"
 # serde_json: the de-facto JSON parser, for the built-in JSON/NDJSON import
 # extractor (ADR-0021). MIT/Apache-2.0, confined to acetone-cli. Used with its
 # own value model only (no serde derives), so no `serde` derive dependency.
+# `raw_value` keeps a number's text, so import can tell an integer that is too
+# large from a float (ADR-0101).
 serde = "1"
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # sha2: RustCrypto SHA-256, for the git-object-format-independent
 # `Acetone-Source-Hash` import provenance (ADR-0021). MIT/Apache-2.0, confined
 # to acetone-cli.

@@ -36,6 +36,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value as Json, json};
 
 use acetone_core::cypher::exec::value::Value as QueryValue;
+use acetone_core::cypher::exec::{ExecError, ResourceLimit};
 use acetone_core::cypher::session::{Outcome, QueryError, Session};
 use acetone_core::graph::GraphError;
 use acetone_core::graph::lock::{DaemonLock, StaleLockOutcome, break_stale_lock};
@@ -911,9 +912,9 @@ fn run_query(
     // A daemon materialises the whole result before streaming it, and a
     // long-lived process does not hand back the peak the way
     // process-per-command does; at `--max-concurrent` the worst case is
-    // that peak SUMMED. So the daemon caps result rows well below the
-    // library default (1,000,000) — the honest per-query memory ceiling
-    // named in ADR-0074 §6 (PR #259 review, final note).
+    // that peak SUMMED. So the daemon caps the rows a query returns well
+    // below the library default (1,000,000). What the query holds on the way
+    // there is bounded by its memory limit (ADR-0074 §6, ADR-0104).
     let limits =
         crate::query::cli_limits(timeout_secs).with_max_result_rows(DAEMON_MAX_RESULT_ROWS);
     // Daemon-only stale-writer-lock recovery (ADR-0074 §8): a write that hit
@@ -993,6 +994,10 @@ fn run_query(
             let kind = match &e {
                 QueryError::Parse(_) => "parse",
                 QueryError::Bind(_) => "bind",
+                QueryError::Exec(ExecError::ResourceExceeded {
+                    limit: ResourceLimit::ResultRows,
+                    ..
+                }) => "result-too-large",
                 QueryError::Exec(_) => "exec",
                 QueryError::Persist(_) => "persist",
                 // Surface the writer-lock conflict as `locked` — the same
@@ -1206,7 +1211,9 @@ fn run_export(
     request: &Json,
     id: &Json,
 ) -> Result<()> {
-    use crate::export::{Format, edge_table, key_names, node_table, render_table, table_names};
+    use crate::export::{
+        Format, TableKind, edge_table, key_names, node_table, render_table, whole_graph,
+    };
 
     let format = match request.pointer("/params/format").and_then(Json::as_str) {
         None => {
@@ -1244,12 +1251,11 @@ fn run_export(
     let built = (|| -> anyhow::Result<(Vec<(Json, String)>, Json)> {
         let snapshot = repo.workspace_snapshot()?;
         let schema = snapshot.schema_entries()?;
-        let key_names = key_names(&schema);
         let nodes = snapshot.nodes()?;
         let edges = snapshot.edges()?;
         match (label, edge) {
             (Some(label), None) => {
-                let table = node_table(&nodes, &key_names, label);
+                let table = node_table(&nodes, &key_names(&schema), label);
                 let ok = json!({"rows": table.rows.len()});
                 Ok((vec![(Json::Null, render_table(&table, format))], ok))
             }
@@ -1259,27 +1265,21 @@ fn run_export(
                 Ok((vec![(Json::Null, render_table(&table, format))], ok))
             }
             (None, None) => {
-                let (labels, rtypes) = table_names(&schema, &nodes, &edges);
-                let mut tables = Vec::new();
-                for label in &labels {
-                    // Parity includes the refusals (PR #277 review): a peer
-                    // mirroring `--out <dir>` writes `<name>.<ext>`, so a
-                    // name the CLI would refuse to derive a file from is
-                    // refused on the wire too, with per-table export as the
-                    // same escape hatch.
-                    crate::export::safe_filename(label, "", format)?;
-                    let table = node_table(&nodes, &key_names, label);
-                    let announce =
-                        json!({"name": label, "kind": "nodes", "rows": table.rows.len()});
-                    tables.push((announce, render_table(&table, format)));
-                }
-                for rtype in &rtypes {
-                    crate::export::safe_filename(rtype, "rel-", format)?;
-                    let table = edge_table(&edges, rtype)?;
-                    let announce =
-                        json!({"name": rtype, "kind": "edges", "rows": table.rows.len()});
-                    tables.push((announce, render_table(&table, format)));
-                }
+                // The CLI's own plan, refusals included (PR #277 review): a
+                // peer that writes a file for each table must not be given
+                // names that the CLI would not write.
+                let tables: Vec<_> = whole_graph(&nodes, &edges, &schema, format)?
+                    .iter()
+                    .map(|t| {
+                        let kind = match t.kind {
+                            TableKind::Nodes => "nodes",
+                            TableKind::Edges => "edges",
+                        };
+                        let announce =
+                            json!({"name": t.name, "kind": kind, "rows": t.table.rows.len()});
+                        (announce, render_table(&t.table, format))
+                    })
+                    .collect();
                 let ok = json!({"tables": tables.len()});
                 Ok((tables, ok))
             }

@@ -160,6 +160,21 @@ fine.)
   do:** add the value to the `WITH`, or move the test to a `WHERE` before it.
   A long chain of `WITH` clauses also no longer slows down with each clause.
 
+- **Breaking: a number that does not fit is refused, not rounded**
+  (ADR-0101). `import` turned a JSON integer past 64 bits into a rounded
+  float, so two records could become one node; it rounded a large integer in a
+  `float` column, and made `1e999` infinity. Import errors now name the row,
+  the column and the value. JSON's `-0` is now the integer 0. CSV, JSON and
+  the plumbing commands share one table of what each declared type takes, so
+  `put-node`, `put-edge`, `get-node`, `blame` and `rekey` read a value as its
+  property's declared type: `put-node T 007` on a `string` key is now the text
+  `007`, not the number 7. `export --format csv` writes a float with its
+  fraction or exponent, `8.0` and not `8`. **What to do:** quote a large JSON
+  number to import it as text, or write it with an exponent to import a float;
+  declare a property a string to give `put-node` a long number as text.
+  Library: `PropertyType::coerce` is the table, and `SourceExtractor` has two
+  new methods with defaults.
+
 - **A match starts from its cheapest node, and lookups take values from
   earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
   the pattern written from `b`, where it used to read every node. A key or
@@ -180,6 +195,26 @@ fine.)
   size([(n)-->(b) | 1])`, and in a returned expression that also aggregates,
   as in `RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c`. **What to
   do:** project the variable too, here `n`.
+
+- **A `WHERE` applies while its `MATCH` is being searched, and a `LIMIT` stops
+  the search** (ADR-0104, acetone-yljb.4). Each condition joined by `AND`
+  applies as soon as the match has bound what it reads, so
+  `MATCH (a:N), (b:N) WHERE a.x = b.y` no longer holds every pair. A `LIMIT`
+  with no `ORDER BY`, `DISTINCT` or aggregate before it ends the match once it
+  has its rows, and an error that a later row would have raised is not seen.
+  A condition may now be evaluated before one written to its left, so a query
+  close to a work limit can in a rare case meet it. **What to do:** put the
+  first condition in an earlier `MATCH … WHERE`, or raise the limit.
+  Library: `GraphSource` has a new method, `visit_nodes`, with a default.
+
+- **Breaking: the row limit counts only the rows a query returns** (ADR-0104,
+  acetone-yljb.6). It counted every set of rows on the way, so the daemon
+  refused `MATCH (n:N) RETURN count(n)` over 100,000 nodes. The memory limit
+  bounds those rows now. Past its limit the daemon answers with the kind
+  `result-too-large`, not `exec`. **What to do:** a client that looks for
+  `exec` there should look for the new kind; a caller of the library that used
+  `max_result_rows` to bound a query's memory should set `max_memory_bytes`.
+  Library: `Governor::row` takes no argument.
 
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
@@ -224,6 +259,24 @@ fine.)
   tagged `{"$type": …}` objects. The markdown report renders from those fields and no longer
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
+
+- **Breaking: a whole-graph export writes to two directories, all or nothing**
+  (ADR-0102): `nodes/<label>.<ext>` and `relationships/<type>.<ext>`, in place
+  of `<label>.<ext>` and `rel-<type>.<ext>`. A label `rel-K` and a type `K`
+  used to share a file, and the nodes were lost. An export that fails now
+  leaves the directory as it was. Two labels, or two types, that differ only
+  in case, or only in how an accent is encoded, are refused, by the daemon
+  too. A symbolic link at a table's place is replaced, not written through.
+  **What to do:** read the files from their new places, and export the names
+  that are refused one at a time.
+
+- **Breaking: stdout holds data alone** (ADR-0102, acetone-d5is.15).
+  `export` to stdout, and a `query` that writes with `--format json` or
+  `csv`, now print the line about the result (`exported 5 T edge(s)`,
+  `1 node created`) on stderr. A redirected table imports again, and piped
+  JSON parses. **What to do:** a script that reads that line beside data
+  should read stderr. The `table` format of `query` has not changed. A table
+  exported to stdout also keeps the spaces and blank cells at its end.
 
 - **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
   NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
@@ -551,6 +604,13 @@ fine.)
   spaces first, as git does.
 - **`serve --help` lists every verb.** It now names `schema`, `discard`
   and `report`.
+- **An interrupted merge can no longer be committed as ordinary work**
+  (ADR-0103). A clean merge killed halfway left the merged graph as
+  uncommitted changes, and the next `commit` recorded it without the other
+  side as a parent. That commit is now refused, and merging again finishes the
+  merge. `status` says when a checkout or merge was interrupted and what to do;
+  its JSON form, which the daemon shares, gains `workspace_commit`.
+  Library: new `Repository::workspace_commit`.
 - **An interrupted `merge --abort` can no longer turn the next commit
   into a spurious merge.** The abort cleared the merge head last, so a
   crash between its two steps left the branch tip under a live merge

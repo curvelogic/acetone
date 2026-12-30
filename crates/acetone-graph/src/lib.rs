@@ -44,7 +44,7 @@ pub use error::GraphError;
 pub use fsck::{Finding, FindingKind, FsckReport, MapId, Origin, Severity, check as fsck};
 pub use import::{
     EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,
-    SourceExtractor, run as import,
+    SourceExtractor, SourceField, run as import,
 };
 pub use lock::WriteLock;
 pub use migrate::{

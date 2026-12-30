@@ -4,6 +4,7 @@
 //! node's identity, so traversal order is deliberately not load-bearing.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::ControlFlow;
 
 use crate::ast::QuantifierKind;
 use crate::ast::{BinaryOp, Literal, UnaryOp};
@@ -55,7 +56,7 @@ pub enum ExecError {
 pub enum ResourceLimit {
     /// The canonical deterministic work-unit odometer.
     WorkUnits,
-    /// The size of a single materialised result-row set.
+    /// The number of rows a query returns.
     ResultRows,
     /// Cumulative variable-length / expansion hops.
     ExpansionSteps,
@@ -315,15 +316,63 @@ impl ScanCache {
             return std::rc::Rc::clone(hit);
         }
         let nodes = std::rc::Rc::new(graph.nodes_by_labels(labels));
+        self.keep_scan(key, &nodes, governor);
+        nodes
+    }
+
+    fn keep_scan(
+        &self,
+        key: Vec<String>,
+        nodes: &std::rc::Rc<Vec<NodeValue>>,
+        governor: &super::governor::Governor,
+    ) {
         if retention_fits_scan(self.label_nodes.get(), nodes.len())
             && self.admit(nodes.iter().map(NodeValue::held_bytes).sum(), governor)
         {
             self.label_nodes.set(self.label_nodes.get() + nodes.len());
             self.by_labels
                 .borrow_mut()
-                .insert(key, std::rc::Rc::clone(&nodes));
+                .insert(key, std::rc::Rc::clone(nodes));
         }
-        nodes
+    }
+
+    /// As [`Self::nodes_by_labels`], but each node goes to `f` as it is read,
+    /// and nothing past the one where `f` stops is read. A scan that gets to
+    /// the end is kept like any other.
+    pub(crate) fn visit_by_labels(
+        &self,
+        graph: &dyn GraphSource,
+        labels: &[String],
+        governor: &super::governor::Governor,
+        f: &mut dyn FnMut(&NodeValue) -> Result<ControlFlow<()>, ExecError>,
+    ) -> Result<ControlFlow<()>, ExecError> {
+        let mut key: Vec<String> = labels.to_vec();
+        key.sort();
+        key.dedup();
+        let hit = self.by_labels.borrow().get(&key).cloned();
+        if let Some(nodes) = hit {
+            return super::run::each(&nodes, f);
+        }
+        let mut read = Vec::new();
+        let mut fits = true;
+        let mut end = Ok(ControlFlow::Continue(()));
+        graph.visit_nodes(labels, &mut |node| {
+            end = f(&node);
+            if !matches!(end, Ok(ControlFlow::Continue(()))) {
+                return ControlFlow::Break(());
+            }
+            fits = fits && retention_fits_scan(self.label_nodes.get(), read.len() + 1);
+            if fits {
+                read.push(node);
+            } else {
+                read = Vec::new();
+            }
+            ControlFlow::Continue(())
+        });
+        if fits && matches!(end, Ok(ControlFlow::Continue(()))) {
+            self.keep_scan(key, &std::rc::Rc::new(read), governor);
+        }
+        end
     }
 
     /// The expansion of `node` in `direction` under `types`, probed against
@@ -750,25 +799,28 @@ fn eval_node(expr: &BoundExpr, row: &Row, ctx: &EvalCtx) -> Result<Value, ExecEr
             // Enumerate matches with the full MATCH machinery (var-length,
             // path variables, relationship uniqueness within the pattern),
             // anchored on the current row's bindings.
-            let state = crate::exec::run::MatchState {
-                row: row.clone(),
-                used_rels: std::collections::HashSet::new(),
-            };
+            let state = crate::exec::run::MatchState::new(row.clone());
             ctx.governor.hold(state.held_bytes())?;
             let mut items = Vec::new();
-            let conjuncts = crate::bind::hints::conjuncts(where_clause.as_deref());
-            for matched in crate::exec::run::match_path(pattern, &conjuncts, state, ctx)? {
-                if let Some(pred) = where_clause
-                    && truth(&eval(pred, &matched.row, ctx)?, pred.span())? != Some(true)
-                {
-                    continue;
-                }
-                let value = eval_held(map, &matched.row, ctx)?;
-                ensure_nestable(&value, *span)?;
-                // Charge each collected element like other comprehensions.
-                ctx.governor.collection_push(items.len())?;
-                items.push(value);
-            }
+            let filter = crate::exec::filter::Filter::at_the_end(where_clause.as_deref());
+            let _ = crate::exec::run::match_path(
+                pattern,
+                &filter,
+                state,
+                false,
+                ctx,
+                &mut |matched| {
+                    if filter.passes(&matched, ctx)? {
+                        let value = eval_held(map, &matched.row, ctx)?;
+                        ensure_nestable(&value, *span)?;
+                        // Charge each collected element like other
+                        // comprehensions.
+                        ctx.governor.collection_push(items.len())?;
+                        items.push(value);
+                    }
+                    Ok(std::ops::ControlFlow::Continue(()))
+                },
+            )?;
             Ok(Value::List(items))
         }
     }
@@ -1410,6 +1462,34 @@ impl BoundExpr {
 #[cfg(test)]
 mod scan_cache_tests {
     use super::*;
+
+    /// A scan that was cut short is not taken for the whole of one.
+    #[test]
+    fn a_partial_scan_is_not_kept() {
+        let mut graph = crate::exec::source::MemoryGraph::new();
+        for _ in 0..3 {
+            graph.add_node(["N"], BTreeMap::new());
+        }
+        let governor = crate::exec::governor::Governor::new(Default::default());
+        let cache = ScanCache::default();
+        let mut seen = 0;
+        let mut visit = |most: usize| {
+            let flow = cache.visit_by_labels(&graph, &[], &governor, &mut |_| {
+                seen += 1;
+                Ok(if seen == most {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            });
+            assert!(flow.is_ok());
+            cache.by_labels.borrow().len()
+        };
+        assert_eq!(visit(1), 0);
+        assert_eq!(visit(0), 1);
+        assert_eq!(cache.nodes_by_labels(&graph, &[], &governor).len(), 3);
+        assert_eq!(seen, 4);
+    }
 
     #[test]
     fn retention_boundary_is_exact_and_overflow_safe() {

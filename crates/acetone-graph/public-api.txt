@@ -1108,6 +1108,55 @@ impl<T> core::convert::From<T> for acetone_graph::import::ImportRecord
 pub fn acetone_graph::import::ImportRecord::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::import::ImportRecord
 pub type acetone_graph::import::ImportRecord::Output = T
+#[non_exhaustive] pub enum acetone_graph::import::SourceField<'a>
+pub acetone_graph::import::SourceField::Discriminator
+pub acetone_graph::import::SourceField::Property(&'a str)
+pub acetone_graph::import::SourceField::SourceKey(usize)
+pub acetone_graph::import::SourceField::TargetKey(usize)
+impl<'a> core::clone::Clone for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::clone(&self) -> acetone_graph::import::SourceField<'a>
+impl<'a> core::cmp::Eq for acetone_graph::import::SourceField<'a>
+impl<'a> core::cmp::PartialEq for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::eq(&self, &acetone_graph::import::SourceField<'a>) -> bool
+impl<'a> core::fmt::Debug for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::StructuralPartialEq for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Freeze for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Send for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Sync for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Unpin for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::UnsafeUnpin for acetone_graph::import::SourceField<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for acetone_graph::import::SourceField<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for acetone_graph::import::SourceField<'a>
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::import::SourceField<'a> where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::import::SourceField<'a> where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::import::SourceField<'a> where U: core::convert::From<T>
+pub fn acetone_graph::import::SourceField<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::import::SourceField<'a> where U: core::convert::Into<T>
+pub type acetone_graph::import::SourceField<'a>::Error = core::convert::Infallible
+pub fn acetone_graph::import::SourceField<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::import::SourceField<'a> where U: core::convert::TryFrom<T>
+pub type acetone_graph::import::SourceField<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::import::SourceField<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::import::SourceField<'a> where T: core::clone::Clone
+pub type acetone_graph::import::SourceField<'a>::Owned = T
+pub fn acetone_graph::import::SourceField<'a>::clone_into(&self, &mut T)
+pub fn acetone_graph::import::SourceField<'a>::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::import::SourceField<'a> where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::import::SourceField<'a> where T: ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::import::SourceField<'a> where T: ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::import::SourceField<'a> where T: core::clone::Clone
+pub unsafe fn acetone_graph::import::SourceField<'a>::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::import::SourceField<'a>
+pub type acetone_graph::import::SourceField<'a>::Output = T
 pub struct acetone_graph::import::EndpointRef
 pub acetone_graph::import::EndpointRef::key: alloc::vec::Vec<acetone_model::Value>
 pub acetone_graph::import::EndpointRef::label: alloc::string::String
@@ -1233,8 +1282,10 @@ pub struct acetone_graph::import::VecExtractor
 impl acetone_graph::import::VecExtractor
 pub fn acetone_graph::import::VecExtractor::new(impl core::convert::Into<alloc::string::String>, alloc::vec::Vec<acetone_graph::import::ImportRecord>) -> Self
 impl acetone_graph::import::SourceExtractor for acetone_graph::import::VecExtractor
+pub fn acetone_graph::import::VecExtractor::column(&self, acetone_graph::import::SourceField<'_>) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::import::VecExtractor::name(&self) -> &str
 pub fn acetone_graph::import::VecExtractor::next_record(&mut self) -> core::result::Result<core::option::Option<acetone_graph::import::ImportRecord>, acetone_graph::import::ImportError>
+pub fn acetone_graph::import::VecExtractor::position(&self) -> core::option::Option<alloc::string::String>
 impl core::marker::Freeze for acetone_graph::import::VecExtractor
 impl core::marker::Send for acetone_graph::import::VecExtractor
 impl core::marker::Sync for acetone_graph::import::VecExtractor
@@ -1262,11 +1313,15 @@ impl<T> typenum::type_operators::Same for acetone_graph::import::VecExtractor
 pub type acetone_graph::import::VecExtractor::Output = T
 pub const acetone_graph::import::DEFAULT_IMPORT_BATCH: usize
 pub trait acetone_graph::import::SourceExtractor
+pub fn acetone_graph::import::SourceExtractor::column(&self, acetone_graph::import::SourceField<'_>) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::import::SourceExtractor::name(&self) -> &str
 pub fn acetone_graph::import::SourceExtractor::next_record(&mut self) -> core::result::Result<core::option::Option<acetone_graph::import::ImportRecord>, acetone_graph::import::ImportError>
+pub fn acetone_graph::import::SourceExtractor::position(&self) -> core::option::Option<alloc::string::String>
 impl acetone_graph::import::SourceExtractor for acetone_graph::import::VecExtractor
+pub fn acetone_graph::import::VecExtractor::column(&self, acetone_graph::import::SourceField<'_>) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::import::VecExtractor::name(&self) -> &str
 pub fn acetone_graph::import::VecExtractor::next_record(&mut self) -> core::result::Result<core::option::Option<acetone_graph::import::ImportRecord>, acetone_graph::import::ImportError>
+pub fn acetone_graph::import::VecExtractor::position(&self) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::import::run(&acetone_graph::repo::Repository, &mut dyn acetone_graph::import::SourceExtractor, acetone_graph::import::ImportOptions) -> core::result::Result<acetone_graph::import::ImportOutcome, acetone_graph::error::GraphError>
 pub mod acetone_graph::index
 pub struct acetone_graph::index::EntryChange
@@ -2231,6 +2286,7 @@ pub fn acetone_graph::repo::Repository::resolve_commit(&self, &str) -> core::res
 pub fn acetone_graph::repo::Repository::snapshot(&self, &str) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::store(&self) -> &acetone_store::git::GitStore
 pub fn acetone_graph::repo::Repository::tags(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, acetone_store::hash::Hash)>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::workspace_commit(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_manifest(&self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_name(&self) -> &str
 pub fn acetone_graph::repo::Repository::workspace_snapshot(&self) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>
@@ -2277,6 +2333,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::manifest(&self) -> &acetone_model::man
 pub fn acetone_graph::repo::Snapshot<'s>::merge_in_progress(&self) -> bool
 pub fn acetone_graph::repo::Snapshot<'s>::node_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::nodes(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Snapshot<'s>::nodes_in_order(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::out_edges(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::reverse_edge_keys(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::EdgeKey>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
@@ -2923,6 +2980,55 @@ impl<T> core::convert::From<T> for acetone_graph::fsck::Severity
 pub fn acetone_graph::fsck::Severity::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::fsck::Severity
 pub type acetone_graph::fsck::Severity::Output = T
+#[non_exhaustive] pub enum acetone_graph::SourceField<'a>
+pub acetone_graph::SourceField::Discriminator
+pub acetone_graph::SourceField::Property(&'a str)
+pub acetone_graph::SourceField::SourceKey(usize)
+pub acetone_graph::SourceField::TargetKey(usize)
+impl<'a> core::clone::Clone for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::clone(&self) -> acetone_graph::import::SourceField<'a>
+impl<'a> core::cmp::Eq for acetone_graph::import::SourceField<'a>
+impl<'a> core::cmp::PartialEq for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::eq(&self, &acetone_graph::import::SourceField<'a>) -> bool
+impl<'a> core::fmt::Debug for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::StructuralPartialEq for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Freeze for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Send for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Sync for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::Unpin for acetone_graph::import::SourceField<'a>
+impl<'a> core::marker::UnsafeUnpin for acetone_graph::import::SourceField<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for acetone_graph::import::SourceField<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for acetone_graph::import::SourceField<'a>
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::import::SourceField<'a> where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::import::SourceField<'a> where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::import::SourceField<'a> where U: core::convert::From<T>
+pub fn acetone_graph::import::SourceField<'a>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::import::SourceField<'a> where U: core::convert::Into<T>
+pub type acetone_graph::import::SourceField<'a>::Error = core::convert::Infallible
+pub fn acetone_graph::import::SourceField<'a>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::import::SourceField<'a> where U: core::convert::TryFrom<T>
+pub type acetone_graph::import::SourceField<'a>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::import::SourceField<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::import::SourceField<'a> where T: core::clone::Clone
+pub type acetone_graph::import::SourceField<'a>::Owned = T
+pub fn acetone_graph::import::SourceField<'a>::clone_into(&self, &mut T)
+pub fn acetone_graph::import::SourceField<'a>::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::import::SourceField<'a> where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::import::SourceField<'a> where T: ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::import::SourceField<'a> where T: ?core::marker::Sized
+pub fn acetone_graph::import::SourceField<'a>::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::import::SourceField<'a> where T: core::clone::Clone
+pub unsafe fn acetone_graph::import::SourceField<'a>::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::import::SourceField<'a>
+pub fn acetone_graph::import::SourceField<'a>::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::import::SourceField<'a>
+pub type acetone_graph::import::SourceField<'a>::Output = T
 pub struct acetone_graph::EndpointRef
 pub acetone_graph::EndpointRef::key: alloc::vec::Vec<acetone_model::Value>
 pub acetone_graph::EndpointRef::label: alloc::string::String
@@ -3461,6 +3567,7 @@ pub fn acetone_graph::repo::Repository::resolve_commit(&self, &str) -> core::res
 pub fn acetone_graph::repo::Repository::snapshot(&self, &str) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::store(&self) -> &acetone_store::git::GitStore
 pub fn acetone_graph::repo::Repository::tags(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, acetone_store::hash::Hash)>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::workspace_commit(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_manifest(&self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::workspace_name(&self) -> &str
 pub fn acetone_graph::repo::Repository::workspace_snapshot(&self) -> core::result::Result<acetone_graph::repo::Snapshot<'_>, acetone_graph::error::GraphError>
@@ -3507,6 +3614,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::manifest(&self) -> &acetone_model::man
 pub fn acetone_graph::repo::Snapshot<'s>::merge_in_progress(&self) -> bool
 pub fn acetone_graph::repo::Snapshot<'s>::node_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::nodes(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Snapshot<'s>::nodes_in_order(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::out_edges(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::reverse_edge_keys(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::EdgeKey>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
@@ -3620,11 +3728,15 @@ impl acetone_graph::migrate::FormatTransform for acetone_graph::migrate::Rechunk
 pub fn acetone_graph::migrate::Rechunk::describe(&self) -> alloc::string::String
 pub fn acetone_graph::migrate::Rechunk::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub trait acetone_graph::SourceExtractor
+pub fn acetone_graph::SourceExtractor::column(&self, acetone_graph::import::SourceField<'_>) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::SourceExtractor::name(&self) -> &str
 pub fn acetone_graph::SourceExtractor::next_record(&mut self) -> core::result::Result<core::option::Option<acetone_graph::import::ImportRecord>, acetone_graph::import::ImportError>
+pub fn acetone_graph::SourceExtractor::position(&self) -> core::option::Option<alloc::string::String>
 impl acetone_graph::import::SourceExtractor for acetone_graph::import::VecExtractor
+pub fn acetone_graph::import::VecExtractor::column(&self, acetone_graph::import::SourceField<'_>) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::import::VecExtractor::name(&self) -> &str
 pub fn acetone_graph::import::VecExtractor::next_record(&mut self) -> core::result::Result<core::option::Option<acetone_graph::import::ImportRecord>, acetone_graph::import::ImportError>
+pub fn acetone_graph::import::VecExtractor::position(&self) -> core::option::Option<alloc::string::String>
 pub fn acetone_graph::fsck(&acetone_graph::repo::Repository) -> core::result::Result<acetone_graph::fsck::FsckReport, acetone_graph::error::GraphError>
 pub fn acetone_graph::import(&acetone_graph::repo::Repository, &mut dyn acetone_graph::import::SourceExtractor, acetone_graph::import::ImportOptions) -> core::result::Result<acetone_graph::import::ImportOutcome, acetone_graph::error::GraphError>
 pub fn acetone_graph::pending_migration(&acetone_graph::repo::Repository) -> core::result::Result<core::option::Option<acetone_graph::migrate::MigrateJournal>, acetone_graph::error::GraphError>
