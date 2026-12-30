@@ -621,7 +621,8 @@ canonical form. All of those are errors. Declared-constraint breaches, nodes tha
 contradict their label's key, and relationships
 [without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
 their type declares are advisories, and so are
-[integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
+[relationship types that nothing declares](../working/schema-and-indexes.md#a-relationship-type-that-nothing-declares)
+and [integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1
