@@ -196,9 +196,12 @@ fn a_doubling_replace_is_bounded_under_the_defaults() {
 #[test]
 fn a_huge_intermediate_row_set_is_bounded() {
     // A cartesian blow-up whose intermediate set dwarfs the tiny final result:
-    // 51 * 51 = 2601 rows materialised, capped at 100.
+    // 51 * 51 = 2601 rows materialised. The row limit is not what bounds
+    // them, as only one is returned (ADR-0101): memory is, and work.
     let graph = MemoryGraph::new();
-    let limits = QueryLimits::unbounded().with_max_result_rows(100);
+    let limits = QueryLimits::unbounded()
+        .with_max_result_rows(1)
+        .with_max_memory_bytes(100_000);
     let err = run_query_with_limits(
         "UNWIND range(0, 50) AS x UNWIND range(0, 50) AS y RETURN count(*) AS c",
         &graph,
@@ -206,7 +209,7 @@ fn a_huge_intermediate_row_set_is_bounded() {
         &limits,
     )
     .expect_err("a huge intermediate row set must be governed");
-    assert_eq!(resource_limit(err), ResourceLimit::ResultRows);
+    assert_eq!(resource_limit(err), ResourceLimit::MemoryBytes);
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! the ref-resolution plumbing).
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use crate::ast::Direction;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -21,6 +22,17 @@ pub trait GraphSource {
             .into_iter()
             .filter(|node| labels.iter().all(|l| node.labels.contains(l)))
             .collect()
+    }
+
+    /// Hand `f` the nodes of [`Self::nodes_by_labels`], in that order, until
+    /// it breaks. A source that can should read no further than that; the
+    /// default reads them all first.
+    fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
+        for node in self.nodes_by_labels(labels) {
+            if f(node).is_break() {
+                return;
+            }
+        }
     }
 
     /// Nodes an equality on the declared index `index_name` selects for

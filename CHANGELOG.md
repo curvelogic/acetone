@@ -153,6 +153,23 @@ fine.)
   as in `RETURN m.x AS x, size([(n)-->(b) | 1]) + count(*) AS c`. **What to
   do:** project the variable too, here `n`.
 
+- **A `WHERE` applies while its `MATCH` is being searched, and a `LIMIT` stops
+  the search** (ADR-0101, acetone-yljb.4). Each condition joined by `AND`
+  applies as soon as the match has bound what it reads, so
+  `MATCH (a:N), (b:N) WHERE a.x = b.y` no longer holds every pair. A `LIMIT`
+  with no `ORDER BY`, `DISTINCT` or aggregate before it ends the match once it
+  has its rows, and an error that a later row would have raised is not seen.
+  Library: `GraphSource` has a new method, `visit_nodes`, with a default.
+
+- **Breaking: the row limit counts only the rows a query returns** (ADR-0101,
+  acetone-yljb.6). It counted every set of rows on the way, so the daemon
+  refused `MATCH (n:N) RETURN count(n)` over 100,000 nodes. The memory limit
+  bounds those rows now. Past its limit the daemon answers with the kind
+  `result-too-large`, not `exec`. **What to do:** a client that looks for
+  `exec` there should look for the new kind; a caller of the library that used
+  `max_result_rows` to bound a query's memory should set `max_memory_bytes`.
+  Library: `Governor::row` takes no argument.
+
 - **Query text longer than 1 MiB is refused.** Pass bulk data as parameters,
   which the limit does not count.
 

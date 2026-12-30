@@ -4817,13 +4817,18 @@ impl<'s> Snapshot<'s> {
 
     /// All nodes, in key order.
     pub fn nodes(&self) -> Result<Vec<(NodeKey, NodeRecord)>, GraphError> {
-        let root = self.root(&self.manifest.nodes)?;
-        let mut out = Vec::new();
-        for item in acetone_prolly::scan(self.store, &root, ..)? {
+        self.nodes_in_order()?.collect()
+    }
+
+    /// The nodes in key order, each read as it is asked for.
+    pub fn nodes_in_order(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        Ok(self.scan_nodes()?.map(|item| {
             let (key, value) = item?;
-            out.push((NodeKey::decode(&key)?, NodeRecord::decode(&value)?));
-        }
-        Ok(out)
+            Ok((NodeKey::decode(&key)?, NodeRecord::decode(&value)?))
+        }))
     }
 
     /// All edges (from the forward map), in key order.

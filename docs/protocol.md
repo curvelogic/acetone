@@ -340,9 +340,10 @@ typed refusal leaves the connection usable.
 ## Budgets and bounds
 
 Per-query budgets are the CLI's (wall-clock via `--timeout`, the
-governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps result rows at
-100,000 (it materialises results before streaming, and the peak sums
-across `--max-concurrent`, default 4). A separate cap bounds open
+governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps the rows a
+query returns at 100,000 (it materialises results before streaming, and the peak sums
+across `--max-concurrent`, default 4), and answers `result-too-large` past that. Rows
+that a query only passes from clause to clause do not count. A separate cap bounds open
 connections (256, socket transport); on the socket transport,
 a peer that does not [keep up](#keeping-up) is disconnected — the
 stdio transport sets no such limit (the pipe peer is the parent by

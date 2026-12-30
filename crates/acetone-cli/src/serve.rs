@@ -36,6 +36,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value as Json, json};
 
 use acetone_core::cypher::exec::value::Value as QueryValue;
+use acetone_core::cypher::exec::{ExecError, ResourceLimit};
 use acetone_core::cypher::session::{Outcome, QueryError, Session};
 use acetone_core::graph::GraphError;
 use acetone_core::graph::lock::{DaemonLock, StaleLockOutcome, break_stale_lock};
@@ -911,9 +912,9 @@ fn run_query(
     // A daemon materialises the whole result before streaming it, and a
     // long-lived process does not hand back the peak the way
     // process-per-command does; at `--max-concurrent` the worst case is
-    // that peak SUMMED. So the daemon caps result rows well below the
-    // library default (1,000,000) — the honest per-query memory ceiling
-    // named in ADR-0074 §6 (PR #259 review, final note).
+    // that peak SUMMED. So the daemon caps the rows a query returns well
+    // below the library default (1,000,000). What the query holds on the way
+    // there is bounded by its memory limit (ADR-0074 §6, ADR-0101).
     let limits =
         crate::query::cli_limits(timeout_secs).with_max_result_rows(DAEMON_MAX_RESULT_ROWS);
     // Daemon-only stale-writer-lock recovery (ADR-0074 §8): a write that hit
@@ -993,6 +994,10 @@ fn run_query(
             let kind = match &e {
                 QueryError::Parse(_) => "parse",
                 QueryError::Bind(_) => "bind",
+                QueryError::Exec(ExecError::ResourceExceeded {
+                    limit: ResourceLimit::ResultRows,
+                    ..
+                }) => "result-too-large",
                 QueryError::Exec(_) => "exec",
                 QueryError::Persist(_) => "persist",
                 // Surface the writer-lock conflict as `locked` — the same

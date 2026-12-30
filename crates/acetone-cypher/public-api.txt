@@ -3233,6 +3233,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl core::default::Default for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::default() -> acetone_cypher::exec::adapter::GraphSnapshot
 impl core::fmt::Debug for acetone_cypher::exec::adapter::GraphSnapshot
@@ -3486,7 +3487,7 @@ pub fn acetone_cypher::exec::governor::Governor::collection(&self, u64) -> core:
 pub fn acetone_cypher::exec::governor::Governor::collection_push(&self, usize) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::hop(&self) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::new(acetone_cypher::exec::governor::QueryLimits) -> Self
-pub fn acetone_cypher::exec::governor::Governor::row(&self, usize) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
+pub fn acetone_cypher::exec::governor::Governor::row(&self) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::scan(&self, usize) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::work_units(&self) -> u64
 impl !core::marker::Freeze for acetone_cypher::exec::governor::Governor
@@ -3687,6 +3688,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[ace
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::EmptyGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl core::marker::Freeze for acetone_cypher::exec::source::EmptyGraph
 impl core::marker::Send for acetone_cypher::exec::source::EmptyGraph
 impl core::marker::Sync for acetone_cypher::exec::source::EmptyGraph
@@ -3730,6 +3732,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[ac
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::MemoryGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl core::default::Default for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::default() -> acetone_cypher::exec::source::MemoryGraph
 impl core::fmt::Debug for acetone_cypher::exec::source::MemoryGraph
@@ -3829,6 +3832,7 @@ pub fn acetone_cypher::exec::source::GraphSource::nodes_by_key(&self, &str, &[ac
 pub fn acetone_cypher::exec::source::GraphSource::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::GraphSource::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::GraphSource::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::GraphSource::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -3839,6 +3843,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::EmptyGraph
 pub fn acetone_cypher::exec::source::EmptyGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::EmptyGraph::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -3849,6 +3854,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[ace
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::EmptyGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::MemoryGraph::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -3859,6 +3865,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[ac
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::MemoryGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::store_source::StoreBackedSource<'_>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -3869,6 +3876,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::write::MutableGraph<'_>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -3879,6 +3887,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, 
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 pub trait acetone_cypher::exec::source::ProcedureProvider
 pub fn acetone_cypher::exec::source::ProcedureProvider::call(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::result::Result<alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::exec::value::Value>>, alloc::string::String>
 impl acetone_cypher::exec::source::ProcedureProvider for acetone_cypher::exec::source::NoProcedures
@@ -3904,6 +3913,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl<'s> !core::marker::Freeze for acetone_cypher::exec::store_source::StoreBackedSource<'s>
 impl<'s> !core::marker::Send for acetone_cypher::exec::store_source::StoreBackedSource<'s>
 impl<'s> !core::marker::Sync for acetone_cypher::exec::store_source::StoreBackedSource<'s>
@@ -4194,6 +4204,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, 
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl<'a> core::marker::Freeze for acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> !core::marker::Send for acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> !core::marker::Sync for acetone_cypher::exec::write::MutableGraph<'a>
@@ -4599,6 +4610,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[ace
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::EmptyGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl core::marker::Freeze for acetone_cypher::exec::source::EmptyGraph
 impl core::marker::Send for acetone_cypher::exec::source::EmptyGraph
 impl core::marker::Sync for acetone_cypher::exec::source::EmptyGraph
@@ -4630,7 +4642,7 @@ pub fn acetone_cypher::exec::governor::Governor::collection(&self, u64) -> core:
 pub fn acetone_cypher::exec::governor::Governor::collection_push(&self, usize) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::hop(&self) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::new(acetone_cypher::exec::governor::QueryLimits) -> Self
-pub fn acetone_cypher::exec::governor::Governor::row(&self, usize) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
+pub fn acetone_cypher::exec::governor::Governor::row(&self) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::scan(&self, usize) -> core::result::Result<(), acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::governor::Governor::work_units(&self) -> u64
 impl !core::marker::Freeze for acetone_cypher::exec::governor::Governor
@@ -4674,6 +4686,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl core::default::Default for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::default() -> acetone_cypher::exec::adapter::GraphSnapshot
 impl core::fmt::Debug for acetone_cypher::exec::adapter::GraphSnapshot
@@ -4721,6 +4734,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[ac
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::MemoryGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl core::default::Default for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::default() -> acetone_cypher::exec::source::MemoryGraph
 impl core::fmt::Debug for acetone_cypher::exec::source::MemoryGraph
@@ -4781,6 +4795,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, 
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl<'a> core::marker::Freeze for acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> !core::marker::Send for acetone_cypher::exec::write::MutableGraph<'a>
 impl<'a> !core::marker::Sync for acetone_cypher::exec::write::MutableGraph<'a>
@@ -5026,6 +5041,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl<'s> !core::marker::Freeze for acetone_cypher::exec::store_source::StoreBackedSource<'s>
 impl<'s> !core::marker::Send for acetone_cypher::exec::store_source::StoreBackedSource<'s>
 impl<'s> !core::marker::Sync for acetone_cypher::exec::store_source::StoreBackedSource<'s>
@@ -5153,6 +5169,7 @@ pub fn acetone_cypher::exec::GraphSource::nodes_by_key(&self, &str, &[acetone_cy
 pub fn acetone_cypher::exec::GraphSource::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::GraphSource::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::GraphSource::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::GraphSource::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::adapter::GraphSnapshot
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -5163,6 +5180,7 @@ pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_key(&self, &str, &
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::adapter::GraphSnapshot::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::adapter::GraphSnapshot::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::EmptyGraph
 pub fn acetone_cypher::exec::source::EmptyGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::EmptyGraph::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -5173,6 +5191,7 @@ pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_key(&self, &str, &[ace
 pub fn acetone_cypher::exec::source::EmptyGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::EmptyGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::EmptyGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::source::MemoryGraph
 pub fn acetone_cypher::exec::source::MemoryGraph::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::MemoryGraph::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -5183,6 +5202,7 @@ pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_key(&self, &str, &[ac
 pub fn acetone_cypher::exec::source::MemoryGraph::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::source::MemoryGraph::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::source::MemoryGraph::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::store_source::StoreBackedSource<'_>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -5193,6 +5213,7 @@ pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_key(&
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::store_source::StoreBackedSource<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 impl acetone_cypher::exec::source::GraphSource for acetone_cypher::exec::write::MutableGraph<'_>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::all_nodes(&self) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::expand(&self, &acetone_cypher::exec::value::EntityId, acetone_cypher::ast::Direction, &[alloc::string::String]) -> alloc::vec::Vec<(acetone_cypher::exec::value::RelValue, acetone_cypher::exec::value::NodeValue)>
@@ -5203,6 +5224,7 @@ pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_key(&self, &str, 
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::nodes_by_labels(&self, &[alloc::string::String]) -> alloc::vec::Vec<acetone_cypher::exec::value::NodeValue>
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_budget(&self) -> usize
 pub fn acetone_cypher::exec::write::MutableGraph<'_>::seek_count(&self, &acetone_cypher::exec::source::SeekProbe) -> core::option::Option<usize>
+pub fn acetone_cypher::exec::write::MutableGraph<'_>::visit_nodes(&self, &[alloc::string::String], &mut dyn core::ops::function::FnMut(acetone_cypher::exec::value::NodeValue) -> core::ops::control_flow::ControlFlow<()>)
 pub trait acetone_cypher::exec::ProcedureProvider
 pub fn acetone_cypher::exec::ProcedureProvider::call(&self, &str, &[acetone_cypher::exec::value::Value]) -> core::result::Result<alloc::vec::Vec<alloc::vec::Vec<acetone_cypher::exec::value::Value>>, alloc::string::String>
 impl acetone_cypher::exec::source::ProcedureProvider for acetone_cypher::exec::source::NoProcedures
