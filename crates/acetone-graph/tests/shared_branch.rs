@@ -3,7 +3,7 @@
 //! has moved, however that came about.
 
 use acetone_graph::GraphError;
-use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::repo::{InitOptions, Repository, ResolveSide};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
@@ -508,6 +508,111 @@ fn a_co_tenant_graphs_worktrees_share_a_branch_and_cannot_undo_each_other() {
     let tip = commit(&one, "two").expect("commit");
     assert_moved(commit(&two, "three"), Some(base), Some(tip));
     assert_eq!(ids(&one, "main"), ["Int(1)", "Int(2)"]);
+}
+
+/// Two worktrees of one co-tenant graph, whose `HEAD` they share. `main` and
+/// `other` give node 1 the values 1 and 2 for `v`, and `one` has a merge of
+/// `other` into `main` stopped on that conflict. Returns the two, and the tips
+/// of `main` and `other`.
+fn co_tenant_merge(dir: &Path) -> (Repository, Repository, Hash, Hash) {
+    let project = dir.join("project");
+    git(dir, &["init", "-q", "-b", "code", "project"]);
+    let id = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    git(
+        &project,
+        &[&id[..], &["commit", "-q", "--allow-empty", "-m", "code"]].concat(),
+    );
+    let one = Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init");
+    git(&project, &["worktree", "add", "-q", "--detach", "../wt"]);
+    let set = |v: i64| {
+        let mut tx = one.begin_write().expect("begin");
+        tx.put_node(&key(1), &value(v)).expect("put");
+        tx.commit("set", &[], None).expect("commit")
+    };
+    set(0);
+    let two = Repository::open(&dir.join("wt")).expect("open");
+    one.create_branch("other", None).expect("branch");
+    one.checkout_branch("other").expect("checkout");
+    let theirs = set(2);
+    one.checkout_branch("main").expect("checkout");
+    let ours = set(1);
+    one.merge("other", "merge").expect("merge");
+    assert_eq!(one.merge_head().expect("merge head"), Some(theirs));
+    (one, two, ours, theirs)
+}
+
+fn key(id: i64) -> NodeKey {
+    NodeKey::new("N", vec![Value::Int(id)]).expect("key")
+}
+
+fn value(v: i64) -> NodeRecord {
+    NodeRecord::new([], BTreeMap::from([("v".to_owned(), Value::Int(v))]))
+}
+
+/// acetone-dxhx.17: the merge is settled for `other`, so its workspace equals
+/// that branch, and the other worktree checks it out. A commit there would be
+/// an ordinary one on `other`, and would drop the merge.
+#[test]
+fn a_live_merge_outlives_a_checkout_of_the_merged_branch() {
+    for write_first in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (one, two, ours, theirs) = co_tenant_merge(dir.path());
+        one.resolve_all(ResolveSide::Theirs).expect("resolve");
+        two.checkout_branch("other").expect("checkout");
+
+        // The write is saved before the commit, or is part of it.
+        if write_first {
+            put(&one, 2);
+        }
+        let mut tx = one.begin_write().expect("begin");
+        tx.put_node(&key(3), &value(3)).expect("put");
+        let refused = tx.commit("on the wrong branch", &[], None);
+        let refused = refused.expect_err("refused");
+        let advice = refused.to_string();
+        assert!(advice.contains("another worktree"), "{advice}");
+        match refused {
+            GraphError::BranchMoved {
+                name,
+                started_from,
+                tip,
+                ..
+            } => assert_eq!(
+                (name.as_str(), started_from, tip),
+                ("other", Some(ours), Some(theirs))
+            ),
+            other => panic!("expected BranchMoved, got {other:?}"),
+        }
+        assert_eq!(one.merge_head().expect("merge head"), Some(theirs));
+        assert_eq!(two.head_commit().expect("head"), Some(theirs));
+
+        // The advice works, and the merge keeps what was settled.
+        two.checkout_branch("main").expect("back");
+        let merged = commit(&one, "merged").expect("completes");
+        assert_eq!(parents(&one, &merged), [ours, theirs]);
+        assert_eq!(one.merge_head().expect("merge head"), None);
+        let snapshot = one.snapshot("main").expect("snapshot");
+        let settled = snapshot.get_node(&key(1)).expect("read");
+        assert_eq!(settled, Some(value(2)));
+    }
+}
+
+/// `ours` is where the merge began, whatever is checked out meanwhile.
+#[test]
+fn a_conflict_is_settled_for_the_branch_the_merge_began_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (one, two, ours, theirs) = co_tenant_merge(dir.path());
+    two.checkout_branch("other").expect("checkout");
+    assert_eq!(one.merge_ours().expect("ours"), ours);
+    assert_eq!(one.conflicts().expect("conflicts").len(), 1);
+    one.resolve_all(ResolveSide::Ours).expect("resolve");
+    // Settled for `main`, the workspace equals that branch.
+    assert_eq!(one.merge_ours().expect("ours"), ours);
+    let settled = one.workspace_snapshot().expect("snapshot");
+    let settled = settled.get_node(&key(1)).expect("read");
+    assert_eq!(settled, Some(value(1)));
+    two.checkout_branch("main").expect("back");
+    let merged = commit(&one, "merged").expect("completes");
+    assert_eq!(parents(&one, &merged), [ours, theirs]);
 }
 
 /// The start the workspace has on record, not the one worked out for it.

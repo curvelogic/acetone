@@ -707,7 +707,9 @@ impl Repository {
     /// The workspace's manifest blob and what it started from (ADR-0089).
     ///
     /// A workspace equal to the checked-out commit holds no changes, so it
-    /// starts from that commit whatever it recorded. Any other workspace
+    /// starts from that commit whatever it recorded, except in a merge: settled
+    /// for `theirs`, it can equal the tip of the merged branch, which another
+    /// worktree of a co-tenant graph may have checked out. Any other workspace
     /// starts from what it recorded. `None`, not known, comes only from a
     /// stored workspace written before the record existed: `commit` lets that
     /// one through, so nothing else may produce it.
@@ -721,7 +723,15 @@ impl Repository {
         let manifest_hash = self.store.workspace_manifest_hash(&target)?;
         let start = match self.head_commit()? {
             Some(tip) if self.commit_manifest_hash(&tip)? == manifest_hash => {
-                Some(WorkspaceStart::Commit(tip))
+                let merging = match self.merge_head()? {
+                    Some(theirs) => !self.is_merge_committed(&theirs)?,
+                    None => false,
+                };
+                let recorded = match merging {
+                    true => self.store.workspace_start(&target)?,
+                    false => None,
+                };
+                Some(recorded.unwrap_or(WorkspaceStart::Commit(tip)))
             }
             None if is_blank(
                 &self.store,
@@ -922,18 +932,16 @@ impl Repository {
         Ok(self.store.head_commit_id(self.namespace.head_ref())?)
     }
 
-    /// The commit a merge in progress takes as `ours`: the tip of the branch
-    /// it will advance. With `HEAD` detached, the checked-out commit need not
-    /// be that one, so it is the commit the workspace records it started from
-    /// (ADR-0089), and [`GraphError::MergeState`] if it records none.
+    /// The commit a merge in progress takes as `ours`: the one its workspace
+    /// started from (ADR-0089). `HEAD` need not be there: it may be detached,
+    /// or another worktree of a co-tenant graph may have moved it. A workspace
+    /// that records none takes the tip of the checked-out branch, and
+    /// [`GraphError::MergeState`] if there is no branch.
     pub fn merge_ours(&self) -> Result<Hash, GraphError> {
-        if self.current_branch()?.is_none()
-            && let Some(target) = self.workspace_ref_target()?
-            && let Some(WorkspaceStart::Commit(ours)) = self.store.workspace_start(&target)?
-        {
-            return Ok(ours);
+        match self.workspace_state()?.1 {
+            Some(WorkspaceStart::Commit(ours)) => Ok(ours),
+            _ => self.merge_branch_tip(),
         }
-        self.merge_branch_tip()
     }
 
     /// The tip of the branch a merge in progress will advance, for what
@@ -2202,7 +2210,9 @@ impl Repository {
         let theirs = self
             .merge_head()?
             .ok_or(GraphError::MergeState("no merge in progress"))?;
-        let ours = self.merge_branch_tip()?;
+        // Refused with no branch checked out, as the commit will be.
+        self.merge_branch_tip()?;
+        let ours = self.merge_ours()?;
         let source = self.manifest_at_commit(&match side {
             ResolveSide::Ours => ours,
             ResolveSide::Theirs => theirs,
@@ -4637,8 +4647,10 @@ impl<'r> Transaction<'r> {
         self.save_in_place()?;
 
         // Defensive (acetone-mws, m2): a MERGE_HEAD already in the branch tip's
-        // history is stale — a prior completion whose `delete_ref` failed. Do
-        // not add it as a second parent; clear it and commit as an ordinary
+        // history is stale — a prior completion whose `delete_ref` failed. (The
+        // tip is what the workspace started from, or this refused above, and no
+        // merge starts from a commit that has `theirs` already.) Do not add it
+        // as a second parent; clear it and commit as an ordinary
         // single-parent commit.
         let merge_head = match (merge_head, parent) {
             (Some(theirs), Some(tip)) if repo.is_ancestor(&theirs, &tip)? => {
@@ -5786,6 +5798,39 @@ mod tests {
             assert_eq!(repo.merge_head().expect("merge head"), None);
             repo.checkout_branch("main").expect("back");
             repo.merge("third", "m").expect("merge");
+        }
+    }
+
+    /// The merge head of a merge whose commit stopped after it moved the branch
+    /// is cleared by the next commit, an ordinary one: with the write in it, or
+    /// saved before.
+    #[test]
+    fn a_finished_merges_head_is_cleared_by_the_next_commit() {
+        for side in [ResolveSide::Theirs, ResolveSide::Ours] {
+            for save_first in [false, true] {
+                let (_dir, repo, ours, theirs) = conflicted_merge();
+                repo.resolve_all(side).expect("resolve");
+                let tx = repo.begin_write().expect("begin");
+                let merged = tx.commit("merged", &[], None).expect("commit");
+                repo.restart_workspace_at(&ours);
+                repo.store
+                    .write_ref(repo.namespace.merge_head_ref(), None, &theirs)
+                    .expect("stale");
+
+                assert_eq!(repo.merge_ours().expect("ours"), merged);
+                assert!(repo.conflicts().expect("conflicts").is_empty());
+                let mut tx = repo.begin_write().expect("begin");
+                tx.put_node(&node("web9"), &NodeRecord::new([], Default::default()))
+                    .expect("put");
+                if save_first {
+                    tx.save().expect("save");
+                    tx = repo.begin_write().expect("begin");
+                }
+                let next = tx.commit("next", &[], None).expect("commit");
+                let commit = repo.store.read_commit(&next).expect("read");
+                assert_eq!(commit.expect("a commit").parents, [merged]);
+                assert_eq!(repo.merge_head().expect("merge head"), None);
+            }
         }
     }
 

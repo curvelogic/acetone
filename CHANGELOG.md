@@ -89,6 +89,15 @@ fine.)
   `keys::equality_key`, `Snapshot::stored_node_keys` and
   `GraphError::InexactFloat`. Format impact: none.
 
+- **A merge is no longer lost when another worktree of a co-tenant graph
+  checks out the merged branch** (acetone-dxhx.17, ADR-0089). The worktrees
+  share one `HEAD`. If the merge had been settled for the other side, the next
+  write and `commit` in its worktree landed on the merged branch as an ordinary
+  commit, and the merge was dropped without a word. `commit` now refuses, and
+  the merge can be finished once the branch it began on is checked out again.
+  Meanwhile `resolve --all-ours` and `acetone.conflicts` take "ours" from the
+  branch the merge began on, not from the one checked out. Format impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that
