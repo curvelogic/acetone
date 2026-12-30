@@ -66,6 +66,12 @@ pub const MAX_SYMREF_DEPTH: usize = 10;
 /// via [`GitStoreOptions::max_chunk_size`] if a deployment needs more.
 pub const DEFAULT_MAX_CHUNK_SIZE: u64 = 64 * 1024 * 1024;
 
+/// How many times the size cap may be allocated to read one object within it.
+/// A long chain of deltas that are each nearly as large as the largest object
+/// would need more, and is refused: without a bound, a crafted pack could ask
+/// for any amount.
+const LARGE_READ_FACTOR: u64 = 8;
+
 /// How many bytes of chunks a [`GitStore`] keeps in memory once read, unless
 /// [`GitStore::remembering_reads`] says otherwise: room for the upper levels of
 /// every map of a large graph, and for the leaves in use.
@@ -96,8 +102,8 @@ pub struct GitStoreOptions {
     /// Hard cap in bytes on any single object read or written; see
     /// [`DEFAULT_MAX_CHUNK_SIZE`]. Enforced by [`ChunkStore::put`] and on
     /// every read path: against the object header before a commit, tree or tag
-    /// is read, and on the bytes of a chunk. Reading a chunk never allocates
-    /// more than gix allows an untrusted repository (16 MiB), whatever this is.
+    /// is read, and on the bytes of a chunk. A chunk over the cap is refused
+    /// before more than 16 MiB is allocated for it, whatever the cap is.
     pub max_chunk_size: u64,
     /// Object format for newly created repositories (ignored on open).
     pub object_format: ObjectFormat,
@@ -166,6 +172,9 @@ pub struct GitStore {
     /// When the pack directory had changed last, the last time a missed lookup
     /// was repeated and missed again; see [`GitStore::look_up`].
     settled: std::cell::Cell<Option<std::time::SystemTime>>,
+    /// The handle that reads objects too large for `repo`, once there is one;
+    /// see [`GitStore::large_objects`].
+    large: std::cell::OnceCell<gix::Repository>,
 }
 
 impl std::fmt::Debug for GitStore {
@@ -279,6 +288,7 @@ impl GitStore {
             read_cache: Some(RefCell::new(ReadCache::new(READ_CACHE_BYTES))),
             packs: Default::default(),
             settled: Default::default(),
+            large: Default::default(),
         })
     }
 
@@ -299,6 +309,7 @@ impl GitStore {
             read_cache: None,
             packs: Default::default(),
             settled: Default::default(),
+            large: Default::default(),
         }
     }
 
@@ -360,16 +371,38 @@ impl GitStore {
         // repository's own config.
         gix::open::Options::isolated()
             .with(gix::sec::Trust::Reduced)
-            .config_overrides([
-                "committer.name=acetone",
-                "committer.email=acetone@acetone.invalid",
-                // Never follow `refs/replace/*`, whatever the repository's own
-                // config says: a read of an object must return that object.
-                // gix does not re-hash what it reads, so `gc` would otherwise
-                // pack the replacement's bytes under the original's id and
-                // then prune the original.
-                "core.useReplaceRefs=false",
-            ])
+            .config_overrides(Self::CONFIG_OVERRIDES)
+    }
+
+    const CONFIG_OVERRIDES: [&'static str; 3] = [
+        "committer.name=acetone",
+        "committer.email=acetone@acetone.invalid",
+        // Never follow `refs/replace/*`, whatever the repository's own
+        // config says: a read of an object must return that object.
+        // gix does not re-hash what it reads, so `gc` would otherwise
+        // pack the replacement's bytes under the original's id and
+        // then prune the original.
+        "core.useReplaceRefs=false",
+    ];
+
+    /// This repository opened with room for the largest object it may hold.
+    ///
+    /// gix allocates at most 16 MiB to read an object of a repository opened
+    /// with reduced trust, which is less than [`DEFAULT_MAX_CHUNK_SIZE`]. For a
+    /// delta it counts the base, the result and every delta on the way
+    /// together, hence [`LARGE_READ_FACTOR`]. Only for an object whose header
+    /// says it is within the cap.
+    fn large_objects(&self) -> Result<&gix::Repository, StoreError> {
+        if let Some(repo) = self.large.get() {
+            return Ok(repo);
+        }
+        let limit = self.max_chunk_size.saturating_mul(LARGE_READ_FACTOR);
+        let limit = format!("gitoxide.objects.allocLimit={}", limit.min(1 << 40));
+        let options = Self::isolated_open_options()
+            .config_overrides(Self::CONFIG_OVERRIDES.into_iter().chain([limit.as_str()]));
+        let repo = gix::open_opts(self.repo.path(), options)
+            .map_err(|e| StoreError::backend("opening repository", e))?;
+        Ok(self.large.get_or_init(|| repo))
     }
 
     /// Walk up from `path` to the nearest enclosing git repository and return
@@ -1683,11 +1716,17 @@ impl GitStore {
         if hash.oid().kind() != self.repo.object_hash() {
             return Ok(None);
         }
-        let found = self.look_up(|| {
-            self.repo
-                .try_find_object(hash.oid())
-                .map_err(|e| StoreError::backend(context, e))
-        })?;
+        let read = self.read_body(&self.repo, hash, context);
+        let found = match read {
+            Err(refused) => match self.find_header(hash) {
+                // Too large for an ordinary read, perhaps, but within the cap.
+                Ok(Some(header)) if header.size() <= self.max_chunk_size => {
+                    self.read_body(self.large_objects()?, hash, context)
+                }
+                _ => Err(refused),
+            },
+            read => read,
+        }?;
         let Some(object) = found else {
             return Ok(None);
         };
@@ -1702,6 +1741,18 @@ impl GitStore {
             }
         }
         Ok(Some(object))
+    }
+
+    fn read_body<'r>(
+        &self,
+        repo: &'r gix::Repository,
+        hash: &Hash,
+        context: &'static str,
+    ) -> Result<Option<gix::Object<'r>>, StoreError> {
+        self.look_up(|| {
+            repo.try_find_object(hash.oid())
+                .map_err(|e| StoreError::backend(context, e))
+        })
     }
 
     /// Check an object header against the size cap and expected kind, then
@@ -1746,7 +1797,9 @@ impl GitStore {
     /// Read a blob with one lookup: its kind and size are checked once it is in
     /// memory. A blob of any size is safe to ask for, because gix refuses to
     /// allocate more than 16 MiB for an object of a repository opened with
-    /// reduced trust. What it refused is then judged by its header.
+    /// reduced trust, and [`GitStore::find_object`] asks for more only once the
+    /// header says the object is within the cap. What was refused is judged by
+    /// its header.
     fn read_blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, StoreError> {
         let check = |kind, size| {
             self.check_kind_and_size(hash, kind, size, gix::object::Kind::Blob, "blob")

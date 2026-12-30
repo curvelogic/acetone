@@ -2,6 +2,13 @@
 
 *Status: accepted (Phase 14, `acetone-yljb.11`) · Date: 2026-12-30*
 
+> *Amended 2026-12-30 (`acetone-yljb.17`), adding to point 3:* 16 MiB is less
+> than the 64 MiB an object may have, and gix counts a delta's base, result and
+> deltas together, so a value over 16 MiB, or over about 8 MiB once packed, was
+> saved and could not be read back. A read that fails is now tried again with
+> room for 8 times the cap, but only once the object's header says it is within
+> the cap. So one crafted object can cost up to 512 MiB while it is read.
+
 ## Context
 
 A map is read from its root down, so every lookup by key reads the same upper

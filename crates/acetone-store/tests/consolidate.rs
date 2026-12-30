@@ -1179,3 +1179,55 @@ fn a_ref_to_a_blob_is_no_obstacle() {
         assert!(store.get(&blob).expect("get").is_some());
     }
 }
+
+/// An object between gix's allocation limit for an untrusted repository
+/// (16 MiB) and the store's cap, and a smaller one whose delta needs more than
+/// that limit to resolve (acetone-yljb.17).
+#[test]
+fn what_the_store_accepts_it_reads_back_however_large() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let noise = |size: usize| -> Vec<u8> {
+        let mut rng = Rng(size as u64);
+        std::iter::repeat_with(|| rng.next().to_le_bytes())
+            .take(size / 8)
+            .flatten()
+            .collect()
+    };
+    let old = noise(9 << 20);
+    let mut new = old.clone();
+    new[4 << 20] ^= 0xff;
+    let stored: Vec<(Hash, Vec<u8>)> = [noise(17 << 20), old, new]
+        .into_iter()
+        .map(|data| (store.put(&data).expect("put"), data))
+        .collect();
+    store
+        .record_base_hints(&[(stored[2].0, stored[1].0)])
+        .expect("record hints");
+    let anchors: Vec<Hash> = stored.iter().map(|(hash, _)| *hash).collect();
+    let mut commit = NewCommit::new(b"large\n", "history\n", "large");
+    commit.anchors = &anchors;
+    let commit = store.create_commit(&commit).expect("commit");
+    store
+        .write_ref("refs/heads/main", None, &commit)
+        .expect("write ref");
+
+    // Which of the three did not read back, and why.
+    let unread = || -> Vec<(usize, String)> {
+        let store = GitStore::open(&repo).expect("open");
+        let read = stored.iter().map(|(hash, data)| match store.get(hash) {
+            Ok(Some(read)) if read[..] == data[..] => None,
+            Ok(_) => Some("missing or different".to_owned()),
+            Err(e) => Some(e.to_string()),
+        });
+        read.enumerate()
+            .filter_map(|(at, why)| Some((at, why?)))
+            .collect()
+    };
+    let loose = unread();
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!(stats.deltas, 1, "{stats:?}");
+    assert_eq!((loose, unread()), (Vec::new(), Vec::new()));
+}
