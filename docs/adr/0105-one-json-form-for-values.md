@@ -48,4 +48,5 @@ show that string.
   `report_version` 2, which takes the tagged non-finite floats too.
 - `acetone-model` depends on `serde_json` and `serde`, which the workspace
   already had, and `serde_json::Value` is in its public API.
+- An absent value and a null one are still alike in a CSV (ADR-0109).
 - When Cypher gains temporal values of its own, their JSON is already settled.

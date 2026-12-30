@@ -1310,7 +1310,7 @@ fn an_empty_discriminator_is_a_value() {
 }
 
 /// A source may pass through states that break a constraint: only the state
-/// it leaves counts (ADR-0107).
+/// it leaves counts (ADR-0110).
 fn a_source_is_judged_by_the_state_it_leaves() {
     let service = |name: &str, ip: Option<&str>, tier: Option<&str>| {
         let mut props = vec![("name", Value::String(name.into()))];

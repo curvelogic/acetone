@@ -279,7 +279,7 @@ fine.)
   exported to stdout also keeps the spaces and blank cells at its end.
 
 - **Breaking: an import is judged by the state its whole source leaves**
-  (ADR-0107, acetone-rrbj.5), so `--batch-size` no longer changes whether a
+  (ADR-0110, acetone-rrbj.5), so `--batch-size` no longer changes whether a
   source passes: rows may swap two unique values, or give a required property
   in a later row for the same key. Rows that repeat a key still pass and the
   last is used, but the summary now counts them, and counts each node and
@@ -306,7 +306,7 @@ fine.)
   reads these kinds of value should read the objects; `docs/protocol.md` lists
   them. Format impact: none. Library: new `acetone_model::json`.
 
-- **Breaking: an empty CSV cell is an absent property** (ADR-0106,
+- **Breaking: an empty CSV cell is an absent property** (ADR-0109,
   acetone-rrbj.4). `import` used to read it as the empty string, or fail where
   the column is a number. `""` in a cell is the empty string, and `export`
   writes the two that way, so a sparse CSV with declared types reads back to

@@ -450,7 +450,7 @@ impl KeyCounter {
 
 /// Pull records, canonicalise and stage them in batches of
 /// `opts.batch_size` (ADR-0062), then check the constraints on the state the
-/// whole source leaves (ADR-0107), so that the size of a batch cannot change
+/// whole source leaves (ADR-0110), so that the size of a batch cannot change
 /// the answer. Referential integrity (dangling edges) is
 /// enforced by each batch's transaction on save (ADR-0028), which is
 /// where the extractor contract — nodes before the edges that reference
@@ -543,7 +543,7 @@ fn stream_batches(
 }
 
 /// Streaming constraint enforcement (ADR-0062). Every record updates the
-/// tracker and nothing is judged until the source ends (ADR-0107), because a
+/// tracker and nothing is judged until the source ends (ADR-0110), because a
 /// later record can put right what an earlier one broke. For existence
 /// (`REQUIRE`) it holds the nodes that lack a property. UNIQUE claims are
 /// tracked compactly: `(label, property)`

@@ -2,7 +2,7 @@
 
 Status: accepted (Phase 9, acetone-6g5.7); **ratified by Greg at the Phase 9 boundary, 2026-07-31**
 
-> *Amended 2026-12-30 (ADR-0107), changing Decision point 4:* constraints are
+> *Amended 2026-12-30 (ADR-0110), changing Decision point 4:* constraints are
 > judged once, when the source ends, so the size of a batch no longer changes
 > the answer. Counting repeated keys adds 16 bytes a record to the memory
 > stated under *Consequences*.

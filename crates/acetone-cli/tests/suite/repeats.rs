@@ -1,5 +1,5 @@
 //! What an import does with a repeated key, column or JSON member, and one
-//! answer whatever the batch size (ADR-0107).
+//! answer whatever the batch size (ADR-0110).
 
 use std::fs;
 use std::path::{Path, PathBuf};
