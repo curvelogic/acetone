@@ -426,3 +426,27 @@ fn an_index_on_very_many_properties_falls_back_to_a_scan() {
         .expect("match");
     assert_eq!(outcome.result().rows.len(), 1);
 }
+
+/// Patterns are matched one inside another, so the rows in hand add up, and
+/// each is counted: for each pattern, one row at its first node, one at its
+/// second and one for the whole.
+#[test]
+fn nested_patterns_count_every_row_in_hand() {
+    let mut graph = MemoryGraph::new();
+    let node = graph.add_node(["N"], BTreeMap::new());
+    for _ in 0..12 {
+        graph.add_rel(&node, "R", &node, BTreeMap::new());
+    }
+    let runs_in = |patterns: usize, bytes: u64| {
+        let nested = vec!["(:N)-->()"; patterns].join(", ");
+        let query = format!(
+            "WITH range(1, 10000) AS xs MATCH {nested} WITH size(xs) AS s LIMIT 1 RETURN s"
+        );
+        let limits = QueryLimits::default().with_max_memory_bytes(bytes);
+        run_query_with_limits(&query, &graph, &BTreeMap::new(), &limits).is_ok()
+    };
+    let row = 960_000;
+    assert!(runs_in(2, 12 * row));
+    assert!(runs_in(12, 42 * row));
+    assert!(!runs_in(12, 36 * row));
+}

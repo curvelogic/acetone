@@ -258,6 +258,35 @@ fn an_over_cap_result_frame_terminates_typed_not_with_a_bare_eof() {
     );
 }
 
+/// The daemon's cap is on the rows a query returns, not on those it goes
+/// through (ADR-0104).
+#[test]
+fn the_row_cap_counts_what_a_query_returns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let mut last_frame = |cypher: &str| {
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": "query", "params": {"cypher": cypher}}),
+        );
+        loop {
+            let frame = read_frame(&mut s);
+            if frame.get("row").is_none() {
+                return frame;
+            }
+        }
+    };
+    let frame = last_frame("UNWIND range(1, 100001) AS x RETURN count(x)");
+    assert_eq!(frame["ok"]["rows"], 1, "{frame}");
+    let frame = last_frame("UNWIND range(1, 100000) AS x RETURN x");
+    assert_eq!(frame["ok"]["rows"], 100_000, "{frame}");
+    let frame = last_frame("UNWIND range(1, 100001) AS x RETURN x");
+    assert_eq!(frame["error"]["kind"], "result-too-large", "{frame}");
+}
+
 #[test]
 fn a_stale_socket_from_a_dead_daemon_is_reclaimed() {
     let dir = tempfile::tempdir().expect("tempdir");

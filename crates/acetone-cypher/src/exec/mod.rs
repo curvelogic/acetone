@@ -5,6 +5,7 @@
 pub mod adapter;
 mod anchor;
 pub mod eval;
+mod filter;
 pub mod functions;
 pub mod governor;
 pub mod run;
@@ -1260,10 +1261,9 @@ mod tests {
     fn unwind_streams_into_a_following_with_limit() {
         // UNWIND materialises only SKIP+LIMIT rows when the next WITH
         // truncates the stream per row (TCK Aggregation3 [2] at full
-        // scale): the row governor must not trip on rows LIMIT would
-        // discard anyway.
+        // scale): no limit may trip on rows LIMIT would discard anyway.
         let tight = QueryLimits {
-            max_result_rows: 50,
+            max_work_units: 1_100,
             ..QueryLimits::default()
         };
         let result = run_query_with_limits(
