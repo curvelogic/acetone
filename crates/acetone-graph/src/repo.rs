@@ -160,7 +160,7 @@ impl Default for InitOptions {
 /// Which side to take when bulk-resolving a merge's conflicts (spec §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveSide {
-    /// The current branch's value (`--all-ours`).
+    /// The value on the branch the merge began on (`--all-ours`).
     Ours,
     /// The merged-in version's value (`--all-theirs`).
     Theirs,
@@ -2196,8 +2196,8 @@ impl Repository {
     }
 
     /// Resolve every cell conflict of a merge in progress by taking each
-    /// conflicted key's value from one side — `ours` (the current branch) or
-    /// `theirs` (`MERGE_HEAD`) — clearing the conflicts map (spec §6,
+    /// conflicted key's value from one side — `ours` (the branch the merge
+    /// began on) or `theirs` (`MERGE_HEAD`) — clearing the conflicts map (spec §6,
     /// `acetone resolve --all-ours|--all-theirs`). Returns the number
     /// resolved. `acetone commit` then completes the merge. Graph-level
     /// violations cannot be picked a side; resolve those by editing the graph
