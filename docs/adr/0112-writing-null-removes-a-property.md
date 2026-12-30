@@ -19,11 +19,14 @@ than the same graph without the property.
 2. **A null for a key property or a declared discriminator is refused**, as
    leaving it out is.
 3. **A stored null reads as absent**: in queries, exports, `REQUIRE`,
-   `UNIQUE`, merges, `rekey` and `rename-rel-type`. In a merge, a side that
-   only stored a null where there was nothing has changed nothing.
+   `UNIQUE`, indexes, merges, `rekey` and `rename-rel-type`. Where both sides
+   of a merge have the record, a side that only stored a null where there was
+   nothing has not changed that property. If the other side deleted the record,
+   it is still a conflict: records are compared as they are stored.
 4. **Stored nulls are not swept up.** `migrate` keeps them, and so does import
    for what its source does not carry. A record loses its nulls when something
-   writes that record again. `get-node`, `list-nodes --json`, `diff` and
+   writes that record again; taking a side of a conflict over a whole record
+   stores that side's as it is, nulls included. `get-node`, `list-nodes --json`, `diff` and
    `report` go by the stored record, so a null can still be seen there.
 5. A null inside a list is a value of the list, and stays.
 

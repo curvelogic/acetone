@@ -16,12 +16,14 @@ use acetone_graph::import::{
 };
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::projection::{edge_tables, node_table};
-use acetone_graph::repo::{InitOptions, RenamePolicy, Repository, WORKTREE_WORKSPACE_REF};
+use acetone_graph::repo::{
+    InitOptions, RenamePolicy, Repository, ResolveSide, WORKTREE_WORKSPACE_REF,
+};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
 use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
 use common::assert_sound;
 use proptest::prelude::*;
@@ -515,6 +517,85 @@ fn rekey_and_rename_read_a_stored_null_as_absent() {
     assert_eq!(merged[0].1, link(Value::Int(2), Value::Int(3)));
     repo.rekey(&node(1), &node(9), "rekey").expect("rekey");
     assert_eq!(held(&repo, 9), props(&[("a", Value::Int(1))]));
+}
+
+/// An index has no entry for a stored null, whether it is built whole or kept
+/// up by a write (Invariant 5).
+#[test]
+fn an_index_leaves_stored_nulls_out() {
+    let (_dir, repo) = repo_with(label(&[], &[]));
+    let stored = [
+        (node(1), record(&[("a", Value::Null), ("b", Value::Int(1))])),
+        (
+            node(2),
+            record(&[("a", Value::Int(2)), ("b", Value::Int(2))]),
+        ),
+        (node(3), record(&[("a", Value::Int(3)), ("b", Value::Null)])),
+    ];
+    store_as_0_7_0(&repo, &stored, &[]);
+    let mut tx = repo.begin_write().expect("begin");
+    for (name, on) in [("one", &["a"][..]), ("two", &["a", "b"])] {
+        let on = on.iter().map(|p| (*p).to_owned()).collect();
+        let def = IndexDef::new("N", on).expect("index");
+        let name = name.to_owned();
+        tx.put_schema(&SchemaEntry::Index { name, def })
+            .expect("declare");
+    }
+    tx.save().expect("save");
+    let indexed = |name: &str| -> Vec<NodeKey> {
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let entries = snapshot.index_entries(name).expect("entries");
+        entries.iter().map(|entry| entry.node().clone()).collect()
+    };
+    let as_a_rebuild = || {
+        let saved = manifest(&repo).indexes;
+        repo.reindex().expect("reindex");
+        assert_eq!(saved, manifest(&repo).indexes);
+    };
+    assert_eq!(indexed("one"), [node(2), node(3)]);
+    assert_eq!(indexed("two"), [node(2)]);
+    as_a_rebuild();
+    // A write over a stored null, and one beside it.
+    put(&repo, 1, &[("a", Value::Int(1)), ("b", Value::Int(1))]);
+    assert_eq!(indexed("one"), [node(1), node(2), node(3)]);
+    assert_eq!(indexed("two"), [node(1), node(2)]);
+    as_a_rebuild();
+}
+
+#[test]
+fn taking_a_side_that_stored_a_null_leaves_the_property_out() {
+    for side in [ResolveSide::Ours, ResolveSide::Theirs] {
+        let (_dir, repo) = repo_with(label(&[], &[]));
+        let given = |value: Value| {
+            let nodes = [
+                (node(1), record(&[("a", value.clone())])),
+                (node(2), record(&[])),
+            ];
+            let link = EdgeRecord::new(props(&[("a", value)]));
+            (nodes, [(edge(1, "R", 2), link)])
+        };
+        let store = |value| {
+            let (nodes, edges) = given(value);
+            store_as_0_7_0(&repo, &nodes, &edges);
+        };
+        store(Value::Int(1));
+        let null_is_ours = matches!(side, ResolveSide::Ours);
+        let (ours, theirs) = if null_is_ours {
+            (Value::Null, Value::Int(3))
+        } else {
+            (Value::Int(3), Value::Null)
+        };
+        let outcome = diverge(&repo, || store(ours), || store(theirs));
+        assert!(
+            matches!(&outcome, MergeOutcome::Conflicts(c) if c.len() == 2),
+            "{outcome:?}"
+        );
+        assert_eq!(repo.resolve_all(side).expect("resolve"), 2);
+        assert_eq!(held(&repo, 1), props(&[]));
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let edges = snapshot.edges().expect("edges");
+        assert_eq!(edges[0].1, EdgeRecord::default());
+    }
 }
 
 /// ADR-0094's rule stands for the nulls that are stored.

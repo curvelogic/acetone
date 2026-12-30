@@ -27,7 +27,7 @@ fn node(id: u8) -> NodeKey {
 }
 
 /// A node's generated state: a value for `v`, and a `region` that may be
-/// absent, null (exercising the index's null-blindness) or a small string.
+/// absent, null (which the write leaves out) or a small string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Region {
     Absent,

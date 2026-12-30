@@ -4700,7 +4700,6 @@ impl<'r> Transaction<'r> {
 
 /// `properties` parted into those with a value and those given as null, or
 /// `None` if none is null.
-#[allow(clippy::type_complexity)]
 fn split_nulls(
     properties: &BTreeMap<String, Value>,
 ) -> Option<(BTreeMap<String, Value>, BTreeMap<String, Value>)> {
