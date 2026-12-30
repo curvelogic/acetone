@@ -506,6 +506,14 @@ fine.)
   does not match and stops before it moves any branch or tag. If it does, see
   "A corrupt object" in the manual's recovery chapter. Format impact: none.
 
+- **`acetone gc` needs far less memory** (acetone-627). It writes the new pack
+  to disk as it goes, where it used to build it in memory, and reads each
+  object once: a first run over 300,000 nodes peaks at 20 MiB, down from 95.
+  It also cuts down its record of which chunk replaced which
+  (`acetone-pack-bases`), which used to grow with every write. In a repository
+  shared with code, `gc` no longer compares the project's own files with their
+  hashes, which git does. Format impact: none.
+
 - **`acetone gc` deletes unreachable objects after a grace period**
   (acetone-i0at.6, ADR-0095). Every save leaves the previous workspace
   unreachable, and `gc` used to leave all of them, so a store grew with each
@@ -563,7 +571,7 @@ fine.)
   (acetone-i0at.1). An object left well formed but wrong by bit rot or a disk
   fault used to pass `fsck`, and `gc` packed it and deleted the original.
   `fsck` now reports it as an error, and `gc` names it and stops before
-  it writes a pack or deletes any object. Both take roughly a quarter longer.
+  it installs a pack or deletes any object. Both take roughly a quarter longer.
   Queries still do not check. Format impact: none. Library: new
   `GitStore::verifying_reads` and `StoreError::HashMismatch`.
 

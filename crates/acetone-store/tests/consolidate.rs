@@ -949,3 +949,233 @@ fn a_run_that_fails_while_unpacking_leaves_its_new_pack_tracked() {
     assert_eq!(pack_count(&repo), 1);
     assert!(old.is_subset(&all_object_oids(&repo)));
 }
+
+/// The hints file keeps what later runs can use: one line for each chunk in the
+/// pack that has a predecessor there.
+#[test]
+fn the_hints_file_is_cut_down_and_the_next_pack_is_the_same() {
+    let (dir, store) = new_store();
+    build_history(&store, 8, 5);
+    let hints = repo_path(&dir).join("acetone-pack-bases");
+    let recorded = std::fs::read(&hints).expect("hints");
+    // The same lines many times over, one about chunks that do not exist, one
+    // that is not text, and one cut short.
+    let mut long = recorded.repeat(20);
+    long.extend_from_slice(format!("{} {}\n", "1".repeat(40), "2".repeat(40)).as_bytes());
+    long.extend_from_slice(b"\xff\xfe not text\n1234");
+    std::fs::write(&hints, &long).expect("write");
+
+    let first = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("gc");
+    assert!(first.deltas > 0);
+    let lines = |bytes: &[u8]| -> BTreeSet<String> {
+        let text = String::from_utf8(bytes.to_vec()).expect("text");
+        text.lines().map(str::to_owned).collect()
+    };
+    let kept = std::fs::read(&hints).expect("hints");
+    assert_eq!(lines(&kept), lines(&recorded));
+    assert_eq!(kept.len(), recorded.len(), "each line once");
+
+    let packs = pack_files(&repo_path(&dir));
+    let second = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("gc");
+    assert_eq!(second.deltas, first.deltas);
+    assert_eq!(pack_files(&repo_path(&dir)), packs);
+    assert_eq!(std::fs::read(&hints).expect("hints"), kept);
+}
+
+/// A run that stops half way through the pack leaves nothing behind, and the
+/// next clears what a killed one could not.
+#[test]
+fn a_half_written_pack_does_not_stay() {
+    let (dir, store) = new_store();
+    let chunks = build_history(&store, 4, 2);
+    let pack_dir = repo_path(&dir).join("objects/pack");
+    let hex = chunks[0].0.to_hex();
+    let object = repo_path(&dir)
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    let sound = std::fs::read(&object).expect("read");
+    std::fs::remove_file(&object).expect("remove");
+    std::fs::write(&object, &sound[..sound.len() / 2]).expect("write");
+    let files = || std::fs::read_dir(&pack_dir).expect("dir").count();
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect_err("a damaged chunk");
+    assert_eq!(files(), 0);
+
+    std::fs::write(&object, &sound).expect("write");
+    let killed = pack_dir.join(format!("pack-{}.pack.tmp", "0".repeat(40)));
+    std::fs::write(&killed, b"PACK half").expect("write");
+    store
+        .consolidate(ConsolidateOptions::default())
+        .expect("gc");
+    assert!(!killed.exists());
+    git(&repo_path(&dir), &["fsck", "--strict"]);
+}
+
+/// The hints file serves every graph in the repository, so a run for one keeps
+/// what a run for another will need.
+#[test]
+fn a_run_for_one_graph_keeps_the_hints_of_another() {
+    let (dir, store) = new_store();
+    build_history(&store, 6, 4);
+    start_afresh(&store, "refs/heads/other", 90);
+    let hints = repo_path(&dir).join("acetone-pack-bases");
+    let recorded = std::fs::read(&hints).expect("hints").len();
+    store
+        .consolidate_scoped(ConsolidateOptions::default(), &|name| {
+            name == "refs/heads/other"
+        })
+        .expect("gc");
+    assert_eq!(std::fs::read(&hints).expect("hints").len(), recorded);
+    let main = store
+        .consolidate_scoped(ConsolidateOptions::default(), &|name| {
+            name == "refs/heads/main"
+        })
+        .expect("gc");
+    assert_eq!(main.deltas, 18);
+}
+
+/// Another graph's commit, or one of its trees, damaged so that it reads as a
+/// blob, stops the run. Taken for a file, it would hide what it leads to, which
+/// the run would then delete.
+#[test]
+fn a_commit_or_tree_that_reads_as_a_blob_stops_the_run() {
+    /// How the damaged object comes to be named.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Named {
+        ByRef,
+        ByTag,
+        AsParent,
+        /// By a ref, after a tree has listed it as a file.
+        AsFileToo,
+        /// It is the commit's root tree.
+        ByCommit,
+        /// It is a directory in that tree.
+        AsDirectory,
+    }
+    use Named::*;
+    for (packed, named) in [
+        (true, ByRef),
+        (false, ByRef),
+        (false, ByTag),
+        (false, AsParent),
+        (false, AsFileToo),
+        (false, ByCommit),
+        (false, AsDirectory),
+    ] {
+        let case = format!("packed: {packed}, {named:?}");
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        let chunks = build_history(&store, 2, 2);
+        let other = start_afresh(&store, "refs/heads/other", 90);
+        let commit = store
+            .read_ref("refs/heads/other")
+            .expect("ref")
+            .expect("commit");
+        let hex = match named {
+            ByCommit => git(&repo, &["rev-parse", "other^{tree}"]),
+            AsDirectory => git(&repo, &["rev-parse", "other:.acetone"]),
+            _ => commit.to_hex(),
+        };
+        let hex = hex.trim().to_owned();
+        let loose = |hex: &str| repo.join("objects").join(&hex[..2]).join(&hex[2..]);
+        let sound = std::fs::read(loose(&hex)).expect("read");
+
+        // The commit has to be sound while git makes something that names it.
+        match named {
+            ByRef | AsFileToo | ByCommit | AsDirectory => {}
+            ByTag => {
+                git(&repo, &["tag", "-a", "-m", "t", "t", &hex]);
+                git(&repo, &["update-ref", "-d", "refs/heads/other"]);
+            }
+            AsParent => {
+                let tree = git(&repo, &["mktree"]);
+                let args = ["commit-tree", "-p", &hex, "-m", "child", tree.trim()];
+                let child = git(&repo, &args);
+                git(&repo, &["update-ref", "refs/heads/other", child.trim()]);
+            }
+        }
+        std::fs::remove_file(loose(&hex)).expect("remove");
+        if packed {
+            std::fs::write(loose(&hex), &sound).expect("write");
+            let list = dir.path().join("list");
+            std::fs::write(&list, format!("{hex}\n")).expect("write");
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["pack-objects", "-q", "objects/pack/pack"])
+                .stdin(std::fs::File::open(&list).expect("open"))
+                .output()
+                .expect("run git");
+            assert!(out.status.success(), "{case}: {out:?}");
+            std::fs::remove_file(loose(&hex)).expect("remove");
+            let packs = pack_files(&repo);
+            let pack = packs
+                .iter()
+                .find(|path| path.extension().is_some_and(|e| e == "pack"))
+                .expect("a pack");
+            let mut bytes = std::fs::read(pack).expect("read");
+            assert_eq!(bytes[12] >> 4 & 7, 1, "{case}: a commit");
+            bytes[12] ^= 0x20;
+            std::fs::remove_file(pack).expect("remove");
+            std::fs::write(pack, &bytes).expect("write");
+        } else {
+            let blob = std::fs::read(loose(&chunks[0].0.to_hex())).expect("read");
+            std::fs::write(loose(&hex), blob).expect("write");
+        }
+        if named == AsFileToo {
+            // Refs are walked last to first, so this tree comes before `other`.
+            let list = dir.path().join("list");
+            std::fs::write(&list, format!("100644 blob {hex}\tfile\n")).expect("write");
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .arg("mktree")
+                .stdin(std::fs::File::open(&list).expect("open"))
+                .output()
+                .expect("run git");
+            assert!(out.status.success(), "{case}: {out:?}");
+            let tree = String::from_utf8(out.stdout).expect("text");
+            let last = git(&repo, &["commit-tree", "-m", "last", tree.trim()]);
+            git(&repo, &["update-ref", "refs/heads/z", last.trim()]);
+        }
+
+        let store = GitStore::open(&repo).expect("reopen");
+        let mut options = ConsolidateOptions::default();
+        options.expire_unreachable = Some(std::time::Duration::ZERO);
+        let result = store.consolidate_scoped(options, &|name| name == "refs/heads/main");
+        assert!(
+            matches!(result, Err(StoreError::HashMismatch { .. })),
+            "{case}: {result:?}"
+        );
+        assert!(store.get(&other).expect("get").is_some(), "{case}");
+    }
+}
+
+/// A ref can name a blob, as those that list a repository's graphs do.
+#[test]
+fn a_ref_to_a_blob_is_no_obstacle() {
+    let (_dir, store) = new_store();
+    build_history(&store, 2, 2);
+    let ours = store.put(b"named by the graph").expect("put");
+    let theirs = store.put(b"named by another").expect("put");
+    store
+        .overwrite_ref("refs/acetone/graphs/a", &ours)
+        .expect("ref");
+    store
+        .overwrite_ref("refs/acetone/graphs/b", &theirs)
+        .expect("ref");
+    let mut options = ConsolidateOptions::default();
+    options.expire_unreachable = Some(std::time::Duration::ZERO);
+    store
+        .consolidate_scoped(options, &|name| name != "refs/acetone/graphs/b")
+        .expect("gc");
+    for blob in [ours, theirs] {
+        assert!(store.get(&blob).expect("get").is_some());
+    }
+}

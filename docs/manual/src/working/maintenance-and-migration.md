@@ -108,9 +108,9 @@ What to know about its behaviour:
   object's bytes, so every object ID — and every prolly root above it — is
   preserved exactly. A stored copy is deleted only after the object is
   confirmed present in the freshly written pack, or written out as a loose
-  object. Every reachable object is checked against its hash first: if one is
-  damaged, gc names it, stops, and deletes
-  no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
+  object. Every object that goes into the pack is checked against its hash
+  first: if one is damaged, gc names it, stops, and deletes no object
+  ([recovery](../recovery/runbook.md#a-corrupt-object)).
 - **Unreachable objects go after a grace period.** The 238 objects remaining
   above are mostly superseded workspace states no longer reachable from any
   ref. gc notes when it first saw each one, and a later run deletes it once 14
