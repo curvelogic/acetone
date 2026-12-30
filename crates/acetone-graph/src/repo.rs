@@ -2214,6 +2214,7 @@ impl Repository {
             edges_fwd: Vec::new(),
             edges_rev: Vec::new(),
             named: Vec::new(),
+            nulled: Vec::new(),
             takes_a_side: false,
         })
     }
@@ -2685,7 +2686,8 @@ fn move_node(
     }
     let mut properties = record.properties().clone();
     for (name, value) in names.iter().zip(old.key()) {
-        if properties.get(name) == Some(value) {
+        // A stored null reads as absent, so it says nothing against the key.
+        if matches!(properties.get(name), Some(held) if held == value || *held == Value::Null) {
             properties.remove(name);
         }
     }
@@ -3297,10 +3299,10 @@ fn merge_edge_records(
     old_rec: &EdgeRecord,
     existing: &EdgeRecord,
 ) -> Result<EdgeRecord, GraphError> {
-    let mut merged = existing.properties().clone();
-    for (prop, value) in old_rec.properties() {
-        if let Some(current) = merged.get(prop)
-            && current != value
+    let mut merged = crate::constraints::without_nulls(existing.properties().clone());
+    for (prop, value) in crate::constraints::without_nulls(old_rec.properties().clone()) {
+        if let Some(current) = merged.get(&prop)
+            && *current != value
         {
             return Err(GraphError::RelTypeRenameConflict {
                 reason: format!(
@@ -3311,7 +3313,7 @@ fn merge_edge_records(
                 ),
             });
         }
-        merged.insert(prop.clone(), value.clone());
+        merged.insert(prop, value);
     }
     Ok(EdgeRecord::new(merged))
 }
@@ -3643,6 +3645,9 @@ pub struct Transaction<'r> {
     /// Properties named by [`Transaction::resolve_node`] and
     /// [`Transaction::resolve_edge`], by encoded key.
     named: Vec<(ConflictMap, Vec<u8>, NamedProperties)>,
+    /// The nulls that [`Transaction::put_node`] was given and left out, so that
+    /// saving can refuse one for a key property.
+    nulled: Vec<(NodeKey, NodeRecord)>,
     /// Whether this transaction takes one side of every conflict, which may
     /// leave a dangling edge for the merge's completion to refuse
     /// (ADR-0028, amended).
@@ -3656,9 +3661,22 @@ impl<'r> Transaction<'r> {
     /// `record` carries a value for, and no others: a property that is
     /// conflicted and absent from `record` stays conflicted. To resolve one by
     /// removing it, name it with [`resolve_node`](Self::resolve_node).
+    ///
+    /// A property that `record` gives as null is left out (ADR-0112), and named
+    /// as `resolve_node` would name it.
     pub fn put_node(&mut self, key: &NodeKey, record: &NodeRecord) -> Result<(), GraphError> {
-        self.nodes
-            .push(BatchOp::Put(key.encode()?, record.encode()?));
+        let Some((values, nulls)) = split_nulls(record.properties()) else {
+            self.nodes
+                .push(BatchOp::Put(key.encode()?, record.encode()?));
+            return Ok(());
+        };
+        let labels = record.secondary_labels().iter().cloned();
+        self.nodes.push(BatchOp::Put(
+            key.encode()?,
+            NodeRecord::new(labels, values).encode()?,
+        ));
+        self.resolve_node(key, NamedProperties::Only(nulls.keys().cloned().collect()))?;
+        self.nulled.push((key.clone(), NodeRecord::new([], nulls)));
         Ok(())
     }
 
@@ -3695,10 +3713,18 @@ impl<'r> Transaction<'r> {
     }
 
     /// Insert or replace an edge, maintaining both edge maps. During a merge
-    /// it resolves conflicts as [`put_node`](Self::put_node) does.
+    /// it resolves conflicts as [`put_node`](Self::put_node) does, and it
+    /// leaves out a null as that does.
     pub fn put_edge(&mut self, key: &EdgeKey, record: &EdgeRecord) -> Result<(), GraphError> {
+        let encoded = match split_nulls(record.properties()) {
+            None => record.encode()?,
+            Some((values, nulls)) => {
+                self.resolve_edge(key, NamedProperties::Only(nulls.into_keys().collect()))?;
+                EdgeRecord::new(values).encode()?
+            }
+        };
         self.edges_fwd
-            .push(BatchOp::Put(key.encode_fwd()?, record.encode()?));
+            .push(BatchOp::Put(key.encode_fwd()?, encoded));
         self.edges_rev
             .push(BatchOp::Put(key.encode_rev()?, Vec::new()));
         Ok(())
@@ -3755,6 +3781,7 @@ impl<'r> Transaction<'r> {
         params: ChunkParams,
         schema: &MapRoot,
         staged: &[BatchOp],
+        nulled: &[(NodeKey, NodeRecord)],
     ) -> Result<(), GraphError> {
         if staged.iter().all(|op| matches!(op, BatchOp::Delete(_))) {
             return Ok(());
@@ -3770,6 +3797,14 @@ impl<'r> Transaction<'r> {
         // No label is declared: nothing to enforce, and no record decoding.
         if labels.is_empty() {
             return Ok(());
+        }
+        // A null removes a property, and a key property cannot be removed.
+        for (node, nulls) in nulled {
+            if let Some(def) = labels.get(node.label())
+                && let Some(why) = crate::constraints::key_contradiction(node, nulls, def)
+            {
+                return Err(GraphError::NodeContradictsKey(why));
+            }
         }
         for op in staged {
             let BatchOp::Put(key, value) = op else {
@@ -4006,7 +4041,7 @@ impl<'r> Transaction<'r> {
         //
         // Staged ops are validated by reference before they are consumed, so
         // this costs no extra allocation on a large batched import.
-        Self::check_staged_node_types(store, params, &new_schema, &self.nodes)?;
+        Self::check_staged_node_types(store, params, &new_schema, &self.nodes, &self.nulled)?;
         // The edge counterpart (acetone-7qw.12): relationship property
         // types were declarable-but-inert — stored, round-tripped, and
         // enforced nowhere. Same chokepoint argument; the one difference
@@ -4615,7 +4650,10 @@ impl<'r> Transaction<'r> {
                 let labels: Vec<String> = merged.secondary_labels().to_vec();
                 let mut properties: BTreeMap<String, Value> = merged.properties().clone();
                 for name in names {
-                    match source.as_ref().and_then(|s| s.properties().get(*name)) {
+                    match source
+                        .as_ref()
+                        .and_then(|s| crate::constraints::held(s.properties(), name))
+                    {
                         Some(v) => {
                             properties.insert((*name).to_owned(), v.clone());
                         }
@@ -4643,7 +4681,10 @@ impl<'r> Transaction<'r> {
                 };
                 let mut properties: BTreeMap<String, Value> = merged.properties().clone();
                 for name in names {
-                    match source.as_ref().and_then(|s| s.properties().get(*name)) {
+                    match source
+                        .as_ref()
+                        .and_then(|s| crate::constraints::held(s.properties(), name))
+                    {
                         Some(v) => {
                             properties.insert((*name).to_owned(), v.clone());
                         }
@@ -4666,6 +4707,22 @@ impl<'r> Transaction<'r> {
         }
         Ok(())
     }
+}
+
+/// `properties` parted into those with a value and those given as null, or
+/// `None` if none is null.
+fn split_nulls(
+    properties: &BTreeMap<String, Value>,
+) -> Option<(BTreeMap<String, Value>, BTreeMap<String, Value>)> {
+    if !properties.values().any(|value| *value == Value::Null) {
+        return None;
+    }
+    Some(
+        properties
+            .clone()
+            .into_iter()
+            .partition(|(_, value)| *value != Value::Null),
+    )
 }
 
 /// The byte string a bound constrains against, for the inverted-range
