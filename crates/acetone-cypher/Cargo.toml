@@ -16,6 +16,9 @@ acetone-graph.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# acetone-prolly: to store a record no writer would, and so tell which nodes a
+# query reads.
+acetone-prolly.workspace = true
 # proptest: parser fuzzing — no panics on arbitrary input, depth-limit
 # behaviour on generated deep nesting.
 proptest.workspace = true

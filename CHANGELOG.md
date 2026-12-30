@@ -68,6 +68,15 @@ fine.)
 
 - **`schema apply` reads at most 16 MiB**, as the daemon already did.
 
+- **The daemon refuses a request that it cannot follow to the letter**
+  (acetone-6dzw.1, ADR-0113). An unknown parameter or field, a value of the
+  wrong type, and parameters that contradict each other are now `bad-request`,
+  and nothing runs. They were ignored, so `{"dry_run": "true"}` applied the
+  schema. A refused `import` or `schema-apply` leaves the connection usable,
+  and a frame that is not JSON is answered before the connection closes.
+  **What to do:** send only the names in `docs/protocol.md`, and leave out a
+  parameter instead of sending `null` (only `author` may be `null`).
+
 - **One of the daemon's queries may hold 1 GiB** (ADR-0108), where the command
   line and the library allow 4 GiB, because the daemon runs several at once. A
   `MATCH` that names a small node meets it at some 400,000 matches, and at
@@ -238,6 +247,17 @@ fine.)
 - **Checking a long query with many pattern comprehensions no longer copies
   every name in scope for each** (acetone-yljb.13). A 789 KB query took 16 s
   before any limit applied.
+
+- **A match on a label no longer decodes every other label's nodes**
+  (ADR-0115, acetone-yljb.2). On 200,000 nodes, counting another label's 4
+  took 0.59 s and now takes 0.06 s, and with `LIMIT 1` or `list-nodes --label`
+  3 ms. Without an `ORDER BY`, a node that bears the label as a secondary one
+  now comes after the others. Library: new `Snapshot::nodes_bearing`,
+  `Snapshot::nodes_of_label` and `NodeRecord::decode_secondary_labels`.
+
+- **A statement that writes to a label with an unindexed `UNIQUE` property
+  scans that label once**, not the whole graph for each node it writes
+  (ADR-0115, acetone-7qw.15).
 
 - **Breaking (library, `acetone-cypher`):** `Mutation` and
   `MutableGraph::into_log` are gone, as nothing read the log they exposed.

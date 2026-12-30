@@ -791,6 +791,7 @@ pub type acetone_model::records::EdgeRecord::Output = T
 pub struct acetone_model::records::NodeRecord
 impl acetone_model::records::NodeRecord
 pub fn acetone_model::records::NodeRecord::decode(&[u8]) -> core::result::Result<Self, acetone_model::records::RecordDecodeError>
+pub fn acetone_model::records::NodeRecord::decode_secondary_labels(&[u8]) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, acetone_model::records::RecordDecodeError>
 pub fn acetone_model::records::NodeRecord::encode(&self) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::records::RecordEncodeError>
 pub fn acetone_model::records::NodeRecord::new(impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>) -> Self
 pub fn acetone_model::records::NodeRecord::properties(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>

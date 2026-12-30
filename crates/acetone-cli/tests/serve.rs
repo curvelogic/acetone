@@ -185,12 +185,14 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
     let frame = read_frame(&mut s);
     assert_eq!(frame["error"]["kind"], "unknown-verb", "{frame}");
 
-    // An over-cap frame is refused at the framing layer: the daemon drops
-    // the connection rather than allocating.
+    // An over-cap frame is refused at the framing layer: the daemon says so
+    // and drops the connection rather than allocating.
     let mut s3 = UnixStream::connect(&socket).expect("connect");
     let _ = read_frame(&mut s3);
     s3.write_all(&(20 * 1024 * 1024u32).to_be_bytes())
         .expect("len");
+    let frame = read_frame(&mut s3);
+    assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
     let mut probe = [0u8; 1];
     // The daemon closes on us; reading eventually errors or EOFs.
     let closed = matches!(s3.read(&mut probe), Ok(0) | Err(_));
@@ -993,6 +995,45 @@ fn schema_apply_rejects_a_malformed_chunk_frame_and_closes() {
         matches!(s.read(&mut probe), Ok(0) | Err(_)),
         "a malformed chunk stream closes the connection"
     );
+}
+
+/// Over a real socket: a misspelt or ill-typed parameter runs nothing, the
+/// payload behind it is not read as requests, and a frame that is not JSON is
+/// answered before the close (ADR-0113). Every verb and parameter is covered
+/// in `serve.rs`'s own tests.
+#[test]
+fn a_request_the_daemon_cannot_honour_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    for (id, params) in [
+        serde_json::json!({"dry_run": "true"}),
+        serde_json::json!({"dryrun": true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let document = r#"{"labels": [{"name": "New", "key": ["id"]}]}"#;
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": id, "verb": "schema-apply", "params": params}),
+        );
+        write_frame(&mut s, &serde_json::json!({"id": id, "chunk": document}));
+        write_frame(&mut s, &serde_json::json!({"id": id, "chunk_end": true}));
+        let frame = read_frame(&mut s);
+        assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
+        assert_eq!(frame["id"], id, "{frame}");
+    }
+    let schema = verb(&mut s, serde_json::json!({"id": 9, "verb": "schema"}));
+    assert_eq!(schema["id"], 9, "{schema}");
+    assert_eq!(schema["ok"]["labels"].as_array().map(Vec::len), Some(1));
+
+    s.write_all(b"\0\0\0\x03{]}").expect("write");
+    let frame = read_frame(&mut s);
+    assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
+    assert!(matches!(s.read(&mut [0]), Ok(0) | Err(_)), "closed");
 }
 
 #[test]
@@ -2185,13 +2226,23 @@ fn the_query_verb_accepts_params_at() {
     for verb in ["branch", "tag"] {
         assert!(acetone(&repo, &[verb, "both"]).status.success());
     }
-    for (id, verb) in [(6, "query"), (7, "schema"), (8, "report")] {
+    let count = "MATCH (d:Doc) RETURN count(d)";
+    for (id, verb, params) in [
+        (
+            6,
+            "query",
+            serde_json::json!({"cypher": count, "at": "both"}),
+        ),
+        (7, "schema", serde_json::json!({"at": "both"})),
+        (
+            8,
+            "report",
+            serde_json::json!({"from": "both", "to": "HEAD"}),
+        ),
+    ] {
         write_frame(
             &mut s,
-            &serde_json::json!({"id": id, "verb": verb, "params": {
-                "cypher": "MATCH (d:Doc) RETURN count(d)", "at": "both",
-                "from": "both", "to": "HEAD",
-            }}),
+            &serde_json::json!({"id": id, "verb": verb, "params": params}),
         );
         let e = read_frame(&mut s);
         assert_eq!(e["error"]["kind"], "ambiguous-ref", "{verb}: {e}");
