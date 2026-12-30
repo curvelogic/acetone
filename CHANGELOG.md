@@ -93,10 +93,20 @@ fine.)
   checks out the merged branch** (acetone-dxhx.17, ADR-0089). The worktrees
   share one `HEAD`. If the merge had been settled for the other side, the next
   write and `commit` in its worktree landed on the merged branch as an ordinary
-  commit, and the merge was dropped without a word. `commit` now refuses, and
-  the merge can be finished once the branch it began on is checked out again.
+  commit, and the merge was dropped without a word. `commit` now refuses.
+  **What to do:** check out the branch the merge began on, in the worktree that
+  moved, then commit.
   Meanwhile `resolve --all-ours` and `acetone.conflicts` take "ours" from the
   branch the merge began on, not from the one checked out. Format impact: none.
+
+- **Breaking: an integer and a float compare exactly** (acetone-7qw.18, ADR-0122).
+  `9007199254740993 = 9007199254740992.0` was true, because the integer was
+  rounded first; it is now false, and `<`, `IN`, `ORDER BY`, `min` and `max`
+  follow, as `DISTINCT` already did. Numbers up to 2^53 compare as before. A
+  key or index lookup of a float past 2^53 no longer scans the label. **What to
+  do:** in a query or a parameter, write an integer past 2^53 as an integer, not
+  as a float such as `9007199254740992.0`, or it finds only the integer that is
+  exactly that. Format impact: none.
 
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
