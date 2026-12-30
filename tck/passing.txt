@@ -480,6 +480,9 @@ clauses/merge/Merge5 [7] Matching incoming relationship
 clauses/merge/Merge5 [8] Creating relationship with property
 clauses/merge/Merge5 [9] Creating relationship using merged nodes
 clauses/merge/Merge5 [10] Merge should bind a path
+clauses/merge/Merge5 [11] Use outgoing direction when unspecified
+clauses/merge/Merge5 [12] Match outgoing relationship when direction unspecified
+clauses/merge/Merge5 [13] Match both incoming and outgoing relationships when direction unspecified
 clauses/merge/Merge5 [14] Using list properties via variable
 clauses/merge/Merge5 [15] Matching using list property
 clauses/merge/Merge5 [16] Aliasing of existing nodes 1
@@ -651,6 +654,8 @@ clauses/return-skip-limit/ReturnSkipLimit3 [2] Get rows in the middle by param
 clauses/return-skip-limit/ReturnSkipLimit3 [3] Limiting amount of rows when there are fewer left than the LIMIT argument
 clauses/set/Set1 [1] Set a property
 clauses/set/Set1 [2] Set a property to an expression
+clauses/set/Set1 [3] Set a property by selecting the node using a simple expression
+clauses/set/Set1 [4] Set a property by selecting the relationship using a simple expression
 clauses/set/Set1 [5] Adding a list property
 clauses/set/Set1 [6] Concatenate elements onto a list property
 clauses/set/Set1 [7] Concatenate elements in reverse onto a list property
