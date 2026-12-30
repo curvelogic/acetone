@@ -48,7 +48,14 @@ fn a_path_that_cannot_be_opened_is_named_once() {
         ("absent", "No such file or directory"),
     ] {
         let path = dir.path().join(name);
-        for args in [&["status"][..], &["fsck"], &["--graph", "g", "status"]] {
+        for args in [
+            &["status"][..],
+            &["fsck"],
+            &["--graph", "g", "status"],
+            &["graph", "list"],
+            &["attach"],
+            &["serve", "--stdio"],
+        ] {
             let message = refused(&path, args);
             assert!(message.contains(why), "{args:?}: {message}");
             let times = message.matches(path.to_str().expect("path")).count();
@@ -78,7 +85,26 @@ fn fsck_shows_an_invisible_character_in_a_ref_name() {
     let tree = git(&["hash-object", "-t", "tree", "-w", "/dev/null"]);
     let commit = git(&["commit-tree", &tree, "-m", "no graph"]);
     git(&["update-ref", "refs/heads/to\u{200b}pic", &commit]);
+    git(&[
+        "symbolic-ref",
+        "refs/heads/sp\u{200b}are",
+        "refs/heads/go\u{200b}ne",
+    ]);
+    // A tag object that cannot be read.
+    let source = dir.path().join("tag");
+    std::fs::write(&source, "no tag").expect("write");
+    let tag = git(&[
+        "hash-object",
+        "--literally",
+        "-t",
+        "tag",
+        "-w",
+        source.to_str().expect("path"),
+    ]);
+    git(&["update-ref", "refs/tags/v\u{200b}1", &tag]);
     let out = stdout(&acetone(&repo, &["fsck"]));
     assert!(out.contains("refs/heads/to\\u{200b}pic"), "{out}");
+    assert!(out.contains("-> \"refs/heads/go\\u{200b}ne\""), "{out}");
+    assert!(out.contains("could not be peeled"), "{out}");
     assert!(!out.contains('\u{200b}'), "{out:?}");
 }

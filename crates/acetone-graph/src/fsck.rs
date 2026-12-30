@@ -1292,7 +1292,7 @@ fn push_resolved_symref(
                 &origin,
                 None,
                 format!(
-                    "symbolic ref (-> {target}) resolves to no object (dangling or \
+                    "symbolic ref (-> {target:?}) resolves to no object (dangling or \
                      unborn), so there is nothing to verify"
                 ),
             );

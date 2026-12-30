@@ -259,7 +259,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
 
 fn graph_list(repo_path: &Path, json: bool) -> Result<()> {
     let names = Repository::list_graphs(repo_path)
-        .with_context(|| format!("listing graphs at {}", repo_path.display()))?;
+        .map_err(|e| not_opened(e, repo_path, "listing graphs"))?;
     if json {
         emit_json(&Json::Array(names.into_iter().map(Json::String).collect()));
     } else {
@@ -479,8 +479,8 @@ impl StatusFacts {
 /// `acetone attach` (acetone-gufe): reattach a cloned co-tenant graph and
 /// narrate exactly what was created — nothing, on an idempotent re-run.
 fn attach(repo_path: &Path, graph: Option<&str>) -> Result<()> {
-    let outcome =
-        Repository::attach_co_tenant(repo_path, graph).context("attaching a co-tenant graph")?;
+    let outcome = Repository::attach_co_tenant(repo_path, graph)
+        .map_err(|e| not_opened(e, repo_path, "attaching a co-tenant graph"))?;
     let name = sanitise_identifier(&outcome.graph);
     if !outcome.marker_written && !outcome.head_set && outcome.branches_created.is_empty() {
         outln!("graph {name} is already attached (nothing to do)");
