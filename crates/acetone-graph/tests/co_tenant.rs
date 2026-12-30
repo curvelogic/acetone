@@ -1806,3 +1806,41 @@ fn a_merge_survives_another_worktrees_checkout() {
         assert_eq!(commit.parents, [ours, theirs], "{case}");
     }
 }
+
+/// Nor is a merge finished here when another worktree commits the same merge
+/// settled the other way.
+#[test]
+fn a_merge_committed_elsewhere_with_another_outcome_is_still_in_progress() {
+    use acetone_graph::GraphError;
+    use acetone_graph::repo::ResolveSide;
+    let (project, dir, _c, _b) = code_repo();
+    let a = Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init");
+    seed_graph(&a, 1);
+    let set = |v: i64| {
+        let mut tx = a.begin_write().expect("begin");
+        let props = BTreeMap::from([("v".to_owned(), Value::Int(v))]);
+        tx.put_node(&node(0), &NodeRecord::new([], props))
+            .expect("put");
+        tx.commit("set", &[], None).expect("commit")
+    };
+    a.create_branch("other", None).expect("branch");
+    a.checkout_branch("other").expect("checkout");
+    set(1);
+    a.checkout_branch("main").expect("checkout");
+    set(2);
+    let second = dir.path().join("second");
+    let second = second.to_str().expect("path");
+    git(&project, &["worktree", "add", "-q", "--detach", second]);
+    let b = Repository::open_graph(Path::new(second), "g").expect("open");
+    for (repo, side) in [(&a, ResolveSide::Theirs), (&b, ResolveSide::Ours)] {
+        repo.merge("other", "merge").expect("merge");
+        repo.resolve_all(side).expect("resolve");
+    }
+    let tx = b.begin_write().expect("begin");
+    tx.commit("merged", &[], None).expect("commit");
+    let refused = a.checkout_branch("other");
+    assert!(
+        matches!(refused, Err(GraphError::MergeInProgress)),
+        "{refused:?}"
+    );
+}
