@@ -15,6 +15,7 @@ mod json_values;
 mod parallel_edges;
 mod params;
 mod property_types;
+mod repeats;
 mod scheduled_import;
 mod schema_apply;
 mod shell;

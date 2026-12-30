@@ -1723,17 +1723,20 @@ fn run_import(
     });
     drop(staged);
     match outcome {
-        Ok(acetone_core::graph::import::ImportOutcome::NoChange) => {
-            write_frame(stream, &json!({"id": id, "ok": {"imported": false}}))
-        }
+        Ok(acetone_core::graph::import::ImportOutcome::NoChange { repeated }) => write_frame(
+            stream,
+            &json!({"id": id, "ok": {"imported": false, "repeated": repeated}}),
+        ),
         Ok(acetone_core::graph::import::ImportOutcome::Committed {
             commit,
             nodes,
             edges,
+            repeated,
         }) => write_frame(
             stream,
             &json!({"id": id, "ok": {
-                "imported": true, "nodes": nodes, "edges": edges, "commit": commit.to_hex(),
+                "imported": true, "nodes": nodes, "edges": edges, "repeated": repeated,
+                "commit": commit.to_hex(),
             }}),
         ),
         // `{e:#}` renders anyhow's whole cause chain, not just the outer

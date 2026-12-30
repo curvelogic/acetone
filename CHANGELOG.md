@@ -287,6 +287,20 @@ fine.)
   should read stderr. The `table` format of `query` has not changed. A table
   exported to stdout also keeps the spaces and blank cells at its end.
 
+- **Breaking: an import is judged by the state its whole source leaves**
+  (ADR-0110, acetone-rrbj.5), so `--batch-size` no longer changes whether a
+  source passes: rows may swap two unique values, or give a required property
+  in a later row for the same key. Rows that repeat a key still pass and the
+  last is used, but the summary now counts them, and counts each node and
+  relationship once. A CSV header that repeats a column, and a JSON object that
+  repeats a key, are refused; the last used to win in silence. One column can
+  name both endpoints of a relationship. A CSV row of the wrong length is
+  reported with its own line. **What to do:** rename or drop a repeated column.
+  Library: `ImportOutcome` has a `repeated` count in both variants. Daemon:
+  `import` answers with `repeated`. Import uses 16 to 32 more bytes of memory a
+  row, and also holds the key of each node that lacks a required property until
+  the source ends.
+
 - **Breaking: a value has one JSON form** (ADR-0105, acetone-rrbj.3), in
   `query --format json`, the daemon's rows, exports and the change report, and
   import reads it back. Bytes, dates, times, datetimes and durations are

@@ -52,7 +52,7 @@ An acetone commit is a **git commit object**. Its tree carries acetone's machine
 
 ## 4. Transactions and concurrency
 
-Single writer per repository, enforced by a lock file; unlimited concurrent readers, each pinned to an immutable root (MVCC by construction — snapshot isolation is free). A write transaction accumulates map mutations in memory (spilling batched tree writes as needed), applies constraint checks, and atomically advances the workspace ref on success. `commit` is a separate act that turns the workspace manifest into a git commit and resets the stage; it MUST refuse when the branch no longer points at the commit the workspace started from (ADR-0089). Crash safety follows from content-addressing: unreferenced chunks are garbage, refs advance atomically.
+Single writer per repository, enforced by a lock file; unlimited concurrent readers, each pinned to an immutable root (MVCC by construction — snapshot isolation is free). A write transaction accumulates map mutations in memory (spilling batched tree writes as needed), applies constraint checks, and atomically advances the workspace ref on success. An import is several such transactions, and checks `REQUIRE` and `UNIQUE` once, after the last (ADR-0110). `commit` is a separate act that turns the workspace manifest into a git commit and resets the stage; it MUST refuse when the branch no longer points at the commit the workspace started from (ADR-0089). Crash safety follows from content-addressing: unreferenced chunks are garbage, refs advance atomically.
 
 ## 5. Query language
 

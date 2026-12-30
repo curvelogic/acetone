@@ -395,6 +395,11 @@ and the value.
   refused. Two rows with one pair and one discriminator are one relationship,
   the last row winning, as for node rows sharing a key. A refused row
   fails the whole import and leaves the graph as it was.
+- Rows that share a key are allowed: the last is used, and the summary counts
+  the others. A repeated CSV column or JSON key is refused.
+- `--batch-size <N>` sets how many rows are held in memory at a time. It does
+  not change the result: constraints are checked on the state that the whole
+  source leaves.
 - `--branch <BRANCH>` imports onto that branch in isolation, leaving the
   current branch unchanged (created if absent, appended to if present).
 - `-m/--message` overrides the synthesised commit message.

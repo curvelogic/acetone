@@ -4,7 +4,7 @@
 //! crate; this module only turns a file plus mapping flags into a
 //! [`SourceExtractor`] and reports the outcome.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
@@ -14,7 +14,7 @@ use acetone_core::graph::import::{
     SourceExtractor, SourceField,
 };
 use acetone_core::model::Value;
-use acetone_core::model::json::from_json;
+use acetone_core::model::json::{from_json, members};
 use anyhow::{Context, Result, bail};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -216,6 +216,39 @@ fn cell_texts(row: &[u8]) -> Vec<&[u8]> {
     cells
 }
 
+/// An error about CSV row number `row`. The csv crate's own text can give the
+/// wrong line ([`line_after_breaks`]) and counts the header as a row.
+fn csv_error(
+    error: &csv::Error,
+    row: u64,
+    headers: &csv::StringRecord,
+    file: &File,
+) -> ImportError {
+    let (at, message) = match error.kind() {
+        csv::ErrorKind::UnequalLengths {
+            pos,
+            expected_len,
+            len,
+        } => (
+            pos,
+            format!("the row has {len} column(s) and the header has {expected_len}"),
+        ),
+        csv::ErrorKind::Utf8 { pos, err } => (
+            pos,
+            match headers.get(err.field()) {
+                Some(column) => format!("column {column:?}: the text is not valid UTF-8"),
+                None => "the text is not valid UTF-8".to_owned(),
+            },
+        ),
+        _ => return ImportError::Extract(format!("reading CSV row: {error}")),
+    };
+    let line = at.as_ref().and_then(|at| line_after_breaks(file, at).ok());
+    ImportError::Extract(match line {
+        Some(line) => format!("row {row} (line {line}): {message}"),
+        None => format!("row {row}: {message}"),
+    })
+}
+
 /// Read one newline-terminated line, refusing past `MAX_RECORD_BYTES` —
 /// `BufReader::lines()` with a bound (acetone-7qw.4). `Ok(None)` is EOF.
 fn bounded_line(reader: &mut BufReader<File>) -> std::io::Result<Option<String>> {
@@ -288,6 +321,11 @@ impl FileExtractor {
                     .headers()
                     .map_err(|e| anyhow::anyhow!("reading CSV header: {e}"))?
                     .clone();
+                // Which of two columns a property would come from is a guess.
+                let mut names = BTreeSet::new();
+                if let Some(twice) = headers.iter().find(|name| !names.insert(*name)) {
+                    bail!("the CSV header has the column {twice:?} twice");
+                }
                 text.borrow_mut().take(reader.position().byte());
                 ExtractorState::Csv {
                     headers,
@@ -363,8 +401,8 @@ impl SourceExtractor for FileExtractor {
             } => match records.next() {
                 None => return Ok(None),
                 Some(record) => {
-                    let record = record
-                        .map_err(|e| ImportError::Extract(format!("reading CSV row: {e}")))?;
+                    let record =
+                        record.map_err(|e| csv_error(&e, self.row_no + 1, headers, file))?;
                     let text = text.borrow_mut().take(records.reader().position().byte());
                     let cells = cell_texts(&text);
                     self.start = record
@@ -449,15 +487,16 @@ fn parse_json(bytes: &[u8]) -> Result<Vec<Row>, ImportError> {
 
 /// One JSON object as a row. The error is a message without its place.
 fn json_row(text: &str) -> Result<Row, String> {
-    let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text)
-        .map_err(|e| format!("expected a JSON object of plain values: {e}"))?;
-    fields
-        .into_iter()
-        .map(|(name, value)| match from_json(value.get()) {
-            Ok(value) => Ok((name, value)),
-            Err(e) => Err(format!("column {name:?}: {e}")),
-        })
-        .collect()
+    let fields = members(text).map_err(|e| format!("expected a JSON object: {e}"))?;
+    let mut row = Row::new();
+    for (name, value) in fields {
+        let value = from_json(value.get()).map_err(|e| format!("column {name:?}: {e}"))?;
+        if row.contains_key(&name) {
+            return Err(format!("the object has the key {name:?} twice"));
+        }
+        row.insert(name, value);
+    }
+    Ok(row)
 }
 
 /// Apply the mapping to one row.
@@ -474,29 +513,29 @@ fn map_row(row: Row, mapping: &Mapping) -> Result<ImportRecord, ImportError> {
             disc,
         } => {
             let mut row = row;
-            let src = take_endpoint(&mut row, from)?;
-            let dst = take_endpoint(&mut row, to)?;
-            let discriminator = match disc {
-                Some(field) => row.remove(field).unwrap_or(Value::Null),
-                None => Value::Null,
-            };
+            // One column may serve more than one part, so read them all before
+            // taking them out: what is left is the edge's properties.
+            let src = endpoint(&row, from)?;
+            let dst = endpoint(&row, to)?;
+            let discriminator = disc.as_ref().and_then(|field| row.get(field).cloned());
+            let used = from.fields.iter().chain(&to.fields).chain(disc);
+            used.for_each(|field| drop(row.remove(field)));
             Ok(ImportRecord::Edge {
                 rtype: rtype.clone(),
                 src,
                 dst,
-                discriminator,
+                discriminator: discriminator.unwrap_or(Value::Null),
                 properties: row,
             })
         }
     }
 }
 
-/// Pull an endpoint's key values out of the row (consuming those fields, so
-/// they do not also become edge properties).
-fn take_endpoint(row: &mut Row, spec: &EndpointSpec) -> Result<EndpointRef, ImportError> {
+/// An endpoint's key values, from the columns that `spec` names.
+fn endpoint(row: &Row, spec: &EndpointSpec) -> Result<EndpointRef, ImportError> {
     let mut key = Vec::with_capacity(spec.fields.len());
     for field in &spec.fields {
-        let value = row.remove(field).ok_or_else(|| {
+        let value = row.get(field).cloned().ok_or_else(|| {
             ImportError::Mapping(format!(
                 "edge row is missing endpoint key field {field:?} for label {:?}",
                 spec.label
@@ -574,24 +613,33 @@ pub fn run(
     )?;
 
     let target = branch.unwrap_or("the current branch");
-    match outcome {
-        ImportOutcome::NoChange => {
+    let repeats = match outcome {
+        ImportOutcome::NoChange { repeated } => {
             // The no-op check is graph-level (workspace dirtiness after
             // applying the source), not source-level: the source may never
             // have been imported before and still change nothing, e.g. when
             // it repeats rows the graph already holds (acetone-cbl.3).
             outln!("import produced no graph changes; nothing to commit");
+            repeated
         }
         ImportOutcome::Committed {
             commit,
             nodes,
             edges,
+            repeated,
         } => {
             outln!(
                 "imported {nodes} node(s) and {edges} edge(s) onto {target}; commit {}",
                 commit.to_hex()
             );
+            repeated
         }
+    };
+    if repeats > 0 {
+        outln!(
+            "{repeats} row(s) repeated the key of an earlier row; the last row \
+             for each key was used"
+        );
     }
     Ok(())
 }
