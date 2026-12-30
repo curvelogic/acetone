@@ -209,7 +209,7 @@ fn a_null_from_json_is_absent_too() {
         r#"[{"name": "a", "os": null, "cores": null}, {"name": "b", "os": "x"}]"#,
     ));
     assert!(again.contains("no graph changes"), "{again}");
-    let node = ok(&acetone(&repo, &["get-node", "Host", "a", "--json"]));
+    let node = ok(&acetone(&repo, &["get-node", "Host", "'a'", "--json"]));
     assert!(node.contains(r#""properties": {}"#), "{node}");
 
     let refusal = acetone(
