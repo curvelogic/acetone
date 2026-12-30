@@ -443,3 +443,62 @@ proptest! {
         }
     }
 }
+
+/// What is held for one way through a pattern is let go before the next.
+#[test]
+fn a_walk_holds_only_the_way_it_is_on() {
+    let mut graph = MemoryGraph::new();
+    let hub = graph.add_node(["F"], BTreeMap::new());
+    for i in 0..300 {
+        let node = graph.add_node(["N"], BTreeMap::from([("i".to_owned(), Value::Int(i))]));
+        graph.add_rel(&hub, "R", &node, BTreeMap::new());
+        let end = graph.add_node(["E"], BTreeMap::new());
+        graph.add_rel(&node, "S", &end, BTreeMap::new());
+    }
+    let limits = QueryLimits::default().with_max_memory_bytes(40_000);
+    for pattern in [
+        "(f)-[:R]->(a)",
+        "(f)-[:R]->(a)-[:S]->(b)",
+        "(f)-[:R]->(a)-[:S*0..1]->(b)",
+    ] {
+        let query = format!("MATCH (f:F) RETURN size([{pattern} WHERE a.i < 0 | 1])");
+        let result = run_with(&query, &graph, limits).0;
+        let result = result.unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        assert_eq!(texts(&result), ["0"], "{pattern}");
+    }
+}
+
+/// A match that ends at a node comes before those that go on from it, and a
+/// node's relationships are taken in the order the graph gives them.
+#[test]
+fn a_variable_length_walk_goes_depth_first_in_order() {
+    let mut graph = MemoryGraph::new();
+    let mut node = |i| graph.add_node(["N"], BTreeMap::from([("i".to_owned(), Value::Int(i))]));
+    let ids: Vec<_> = (0..6).map(&mut node).collect();
+    for (from, to) in [(0, 1), (0, 2), (1, 3), (1, 4), (2, 5)] {
+        graph.add_rel(&ids[from], "R", &ids[to], BTreeMap::new());
+    }
+    assert_eq!(
+        rows("MATCH (:N {i: 0})-[*0..2]->(b) RETURN b.i", &graph),
+        ["0", "1", "3", "4", "2", "5"]
+    );
+}
+
+/// A pattern in a `WHERE` goes both ways from the node it is about.
+#[test]
+fn a_pattern_condition_goes_both_ways_from_its_node() {
+    let query = "MATCH (a:N) WHERE ()-->(a)-->() RETURN a.i";
+    assert_eq!(rows(query, &chain(3)), ["1"]);
+}
+
+/// Hops given as a list match nothing if one of them is no relationship.
+#[test]
+fn given_hops_must_all_be_relationships() {
+    for (hops, count) in [("[r]", "1"), ("[r, null]", "0"), ("[r, 1]", "0")] {
+        let query = format!(
+            "MATCH (x:N {{i: 0}})-[r]->() WITH x, {hops} AS hops \
+             MATCH (x)-[hops*]->(b) RETURN count(*)"
+        );
+        assert_eq!(rows(&query, &chain(3)), [count], "{hops}");
+    }
+}
