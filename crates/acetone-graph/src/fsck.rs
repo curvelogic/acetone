@@ -909,10 +909,41 @@ pub fn check_path_graph(
             Err(_) => GraphRefNamespace::standalone(),
         },
     };
+    if graph.is_none() && report.findings.is_empty() && holds_no_graph(&store)? {
+        return Err(GraphError::NoWorkspace {
+            name: crate::repo::DEFAULT_WORKSPACE.to_owned(),
+        });
+    }
     let mut findings = Findings::default();
     check_store(&store, &ns, &mut findings)?;
     report.findings.extend(findings.finish().findings);
     Ok(report)
+}
+
+/// Whether this is a repository acetone has nothing to do with: none of
+/// acetone's own refs, and every branch and tag names a sound commit that
+/// holds no graph. Anything unreadable or symbolic counts as a graph, so that
+/// the check runs and reports it.
+fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
+    for prefix in ["refs/acetone/", "refs/worktree/acetone/"] {
+        if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    for prefix in ["refs/heads/", "refs/tags/"] {
+        if !store.list_symbolic_refs(prefix)?.is_empty() {
+            return Ok(false);
+        }
+        for (_, tip) in store.list_refs(prefix)? {
+            let graphless = store
+                .peel_tag(&tip)
+                .is_ok_and(|commit| store.is_commit_without_graph(&commit));
+            if !graphless {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// How much of the chunks read `fsck` keeps in memory. Each version is read

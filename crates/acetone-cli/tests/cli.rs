@@ -4536,6 +4536,124 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
     assert!(ok(&["discard"]).contains("nothing to discard"));
 }
 
+/// Every command reads `HEAD` as git does: a detached worktree is at a commit,
+/// not in an empty repository.
+#[test]
+fn a_detached_worktree_shows_its_commit_and_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    assert!(init(&one).status.success());
+    let run = |repo: &Path, args: &[&str]| {
+        let out = acetone(repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    run(&one, &["declare-label", "H", "--key", "n"]);
+    run(&one, &["query", "CREATE (:H {n: 1})"]);
+    run(&one, &["commit", "-m", "first"]);
+    let first = run(&one, &["log"]);
+    let first = first.split_whitespace().next().expect("a hash").to_owned();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&one)
+        .args(["worktree", "add", "-q", "--detach", two.to_str().unwrap()])
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "{}", stderr(&out));
+    run(&one, &["query", "CREATE (:H {n: 2})"]);
+    run(&one, &["commit", "-m", "second"]);
+
+    let status = run(&two, &["status"]);
+    assert!(status.contains("Not on any branch (detached)"), "{status}");
+    assert!(status.contains(&format!("HEAD: {first}\n")), "{status}");
+    assert!(status.contains("workspace: clean"), "{status}");
+    assert_eq!(run(&two, &["log"]), format!("{first} first\n"));
+    assert_eq!(run(&two, &["blame", "H", "1"]), format!("{first} first\n"));
+    assert!(run(&two, &["diff", "HEAD", "main"]).contains("[2]"));
+    run(&two, &["branch", "here"]);
+    run(&two, &["tag", "there"]);
+    assert_eq!(run(&two, &["diff", "here", "there"]), "(no changes)\n");
+    assert!(run(&two, &["log"]).contains(&first));
+}
+
+/// Somebody's code is not a damaged graph, and the message says how to start.
+#[test]
+fn a_repository_with_no_graph_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let refused = || {
+        for args in [["status"], ["log"], ["fsck"], ["gc"], ["schema"]] {
+            let out = acetone(repo, &args);
+            assert!(!out.status.success(), "{args:?}");
+            let message = stderr(&out);
+            assert!(message.contains("no acetone graph"), "{args:?}: {message}");
+            assert!(message.contains("init --co-tenant"), "{args:?}: {message}");
+            assert!(!message.contains("corrupt"), "{args:?}: {message}");
+        }
+    };
+    git(&["init", "-q", "-b", "main"]);
+    refused();
+    git(&["commit", "-q", "--allow-empty", "-m", "code"]);
+    git(&["tag", "-a", "v1", "-m", "a release"]);
+    refused();
+    // The first hint works.
+    let made = acetone(repo, &["init", "--co-tenant", "g"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    assert!(acetone(repo, &["status"]).status.success());
+    assert!(acetone(repo, &["fsck"]).status.success());
+}
+
+/// `fsck` still checks a repository that has anything of a graph in it.
+#[test]
+fn fsck_does_not_mistake_a_damaged_graph_for_no_graph() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("g");
+    assert!(init(&repo).status.success());
+    for args in [
+        &["declare-label", "H", "--key", "n"][..],
+        &["query", "CREATE (:H {n: 1})"],
+        &["commit", "-m", "one"],
+    ] {
+        assert!(acetone(&repo, args).status.success());
+    }
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_string()
+    };
+    // Only the branch is left to say there is a graph, and then its commit's
+    // tree goes missing.
+    git(&["update-ref", "-d", "refs/worktree/acetone/workspace"]);
+    assert!(acetone(&repo, &["fsck"]).status.success());
+    let tree = git(&["rev-parse", "main^{tree}"]);
+    std::fs::remove_file(repo.join("objects").join(&tree[..2]).join(&tree[2..]))
+        .expect("the tree is a loose object");
+    let out = acetone(&repo, &["fsck"]);
+    assert!(!out.status.success());
+    assert!(stdout(&out).contains("1 error(s)"), "{}", stdout(&out));
+    let opened = acetone(&repo, &["status"]);
+    assert!(
+        stderr(&opened).contains("tree object is missing"),
+        "{}",
+        stderr(&opened)
+    );
+}
+
 #[test]
 fn two_worktrees_cannot_undo_each_others_commits() {
     // acetone-dxhx.2, as the manual's "Several worktrees" tells it.

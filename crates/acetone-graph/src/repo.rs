@@ -711,7 +711,7 @@ impl Repository {
             return Ok((manifest_hash, Some(WorkspaceStart::Commit(commit))));
         };
         let manifest_hash = self.store.workspace_manifest_hash(&target)?;
-        let start = match self.store.head_commit_id(self.namespace.head_ref())? {
+        let start = match self.head_commit()? {
             Some(tip) if self.commit_manifest_hash(&tip)? == manifest_hash => {
                 Some(WorkspaceStart::Commit(tip))
             }
@@ -731,13 +731,17 @@ impl Repository {
     /// [`workspace_manifest_hash`](Self::workspace_manifest_hash)) stands for:
     /// the checked-out commit and its manifest blob.
     fn virtual_workspace(&self) -> Result<(Hash, Hash), GraphError> {
-        let commit = self
-            .store
-            .head_commit_id(self.namespace.head_ref())?
-            .ok_or_else(|| GraphError::NoWorkspace {
+        let commit = self.head_commit()?.ok_or_else(|| GraphError::NoWorkspace {
+            name: self.workspace.clone(),
+        })?;
+        match self.commit_manifest_hash(&commit) {
+            Ok(manifest) => Ok((commit, manifest)),
+            // Somebody's code, not a damaged graph.
+            Err(_) if self.store.is_commit_without_graph(&commit) => Err(GraphError::NoWorkspace {
                 name: self.workspace.clone(),
-            })?;
-        Ok((commit, self.commit_manifest_hash(&commit)?))
+            }),
+            Err(err) => Err(err),
+        }
     }
 
     /// Record that the workspace, whose content is already right, now starts
@@ -903,13 +907,26 @@ impl Repository {
             .filter(|name| self.namespace.branch_name(name).is_some()))
     }
 
-    /// The commit the checked-out branch points at (`None` while the
-    /// branch is unborn).
+    /// The checked-out commit: the tip of the checked-out branch, or the
+    /// commit a detached `HEAD` names. `None` only while the branch is unborn.
+    /// Whether a branch is checked out is [`Self::current_branch`]'s question.
     pub fn head_commit(&self) -> Result<Option<Hash>, GraphError> {
-        match self.current_branch()? {
-            None => Ok(None),
-            Some(branch) => Ok(self.store.read_ref(&branch)?),
+        Ok(self.store.head_commit_id(self.namespace.head_ref())?)
+    }
+
+    /// The commit a merge in progress takes as `ours`: the tip of the branch
+    /// it will advance. Refused with no branch checked out, where the
+    /// checked-out commit need not be the merge's.
+    fn merge_ours(&self) -> Result<Hash, GraphError> {
+        if self.current_branch()?.is_none() {
+            return Err(GraphError::MergeState(
+                "merge in progress but no branch is checked out; point HEAD back \
+                 at the branch the merge was started on",
+            ));
         }
+        self.head_commit()?.ok_or(GraphError::MergeState(
+            "merge in progress but the branch is unborn",
+        ))
     }
 
     /// Whether the workspace differs from the checked-out commit's committed
@@ -921,7 +938,7 @@ impl Repository {
     /// graph, acetone-cm9), and a pristine detached bootstrap reads as clean.
     pub fn is_dirty(&self) -> Result<bool, GraphError> {
         let workspace = self.workspace_manifest_hash()?;
-        match self.store.head_commit_id(self.namespace.head_ref())? {
+        match self.head_commit()? {
             None => {
                 // Unborn HEAD (no commit): dirty iff the workspace has left its
                 // init state (an empty graph under the manifest's own
@@ -1224,7 +1241,7 @@ impl Repository {
             return Ok(false);
         }
         let (_, start) = self.workspace_state()?;
-        let tip = self.store.head_commit_id(self.namespace.head_ref())?;
+        let tip = self.head_commit()?;
         Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
     }
 
@@ -1662,9 +1679,7 @@ impl Repository {
         if !has_merge_head && !has_conflicts {
             return Err(GraphError::MergeState("no merge in progress to abort"));
         }
-        let ours = self.head_commit()?.ok_or(GraphError::MergeState(
-            "merge in progress but the branch is unborn",
-        ))?;
+        let ours = self.merge_ours()?;
         // Three steps, ordered so that a crash between any two leaves either
         // the merge still in progress (as if the abort had not started) or a
         // half-aborted state that `commit` refuses and a re-run abort
@@ -1751,7 +1766,7 @@ impl Repository {
     /// [`Repository::is_dirty`] resolves it, so a detached worktree resets
     /// to its checked-out commit rather than to the empty graph.
     fn reset_workspace_to_head_locked(&self) -> Result<(), GraphError> {
-        let head = self.store.head_commit_id(self.namespace.head_ref())?;
+        let head = self.head_commit()?;
         let start = head.map_or(WorkspaceStart::Unborn, WorkspaceStart::Commit);
         let manifest = match head {
             Some(head) => self.manifest_at_commit(&head)?,
@@ -1981,9 +1996,7 @@ impl Repository {
         let theirs = self
             .merge_head()?
             .ok_or(GraphError::MergeState("no merge in progress"))?;
-        let ours = self.head_commit()?.ok_or(GraphError::MergeState(
-            "merge in progress but the branch is unborn",
-        ))?;
+        let ours = self.merge_ours()?;
         let source = self.manifest_at_commit(&match side {
             ResolveSide::Ours => ours,
             ResolveSide::Theirs => theirs,
