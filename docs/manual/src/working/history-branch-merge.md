@@ -230,6 +230,12 @@ $ acetone query 'CALL acetone.conflicts()'
 1 row
 ```
 
+> **Branches that have merged each other.** If two branches each merged the
+> other, met a conflict and settled it differently, their next merge does not
+> report that conflict again: it keeps one of the two values. Which one depends
+> only on the graphs, not on when the commits were made. After such a merge,
+> `acetone diff <your old tip> HEAD` shows what changed on your side.
+
 ## Backing out: `merge --abort`
 
 If now is not the moment, abort. The workspace is restored to the branch tip

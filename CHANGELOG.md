@@ -499,6 +499,14 @@ fine.)
   write, was refused with `DanglingEdge` if it also deleted one of the ends,
   though its result was sound. Format impact: none.
 
+- **A merge between branches that merged each other no longer depends on when
+  their commits were made** (ADR-0105, acetone-dxhx.11). Such branches have two
+  common ancestors. The one with the smaller commit hash was taken as the base,
+  and where each branch had settled a conflict its own way, that chose whose
+  value was kept. The choice now depends on the graphs alone, so the same
+  history gives the same result everywhere. It is still made without reporting
+  a conflict; the manual says what to look for. Format impact: none.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.
