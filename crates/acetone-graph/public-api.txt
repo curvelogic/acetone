@@ -2252,6 +2252,7 @@ pub fn acetone_graph::repo::Repository::begin_write(&self) -> core::result::Resu
 pub fn acetone_graph::repo::Repository::blame(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::branches(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, acetone_store::hash::Hash)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::checkout_branch(&self, &str) -> core::result::Result<(), acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::conflict_base(&self, &acetone_store::hash::Hash, &acetone_store::hash::Hash) -> core::result::Result<core::option::Option<acetone_graph::ConflictBase<'_>>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::conflicts(&self) -> core::result::Result<alloc::vec::Vec<acetone_graph::conflicts::WorkspaceConflict>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::create_branch(&self, &str, core::option::Option<&str>) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::create_tag(&self, &str, core::option::Option<&str>, core::option::Option<&str>) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
@@ -3030,6 +3031,34 @@ impl<T> core::convert::From<T> for acetone_graph::import::SourceField<'a>
 pub fn acetone_graph::import::SourceField<'a>::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::import::SourceField<'a>
 pub type acetone_graph::import::SourceField<'a>::Output = T
+pub struct acetone_graph::ConflictBase<'r>
+impl<'r> acetone_graph::ConflictBase<'r>
+pub fn acetone_graph::ConflictBase<'r>::node_property(&self, &acetone_model::graph_keys::NodeKey, &str) -> core::result::Result<core::option::Option<acetone_model::Value>, acetone_graph::error::GraphError>
+impl<'r> !core::marker::Freeze for acetone_graph::ConflictBase<'r>
+impl<'r> !core::marker::Send for acetone_graph::ConflictBase<'r>
+impl<'r> !core::marker::Sync for acetone_graph::ConflictBase<'r>
+impl<'r> core::marker::Unpin for acetone_graph::ConflictBase<'r>
+impl<'r> core::marker::UnsafeUnpin for acetone_graph::ConflictBase<'r>
+impl<'r> !core::panic::unwind_safe::RefUnwindSafe for acetone_graph::ConflictBase<'r>
+impl<'r> !core::panic::unwind_safe::UnwindSafe for acetone_graph::ConflictBase<'r>
+impl<T, U> core::convert::Into<U> for acetone_graph::ConflictBase<'r> where U: core::convert::From<T>
+pub fn acetone_graph::ConflictBase<'r>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::ConflictBase<'r> where U: core::convert::Into<T>
+pub type acetone_graph::ConflictBase<'r>::Error = core::convert::Infallible
+pub fn acetone_graph::ConflictBase<'r>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::ConflictBase<'r> where U: core::convert::TryFrom<T>
+pub type acetone_graph::ConflictBase<'r>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::ConflictBase<'r>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for acetone_graph::ConflictBase<'r> where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::ConflictBase<'r>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::ConflictBase<'r> where T: ?core::marker::Sized
+pub fn acetone_graph::ConflictBase<'r>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::ConflictBase<'r> where T: ?core::marker::Sized
+pub fn acetone_graph::ConflictBase<'r>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for acetone_graph::ConflictBase<'r>
+pub fn acetone_graph::ConflictBase<'r>::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::ConflictBase<'r>
+pub type acetone_graph::ConflictBase<'r>::Output = T
 pub struct acetone_graph::EndpointRef
 pub acetone_graph::EndpointRef::key: alloc::vec::Vec<acetone_model::Value>
 pub acetone_graph::EndpointRef::label: alloc::string::String
@@ -3534,6 +3563,7 @@ pub fn acetone_graph::repo::Repository::begin_write(&self) -> core::result::Resu
 pub fn acetone_graph::repo::Repository::blame(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::branches(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, acetone_store::hash::Hash)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::checkout_branch(&self, &str) -> core::result::Result<(), acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::conflict_base(&self, &acetone_store::hash::Hash, &acetone_store::hash::Hash) -> core::result::Result<core::option::Option<acetone_graph::ConflictBase<'_>>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::conflicts(&self) -> core::result::Result<alloc::vec::Vec<acetone_graph::conflicts::WorkspaceConflict>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::create_branch(&self, &str, core::option::Option<&str>) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::create_tag(&self, &str, core::option::Option<&str>, core::option::Option<&str>) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>

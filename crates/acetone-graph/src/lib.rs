@@ -35,6 +35,7 @@ pub mod import;
 pub mod index;
 pub mod lock;
 pub mod merge;
+mod merge_base;
 pub mod migrate;
 mod names;
 pub mod refns;
@@ -47,6 +48,7 @@ pub use import::{
     SourceExtractor, SourceField, run as import,
 };
 pub use lock::WriteLock;
+pub use merge_base::ConflictBase;
 pub use migrate::{
     FormatTransform, MigrateJournal, MigrateReport, Rechunk, pending_migration, rewrite_history,
 };

@@ -39,9 +39,11 @@ use acetone_prolly::{
     BatchOp, ChunkParams, ProllyError, Root, apply_batch, diff as prolly_diff, empty, get,
     merge as prolly_merge, scan,
 };
-use acetone_store::{ChunkStore, Hash};
+use acetone_store::{Bytes, ChunkStore, Hash};
 
+use crate::cell_merge::{PropertyConflict, merge_edge_record_over, merge_node_record_over};
 use crate::error::GraphError;
+use crate::merge_base::{Dispute, MergeBase};
 
 /// The outcome of the commit-graph merge wrapper
 /// ([`crate::repo::Repository::merge`]) — the four ways merging one version
@@ -79,6 +81,17 @@ pub enum ConflictMap {
     Edges,
 }
 
+impl ConflictMap {
+    /// This map in `manifest`.
+    pub(crate) fn of(self, manifest: &Manifest) -> &MapRoot {
+        match self {
+            ConflictMap::Schema => &manifest.schema,
+            ConflictMap::Nodes => &manifest.nodes,
+            ConflictMap::Edges => &manifest.edges_fwd,
+        }
+    }
+}
+
 /// One key that changed incompatibly on both sides — a cell-level conflict.
 /// The raw encoded key and the three side values are preserved so the
 /// resolution machinery (acetone-14c.4) can render and resolve it.
@@ -90,6 +103,11 @@ pub enum ConflictMap {
 /// conflict — a schema-map key, or a node/edge deleted on one side and modified
 /// on the other (its very existence disputed) — has `property == None` and the
 /// three fields hold the whole record's bytes.
+///
+/// Where the two sides have several common ancestors, and those disagree on
+/// what is in conflict, `base` is `None` whatever each of them holds. A node
+/// whose existence they disagree on is then a whole-record conflict also when
+/// both sides have it, with different labels (ADR-0107).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellConflict {
     /// Which map the key belongs to.
@@ -99,7 +117,7 @@ pub struct CellConflict {
     pub key: Vec<u8>,
     /// The conflicted property name, or `None` for a whole-record conflict.
     pub property: Option<String>,
-    /// The value in the merge base, if present.
+    /// The value in the merge base, if present, and if its ancestors agree.
     pub base: Option<Vec<u8>>,
     /// The value in `ours`, if present.
     pub ours: Option<Vec<u8>>,
@@ -423,43 +441,27 @@ pub fn merge_manifests<S: ChunkStore>(
     ours: &Manifest,
     theirs: &Manifest,
 ) -> Result<ManifestMerge, GraphError> {
-    let params = base.chunk_params;
-    // Chunk parameters are fixed per repository (spec §3.2); all three
-    // manifests must agree. `to_root(params)` below stamps base's params
-    // onto every side, which would defeat the prolly `ParamsMismatch`
-    // guard, so check it here.
-    if ours.chunk_params != params || theirs.chunk_params != params {
-        return Err(ProllyError::ParamsMismatch.into());
-    }
-    let mut cells = Vec::new();
+    merge_over(store, &MergeBase::from(base.clone()), base, ours, theirs)
+}
 
-    let schema = merge_one(
-        store,
-        ConflictMap::Schema,
-        |m| &m.schema,
-        base,
-        ours,
-        theirs,
-        &mut cells,
-    )?;
-    let nodes = merge_one(
-        store,
-        ConflictMap::Nodes,
-        |m| &m.nodes,
-        base,
-        ours,
-        theirs,
-        &mut cells,
-    )?;
-    let edges_fwd = merge_one(
-        store,
-        ConflictMap::Edges,
-        |m| &m.edges_fwd,
-        base,
-        ours,
-        theirs,
-        &mut cells,
-    )?;
+/// [`merge_manifests`] over a base that may be several ancestors merged
+/// (ADR-0107). `valid` is one of them, a graph that was committed: what the
+/// merge breaks is judged against it, because merged ancestors may themselves
+/// break the rules.
+pub(crate) fn merge_over<S: ChunkStore>(
+    store: &S,
+    base: &MergeBase,
+    valid: &Manifest,
+    ours: &Manifest,
+    theirs: &Manifest,
+) -> Result<ManifestMerge, GraphError> {
+    let params = base.manifest.chunk_params;
+    let MergedMaps {
+        schema,
+        nodes,
+        edges_fwd,
+        cells,
+    } = merge_maps(store, base, ours, theirs)?;
 
     // `edges_rev` is derived: rebuild it from the merged forward map rather
     // than merging it, so forward and reverse can never diverge (Invariant
@@ -499,7 +501,7 @@ pub fn merge_manifests<S: ChunkStore>(
 
     // Referential integrity and schema constraints can be broken by an
     // otherwise map-clean merge (acetone-14c.3); surface any breach as data.
-    let violations = validate_merged(store, base, ours, theirs, &merged)?;
+    let violations = validate_merged(store, valid, ours, theirs, &merged)?;
     if !violations.is_empty() {
         return Ok(ManifestMerge::Conflicts {
             merged: Box::new(merged),
@@ -508,6 +510,84 @@ pub fn merge_manifests<S: ChunkStore>(
     }
 
     Ok(ManifestMerge::Clean(Box::new(merged)))
+}
+
+/// Merge `theirs` into `ours`, both common ancestors of a later merge, for use
+/// as its base (ADR-0107). `ours` may itself be ancestors merged before. What
+/// they disagree on goes in the result's disputes. `valid` is a committed graph
+/// both descend from.
+pub(crate) fn merge_ancestors<S: ChunkStore>(
+    store: &S,
+    base: &MergeBase,
+    valid: &Manifest,
+    ours: &MergeBase,
+    theirs: &Manifest,
+) -> Result<MergeBase, GraphError> {
+    let maps = merge_maps(store, base, &ours.manifest, theirs)?;
+    let manifest = Manifest {
+        schema: MapRoot::from_root(&maps.schema),
+        nodes: MapRoot::from_root(&maps.nodes),
+        edges_fwd: MapRoot::from_root(&maps.edges_fwd),
+        ..ours.manifest.clone()
+    };
+    // A dispute between earlier ancestors stands, whatever this one holds.
+    let mut disputes = ours.disputes.clone();
+    let mut schema_disputed = disputes.of(ConflictMap::Schema).next().is_some();
+    for cell in maps.cells {
+        schema_disputed |= cell.map == ConflictMap::Schema;
+        match cell.property {
+            Some(property) => disputes.add_property(cell.map, cell.key, property),
+            None => disputes.add_record(cell.map, cell.key),
+        }
+    }
+    for violation in validate_merged(store, valid, &ours.manifest, theirs, &manifest)? {
+        // A declaration in dispute is missing from the merged schema, so every
+        // record written under it would look stale. The dispute is about the
+        // declaration, not about them.
+        let stale = matches!(
+            violation,
+            GraphViolation::StaleKey { .. } | GraphViolation::StaleDiscriminator { .. }
+        );
+        if !(stale && schema_disputed) {
+            disputes.add_violation(violation);
+        }
+    }
+    Ok(MergeBase { manifest, disputes })
+}
+
+/// The three maps a merge merges, with the clashes left out of them.
+struct MergedMaps {
+    schema: Root,
+    nodes: Root,
+    edges_fwd: Root,
+    cells: Vec<CellConflict>,
+}
+
+fn merge_maps<S: ChunkStore>(
+    store: &S,
+    base: &MergeBase,
+    ours: &Manifest,
+    theirs: &Manifest,
+) -> Result<MergedMaps, GraphError> {
+    let params = base.manifest.chunk_params;
+    // Chunk parameters are fixed per repository (spec §3.2); all three
+    // manifests must agree. `to_root(params)` below stamps base's params
+    // onto every side, which would defeat the prolly `ParamsMismatch`
+    // guard, so check it here.
+    if ours.chunk_params != params || theirs.chunk_params != params {
+        return Err(ProllyError::ParamsMismatch.into());
+    }
+    let mut cells = Vec::new();
+    let mut merge = |map| merge_one(store, map, base, ours, theirs, &mut cells);
+    let schema = merge(ConflictMap::Schema)?;
+    let nodes = merge(ConflictMap::Nodes)?;
+    let edges_fwd = merge(ConflictMap::Edges)?;
+    Ok(MergedMaps {
+        schema,
+        nodes,
+        edges_fwd,
+        cells,
+    })
 }
 
 /// Three-way merge one map, appending any cell conflicts (tagged with `map`).
@@ -522,115 +602,164 @@ pub fn merge_manifests<S: ChunkStore>(
 /// [`CellConflict`]. A node/edge deleted on one side and modified on the other
 /// stays a whole-record conflict (property `None`): its very existence is
 /// disputed, so there is nothing to merge cell-wise.
+///
+/// Where the base's ancestors disagree on a key (ADR-0107), the prolly merge
+/// cannot be relied on: it takes whichever side differs from what the base
+/// happens to hold. Such a key is looked at again, and two sides that differ on
+/// what is in dispute conflict.
 fn merge_one<S: ChunkStore>(
     store: &S,
     map: ConflictMap,
-    select: fn(&Manifest) -> &MapRoot,
-    base: &Manifest,
+    base: &MergeBase,
     ours: &Manifest,
     theirs: &Manifest,
     conflicts: &mut Vec<CellConflict>,
 ) -> Result<Root, GraphError> {
-    let params = base.chunk_params;
-    let outcome = prolly_merge(
-        store,
-        &select(base).to_root(params)?,
-        &select(ours).to_root(params)?,
-        &select(theirs).to_root(params)?,
-    )?;
+    let params = base.manifest.chunk_params;
+    let base_root = map.of(&base.manifest).to_root(params)?;
+    let ours_root = map.of(ours).to_root(params)?;
+    let theirs_root = map.of(theirs).to_root(params)?;
+    let outcome = prolly_merge(store, &base_root, &ours_root, &theirs_root)?;
 
-    // The schema map stays whole-opaque: a schema entry is an identity or a
-    // definition, not a bag of independently-mergeable properties.
-    if map == ConflictMap::Schema {
-        for c in outcome.conflicts {
-            conflicts.push(CellConflict {
-                map,
-                key: c.key.to_vec(),
-                property: None,
-                base: c.base.map(|b| b.to_vec()),
-                ours: c.ours.map(|b| b.to_vec()),
-                theirs: c.theirs.map(|b| b.to_vec()),
-            });
+    let mut clashes: BTreeMap<Vec<u8>, Clash<'_>> = BTreeMap::new();
+    for c in outcome.conflicts {
+        let clash = Clash {
+            base: c.base,
+            ours: c.ours,
+            theirs: c.theirs,
+            dispute: None,
+        };
+        clashes.insert(c.key.to_vec(), clash);
+    }
+    let mut ops: Vec<BatchOp> = Vec::new();
+    for (key, dispute) in base.disputes.of(map) {
+        if let Some(clash) = clashes.get_mut(key) {
+            clash.dispute = Some(dispute);
+            continue;
         }
-        return Ok(outcome.root);
+        let ours = get(store, &ours_root, key)?;
+        let theirs = get(store, &theirs_root, key)?;
+        if ours == theirs {
+            continue;
+        }
+        // The prolly merge took a side here. Take it out again: what is agreed
+        // is put back below.
+        ops.push(BatchOp::Delete(key.to_vec()));
+        let clash = Clash {
+            base: get(store, &base_root, key)?,
+            ours,
+            theirs,
+            dispute: Some(dispute),
+        };
+        clashes.insert(key.to_vec(), clash);
     }
 
-    // Nodes/edges: refine each whole-record conflict cell-wise. Auto-merged
-    // (and partially-merged) records are written back to the merged root so the
-    // merge-in-progress workspace holds the union of the two sides' independent
-    // edits; conflicted properties are surfaced individually.
-    let mut puts: Vec<BatchOp> = Vec::new();
-    for c in outcome.conflicts {
-        match (&c.ours, &c.theirs) {
-            (Some(ours_bytes), Some(theirs_bytes)) => {
-                let (merged_value, prop_conflicts) = match map {
-                    ConflictMap::Nodes => {
-                        // A missing base (both sides *added* the same key) merges
-                        // against an empty record, so their contents still fold
-                        // together property-wise.
-                        let base_rec = match &c.base {
-                            Some(b) => NodeRecord::decode(b)?,
-                            None => NodeRecord::new(Vec::new(), BTreeMap::new()),
-                        };
-                        let ours_rec = NodeRecord::decode(ours_bytes)?;
-                        let theirs_rec = NodeRecord::decode(theirs_bytes)?;
-                        let (rec, pcs) = crate::cell_merge::merge_node_record(
-                            &base_rec,
-                            &ours_rec,
-                            &theirs_rec,
-                        )?;
-                        (rec.encode()?, pcs)
-                    }
-                    ConflictMap::Edges => {
-                        let base_rec = match &c.base {
-                            Some(b) => EdgeRecord::decode(b)?,
-                            None => EdgeRecord::new(BTreeMap::new()),
-                        };
-                        let ours_rec = EdgeRecord::decode(ours_bytes)?;
-                        let theirs_rec = EdgeRecord::decode(theirs_bytes)?;
-                        let (rec, pcs) = crate::cell_merge::merge_edge_record(
-                            &base_rec,
-                            &ours_rec,
-                            &theirs_rec,
-                        )?;
-                        (rec.encode()?, pcs)
-                    }
-                    ConflictMap::Schema => unreachable!("schema handled above"),
-                };
-                // Write the merged record (auto-merged properties; conflicted
-                // ones omitted) back into the merged root.
-                puts.push(BatchOp::Put(c.key.to_vec(), merged_value));
-                for pc in prop_conflicts {
-                    conflicts.push(CellConflict {
-                        map,
-                        key: c.key.to_vec(),
-                        property: Some(pc.property),
-                        base: encode_opt_value(pc.base.as_ref())?,
-                        ours: encode_opt_value(pc.ours.as_ref())?,
-                        theirs: encode_opt_value(pc.theirs.as_ref())?,
-                    });
-                }
-            }
-            // Delete-vs-modify at the record level: existence is disputed, so
-            // there is no per-property merge — keep it a whole-record conflict.
-            _ => {
+    for (key, clash) in clashes {
+        // Nodes and edges on both sides: refine cell-wise. Auto-merged (and
+        // partially-merged) records are written back to the merged root so the
+        // merge-in-progress workspace holds the union of the two sides'
+        // independent edits; conflicted properties are surfaced individually.
+        if let Some(cells) = clash.merge_cells(map)? {
+            ops.push(BatchOp::Put(key.clone(), cells.record));
+            for pc in cells.conflicts {
                 conflicts.push(CellConflict {
                     map,
-                    key: c.key.to_vec(),
-                    property: None,
-                    base: c.base.map(|b| b.to_vec()),
-                    ours: c.ours.map(|b| b.to_vec()),
-                    theirs: c.theirs.map(|b| b.to_vec()),
+                    key: key.clone(),
+                    property: Some(pc.property),
+                    base: encode_opt_value(pc.base.as_ref())?,
+                    ours: encode_opt_value(pc.ours.as_ref())?,
+                    theirs: encode_opt_value(pc.theirs.as_ref())?,
                 });
+            }
+            continue;
+        }
+        // A schema entry is an identity or a definition, not a bag of
+        // independently-mergeable properties. Delete-vs-modify at the record
+        // level: existence is disputed, so there is no per-property merge.
+        let base = match clash.dispute {
+            Some(Dispute::Record) => None,
+            _ => clash.base,
+        };
+        conflicts.push(CellConflict {
+            map,
+            key,
+            property: None,
+            base: base.map(|b| b.to_vec()),
+            ours: clash.ours.map(|b| b.to_vec()),
+            theirs: clash.theirs.map(|b| b.to_vec()),
+        });
+    }
+    let root = if ops.is_empty() {
+        outcome.root
+    } else {
+        apply_batch(store, &outcome.root, ops)?
+    };
+    Ok(root)
+}
+
+/// A key that both sides changed, or that the base's ancestors disagree on.
+struct Clash<'d> {
+    base: Option<Bytes>,
+    ours: Option<Bytes>,
+    theirs: Option<Bytes>,
+    dispute: Option<&'d Dispute>,
+}
+
+/// A record merged property by property: encoded, without the properties that
+/// conflict, and those.
+struct MergedCells {
+    record: Vec<u8>,
+    conflicts: Vec<PropertyConflict>,
+}
+
+impl Clash<'_> {
+    /// Merge the record property by property. `None` if it can only be taken
+    /// whole.
+    fn merge_cells(&self, map: ConflictMap) -> Result<Option<MergedCells>, GraphError> {
+        let (Some(ours), Some(theirs)) = (&self.ours, &self.theirs) else {
+            return Ok(None);
+        };
+        // A missing base (both sides *added* the same key) merges against an
+        // empty record, so their contents still fold together property-wise.
+        match map {
+            ConflictMap::Schema => Ok(None),
+            ConflictMap::Nodes => {
+                let base = match &self.base {
+                    Some(b) => NodeRecord::decode(b)?,
+                    None => NodeRecord::new(Vec::new(), BTreeMap::new()),
+                };
+                let ours = NodeRecord::decode(ours)?;
+                let theirs = NodeRecord::decode(theirs)?;
+                // Labels cannot conflict on their own, so where they are in
+                // dispute the record is.
+                if self.dispute == Some(&Dispute::Record)
+                    && ours.secondary_labels() != theirs.secondary_labels()
+                {
+                    return Ok(None);
+                }
+                let (record, conflicts) =
+                    merge_node_record_over(&base, self.dispute, &ours, &theirs)?;
+                Ok(Some(MergedCells {
+                    record: record.encode()?,
+                    conflicts,
+                }))
+            }
+            ConflictMap::Edges => {
+                let base = match &self.base {
+                    Some(b) => EdgeRecord::decode(b)?,
+                    None => EdgeRecord::new(BTreeMap::new()),
+                };
+                let ours = EdgeRecord::decode(ours)?;
+                let theirs = EdgeRecord::decode(theirs)?;
+                let (record, conflicts) =
+                    merge_edge_record_over(&base, self.dispute, &ours, &theirs)?;
+                Ok(Some(MergedCells {
+                    record: record.encode()?,
+                    conflicts,
+                }))
             }
         }
     }
-    let root = if puts.is_empty() {
-        outcome.root
-    } else {
-        apply_batch(store, &outcome.root, puts)?
-    };
-    Ok(root)
 }
 
 /// Canonical-encode an optional property value for a [`CellConflict`] side.

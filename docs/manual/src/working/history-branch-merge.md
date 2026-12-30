@@ -231,11 +231,11 @@ $ acetone query 'CALL acetone.conflicts()'
 ```
 
 > **Branches that have merged each other.** If two branches each merged the
-> other, met a conflict and settled it differently, their next merge may not
-> report that conflict again: it can keep one of the two values and say
-> nothing. Which one depends on what is stored, not on when the commits were
-> made. After such a merge, `acetone diff <your old tip> HEAD` shows what
-> changed on your side.
+> other, met a conflict and settled it differently, their next merge reports
+> that conflict again. Its `base` is null, because the two never agreed on a
+> value. It is reported even if only one branch has changed the value since.
+> Once this merge is committed and the other branch has merged it back, the
+> question is settled for both.
 
 ## Backing out: `merge --abort`
 

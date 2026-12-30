@@ -51,7 +51,8 @@ use crate::conflicts::{NamedProperties, WrittenKeys};
 use crate::diff::{EdgeChange, GraphDiff, NodeChange};
 use crate::error::GraphError;
 use crate::lock::WriteLock;
-use crate::merge::{ConflictMap, ManifestMerge, MergeOutcome, merge_manifests};
+use crate::merge::{ConflictMap, ManifestMerge, MergeOutcome, merge_over};
+use crate::merge_base::{ConflictBase, History};
 use crate::names::{check_new_ref_name, is_full_hash, reserved_graph_name};
 use crate::refns::GraphRefNamespace;
 use acetone_model::Value;
@@ -1639,24 +1640,23 @@ impl Repository {
                 .map(MergeOutcome::FastForward);
         }
 
-        // Genuine divergence: three-way merge over the merge base.
-        let base = self
-            .merge_base(&ours, &theirs)?
-            .ok_or_else(|| GraphError::NoMergeBase {
+        // Genuine divergence: three-way merge over the merge base,
+        // or over several merged, where the two have merged each other.
+        let history = History::of(self);
+        let ancestors = history.merge_bases(&[ours], &theirs)?;
+        let Some(first) = ancestors.first() else {
+            return Err(GraphError::NoMergeBase {
                 ours: ours.to_hex(),
                 theirs: theirs.to_hex(),
-            })?;
-        let base_manifest = self.manifest_at_commit(&base)?;
+            });
+        };
+        let valid = self.manifest_at_commit(first)?;
+        let base = history.merge_base_of(&self.store, &ancestors)?;
         let ours_manifest = self.manifest_at_commit(&ours)?;
         let theirs_manifest = self.manifest_at_commit(&theirs)?;
         let start = WorkspaceStart::Commit(ours);
 
-        match merge_manifests(
-            &self.store,
-            &base_manifest,
-            &ours_manifest,
-            &theirs_manifest,
-        )? {
+        match merge_over(&self.store, &base, &valid, &ours_manifest, &theirs_manifest)? {
             // A conflicted merge enters merge-in-progress state: the workspace
             // becomes the partial merge with a populated `conflicts` map, and
             // MERGE_HEAD names `theirs` for the later completion (spec §6,
@@ -2474,7 +2474,7 @@ impl Repository {
     }
 
     /// The manifest of the version at `commit` (its manifest blob, decoded).
-    fn manifest_at_commit(&self, commit: &Hash) -> Result<Manifest, GraphError> {
+    pub(crate) fn manifest_at_commit(&self, commit: &Hash) -> Result<Manifest, GraphError> {
         read_manifest_chunk(&self.store, &self.commit_manifest_hash(commit)?)
     }
 
@@ -2533,25 +2533,6 @@ impl Repository {
         Ok(self.store.create_commit(&new_commit)?)
     }
 
-    /// Every commit reachable from `start` by following parents, `start`
-    /// included. Bounded by history size; valid git data has no cycles, and
-    /// the visited set makes a corrupt one terminate rather than loop.
-    fn ancestors(&self, start: &Hash) -> Result<BTreeSet<Hash>, GraphError> {
-        let mut seen = BTreeSet::new();
-        let mut stack = vec![*start];
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let commit = self
-                .store
-                .read_commit(&id)?
-                .ok_or_else(|| GraphError::NotACommit { name: id.to_hex() })?;
-            stack.extend(commit.parents);
-        }
-        Ok(seen)
-    }
-
     /// Whether `anc` is an ancestor of `desc` (reflexive: true when equal).
     /// Walks `desc`'s ancestry, short-circuiting when `anc` is reached.
     fn is_ancestor(&self, anc: &Hash, desc: &Hash) -> Result<bool, GraphError> {
@@ -2576,71 +2557,27 @@ impl Repository {
     /// A merge base (lowest common ancestor) of `a` and `b` over the commit
     /// DAG, or `None` when they share no ancestor (unrelated histories).
     ///
-    /// Computed as the maximal elements of the common-ancestor set: a common
-    /// ancestor that is itself a proper ancestor of another common ancestor
-    /// is not lowest and is dropped. For the ordinary (non-criss-cross)
-    /// topology this leaves exactly one commit. On a criss-cross history
-    /// several can remain, and which of them is taken can decide the result:
-    /// where the two crossings settled a conflict differently, the merge
-    /// keeps the value that the base does not hold. The choice is therefore
-    /// made on content, the smallest manifest address, so that repositories
-    /// with the same history and chunk parameters merge alike; a commit's hash
-    /// holds the time (ADR-0106). This is not git's recursive merge, which
-    /// builds a virtual base and would report that conflict.
-    ///
-    /// Public so a merge inspector can re-derive the three-way base of an
-    /// in-progress merge (`acetone.conflicts`, acetone-s7d): the base's values
-    /// are recomputed from `merge_base(ours, MERGE_HEAD)`, not persisted.
+    /// Two branches that have merged each other (a criss-cross history) can
+    /// have several. This is then the one with the smallest manifest address:
+    /// a choice made on content, because a commit's hash holds the time
+    /// (ADR-0106). It is a graph that was committed, so what a merge breaks is
+    /// judged against it. It is *not* what a merge of such branches compares
+    /// its sides with: that is all of the ancestors, merged (ADR-0107,
+    /// [`conflict_base`](Self::conflict_base)).
     pub fn merge_base(&self, a: &Hash, b: &Hash) -> Result<Option<Hash>, GraphError> {
-        // Two O(V + E) walks (acetone-vgt, fixing the Phase 4 L1
-        // finding: the old per-pair `is_ancestor` cross-check over the
-        // common-ancestor set was worst-case ~O(V^2 E) on a hostile
-        // shared history). The common set is ancestor-closed (a common
-        // commit's parents are common), so its *maximal* elements — the
-        // candidate bases — are exactly the common commits that are a
-        // strict ancestor of no other common commit. One multi-source
-        // parentward sweep from every common commit marks the dominated
-        // (strict-ancestor) subset; maximal = common − dominated.
-        let anc_a = self.ancestors(a)?;
-        let anc_b = self.ancestors(b)?;
-        let common: BTreeSet<Hash> = anc_a.intersection(&anc_b).copied().collect();
-        if common.is_empty() {
-            return Ok(None);
-        }
-        let mut dominated: BTreeSet<Hash> = BTreeSet::new();
-        let mut stack: Vec<Hash> = Vec::new();
-        for c in &common {
-            let commit = self
-                .store
-                .read_commit(c)?
-                .ok_or_else(|| GraphError::NotACommit { name: c.to_hex() })?;
-            // Parents of a common commit are strict ancestors of it —
-            // dominated. (Parents outside `common` are irrelevant, but a
-            // common commit's parents are common by closure.)
-            stack.extend(commit.parents);
-        }
-        while let Some(id) = stack.pop() {
-            if !dominated.insert(id) {
-                continue;
-            }
-            let commit = self
-                .store
-                .read_commit(&id)?
-                .ok_or_else(|| GraphError::NotACommit { name: id.to_hex() })?;
-            stack.extend(commit.parents);
-        }
-        // A finite non-empty DAG always has a maximal element, so there is at
-        // least one here. Bases with the same manifest merge alike; between
-        // those the hash only makes the choice stable.
-        let bases: Vec<Hash> = common.difference(&dominated).copied().collect();
-        if let [only] = bases[..] {
-            return Ok(Some(only));
-        }
-        let mut by_content = Vec::with_capacity(bases.len());
-        for base in bases {
-            by_content.push((self.commit_manifest_hash(&base)?, base));
-        }
-        Ok(by_content.into_iter().min().map(|(_, base)| base))
+        Ok(History::of(self).merge_bases(&[*a], b)?.first().copied())
+    }
+
+    /// What the merge of `ours` and `theirs` compares them with, or `None` when
+    /// they share no ancestor. For a merge inspector, which shows its values
+    /// beside those of the two sides (`acetone.conflicts`, acetone-s7d). They
+    /// are worked out again, not persisted, and nothing is written.
+    pub fn conflict_base(
+        &self,
+        ours: &Hash,
+        theirs: &Hash,
+    ) -> Result<Option<ConflictBase<'_>>, GraphError> {
+        ConflictBase::new(self, ours, theirs)
     }
 
     /// Compare-and-swap the per-worktree workspace ref. `expected` is its

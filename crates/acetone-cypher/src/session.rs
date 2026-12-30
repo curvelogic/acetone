@@ -669,31 +669,34 @@ impl ProcedureProvider for RepoProcedures<'_> {
                 // merge base + the two tips, so a user sees all three sides in one
                 // call rather than three hand-written `AT` queries. Unrelated
                 // histories (no base) surface base values as null.
-                let base_snap = match self
+                // Branches that merged each other have several common ancestors,
+                // and a value those disagree on is null too (ADR-0107).
+                let base = self
                     .repo
-                    .merge_base(&ours, &theirs)
-                    .map_err(|e| e.to_string())?
-                {
-                    Some(base) => Some(
-                        self.repo
-                            .snapshot(&base.to_hex())
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    None => None,
+                    .conflict_base(&ours, &theirs)
+                    .map_err(|e| e.to_string())?;
+                let base_prop = |key: &NodeKey, property: &str| {
+                    let Some(base) = &base else {
+                        return Ok::<Value, String>(Value::Null);
+                    };
+                    Ok(base
+                        .node_property(key, property)
+                        .map_err(|e| e.to_string())?
+                        .as_ref()
+                        .map(crate::exec::adapter::convert_value)
+                        .unwrap_or(Value::Null))
                 };
                 // A node's value for `property` on one side, as an exec value
                 // (null when the node or the property is absent there).
-                let node_prop = |snap: Option<&Snapshot<'_>>, key: &NodeKey, property: &str| {
-                    let Some(snap) = snap else {
-                        return Ok::<Value, String>(Value::Null);
-                    };
-                    Ok(snap
-                        .get_node(key)
-                        .map_err(|e| e.to_string())?
-                        .as_ref()
-                        .and_then(|r| r.properties().get(property))
-                        .map(crate::exec::adapter::convert_value)
-                        .unwrap_or(Value::Null))
+                let node_prop = |snap: &Snapshot<'_>, key: &NodeKey, property: &str| {
+                    Ok::<Value, String>(
+                        snap.get_node(key)
+                            .map_err(|e| e.to_string())?
+                            .as_ref()
+                            .and_then(|r| r.properties().get(property))
+                            .map(crate::exec::adapter::convert_value)
+                            .unwrap_or(Value::Null),
+                    )
                 };
 
                 // Graph-level violations name entities of the *workspace*
@@ -952,9 +955,9 @@ impl ProcedureProvider for RepoProcedures<'_> {
                             // a whole-record conflict (no single property).
                             let (base_v, ours_v, theirs_v) = match &property {
                                 Some(p) => (
-                                    node_prop(base_snap.as_ref(), &node_key, p)?,
-                                    node_prop(Some(&ours_snap), &node_key, p)?,
-                                    node_prop(Some(&theirs_snap), &node_key, p)?,
+                                    base_prop(&node_key, p)?,
+                                    node_prop(&ours_snap, &node_key, p)?,
+                                    node_prop(&theirs_snap, &node_key, p)?,
                                 ),
                                 None => (Value::Null, Value::Null, Value::Null),
                             };
