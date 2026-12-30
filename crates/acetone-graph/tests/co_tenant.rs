@@ -1743,3 +1743,66 @@ fn an_invalid_marker_does_not_abort_the_union_fsck() {
         report.findings
     );
 }
+
+/// acetone-rrbj.7: every worktree of a co-tenant graph shares its `HEAD`, so
+/// another can check out the very branch this one is merging. The merge is
+/// unfinished all the same, however it was settled.
+#[test]
+fn a_merge_survives_another_worktrees_checkout() {
+    use acetone_graph::GraphError;
+    use acetone_graph::repo::ResolveSide;
+    let put = |repo: &Repository, id: i64, v: i64| {
+        let mut tx = repo.begin_write().expect("begin");
+        let props = BTreeMap::from([("v".to_owned(), Value::Int(v))]);
+        tx.put_node(&node(id), &NodeRecord::new([], props))
+            .expect("put");
+        tx.commit("put", &[], None).expect("commit")
+    };
+    // With a node that only `main` has, a merge settled for `other` differs
+    // from both sides. Without it, it equals `other`.
+    for (side, own_node) in [
+        (ResolveSide::Theirs, true),
+        (ResolveSide::Theirs, false),
+        (ResolveSide::Ours, true),
+    ] {
+        let case = format!("{side:?}, {own_node}");
+        let (project, dir, _c, _b) = code_repo();
+        let a = Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("init");
+        seed_graph(&a, 1);
+        a.create_branch("other", None).expect("branch");
+        a.checkout_branch("other").expect("checkout");
+        let theirs = put(&a, 0, 1);
+        a.checkout_branch("main").expect("checkout");
+        let mut ours = put(&a, 0, 2);
+        if own_node {
+            ours = put(&a, 7, 7);
+        }
+        let second = dir.path().join("second");
+        let second = second.to_str().expect("path");
+        git(&project, &["worktree", "add", "-q", "--detach", second]);
+        let b = Repository::open_graph(Path::new(second), "g").expect("open");
+
+        a.merge("other", "merge").expect("merge");
+        a.resolve_all(side).expect("resolve");
+        b.checkout_branch("other")
+            .expect("the other worktree moves");
+        for (what, result) in [
+            ("checkout", a.checkout_branch("main")),
+            ("merge", a.merge("main", "m").map(|_| ())),
+        ] {
+            assert!(
+                matches!(result, Err(GraphError::MergeInProgress)),
+                "{case}, {what}: {result:?}"
+            );
+        }
+        assert_eq!(a.merge_head().expect("head"), Some(theirs), "{case}");
+
+        // Back on `main`, the merge completes as one.
+        b.checkout_branch("main").expect("back");
+        let tx = a.begin_write().expect("begin");
+        let merged = tx.commit("merged", &[], None).expect("commit");
+        let commit = acetone_store::CommitStore::read_commit(a.store(), &merged);
+        let commit = commit.expect("read").expect("a commit");
+        assert_eq!(commit.parents, [ours, theirs], "{case}");
+    }
+}

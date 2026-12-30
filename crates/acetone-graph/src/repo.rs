@@ -1270,9 +1270,6 @@ impl Repository {
     ) -> Result<(), GraphError> {
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         self.check_no_merge_in_progress()?;
-        // What a completed merge left behind must not pass for a merge into
-        // the other branch.
-        self.delete_merge_head()?;
         let full = self.namespace.branch_ref(name);
         let target = self.store.read_ref(&full)?;
         // Two worktrees on one branch overwrite each other's commits
@@ -1296,6 +1293,7 @@ impl Repository {
         if let Some(target) = &target {
             let manifest_hash = self.commit_manifest_hash(target)?;
             if current == Some(manifest_hash) {
+                self.delete_merge_head()?;
                 self.store.set_head(self.namespace.head_ref(), &full)?;
                 self.restart_workspace_at(target);
                 return Ok(());
@@ -1325,6 +1323,10 @@ impl Repository {
         // ref against its own current value (None when this is the first
         // write after an ADR-0014 migration or in a fresh worktree reading a
         // virtual workspace — the CAS then creates it).
+        //
+        // What a completed merge left behind must not pass for a merge into
+        // the other branch.
+        self.delete_merge_head()?;
         let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         self.cas_workspace(expected.as_ref(), &tree)?;
         between()?;
@@ -1375,20 +1377,39 @@ impl Repository {
 
     /// Refuse to start what a merge in progress would be lost to or mixed
     /// with. Its workspace need not differ from the checked-out commit's: every
-    /// conflict may have been settled for `ours`. A `MERGE_HEAD` that is in the
-    /// branch's history already is left over from a merge that was completed,
-    /// and refuses nothing, as in [`Transaction::commit`].
+    /// conflict may have been settled for `ours`. Only the `MERGE_HEAD` that an
+    /// interrupted `commit` left of the merge it completed refuses nothing.
     pub(crate) fn check_no_merge_in_progress(&self) -> Result<(), GraphError> {
         if self.workspace_manifest()?.conflicts.is_some() {
             return Err(GraphError::MergeInProgress);
         }
-        let Some(theirs) = self.merge_head()? else {
-            return Ok(());
-        };
-        match self.head_commit()? {
-            Some(head) if self.is_ancestor(&theirs, &head)? => Ok(()),
-            _ => Err(GraphError::MergeInProgress),
+        match self.merge_head()? {
+            Some(theirs) if !self.is_merge_committed(&theirs)? => Err(GraphError::MergeInProgress),
+            _ => Ok(()),
         }
+    }
+
+    /// Whether the checked-out commit is the one that completes the workspace's
+    /// merge of `theirs`: it has the workspace's graph, and as parents the
+    /// commit the workspace records it started from and `theirs`.
+    ///
+    /// That `theirs` is in the history is not enough. The worktrees of a
+    /// co-tenant graph share one `HEAD`, so another may have checked out a
+    /// branch that has it while the merge is unfinished here.
+    fn is_merge_committed(&self, theirs: &Hash) -> Result<bool, GraphError> {
+        let (Some(head), Some(workspace)) = (self.head_commit()?, self.workspace_ref_target()?)
+        else {
+            return Ok(false);
+        };
+        let Some(WorkspaceStart::Commit(ours)) = self.store.workspace_start(&workspace)? else {
+            return Ok(false);
+        };
+        let Some(commit) = self.store.read_commit(&head)? else {
+            return Ok(false);
+        };
+        Ok(commit.parents == [ours, *theirs]
+            && self.commit_manifest_hash(&head)?
+                == self.store.workspace_manifest_hash(&workspace)?)
     }
 
     /// Refuse an operation that rewrites the graph and commits, unless a commit
@@ -5620,10 +5641,17 @@ mod tests {
             let commit = repo.store.read_commit(&merged).expect("read");
             assert_eq!(commit.expect("a commit").parents, [ours, theirs]);
 
-            // A merge head left behind by a completed merge is no merge.
+            // A commit stopped after it moved the branch leaves the merge head
+            // and the old start behind, and no merge.
+            repo.restart_workspace_at(&ours);
             repo.store
                 .write_ref(repo.namespace.merge_head_ref(), None, &theirs)
                 .expect("stale");
+            assert!(matches!(
+                repo.checkout_branch("nowhere"),
+                Err(GraphError::NoSuchBranch { .. })
+            ));
+            assert_eq!(repo.merge_head().expect("merge head"), Some(theirs));
             repo.checkout_branch("third").expect("checkout");
             assert_eq!(repo.merge_head().expect("merge head"), None);
             repo.checkout_branch("main").expect("back");
@@ -5738,10 +5766,42 @@ mod tests {
     #[test]
     fn an_interrupted_merge_after_a_stale_merge_head_is_still_finished() {
         for diverged in [true, false] {
-            let (_dir, repo, ours, theirs) = two_branches(diverged);
-            let base = repo.merge_base(&ours, &theirs).expect("base").expect("one");
+            // `main` is at a finished merge of `first`, and `other` is ahead of
+            // it.
+            let (_dir, repo, before, first) = two_branches(true);
+            let merged = match repo.merge("other", "first").expect("merge") {
+                MergeOutcome::Merged(commit) => commit,
+                other => panic!("{other:?}"),
+            };
+            let add = |key: &str| {
+                let mut tx = repo.begin_write().expect("begin");
+                let record = NodeRecord::new([], std::collections::BTreeMap::new());
+                tx.put_node(&node(key), &record).expect("put");
+                tx.commit(key, &[], None).expect("commit")
+            };
+            repo.checkout_branch("other").expect("checkout");
+            repo.merge("main", "level").expect("fast-forward");
+            let theirs = add("ahead");
+            repo.checkout_branch("main").expect("checkout");
+            let ours = if diverged {
+                // Another finished merge of `first`, on a commit of its own.
+                let mine = add("mine");
+                let manifest = repo.manifest_at_commit(&mine).expect("manifest");
+                let again = repo
+                    .write_merge_commit(&manifest, &[mine, first], "again", Signature::default())
+                    .expect("merge commit");
+                repo.store
+                    .write_ref("refs/heads/main", Some(&mine), &again)
+                    .expect("main");
+                repo.restart_workspace_at(&mine);
+                again
+            } else {
+                repo.restart_workspace_at(&before);
+                merged
+            };
+            // What a commit leaves that stops once it has moved the branch.
             repo.store
-                .write_ref(repo.namespace.merge_head_ref(), None, &base)
+                .write_ref(repo.namespace.merge_head_ref(), None, &first)
                 .expect("a stale merge head");
             repo.merge_with("other", "m", None, crash)
                 .expect_err("crashed");

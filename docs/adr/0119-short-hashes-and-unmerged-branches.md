@@ -29,7 +29,12 @@ next commit on the other branch recorded a merge that never happened there.
    `delete_merged_branch`. A client of the daemon can ask what a branch holds
    before it deletes it, and one written for 0.7 goes on working.
 4. **`checkout`, `merge` and `import` refuse while a merge is in progress**,
-   settled or not, and say that rather than "uncommitted changes".
+   settled or not, and say that rather than "uncommitted changes". The one merge
+   head they pass over is what a `commit` leaves that stops after it has moved
+   the branch: the checked-out commit then has the workspace's graph, and as
+   parents the workspace's start and the merge head. A merge head that is merely
+   in the history may be a live merge's, because the worktrees of a co-tenant
+   graph share one `HEAD` and another can move it.
 
 ## Consequences
 

@@ -54,10 +54,9 @@ The message is the one on stderr. The kind is one of the daemon's
 [error kinds](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md#error-kinds),
 or `other` for an error that does not come from the graph library.
 `branch --delete` has one of its own, `branch-not-merged`, because the daemon
-does not make that check. Three
-failures print their usual document and no error: a node that `get-node` or
-`blame` does not find (`null`), a merge that stops on conflicts, and an `fsck`
-that finds errors. After a usage error stdout is empty.
+does not make that check. Three failures print their usual document and no
+error: a node that `get-node` or `blame` does not find (`null`), a merge that
+stops on conflicts, and an `fsck` that finds errors. After a usage error stdout is empty.
 
 > **Stability:** the JSON *shape* is **unstable pre-1.0** and may change at any
 > minor release, with the change noted in the CHANGELOG. The CLI is its own
@@ -193,8 +192,8 @@ its `author` and `committer` as `{name, email}`).
 `--oneline` prints one `<hash> <subject>` line per commit, with no
 trailers or `merge:` lines. The hash stays in full, so that each line's first
 field can be passed to `--at`, `diff` or `report` and go on meaning the same
-commit: a shorter one can come to begin a second commit's hash too. It cannot be combined with `--json`. `blame`
-takes `--oneline` too.
+commit: a shorter one can come to begin a second commit's hash too. It cannot be
+combined with `--json`. `blame` takes `--oneline` too.
 
 ### `acetone branch [NAME [REFSPEC]] [--delete NAME [--force]]`
 
@@ -235,7 +234,8 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 ### `acetone checkout <BRANCH>`
 
 Switch the checked-out branch. Refused while the workspace has uncommitted
-changes or a merge is in progress, and for a branch another worktree has checked out.
+changes or a merge is in progress, and for a branch another worktree has checked
+out.
 
 ### `acetone discard`
 
