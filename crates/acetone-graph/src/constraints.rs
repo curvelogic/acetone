@@ -380,6 +380,18 @@ pub fn check_nodes(
     Ok(violations)
 }
 
+/// Refuse to declare relationship type `name` as `def` if it has a required
+/// property: nothing enforces one on a relationship (ADR-0121).
+pub fn check_rel_type_def(name: &str, def: &RelTypeDef) -> Result<(), GraphError> {
+    if def.exists().is_empty() {
+        return Ok(());
+    }
+    Err(GraphError::RequiredOnRelType {
+        name: name.to_owned(),
+        properties: def.exists().to_vec(),
+    })
+}
+
 /// Check a single would-be node upsert against `snapshot`'s schema and
 /// nodes — the guard for plumbing writes (`acetone put-node`), mirroring the
 /// import path's final-state check with a one-key focus: the write is judged

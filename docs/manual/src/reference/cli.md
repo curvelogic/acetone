@@ -52,10 +52,11 @@ others that write print:
 A `--json` command that fails prints `{"error": {"kind", "message"}}` instead.
 The message is the one on stderr. The kind is one of the daemon's
 [error kinds](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md#error-kinds),
-or `other` for an error that does not come from the graph library. Three
-failures print their usual document and no error: a node that `get-node` or
-`blame` does not find (`null`), a merge that stops on conflicts, and an `fsck`
-that finds errors. After a usage error stdout is empty.
+or `other` for an error that does not come from the graph library.
+`branch --delete` has one of its own, `branch-not-merged`, because the daemon
+does not make that check. Three failures print their usual document and no
+error: a node that `get-node` or `blame` does not find (`null`), a merge that
+stops on conflicts, and an `fsck` that finds errors. After a usage error stdout is empty.
 
 > **Stability:** the JSON *shape* is **unstable pre-1.0** and may change at any
 > minor release, with the change noted in the CHANGELOG. The CLI is its own
@@ -189,19 +190,22 @@ deterministic topological order, with a `merge: <parent> <parent>` line on
 merge commits. Takes `--json` (each entry always carries its `parents`, and
 its `author` and `committer` as `{name, email}`).
 `--oneline` prints one `<hash> <subject>` line per commit, with no
-trailers or `merge:` lines. The hash stays in full because refspecs do not
-resolve abbreviated hashes, so each line's first field can be passed to
-`--at`, `diff` or `report`. It cannot be combined with `--json`. `blame`
-takes `--oneline` too.
+trailers or `merge:` lines. The hash stays in full, so that each line's first
+field can be passed to `--at`, `diff` or `report` and go on meaning the same
+commit: a shorter one can come to begin a second commit's hash too. It cannot be
+combined with `--json`. `blame` takes `--oneline` too.
 
-### `acetone branch [NAME [REFSPEC]] [--delete NAME]`
+### `acetone branch [NAME [REFSPEC]] [--delete NAME [--force]]`
 
 With no argument, list branches. With `NAME`, create that branch — at the
 current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
 `--delete NAME` (`-d`) deletes a branch instead. Only the ref goes at once:
 commits that nothing else reaches can still be read by hash until `acetone gc`
-deletes them, 14 days or more after a gc first finds them unreachable. A branch that this or another worktree has checked out is refused.
+deletes them, 14 days or more after a gc first finds them unreachable. A branch
+with such commits, that is, one whose last commit no other branch or tag of the
+graph reaches, is refused unless `--force` is given. So is, always, a branch
+that this or another worktree has checked out.
 Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
@@ -230,7 +234,8 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 ### `acetone checkout <BRANCH>`
 
 Switch the checked-out branch. Refused while the workspace has uncommitted
-changes, and for a branch another worktree has checked out.
+changes or a merge is in progress, and for a branch another worktree has checked
+out.
 
 ### `acetone discard`
 
@@ -309,9 +314,14 @@ merge (acetone-7qw.12). Unlike node types, no seek relies on them — indexes
 are node-only — so they guard the declaration's honesty rather than query
 results, and declared types do not close the shape (ADR-0070).
 
-Redeclaring a relationship type **replaces its whole definition**, and the
-CLI cannot express a discriminator or existence constraint — so redeclaring a
-type that was given a discriminator through the library would drop it, and is
+A relationship type cannot have a required property: nothing enforces one, so
+`schema apply` refuses it (ADR-0121). Earlier versions took it; `acetone schema`
+shows one that is stored as `(not enforced)`, in a note on stderr under
+`--json`. To take it away, apply the definition again without `required`.
+
+Redeclaring a relationship type **replaces its whole definition**, and this
+command cannot express a discriminator — so redeclaring a
+type that was given one with `schema apply` would drop it, and is
 therefore **refused while relationships of that type exist**. To change it,
 [delete them, change the declaration with `schema apply`, and create them
 again](../working/parallel-relationships.md#changing-the-discriminator-later).

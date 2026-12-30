@@ -153,8 +153,8 @@ pub enum Command {
         #[arg(long)]
         all: bool,
         /// One line per commit: the full hash and the subject, without
-        /// trailers or (under `--all`) merge parents. The full hash is
-        /// kept so each line's first field works as a refspec.
+        /// trailers or (under `--all`) merge parents. The hash is in full
+        /// because a shorter one can come to begin a second commit's too.
         #[arg(long, conflicts_with = "json")]
         oneline: bool,
         /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
@@ -198,8 +198,8 @@ pub enum Command {
         /// Delete branch NAME instead. Only the ref goes at once: commits that
         /// nothing else reaches can still be read by hash until `acetone gc`
         /// deletes them, 14 days or more after a gc first finds them
-        /// unreachable. Refuses a branch that this or another worktree has checked
-        /// out.
+        /// unreachable. Refuses a branch with such commits unless `--force` is
+        /// given, and one that this or another worktree has checked out.
         #[arg(
             short = 'd',
             long = "delete",
@@ -207,6 +207,10 @@ pub enum Command {
             conflicts_with_all = ["name", "refspec"]
         )]
         delete: Option<String>,
+        /// With `--delete`, delete the branch even if that leaves commits that
+        /// no other branch or tag reaches.
+        #[arg(long, requires = "delete", conflicts_with_all = ["name", "refspec"])]
+        force: bool,
         /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
         /// may change at any minor release.
         #[arg(long)]

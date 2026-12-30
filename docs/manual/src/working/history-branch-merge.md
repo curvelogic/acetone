@@ -447,7 +447,8 @@ history and its graph, and cannot commit. `acetone branch <name>` there starts
 a branch from it, and `acetone checkout <name>` moves onto it.
 
 `acetone branch -d` refuses such a branch too, since the other worktree's next
-commit would have no parent.
+commit would have no parent. It also refuses a branch with commits that no other
+branch or tag reaches, unless you add `--force`.
 
 (A co-tenant graph has one checked-out branch for the whole repository, so
 there every worktree is always on the same one. The next check is what protects
@@ -591,6 +592,12 @@ that commit, `HEAD` (or `@`) is always the current head, and `refs/…` is
 always that exact path. Anything else is the short name of a tag or a branch.
 If one name is both, acetone refuses it and prints the two full names to
 choose from (`refs/tags/<name>`, `refs/heads/<name>`).
+
+If there is no such tag or branch, four or more hex digits are a short hash:
+the commit whose hash begins with them. If several do, acetone refuses it and
+lists them. A short hash is for typing. In a script or a note, keep the full
+one: a new branch or tag may take the short name, and a new commit may begin
+the same way.
 
 So that a name never looks like one of the other forms, a new branch or tag
 cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full hash, and

@@ -932,7 +932,8 @@ pub fn check_path_graph(
 
 /// Whether anything of the graph called `name` is here: its marker, its
 /// `HEAD`, a workspace, a branch or a tag. A graph that has lost some of them
-/// is still checked.
+/// is still checked. The workspace ref that every graph once shared does not
+/// count: it names no graph, and a standalone repository has it too.
 fn holds_graph_named(
     store: &GitStore,
     name: &str,
@@ -943,7 +944,6 @@ fn holds_graph_named(
     // One that cannot be read, or is symbolic, is there: the check reports it.
     if refs
         .into_iter()
-        .chain(ns.legacy_workspace_ref())
         .any(|reference| !matches!(store.read_ref(reference), Ok(None)))
     {
         return Ok(true);
@@ -960,7 +960,7 @@ fn holds_graph_named(
 /// acetone's own refs, and no graph at `HEAD` or at any branch or tag.
 /// Anything unreadable counts as a graph, so that the check runs and reports
 /// it.
-fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
+pub(crate) fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
     for prefix in ["refs/acetone/", "refs/worktree/acetone/"] {
         if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
             return Ok(false);

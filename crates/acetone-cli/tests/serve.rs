@@ -933,6 +933,32 @@ fn the_schema_apply_verb_applies_a_streamed_document() {
     assert_eq!(ok["ok"]["write"]["nodes_created"], 1, "declared: {ok}");
 }
 
+/// A relationship type with a required property is refused here as by the CLI
+/// (ADR-0121).
+#[test]
+fn the_schema_apply_verb_refuses_a_required_property_on_a_relationship() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+
+    let mut s = hello(&socket);
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "schema-apply", "params": {}}),
+    );
+    let doc = r#"{"relationship_types": [{"name": "SEEN", "required": ["at"]}]}"#;
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": doc}));
+    write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
+    let frame = read_frame(&mut s);
+    assert_eq!(frame["error"]["kind"], "schema-apply", "{frame}");
+    let message = frame["error"]["message"].as_str().expect("message");
+    assert!(
+        message.contains(r#""SEEN" with required properties ["at"]"#),
+        "{message}"
+    );
+}
+
 #[test]
 fn schema_apply_dry_run_streams_the_plan_without_applying() {
     let dir = tempfile::tempdir().expect("tempdir");

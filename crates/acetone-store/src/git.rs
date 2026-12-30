@@ -214,7 +214,17 @@ impl GitStore {
     /// [`GitStoreOptions::object_format`] selects the repository's hash
     /// function; SHA-1 repositories carry no `objectFormat` extension for
     /// maximum interoperability, SHA-256 ones declare it as git does.
+    ///
+    /// A directory that holds anything is refused with
+    /// [`StoreError::DirectoryNotEmpty`].
     pub fn create_with(path: &Path, options: GitStoreOptions) -> Result<Self, StoreError> {
+        // An unreadable or absent directory is left for `init` to report or
+        // create.
+        if std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some()) {
+            return Err(StoreError::DirectoryNotEmpty {
+                path: path.to_owned(),
+            });
+        }
         let create_options = gix::create::Options {
             destination_must_be_empty: None,
             fs_capabilities: None,
@@ -886,6 +896,43 @@ impl GitStore {
             "tag object",
             format!("annotated tag chain exceeds {MAX_TAG_PEEL_DEPTH} levels"),
         ))
+    }
+
+    /// The commits whose hash starts with the hex digits `prefix`, in either
+    /// case, in hash order. An annotated tag's hash stands for the commit
+    /// underneath. Other objects are passed over.
+    ///
+    /// Git's rule for a short hash: at least four digits. Anything else that
+    /// cannot begin a hash here (fewer digits, as many as a whole hash or more,
+    /// another character) begins none.
+    pub fn commits_with_prefix(&self, prefix: &str) -> Result<Vec<Hash>, StoreError> {
+        let digits = self.repo.object_hash().len_in_hex();
+        if !(gix::hash::Prefix::MIN_HEX_LEN..digits).contains(&prefix.len()) {
+            return Ok(Vec::new());
+        }
+        // Not `Prefix::from_hex`, which guesses the kind of hash from the
+        // length: in a SHA-256 repository it would miss every loose object.
+        let Ok(start) = gix::ObjectId::from_hex(format!("{prefix:0<digits$}").as_bytes()) else {
+            return Ok(Vec::new());
+        };
+        let prefix = gix::hash::Prefix::new(&start, prefix.len())
+            .map_err(|e| StoreError::backend("reading a short hash", e))?;
+        let mut objects = std::collections::HashSet::new();
+        self.repo
+            .objects
+            .lookup_prefix(prefix, Some(&mut objects))
+            .map_err(|e| StoreError::backend("looking up a short hash", e))?;
+        let mut commits = BTreeSet::new();
+        for object in objects {
+            let peeled = self.peel_tag(&Hash::from_oid(object))?;
+            if self
+                .find_header(&peeled)?
+                .is_some_and(|header| header.kind() == gix::object::Kind::Commit)
+            {
+                commits.insert(peeled);
+            }
+        }
+        Ok(commits.into_iter().collect())
     }
 
     /// Read the annotated-tag object at `id`, or `None` when no object with
@@ -2546,10 +2593,7 @@ fn assemble_message(message: &str, trailers: &[(String, String)]) -> Result<Stri
     }
     let body = message.trim_end();
     if body.is_empty() {
-        return Err(StoreError::Corrupt {
-            context: "new commit",
-            reason: "commit message must not be empty".into(),
-        });
+        return Err(StoreError::EmptyMessage);
     }
     if trailers.is_empty() {
         let out = format!("{body}\n");

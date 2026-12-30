@@ -253,6 +253,7 @@ pub type acetone_graph::constraints::ConstraintViolations::Output = T
 pub const acetone_graph::constraints::REPORT_LIMIT: usize
 pub fn acetone_graph::constraints::check_label(&acetone_graph::repo::Snapshot<'_>, &str, &acetone_model::schema::LabelDef) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
 pub fn acetone_graph::constraints::check_nodes(&alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::LabelDef>, &acetone_graph::constraints::NodeSet, core::option::Option<&alloc::collections::btree::set::BTreeSet<alloc::vec::Vec<u8>>>) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
+pub fn acetone_graph::constraints::check_rel_type_def(&str, &acetone_model::schema::RelTypeDef) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::constraints::check_upsert(&acetone_graph::repo::Snapshot<'_>, &acetone_model::graph_keys::NodeKey, &acetone_model::records::NodeRecord) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
 pub type acetone_graph::constraints::NodeSet = alloc::collections::btree::map::BTreeMap<alloc::vec::Vec<u8>, (acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)>
 pub mod acetone_graph::diff
@@ -438,12 +439,67 @@ pub fn acetone_graph::diff::NodeChange::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::diff::NodeChange
 pub type acetone_graph::diff::NodeChange::Output = T
 pub mod acetone_graph::error
+#[non_exhaustive] pub enum acetone_graph::error::DirectoryContents
+pub acetone_graph::error::DirectoryContents::AcetoneRepository
+pub acetone_graph::error::DirectoryContents::Files
+pub acetone_graph::error::DirectoryContents::GitRepository
+impl core::clone::Clone for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::clone(&self) -> acetone_graph::error::DirectoryContents
+impl core::cmp::Eq for acetone_graph::error::DirectoryContents
+impl core::cmp::PartialEq for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::eq(&self, &acetone_graph::error::DirectoryContents) -> bool
+impl core::fmt::Debug for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for acetone_graph::error::DirectoryContents
+impl core::marker::StructuralPartialEq for acetone_graph::error::DirectoryContents
+impl core::marker::Freeze for acetone_graph::error::DirectoryContents
+impl core::marker::Send for acetone_graph::error::DirectoryContents
+impl core::marker::Sync for acetone_graph::error::DirectoryContents
+impl core::marker::Unpin for acetone_graph::error::DirectoryContents
+impl core::marker::UnsafeUnpin for acetone_graph::error::DirectoryContents
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::error::DirectoryContents
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::error::DirectoryContents
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::error::DirectoryContents where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::error::DirectoryContents where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::error::DirectoryContents where U: core::convert::From<T>
+pub fn acetone_graph::error::DirectoryContents::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::error::DirectoryContents where U: core::convert::Into<T>
+pub type acetone_graph::error::DirectoryContents::Error = core::convert::Infallible
+pub fn acetone_graph::error::DirectoryContents::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::error::DirectoryContents where U: core::convert::TryFrom<T>
+pub type acetone_graph::error::DirectoryContents::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::error::DirectoryContents::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::error::DirectoryContents where T: core::clone::Clone
+pub type acetone_graph::error::DirectoryContents::Owned = T
+pub fn acetone_graph::error::DirectoryContents::clone_into(&self, &mut T)
+pub fn acetone_graph::error::DirectoryContents::to_owned(&self) -> T
+impl<T> alloc::string::ToString for acetone_graph::error::DirectoryContents where T: core::fmt::Display + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for acetone_graph::error::DirectoryContents where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::error::DirectoryContents where T: ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::error::DirectoryContents where T: ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::error::DirectoryContents where T: core::clone::Clone
+pub unsafe fn acetone_graph::error::DirectoryContents::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::error::DirectoryContents
+pub type acetone_graph::error::DirectoryContents::Output = T
 #[non_exhaustive] pub enum acetone_graph::error::GraphError
 pub acetone_graph::error::GraphError::AfterRecovery
 pub acetone_graph::error::GraphError::AfterRecovery::backups: core::option::Option<alloc::string::String>
 pub acetone_graph::error::GraphError::AfterRecovery::source: alloc::boxed::Box<acetone_graph::error::GraphError>
 pub acetone_graph::error::GraphError::AmbiguousAttach
 pub acetone_graph::error::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::error::GraphError::AmbiguousHash
+pub acetone_graph::error::GraphError::AmbiguousHash::commits: alloc::vec::Vec<acetone_store::hash::Hash>
+pub acetone_graph::error::GraphError::AmbiguousHash::prefix: alloc::string::String
 pub acetone_graph::error::GraphError::AmbiguousRefspec
 pub acetone_graph::error::GraphError::AmbiguousRefspec::branch: alloc::string::String
 pub acetone_graph::error::GraphError::AmbiguousRefspec::refspec: alloc::string::String
@@ -462,6 +518,9 @@ pub acetone_graph::error::GraphError::BranchMoved::merging: bool
 pub acetone_graph::error::GraphError::BranchMoved::name: alloc::string::String
 pub acetone_graph::error::GraphError::BranchMoved::started_from: core::option::Option<acetone_store::hash::Hash>
 pub acetone_graph::error::GraphError::BranchMoved::tip: core::option::Option<acetone_store::hash::Hash>
+pub acetone_graph::error::GraphError::BranchNotMerged
+pub acetone_graph::error::GraphError::BranchNotMerged::name: alloc::string::String
+pub acetone_graph::error::GraphError::BranchNotMerged::tip: acetone_store::hash::Hash
 pub acetone_graph::error::GraphError::ChunkParamsMismatch
 pub acetone_graph::error::GraphError::ChunkParamsMismatch::actual: alloc::string::String
 pub acetone_graph::error::GraphError::ChunkParamsMismatch::expected: alloc::string::String
@@ -474,6 +533,8 @@ pub acetone_graph::error::GraphError::DanglingEdge
 pub acetone_graph::error::GraphError::DanglingEdge::endpoint: alloc::string::String
 pub acetone_graph::error::GraphError::DanglingEdge::role: &'static str
 pub acetone_graph::error::GraphError::DanglingEdge::rtype: alloc::string::String
+pub acetone_graph::error::GraphError::DirectoryNotEmpty
+pub acetone_graph::error::GraphError::DirectoryNotEmpty::found: acetone_graph::error::DirectoryContents
 pub acetone_graph::error::GraphError::DirtyWorkspace
 pub acetone_graph::error::GraphError::DisagreeingRemotes
 pub acetone_graph::error::GraphError::DisagreeingRemotes::graph: alloc::string::String
@@ -584,6 +645,9 @@ pub acetone_graph::error::GraphError::RelDiscriminatorChanged
 pub acetone_graph::error::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::error::GraphError::RelTypeRenameConflict
 pub acetone_graph::error::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::error::GraphError::RequiredOnRelType
+pub acetone_graph::error::GraphError::RequiredOnRelType::name: alloc::string::String
+pub acetone_graph::error::GraphError::RequiredOnRelType::properties: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::error::GraphError::ReservedName
 pub acetone_graph::error::GraphError::ReservedName::kind: &'static str
 pub acetone_graph::error::GraphError::ReservedName::name: alloc::string::String
@@ -2507,6 +2571,7 @@ pub fn acetone_graph::repo::Repository::create_tag(&self, &str, core::option::Op
 pub fn acetone_graph::repo::Repository::create_tag_with_tagger(&self, &str, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<acetone_store::store::Signature>) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::current_branch(&self) -> core::result::Result<core::option::Option<alloc::string::String>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::delete_branch(&self, &str) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::delete_merged_branch(&self, &str) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::delete_tag(&self, &str) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::diff(&self, &str, &str) -> core::result::Result<acetone_graph::diff::GraphDiff, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::discard_workspace(&self) -> core::result::Result<bool, acetone_graph::error::GraphError>
@@ -2670,6 +2735,58 @@ pub const acetone_graph::repo::WORKTREE_GRAPH_ANCHOR_PREFIX: &str
 pub const acetone_graph::repo::WORKTREE_MERGE_HEAD_REF: &str
 pub const acetone_graph::repo::WORKTREE_WORKSPACE_REF: &str
 pub fn acetone_graph::repo::default_chunk_params() -> acetone_prolly::chunker::ChunkParams
+#[non_exhaustive] pub enum acetone_graph::DirectoryContents
+pub acetone_graph::DirectoryContents::AcetoneRepository
+pub acetone_graph::DirectoryContents::Files
+pub acetone_graph::DirectoryContents::GitRepository
+impl core::clone::Clone for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::clone(&self) -> acetone_graph::error::DirectoryContents
+impl core::cmp::Eq for acetone_graph::error::DirectoryContents
+impl core::cmp::PartialEq for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::eq(&self, &acetone_graph::error::DirectoryContents) -> bool
+impl core::fmt::Debug for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for acetone_graph::error::DirectoryContents
+impl core::marker::StructuralPartialEq for acetone_graph::error::DirectoryContents
+impl core::marker::Freeze for acetone_graph::error::DirectoryContents
+impl core::marker::Send for acetone_graph::error::DirectoryContents
+impl core::marker::Sync for acetone_graph::error::DirectoryContents
+impl core::marker::Unpin for acetone_graph::error::DirectoryContents
+impl core::marker::UnsafeUnpin for acetone_graph::error::DirectoryContents
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::error::DirectoryContents
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::error::DirectoryContents
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::error::DirectoryContents where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::error::DirectoryContents where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::error::DirectoryContents where U: core::convert::From<T>
+pub fn acetone_graph::error::DirectoryContents::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::error::DirectoryContents where U: core::convert::Into<T>
+pub type acetone_graph::error::DirectoryContents::Error = core::convert::Infallible
+pub fn acetone_graph::error::DirectoryContents::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::error::DirectoryContents where U: core::convert::TryFrom<T>
+pub type acetone_graph::error::DirectoryContents::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::error::DirectoryContents::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::error::DirectoryContents where T: core::clone::Clone
+pub type acetone_graph::error::DirectoryContents::Owned = T
+pub fn acetone_graph::error::DirectoryContents::clone_into(&self, &mut T)
+pub fn acetone_graph::error::DirectoryContents::to_owned(&self) -> T
+impl<T> alloc::string::ToString for acetone_graph::error::DirectoryContents where T: core::fmt::Display + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for acetone_graph::error::DirectoryContents where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::error::DirectoryContents where T: ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::error::DirectoryContents where T: ?core::marker::Sized
+pub fn acetone_graph::error::DirectoryContents::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::error::DirectoryContents where T: core::clone::Clone
+pub unsafe fn acetone_graph::error::DirectoryContents::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::error::DirectoryContents
+pub fn acetone_graph::error::DirectoryContents::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::error::DirectoryContents
+pub type acetone_graph::error::DirectoryContents::Output = T
 pub enum acetone_graph::FindingKind
 pub acetone_graph::FindingKind::AnchorIncomplete
 pub acetone_graph::FindingKind::Commit
@@ -2734,6 +2851,9 @@ pub acetone_graph::GraphError::AfterRecovery::backups: core::option::Option<allo
 pub acetone_graph::GraphError::AfterRecovery::source: alloc::boxed::Box<acetone_graph::error::GraphError>
 pub acetone_graph::GraphError::AmbiguousAttach
 pub acetone_graph::GraphError::AmbiguousAttach::candidates: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::GraphError::AmbiguousHash
+pub acetone_graph::GraphError::AmbiguousHash::commits: alloc::vec::Vec<acetone_store::hash::Hash>
+pub acetone_graph::GraphError::AmbiguousHash::prefix: alloc::string::String
 pub acetone_graph::GraphError::AmbiguousRefspec
 pub acetone_graph::GraphError::AmbiguousRefspec::branch: alloc::string::String
 pub acetone_graph::GraphError::AmbiguousRefspec::refspec: alloc::string::String
@@ -2752,6 +2872,9 @@ pub acetone_graph::GraphError::BranchMoved::merging: bool
 pub acetone_graph::GraphError::BranchMoved::name: alloc::string::String
 pub acetone_graph::GraphError::BranchMoved::started_from: core::option::Option<acetone_store::hash::Hash>
 pub acetone_graph::GraphError::BranchMoved::tip: core::option::Option<acetone_store::hash::Hash>
+pub acetone_graph::GraphError::BranchNotMerged
+pub acetone_graph::GraphError::BranchNotMerged::name: alloc::string::String
+pub acetone_graph::GraphError::BranchNotMerged::tip: acetone_store::hash::Hash
 pub acetone_graph::GraphError::ChunkParamsMismatch
 pub acetone_graph::GraphError::ChunkParamsMismatch::actual: alloc::string::String
 pub acetone_graph::GraphError::ChunkParamsMismatch::expected: alloc::string::String
@@ -2764,6 +2887,8 @@ pub acetone_graph::GraphError::DanglingEdge
 pub acetone_graph::GraphError::DanglingEdge::endpoint: alloc::string::String
 pub acetone_graph::GraphError::DanglingEdge::role: &'static str
 pub acetone_graph::GraphError::DanglingEdge::rtype: alloc::string::String
+pub acetone_graph::GraphError::DirectoryNotEmpty
+pub acetone_graph::GraphError::DirectoryNotEmpty::found: acetone_graph::error::DirectoryContents
 pub acetone_graph::GraphError::DirtyWorkspace
 pub acetone_graph::GraphError::DisagreeingRemotes
 pub acetone_graph::GraphError::DisagreeingRemotes::graph: alloc::string::String
@@ -2874,6 +2999,9 @@ pub acetone_graph::GraphError::RelDiscriminatorChanged
 pub acetone_graph::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::GraphError::RelTypeRenameConflict
 pub acetone_graph::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::GraphError::RequiredOnRelType
+pub acetone_graph::GraphError::RequiredOnRelType::name: alloc::string::String
+pub acetone_graph::GraphError::RequiredOnRelType::properties: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::GraphError::ReservedName
 pub acetone_graph::GraphError::ReservedName::kind: &'static str
 pub acetone_graph::GraphError::ReservedName::name: alloc::string::String
@@ -3835,6 +3963,7 @@ pub fn acetone_graph::repo::Repository::create_tag(&self, &str, core::option::Op
 pub fn acetone_graph::repo::Repository::create_tag_with_tagger(&self, &str, core::option::Option<&str>, core::option::Option<&str>, core::option::Option<acetone_store::store::Signature>) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::current_branch(&self) -> core::result::Result<core::option::Option<alloc::string::String>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::delete_branch(&self, &str) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::delete_merged_branch(&self, &str) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::delete_tag(&self, &str) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::diff(&self, &str, &str) -> core::result::Result<acetone_graph::diff::GraphDiff, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::discard_workspace(&self) -> core::result::Result<bool, acetone_graph::error::GraphError>
