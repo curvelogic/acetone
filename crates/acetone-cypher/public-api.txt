@@ -2357,6 +2357,10 @@ pub acetone_cypher::bind::error::BindError::CreateRequiresSingleRelType
 pub acetone_cypher::bind::error::BindError::CreateRequiresSingleRelType::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::CreateVarLengthRelationship
 pub acetone_cypher::bind::error::BindError::CreateVarLengthRelationship::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::DeleteOfLabel
+pub acetone_cypher::bind::error::BindError::DeleteOfLabel::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::error::BindError::DeleteOfValue
+pub acetone_cypher::bind::error::BindError::DeleteOfValue::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::InvalidAggregation
 pub acetone_cypher::bind::error::BindError::InvalidAggregation::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::error::BindError::InvalidNumberOfArguments
@@ -2546,6 +2550,10 @@ pub acetone_cypher::bind::BindError::CreateRequiresSingleRelType
 pub acetone_cypher::bind::BindError::CreateRequiresSingleRelType::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::CreateVarLengthRelationship
 pub acetone_cypher::bind::BindError::CreateVarLengthRelationship::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::DeleteOfLabel
+pub acetone_cypher::bind::BindError::DeleteOfLabel::span: acetone_cypher::span::Span
+pub acetone_cypher::bind::BindError::DeleteOfValue
+pub acetone_cypher::bind::BindError::DeleteOfValue::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::InvalidAggregation
 pub acetone_cypher::bind::BindError::InvalidAggregation::span: acetone_cypher::span::Span
 pub acetone_cypher::bind::BindError::InvalidNumberOfArguments
@@ -3270,6 +3278,9 @@ pub fn acetone_cypher::exec::adapter::key_names_from_schema(&[acetone_model::sch
 pub fn acetone_cypher::exec::adapter::virtual_diff_node(&acetone_model::graph_keys::NodeKey, &acetone_model::records::NodeRecord, &std::collections::hash::map::HashMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>, &str) -> acetone_cypher::exec::value::NodeValue
 pub mod acetone_cypher::exec::eval
 pub enum acetone_cypher::exec::eval::ExecError
+pub acetone_cypher::exec::eval::ExecError::DeletedEntity
+pub acetone_cypher::exec::eval::ExecError::DeletedEntity::entity: &'static str
+pub acetone_cypher::exec::eval::ExecError::DeletedEntity::span: acetone_cypher::span::Span
 pub acetone_cypher::exec::eval::ExecError::DivisionByZero
 pub acetone_cypher::exec::eval::ExecError::DivisionByZero::span: acetone_cypher::span::Span
 pub acetone_cypher::exec::eval::ExecError::InvalidArgument
@@ -4018,23 +4029,23 @@ impl<T> core::convert::From<T> for acetone_cypher::exec::value::Value
 pub fn acetone_cypher::exec::value::Value::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_cypher::exec::value::Value
 pub type acetone_cypher::exec::value::Value::Output = T
-pub struct acetone_cypher::exec::value::EntityId(pub alloc::sync::Arc<[u8]>)
+pub struct acetone_cypher::exec::value::EntityId(_)
 impl acetone_cypher::exec::value::EntityId
+pub fn acetone_cypher::exec::value::EntityId::bytes(&self) -> &[u8]
 pub fn acetone_cypher::exec::value::EntityId::from_bytes(impl core::convert::Into<alloc::vec::Vec<u8>>) -> Self
 impl core::clone::Clone for acetone_cypher::exec::value::EntityId
 pub fn acetone_cypher::exec::value::EntityId::clone(&self) -> acetone_cypher::exec::value::EntityId
 impl core::cmp::Eq for acetone_cypher::exec::value::EntityId
 impl core::cmp::Ord for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::cmp(&self, &acetone_cypher::exec::value::EntityId) -> core::cmp::Ordering
+pub fn acetone_cypher::exec::value::EntityId::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::eq(&self, &acetone_cypher::exec::value::EntityId) -> bool
+pub fn acetone_cypher::exec::value::EntityId::eq(&self, &Self) -> bool
 impl core::cmp::PartialOrd for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::partial_cmp(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<core::cmp::Ordering>
+pub fn acetone_cypher::exec::value::EntityId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for acetone_cypher::exec::value::EntityId
 pub fn acetone_cypher::exec::value::EntityId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for acetone_cypher::exec::value::EntityId
+pub fn acetone_cypher::exec::value::EntityId::hash<H: core::hash::Hasher>(&self, &mut H)
 impl core::marker::Freeze for acetone_cypher::exec::value::EntityId
 impl core::marker::Send for acetone_cypher::exec::value::EntityId
 impl core::marker::Sync for acetone_cypher::exec::value::EntityId
@@ -4294,6 +4305,7 @@ pub acetone_cypher::exec::write::WriteSummary::labels_added: u64
 pub acetone_cypher::exec::write::WriteSummary::labels_removed: u64
 pub acetone_cypher::exec::write::WriteSummary::nodes_created: u64
 pub acetone_cypher::exec::write::WriteSummary::nodes_deleted: u64
+pub acetone_cypher::exec::write::WriteSummary::properties_removed: u64
 pub acetone_cypher::exec::write::WriteSummary::properties_set: u64
 pub acetone_cypher::exec::write::WriteSummary::relationships_created: u64
 pub acetone_cypher::exec::write::WriteSummary::relationships_deleted: u64
@@ -4345,6 +4357,9 @@ pub fn acetone_cypher::exec::write::WriteSummary::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_cypher::exec::write::WriteSummary
 pub type acetone_cypher::exec::write::WriteSummary::Output = T
 pub enum acetone_cypher::exec::ExecError
+pub acetone_cypher::exec::ExecError::DeletedEntity
+pub acetone_cypher::exec::ExecError::DeletedEntity::entity: &'static str
+pub acetone_cypher::exec::ExecError::DeletedEntity::span: acetone_cypher::span::Span
 pub acetone_cypher::exec::ExecError::DivisionByZero
 pub acetone_cypher::exec::ExecError::DivisionByZero::span: acetone_cypher::span::Span
 pub acetone_cypher::exec::ExecError::InvalidArgument
@@ -5141,6 +5156,7 @@ pub acetone_cypher::exec::WriteSummary::labels_added: u64
 pub acetone_cypher::exec::WriteSummary::labels_removed: u64
 pub acetone_cypher::exec::WriteSummary::nodes_created: u64
 pub acetone_cypher::exec::WriteSummary::nodes_deleted: u64
+pub acetone_cypher::exec::WriteSummary::properties_removed: u64
 pub acetone_cypher::exec::WriteSummary::properties_set: u64
 pub acetone_cypher::exec::WriteSummary::relationships_created: u64
 pub acetone_cypher::exec::WriteSummary::relationships_deleted: u64

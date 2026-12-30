@@ -56,6 +56,12 @@ fn unknown_label_guidance(name: &str, suggestion: &Suggestion) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BindError {
+    #[error("DELETE takes a node or relationship, not a label: use REMOVE to take a label off")]
+    DeleteOfLabel { span: Span },
+
+    #[error("DELETE takes a node, a relationship or a path, and this is never one")]
+    DeleteOfValue { span: Span },
+
     #[error("undefined variable '{name}'")]
     UndefinedVariable { name: String, span: Span },
 
@@ -221,6 +227,8 @@ impl BindError {
             | BindError::UnknownFunction { span, .. }
             | BindError::UnsupportedFunction { span, .. }
             | BindError::InvalidNumberOfArguments { span, .. }
+            | BindError::DeleteOfLabel { span }
+            | BindError::DeleteOfValue { span }
             | BindError::InvalidAggregation { span }
             | BindError::AmbiguousAggregation { span }
             | BindError::NestedAggregation { span }
@@ -261,6 +269,8 @@ impl BindError {
             BindError::InvalidAggregation { .. } => Some("InvalidAggregation"),
             BindError::AmbiguousAggregation { .. } => Some("AmbiguousAggregationExpression"),
             BindError::NestedAggregation { .. } => Some("NestedAggregation"),
+            BindError::DeleteOfLabel { .. } => Some("InvalidDelete"),
+            BindError::DeleteOfValue { .. } => Some("InvalidArgumentType"),
             BindError::ColumnNameConflict { .. } => Some("ColumnNameConflict"),
             BindError::NoVariablesInScope { .. } => Some("NoVariablesInScope"),
             BindError::NoExpressionAlias { .. } => Some("NoExpressionAlias"),

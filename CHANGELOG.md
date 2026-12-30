@@ -635,6 +635,44 @@ fine.)
   merge, then create it again under the new key. Format impact: none. Library: `GraphViolation` gains a `StaleKey`
   variant, which breaks an exhaustive match.
 
+- **Breaking: a query can no longer read or change what it has deleted**
+  (acetone-2w0). `MATCH (n:P {id: 9}) DETACH DELETE n SET n.v = 5 RETURN n.v`
+  gave the deleted node's old value and reported success. `SET`, `REMOVE`, a
+  property, `properties()`, `keys()`, `labels()`, a label test, and creating a
+  relationship at a deleted node are now errors that say so. So are
+  `startNode()` and `endNode()` when that end is deleted; they gave null.
+  `RETURN n` still gives the node as it was, and `type(r)` still works. An
+  older version of the node, read with `AT`, can still be read. **What to do:**
+  take what you need with `WITH` before the `DELETE`.
+
+- **`DELETE` of something that is never a node, relationship or path is
+  refused before the query runs** (acetone-2w0): a label (`DELETE n:Person`),
+  a sum, a list and so on. It used to fail only if a row reached it. **What to
+  do:** delete the element itself, as in `DELETE xs[0]`; to take a label off,
+  use `REMOVE n:Person`.
+
+- **Breaking: a write's summary counts removed properties apart**
+  (acetone-in0). `REMOVE`, a null and a `SET n = {…}` that leaves properties
+  out now give `1 property removed` instead of adding to `properties set`, and
+  only for a property that was there. The daemon's `write` object has
+  `properties_removed` beside `properties_set`. **What to do:** a script that
+  reads `properties set` should read both. Library: `WriteSummary` has a new
+  field, `properties_removed`; new `ExecError::DeletedEntity`,
+  `BindError::DeleteOfLabel` and `DeleteOfValue`.
+
+- **Assignments in one `SET` see each other under every name**
+  (acetone-in0). Where `a` and `b` are the same node, `SET a.v = 1, b.w = b.v`
+  read the old `v`.
+
+- **A `SET` or `REMOVE` leaves what `MATCH … AT` read as it was**
+  (acetone-in0). After `SET n.v = 6`, the same node read `AT 'HEAD~1'` gave 6
+  too, so restoring several properties from an older version in more than one
+  clause lost all but the first. A write to a relationship through its older
+  version keeps what has changed since; it put the older properties back.
+  **Breaking in the library:** `EntityId` no longer has a public field.
+  **What to do:** make one with `EntityId::from_bytes` and read it with
+  `bytes()`.
+
 - **Breaking: a write during a merge resolves only the properties it
   names** (ADR-0088). When a merge conflicted on two properties of one node or
   relationship, fixing one with `SET` cleared the conflict on the other as

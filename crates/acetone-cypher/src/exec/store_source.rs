@@ -358,7 +358,7 @@ impl<'s> StoreBackedSource<'s> {
     /// Decode an entity id back to its stored node key. The id is exactly the
     /// `nodes`-map key encoding ([`NodeKey::encode`]), so this round-trips.
     fn key_of(&self, id: &EntityId) -> Option<NodeKey> {
-        NodeKey::decode(id.0.as_ref()).ok()
+        NodeKey::decode(id.bytes()).ok()
     }
 
     /// Probe alternatives for the `component`-th indexed property: the

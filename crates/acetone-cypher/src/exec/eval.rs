@@ -12,7 +12,8 @@ use crate::bind::bound::{BoundExpr, BoundPathPattern, FunctionDef, VarId};
 use crate::exec::anchor::{Step, Walk, node_at};
 use crate::exec::run::{node_satisfies, properties_satisfy};
 use crate::exec::source::GraphSource;
-use crate::exec::value::{self, MAX_VALUE_DEPTH, NodeValue, Ternary, Value};
+use crate::exec::value::{self, EntityId, MAX_VALUE_DEPTH, NodeValue, Ternary, Value};
+use crate::exec::write::MutableGraph;
 use crate::span::Span;
 
 use thiserror::Error;
@@ -36,6 +37,14 @@ pub enum ExecError {
 
     #[error("invalid argument: {message}")]
     InvalidArgument { message: String, span: Span },
+
+    /// A write to, or a read from, a node or relationship that an earlier
+    /// clause of the query deleted.
+    #[error(
+        "this {entity} was deleted earlier in the query: take what you need from it with WITH \
+         before the DELETE"
+    )]
+    DeletedEntity { entity: &'static str, span: Span },
 
     #[error("query exceeded the {limit} resource limit")]
     ResourceExceeded { limit: ResourceLimit, span: Span },
@@ -103,6 +112,7 @@ impl ExecError {
             | ExecError::MissingParameter { span, .. }
             | ExecError::Unsupported { span, .. }
             | ExecError::InvalidArgument { span, .. }
+            | ExecError::DeletedEntity { span, .. }
             | ExecError::ResourceExceeded { span, .. } => *span,
         }
     }
@@ -196,6 +206,56 @@ impl Row {
         }
         self.values_bytes = self.slots.values().map(Value::heap_bytes).sum();
     }
+
+    /// Put `updated`, just written to through `target`, in place of every copy
+    /// of it in the row, whichever variable or path holds it, but for copies
+    /// from an older version. Values that do not hold it cost no more than a
+    /// look at their ids.
+    pub(crate) fn rebind(&mut self, target: VarId, updated: &Value) {
+        for (var, value) in &mut self.slots {
+            if *var != target.0 && !holds(value, updated) {
+                continue;
+            }
+            let before = value.heap_bytes();
+            match (&mut *value, updated) {
+                (Value::Path(path), Value::Node(new)) => {
+                    for node in path.nodes.iter_mut().filter(|n| is_now(&n.id, &new.id)) {
+                        *node = new.clone();
+                    }
+                }
+                (Value::Path(path), Value::Relationship(new)) => {
+                    for rel in path.rels.iter_mut().filter(|r| is_now(&r.id, &new.id)) {
+                        *rel = new.clone();
+                    }
+                }
+                (value, _) => *value = updated.clone(),
+            }
+            self.values_bytes = self
+                .values_bytes
+                .saturating_add(value.heap_bytes())
+                .saturating_sub(before);
+        }
+    }
+}
+
+/// Whether `value` is the node or relationship `entity` as it is now, or a
+/// path through it.
+fn holds(value: &Value, entity: &Value) -> bool {
+    match (value, entity) {
+        (Value::Node(a), Value::Node(b)) => is_now(&a.id, &b.id),
+        (Value::Relationship(a), Value::Relationship(b)) => is_now(&a.id, &b.id),
+        (Value::Path(path), Value::Node(b)) => path.nodes.iter().any(|n| is_now(&n.id, &b.id)),
+        (Value::Path(path), Value::Relationship(b)) => {
+            path.rels.iter().any(|r| is_now(&r.id, &b.id))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `held`, the id of a value in a row, is `id` and not from an older
+/// version.
+fn is_now(held: &EntityId, id: &EntityId) -> bool {
+    held == id && !held.is_older()
 }
 
 /// An expansion-probe cache key: which node, walked which way, under which
@@ -439,6 +499,8 @@ pub struct EvalCtx<'a> {
     /// external callers construct contexts through [`EvalCtx::new`], which
     /// starts it empty.
     pub(crate) scans: std::rc::Rc<ScanCache>,
+    /// The query's pending changes, which say what it has deleted.
+    pub(crate) pending: Option<&'a MutableGraph<'a>>,
 }
 
 impl<'a> EvalCtx<'a> {
@@ -453,7 +515,66 @@ impl<'a> EvalCtx<'a> {
             governor,
             aggregates: None,
             scans: std::rc::Rc::new(ScanCache::default()),
+            pending: None,
         }
+    }
+
+    /// A context over the graph as the query has changed it so far. Reading
+    /// what the query has deleted is then an error.
+    pub(crate) fn over(
+        graph: &'a MutableGraph<'a>,
+        parameters: &'a BTreeMap<String, Value>,
+        governor: &'a super::governor::Governor,
+    ) -> Self {
+        EvalCtx {
+            pending: Some(graph),
+            ..EvalCtx::new(graph, parameters, governor)
+        }
+    }
+
+    /// Whether `value` is a node or relationship that the query has deleted.
+    /// Deleting one now does not delete it in an older version.
+    fn is_deleted(&self, value: &Value) -> bool {
+        let older = match value {
+            Value::Node(node) => node.id.is_older(),
+            Value::Relationship(rel) => rel.id.is_older(),
+            _ => return false,
+        };
+        !older && self.pending.is_some_and(|graph| graph.is_deleted(value))
+    }
+
+    /// Refuse to read `value` if it is a node or relationship that the query
+    /// has deleted.
+    pub(crate) fn check_live(&self, value: &Value, span: Span) -> Result<(), ExecError> {
+        if self.is_deleted(value) {
+            return Err(deleted(value, span));
+        }
+        Ok(())
+    }
+
+    /// Refuse to give the node at the end of a relationship if the query has
+    /// deleted that node. In a `MATCH … AT` it is the older version's.
+    fn check_end(&self, id: &EntityId, span: Span) -> Result<(), ExecError> {
+        if self.pending.is_some_and(|graph| graph.is_deleted_node(id))
+            && self.graph.node(id).is_none()
+        {
+            return Err(ExecError::DeletedEntity {
+                entity: "node",
+                span,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The error for touching `value`, which the query has deleted.
+pub(crate) fn deleted(value: &Value, span: Span) -> ExecError {
+    ExecError::DeletedEntity {
+        entity: match value {
+            Value::Relationship(_) => "relationship",
+            _ => "node",
+        },
+        span,
     }
 }
 
@@ -629,9 +750,12 @@ fn eval_property(
 ) -> Result<Value, ExecError> {
     // Reading one property of a variable need not copy the whole value.
     if let BoundExpr::Variable { id, .. } = base {
-        return property_access(row.get_ref(*id), key, span);
+        let base = row.get_ref(*id);
+        ctx.check_live(base, span)?;
+        return property_access(base, key, span);
     }
     let base = eval_held(base, row, ctx)?;
+    ctx.check_live(&base, span)?;
     property_access(&base, key, span)
 }
 
@@ -714,10 +838,12 @@ fn eval_has_labels(
 ) -> Result<Value, ExecError> {
     match eval_decayed(subject, row, ctx)? {
         Value::Null => Ok(Value::Null),
+        node @ Value::Node(_) if ctx.is_deleted(&node) => Err(deleted(&node, span)),
         Value::Node(node) => Ok(Value::Bool(
             labels.iter().all(|label| node.labels.contains(label)),
         )),
-        // A relationship's "labels" are its single type.
+        // A relationship's "labels" are its single type, which it keeps when
+        // it is deleted, as type() does.
         Value::Relationship(rel) => Ok(Value::Bool(
             labels.iter().all(|label| *label == rel.rel_type),
         )),
@@ -744,6 +870,12 @@ fn eval_function(
         // (ADR-0038), so `toUpper`/`substring`/`toString`/… see the same
         // string the runtime saw before the carrier existed.
         values.push(eval_decayed(arg, row, ctx)?);
+    }
+    match (def.name, values.as_slice()) {
+        ("properties" | "keys" | "labels", [entity]) => ctx.check_live(entity, span)?,
+        ("startNode", [Value::Relationship(rel)]) => ctx.check_end(&rel.start, span)?,
+        ("endNode", [Value::Relationship(rel)]) => ctx.check_end(&rel.end, span)?,
+        _ => {}
     }
     crate::exec::functions::call(def.name, values, span, ctx.graph, ctx.governor)
 }
@@ -940,6 +1072,7 @@ fn eval_index(
     // string rendering would, and as a key it matches by that string.
     let base = eval_decayed(base, row, ctx)?;
     let index = eval_decayed(index, row, ctx)?;
+    ctx.check_live(&base, span)?;
     index_access(base, index, span)
 }
 

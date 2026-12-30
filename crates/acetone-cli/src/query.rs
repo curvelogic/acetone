@@ -244,6 +244,11 @@ fn write_summary(stats: &acetone_core::cypher::exec::WriteSummary) -> String {
         "relationships created",
     );
     add(stats.properties_set, "property set", "properties set");
+    add(
+        stats.properties_removed,
+        "property removed",
+        "properties removed",
+    );
     add(stats.labels_added, "label added", "labels added");
     add(stats.labels_removed, "label removed", "labels removed");
     add(stats.nodes_deleted, "node deleted", "nodes deleted");
