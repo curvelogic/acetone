@@ -435,6 +435,10 @@ $ acetone checkout main
 error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)
 ```
 
+A detached worktree is at a commit and on no branch: it reads that commit, its
+history and its graph, and cannot commit. `acetone branch <name>` there starts
+a branch from it, and `acetone checkout <name>` moves onto it.
+
 `acetone branch -d` refuses such a branch too, since the other worktree's next
 commit would have no parent.
 

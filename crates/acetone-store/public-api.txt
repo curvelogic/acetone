@@ -520,6 +520,7 @@ pub fn acetone_store::GitStore::create_with(&std::path::Path, acetone_store::Git
 pub fn acetone_store::GitStore::delete_ref_at(&self, &str, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
 pub fn acetone_store::GitStore::git_dir(&self) -> &std::path::Path
 pub fn acetone_store::GitStore::head_commit_id(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::is_commit_without_graph(&self, &acetone_store::Hash) -> bool
 pub fn acetone_store::GitStore::list_symbolic_refs(&self, &str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_discovering(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>

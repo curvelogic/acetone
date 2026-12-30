@@ -4536,6 +4536,341 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
     assert!(ok(&["discard"]).contains("nothing to discard"));
 }
 
+/// Every command reads `HEAD` as git does: a detached worktree is at a commit,
+/// not in an empty repository.
+#[test]
+fn a_detached_worktree_shows_its_commit_and_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    assert!(init(&one).status.success());
+    let run = |repo: &Path, args: &[&str]| {
+        let out = acetone(repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    run(&one, &["declare-label", "H", "--key", "n"]);
+    run(&one, &["query", "CREATE (:H {n: 1})"]);
+    run(&one, &["commit", "-m", "first"]);
+    let first = run(&one, &["log"]);
+    let first = first.split_whitespace().next().expect("a hash").to_owned();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&one)
+        .args(["worktree", "add", "-q", "--detach", two.to_str().unwrap()])
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "{}", stderr(&out));
+    run(&one, &["query", "CREATE (:H {n: 2})"]);
+    run(&one, &["commit", "-m", "second"]);
+
+    let status = run(&two, &["status"]);
+    assert!(status.contains("Not on any branch (detached)"), "{status}");
+    assert!(status.contains(&format!("HEAD: {first}\n")), "{status}");
+    assert!(status.contains("workspace: clean"), "{status}");
+    assert_eq!(run(&two, &["log"]), format!("{first} first\n"));
+    assert_eq!(run(&two, &["blame", "H", "1"]), format!("{first} first\n"));
+    assert!(run(&two, &["diff", "HEAD", "main"]).contains("[2]"));
+    run(&two, &["branch", "here"]);
+    run(&two, &["tag", "there"]);
+    assert_eq!(run(&two, &["diff", "here", "there"]), "(no changes)\n");
+    assert!(run(&two, &["log"]).contains(&first));
+}
+
+/// Somebody's code is not a damaged graph, and the message says how to start.
+#[test]
+fn a_repository_with_no_graph_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let refused = || {
+        for args in [["status"], ["log"], ["fsck"], ["gc"], ["schema"]] {
+            let out = acetone(repo, &args);
+            assert!(!out.status.success(), "{args:?}");
+            let message = stderr(&out);
+            assert!(message.contains("no acetone graph"), "{args:?}: {message}");
+            assert!(message.contains("init --co-tenant"), "{args:?}: {message}");
+            assert!(!message.contains("corrupt"), "{args:?}: {message}");
+        }
+    };
+    git(&["init", "-q", "-b", "main"]);
+    refused();
+    git(&["commit", "-q", "--allow-empty", "-m", "code"]);
+    git(&["tag", "-a", "v1", "-m", "a release"]);
+    // Git allows a tag on a tree, and a branch that names another.
+    git(&["tag", "a-tree", "HEAD^{tree}"]);
+    git(&["symbolic-ref", "refs/heads/master", "refs/heads/main"]);
+    refused();
+    let named = acetone(repo, &["fsck", "--graph", "g"]);
+    assert!(
+        stderr(&named).contains("no acetone graph named"),
+        "{}",
+        stderr(&named)
+    );
+    assert!(!named.status.success());
+    // The first hint works.
+    let made = acetone(repo, &["init", "--co-tenant", "g"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    assert!(acetone(repo, &["status"]).status.success());
+    assert!(acetone(repo, &["fsck"]).status.success());
+    assert!(acetone(repo, &["fsck", "--graph", "g"]).status.success());
+}
+
+/// A clone may have nothing but a detached `HEAD` that leads to its graph, and
+/// `fsck` checks what that leads to.
+#[test]
+fn fsck_checks_the_commit_of_a_detached_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    assert!(init(&one).status.success());
+    for args in [
+        &["declare-label", "H", "--key", "n"][..],
+        &["query", "CREATE (:H {n: 1})"],
+        &["commit", "-m", "one"],
+    ] {
+        assert!(acetone(&one, args).status.success());
+    }
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_string()
+    };
+    git(&["clone", "-q", "one", "two"]);
+    git(&["-C", "two", "checkout", "-q", "--detach"]);
+    git(&["-C", "two", "branch", "-q", "-D", "main"]);
+    let sound = acetone(&two, &["fsck"]);
+    assert!(sound.status.success(), "{}", stderr(&sound));
+
+    let blob = git(&["-C", "two", "rev-parse", "HEAD:.acetone/manifest"]);
+    let object = two.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    std::fs::remove_file(object).expect("the manifest is a loose object");
+    let damaged = acetone(&two, &["fsck"]);
+    assert!(!damaged.status.success());
+    let found = stdout(&damaged);
+    assert!(found.contains("(via HEAD)"), "{found}");
+}
+
+/// `fsck` is for damaged repositories: a `HEAD` that cannot be read is one
+/// finding among others, and keeps nothing else from being checked.
+#[test]
+fn fsck_checks_everything_else_when_head_cannot_be_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let git = |repo: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_string()
+    };
+    let fill = |repo: &Path, graph: &[&str]| {
+        for args in [
+            &["declare-label", "H", "--key", "n"][..],
+            &["query", "CREATE (:H {n: 1})"],
+            &["commit", "-m", "one"],
+        ] {
+            let out = acetone(repo, &[args, graph].concat());
+            assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        }
+    };
+    let lose_manifest = |repo: &Path, git_dir: &Path, version: &str| {
+        let blob = git(
+            repo,
+            &["rev-parse", &format!("{version}:.acetone/manifest")],
+        );
+        let object = git_dir.join("objects").join(&blob[..2]).join(&blob[2..]);
+        std::fs::remove_file(object).expect("the manifest is a loose object");
+    };
+
+    // A graph of its own: HEAD on a branch that is itself symbolic, then empty.
+    let one = dir.path().join("one");
+    assert!(init(&one).status.success());
+    fill(&one, &[]);
+    let git_dir = std::path::PathBuf::from(git(&one, &["rev-parse", "--absolute-git-dir"]));
+    lose_manifest(&one, &git_dir, "main");
+    git(
+        &one,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/main"],
+    );
+    for head in ["ref: refs/heads/alias\n", ""] {
+        std::fs::write(git_dir.join("HEAD"), head).expect("write HEAD");
+        let out = acetone(&one, &["fsck"]);
+        assert!(!out.status.success());
+        let found = stdout(&out);
+        assert!(found.contains("ref HEAD: "), "{head:?}: {found}");
+        assert!(found.contains("(via refs/heads/main)"), "{head:?}: {found}");
+    }
+
+    // Two graphs side by side: one's bad pointer does not hide the other.
+    let two = dir.path().join("two");
+    std::fs::create_dir(&two).expect("mkdir");
+    git(&two, &["init", "-q", "-b", "main"]);
+    for graph in ["g", "h"] {
+        assert!(
+            acetone(&two, &["init", "--co-tenant", graph])
+                .status
+                .success()
+        );
+        fill(&two, &["--graph", graph]);
+    }
+    lose_manifest(&two, &two.join(".git"), "refs/heads/acetone/h/main");
+    let (alias, main) = ("refs/heads/acetone/g/alias", "refs/heads/acetone/g/main");
+    git(&two, &["symbolic-ref", alias, main]);
+    git(&two, &["symbolic-ref", "refs/acetone/g/HEAD", alias]);
+    let out = acetone(&two, &["fsck"]);
+    assert!(!out.status.success());
+    let found = stdout(&out);
+    assert!(found.contains("ref refs/acetone/g/HEAD: "), "{found}");
+    assert!(found.contains("(via refs/heads/acetone/h/main)"), "{found}");
+
+    // A graph that has lost its marker and has a symbolic workspace is there.
+    git(&two, &["update-ref", "-d", "refs/acetone/graphs/g"]);
+    let workspace = "refs/worktree/acetone/g/workspace";
+    let tree = git(&two, &["rev-parse", workspace]);
+    git(&two, &["update-ref", "refs/acetone/elsewhere", &tree]);
+    git(&two, &["symbolic-ref", workspace, "refs/acetone/elsewhere"]);
+    let out = acetone(&two, &["fsck", "--graph", "g"]);
+    let found = stdout(&out);
+    assert!(found.contains("(via refs/heads/acetone/g/main)"), "{found}");
+}
+
+/// Mid-merge, a detached `HEAD` need not be at the merge's own side, and what
+/// is left to repair must not depend on it.
+#[test]
+fn a_merge_reports_the_same_conflicts_on_a_detached_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("g");
+    assert!(init(&repo).status.success());
+    let run = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    run(&["declare-label", "H", "--key", "n"]);
+    run(&["declare-rel-type", "R"]);
+    run(&["query", "CREATE (:H {n: 2}), (:H {n: 3})"]);
+    run(&["commit", "-m", "base"]);
+    run(&["branch", "other"]);
+    run(&["query", "MATCH (h:H {n: 2}) DELETE h"]);
+    run(&["commit", "-m", "ours"]);
+    run(&["checkout", "other"]);
+    run(&[
+        "query",
+        "MATCH (a:H {n: 3}), (b:H {n: 2}) CREATE (a)-[:R]->(b)",
+    ]);
+    run(&["commit", "-m", "theirs"]);
+    let log = run(&["log"]);
+    let theirs = log.split_whitespace().next().expect("a hash").to_owned();
+    run(&["checkout", "main"]);
+    acetone(&repo, &["merge", "other", "-m", "m"]);
+
+    let conflicts = || run(&["query", "CALL acetone.conflicts()"]);
+    let on_branch = conflicts();
+    assert!(on_branch.contains("1 row"), "{on_branch}");
+    std::fs::write(repo.join("HEAD"), format!("{theirs}\n")).expect("detach");
+    assert_eq!(conflicts(), on_branch);
+    let status = run(&["status"]);
+    assert!(status.contains(&format!("HEAD: {theirs}")), "{status}");
+    assert!(status.contains("1 graph-level violation"), "{status}");
+
+    // Repaired there, it still has to be finished on its branch.
+    run(&["query", "CREATE (:H {n: 2})"]);
+    let status = run(&["status"]);
+    assert!(status.contains("point HEAD back"), "{status}");
+    std::fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    run(&["commit", "-m", "merged"]);
+    assert!(run(&["fsck"]).contains("clean"));
+}
+
+/// The conflicted node is shown with the merge's own value, not the detached
+/// commit's.
+#[test]
+fn a_conflicted_node_keeps_its_value_on_a_detached_head() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("g");
+    assert!(init(&repo).status.success());
+    let run = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    run(&["declare-label", "H", "--key", "n"]);
+    run(&["query", "CREATE (:H {n: 1, v: 'base'})"]);
+    run(&["commit", "-m", "base"]);
+    run(&["branch", "other"]);
+    run(&["query", "MATCH (h:H) SET h.v = 'ours'"]);
+    run(&["commit", "-m", "ours"]);
+    run(&["checkout", "other"]);
+    run(&["query", "MATCH (h:H) SET h.v = 'theirs'"]);
+    run(&["commit", "-m", "theirs"]);
+    let log = run(&["log"]);
+    let theirs = log.split_whitespace().next().expect("a hash").to_owned();
+    run(&["checkout", "main"]);
+    acetone(&repo, &["merge", "other", "-m", "m"]);
+
+    let conflicts = || run(&["query", "CALL acetone.conflicts()"]);
+    let on_branch = conflicts();
+    assert!(on_branch.contains("1 row"), "{on_branch}");
+    std::fs::write(repo.join("HEAD"), format!("{theirs}\n")).expect("detach");
+    assert_eq!(conflicts(), on_branch);
+}
+
+/// `fsck` still checks a repository that has anything of a graph in it.
+#[test]
+fn fsck_does_not_mistake_a_damaged_graph_for_no_graph() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("g");
+    assert!(init(&repo).status.success());
+    for args in [
+        &["declare-label", "H", "--key", "n"][..],
+        &["query", "CREATE (:H {n: 1})"],
+        &["commit", "-m", "one"],
+    ] {
+        assert!(acetone(&repo, args).status.success());
+    }
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_string()
+    };
+    // Only the branch is left to say there is a graph, and then its commit's
+    // tree goes missing.
+    git(&["update-ref", "-d", "refs/worktree/acetone/workspace"]);
+    assert!(acetone(&repo, &["fsck"]).status.success());
+    let tree = git(&["rev-parse", "main^{tree}"]);
+    std::fs::remove_file(repo.join("objects").join(&tree[..2]).join(&tree[2..]))
+        .expect("the tree is a loose object");
+    let out = acetone(&repo, &["fsck"]);
+    assert!(!out.status.success());
+    assert!(stdout(&out).contains("1 error(s)"), "{}", stdout(&out));
+    let opened = acetone(&repo, &["status"]);
+    assert!(
+        stderr(&opened).contains("tree object is missing"),
+        "{}",
+        stderr(&opened)
+    );
+}
+
 #[test]
 fn two_worktrees_cannot_undo_each_others_commits() {
     // acetone-dxhx.2, as the manual's "Several worktrees" tells it.

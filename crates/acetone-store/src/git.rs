@@ -461,13 +461,22 @@ impl GitStore {
     ///
     /// [`read_head`]: RefStore::read_head
     pub fn head_commit_id(&self, pointer: &str) -> Result<Option<Hash>, StoreError> {
-        // git HEAD fast path — byte-identical standalone behaviour (ADR-0050).
+        // git HEAD is not under refs/, so gix reads it. Its branch is then read
+        // as the generic pointer's is, so that a branch `read_ref` refuses,
+        // such as one that is itself symbolic, is an error here too and not an
+        // unborn branch.
         if pointer == "HEAD" {
             let head = self
                 .repo
                 .head()
                 .map_err(|e| StoreError::backend("reading HEAD", e))?;
-            return Ok(head.id().map(|id| Hash::from_oid(id.detach())));
+            return match head.kind {
+                gix::head::Kind::Detached { target, .. } => Ok(Some(Hash::from_oid(target))),
+                gix::head::Kind::Symbolic(reference) => {
+                    self.read_ref(&reference.name.as_bstr().to_string())
+                }
+                gix::head::Kind::Unborn(_) => Ok(None),
+            };
         }
         // Generic named pointer. Resolve it to the commit its current branch
         // points at, distinguishing "no commit" from store damage — unlike a
@@ -504,6 +513,28 @@ impl GitStore {
     /// `None` when no object `id` exists; a non-commit object errors with
     /// [`StoreError::WrongObjectKind`], as [`CommitStore::read_commit`] does.
     pub fn commit_manifest_id(&self, id: &Hash) -> Result<Option<Hash>, StoreError> {
+        let Some(tree_data) = self.commit_root_tree(id)? else {
+            return Ok(None);
+        };
+        let tree = gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
+            .map_err(|e| StoreError::corrupt("commit tree", reason(&e)))?;
+        self.root_manifest_hash(&tree, "commit tree").map(Some)
+    }
+
+    /// Whether `id` is a sound commit that holds no graph: its root tree
+    /// reads, and has no `.acetone` entry. Such a commit is somebody's code,
+    /// not a damaged version of a graph. `false` for anything else, an absent
+    /// or unreadable object included, whose own error says what is wrong.
+    pub fn is_commit_without_graph(&self, id: &Hash) -> bool {
+        let Ok(Some(tree_data)) = self.commit_root_tree(id) else {
+            return false;
+        };
+        gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
+            .is_ok_and(|tree| tree.entries.iter().all(|e| e.filename != ACETONE_DIR))
+    }
+
+    /// The body of commit `id`'s root tree; `None` when no object `id` exists.
+    fn commit_root_tree(&self, id: &Hash) -> Result<Option<Vec<u8>>, StoreError> {
         let Some(header) = self.find_header(id)? else {
             return Ok(None);
         };
@@ -514,11 +545,8 @@ impl GitStore {
         let tree_header = self
             .find_header(&tree_hash)?
             .ok_or_else(|| StoreError::corrupt("commit tree", "tree object is missing"))?;
-        let tree_data =
-            self.read_object_checked(&tree_hash, &tree_header, gix::object::Kind::Tree, "tree")?;
-        let tree = gix::objs::TreeRef::from_bytes(&tree_data, self.repo.object_hash())
-            .map_err(|e| StoreError::corrupt("commit tree", reason(&e)))?;
-        self.root_manifest_hash(&tree, "commit tree").map(Some)
+        self.read_object_checked(&tree_hash, &tree_header, gix::object::Kind::Tree, "tree")
+            .map(Some)
     }
 
     /// Build a workspace tree `{.acetone/: {chunks/: <anchor tree>, manifest:
@@ -1341,6 +1369,8 @@ impl GitStore {
                 limit: self.max_chunk_size,
             });
         }
+        #[cfg(test)]
+        crate::consolidate::BODIES_READ.with_borrow_mut(|read| read.push(*hash));
         let object = self.find_object_settled(hash, "reading object for consolidation", true)?;
         let object = object.detach();
         Ok(Some((object.kind, object.data)))
@@ -1364,7 +1394,10 @@ impl GitStore {
     ///
     /// A hash of the other object format names nothing here, and gix
     /// asserts that it is never asked for one.
-    fn find_header(&self, hash: &Hash) -> Result<Option<gix::odb::find::Header>, StoreError> {
+    pub(crate) fn find_header(
+        &self,
+        hash: &Hash,
+    ) -> Result<Option<gix::odb::find::Header>, StoreError> {
         if hash.oid().kind() != self.repo.object_hash() {
             return Ok(None);
         }

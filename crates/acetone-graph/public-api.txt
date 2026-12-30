@@ -2273,6 +2273,7 @@ pub fn acetone_graph::repo::Repository::log_all(&self) -> core::result::Result<a
 pub fn acetone_graph::repo::Repository::merge(&self, &str, &str) -> core::result::Result<acetone_graph::merge::MergeOutcome, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::merge_base(&self, &acetone_store::hash::Hash, &acetone_store::hash::Hash) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::merge_head(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::merge_ours(&self) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::merge_with_author(&self, &str, &str, core::option::Option<acetone_store::store::Signature>) -> core::result::Result<acetone_graph::merge::MergeOutcome, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::namespace(&self) -> &acetone_graph::refns::GraphRefNamespace
 pub fn acetone_graph::repo::Repository::open(&std::path::Path) -> core::result::Result<acetone_graph::repo::Repository, acetone_graph::error::GraphError>
@@ -3554,6 +3555,7 @@ pub fn acetone_graph::repo::Repository::log_all(&self) -> core::result::Result<a
 pub fn acetone_graph::repo::Repository::merge(&self, &str, &str) -> core::result::Result<acetone_graph::merge::MergeOutcome, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::merge_base(&self, &acetone_store::hash::Hash, &acetone_store::hash::Hash) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::merge_head(&self) -> core::result::Result<core::option::Option<acetone_store::hash::Hash>, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Repository::merge_ours(&self) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::merge_with_author(&self, &str, &str, core::option::Option<acetone_store::store::Signature>) -> core::result::Result<acetone_graph::merge::MergeOutcome, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Repository::namespace(&self) -> &acetone_graph::refns::GraphRefNamespace
 pub fn acetone_graph::repo::Repository::open(&std::path::Path) -> core::result::Result<acetone_graph::repo::Repository, acetone_graph::error::GraphError>
