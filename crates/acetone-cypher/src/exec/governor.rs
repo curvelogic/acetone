@@ -48,7 +48,9 @@ pub struct QueryLimits {
     /// (one unit per produced row, per expansion hop, per collection cell).
     /// This is the backstop that no other cap can slip past.
     pub max_work_units: u64,
-    /// The largest a single materialised result-row set may grow.
+    /// The most rows a query may return. The rows its clauses pass on to one
+    /// another are not counted: `max_work_units` and `max_memory_bytes` bound
+    /// those (ADR-0104).
     pub max_result_rows: u64,
     /// Cumulative variable-length / expansion hops over the whole query.
     pub max_expansion_steps: u64,
@@ -114,7 +116,7 @@ impl QueryLimits {
         self
     }
 
-    /// Set the largest a single materialised result-row set may grow.
+    /// Set the most rows a query may return.
     pub fn with_max_result_rows(mut self, rows: u64) -> Self {
         self.max_result_rows = rows;
         self
@@ -312,13 +314,25 @@ impl Governor {
         cap.min(self.limits.max_memory_bytes)
     }
 
-    /// Charge one row about to be pushed into a set that currently holds
-    /// `set_len` rows. Errors if that set has reached `max_result_rows`.
-    pub fn row(&self, set_len: usize) -> Result<(), ExecError> {
-        if set_len as u64 >= self.limits.max_result_rows {
+    /// Charge one row about to be made. How many a clause may make is bounded
+    /// by the work budget and the memory limit, not by `max_result_rows`
+    /// (ADR-0104).
+    pub fn row(&self) -> Result<(), ExecError> {
+        self.charge_work(1)
+    }
+
+    /// Check the size of a query's result, `rows` long. Errors if that is
+    /// more than `max_result_rows`.
+    pub(crate) fn result_rows(&self, rows: usize) -> Result<(), ExecError> {
+        if rows as u64 > self.limits.max_result_rows {
             return Err(Self::exceeded(ResourceLimit::ResultRows));
         }
-        self.charge_work(1)
+        Ok(())
+    }
+
+    /// The most rows a result may have.
+    pub(crate) fn most_result_rows(&self) -> usize {
+        usize::try_from(self.limits.max_result_rows).unwrap_or(usize::MAX)
     }
 
     /// Charge one variable-length / expansion hop (one edge traversal during
@@ -406,11 +420,12 @@ mod tests {
             ..QueryLimits::unbounded()
         };
         let gov = Governor::new(limits);
-        // A set may grow up to the cap: pushing into a set of size 0 and 1 is
-        // fine, pushing into a set already at 2 is rejected.
-        assert!(gov.row(0).is_ok());
-        assert!(gov.row(1).is_ok());
-        assert_eq!(limit(gov.row(2).unwrap_err()), ResourceLimit::ResultRows);
+        // A result may hold as many rows as the cap, and no more.
+        assert!(gov.result_rows(2).is_ok());
+        assert_eq!(
+            limit(gov.result_rows(3).unwrap_err()),
+            ResourceLimit::ResultRows
+        );
     }
 
     #[test]
@@ -448,10 +463,10 @@ mod tests {
         };
         let gov = Governor::new(limits);
         // Rows, hops and collection cells all charge the same odometer.
-        gov.row(0).unwrap(); // +1 -> 1
+        gov.row().unwrap(); // +1 -> 1
         gov.hop().unwrap(); // +1 -> 2
         gov.collection(2).unwrap(); // +2 -> 4
-        gov.row(0).unwrap(); // +1 -> 5
+        gov.row().unwrap(); // +1 -> 5
         assert_eq!(gov.work_units(), 5);
         assert_eq!(limit(gov.hop().unwrap_err()), ResourceLimit::WorkUnits);
     }
@@ -462,7 +477,7 @@ mod tests {
             let gov = Governor::new(QueryLimits::unbounded());
             for _ in 0..100 {
                 gov.hop().unwrap();
-                gov.row(0).unwrap();
+                gov.row().unwrap();
                 gov.collection(3).unwrap();
             }
             gov.work_units()

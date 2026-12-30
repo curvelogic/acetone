@@ -372,7 +372,11 @@ source is unchanged. Requires a clean workspace — declare and `commit` the
 target label's schema (and any relationship type) first. Declared
 constraints (`--require`, `--unique`) are enforced over the imported rows
 exactly as on the Cypher write path: any violation fails the whole import
-atomically, with the violations listed.
+atomically, with the violations listed. Each value is read as the type its
+property declares (see
+[how a value gets its type](../working/importing.md#how-a-value-gets-its-type));
+one that cannot be fails the import, and the error names its row, its column
+and the value.
 
 - **Node mode**: `--label <LABEL>` maps each row to a node; the label's
   declared key selects which fields form the node key.
@@ -400,7 +404,15 @@ Export node tables per label and edge tables per type — the inverse of
 `import`: exporting then importing into a fresh repository with the same
 schema reproduces identical map roots. With `--label` or `--edge`, export a
 single table (to stdout, or to `-o <file>`); with neither, `-o` names the
-directory to write one table per label and type into.
+directory to write one table per label and type into, as `nodes/<label>.<ext>`
+and `relationships/<type>.<ext>`. That writes every table or none. Two labels,
+or two types, whose names differ only in case, or only in how an accent is
+encoded, stop it, because some filesystems would keep only one of the files;
+export those one at a time. A file already at a table's place is replaced; if
+it is a symbolic link, the link is replaced, not the file it points to.
+
+The line that says what was exported goes to stderr when the table goes to
+stdout.
 
 CSV cells hold the exact text by default. `--spreadsheet` makes a CSV for a
 spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or
@@ -420,7 +432,8 @@ never silently a string; see the
 with or without the `$` sigil; a `--param` the query never uses is accepted
 silently, as in Neo4j. Advisories (non-error
 diagnostics, e.g. a match on an undeclared label) go to stderr and never
-affect rows or exit status.
+affect rows or exit status. So does the summary of a write (`1 node created`)
+with `--format json` or `csv`; the `table` format prints it on stdout.
 
 `--timeout <SECONDS>` sets the query's wall-clock budget — **60 seconds by
 default**, `0` disables it. It covers the whole statement, up to the moment a
@@ -564,8 +577,13 @@ finishes moving that run's branches and tags first.)
 Low-level single-entity tools, useful for scripting and repair. They
 deliberately cover less than Cypher does: `put-node`, `get-node` and `rekey`
 handle single-column keys only, and `put-edge` sets no properties and no
-discriminator. Key arguments are parsed as an integer if they look like one,
-else as a string.
+discriminator.
+
+Keys and `--prop` values are read as the type the schema declares for the
+property, exactly as `import` reads a CSV cell (see
+[how a value gets its type](../working/importing.md#how-a-value-gets-its-type)).
+Where it declares none, a whole number is an integer, refused if it does not
+fit in 64 bits, and anything else is a string.
 
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 

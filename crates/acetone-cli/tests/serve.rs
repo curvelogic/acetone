@@ -258,6 +258,35 @@ fn an_over_cap_result_frame_terminates_typed_not_with_a_bare_eof() {
     );
 }
 
+/// The daemon's cap is on the rows a query returns, not on those it goes
+/// through (ADR-0104).
+#[test]
+fn the_row_cap_counts_what_a_query_returns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let mut last_frame = |cypher: &str| {
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": "query", "params": {"cypher": cypher}}),
+        );
+        loop {
+            let frame = read_frame(&mut s);
+            if frame.get("row").is_none() {
+                return frame;
+            }
+        }
+    };
+    let frame = last_frame("UNWIND range(1, 100001) AS x RETURN count(x)");
+    assert_eq!(frame["ok"]["rows"], 1, "{frame}");
+    let frame = last_frame("UNWIND range(1, 100000) AS x RETURN x");
+    assert_eq!(frame["ok"]["rows"], 100_000, "{frame}");
+    let frame = last_frame("UNWIND range(1, 100001) AS x RETURN x");
+    assert_eq!(frame["error"]["kind"], "result-too-large", "{frame}");
+}
+
 #[test]
 fn a_stale_socket_from_a_dead_daemon_is_reclaimed() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1343,16 +1372,10 @@ fn the_export_verb_streams_a_table_matching_the_cli() {
     let cli = acetone(&repo, &["export", "--format", "ndjson", "--label", "Doc"]);
     assert!(cli.status.success(), "{cli:?}");
     let cli_stdout = String::from_utf8(cli.stdout).expect("utf-8");
-    // The CLI prints the table then a trailing "exported N ..." summary
-    // line; the socket streams the table alone.
-    let cli_table = cli_stdout
-        .trim_end()
-        .strip_suffix("exported 2 Doc node(s)")
-        .expect("CLI export ends with its summary line")
-        .trim_end();
+    // The CLI ends the last line, as the format alone need not.
     assert_eq!(
-        text.trim_end(),
-        cli_table,
+        format!("{text}\n"),
+        cli_stdout,
         "the socket table must match the CLI's"
     );
 }
@@ -1436,6 +1459,30 @@ fn a_whole_graph_export_refuses_a_hostile_label_like_the_cli() {
     );
     let (_, terminal) = collect_stream(&mut s);
     assert!(terminal.get("ok").is_some(), "{terminal}");
+}
+
+/// Two labels that differ only in case are refused as the CLI refuses them,
+/// for a peer that writes each table to a file (ADR-0102).
+#[test]
+fn a_whole_graph_export_refuses_labels_that_differ_only_in_case() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let out = acetone(&repo, &["declare-label", "DOC", "--key", "id"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+
+    let mut s = hello(&socket);
+    write_frame(
+        &mut s,
+        &serde_json::json!({"id": 1, "verb": "export", "params": {"format": "csv"}}),
+    );
+    let (streamed, terminal) = collect_stream(&mut s);
+    assert!(streamed.is_empty(), "{streamed:?}");
+    assert_eq!(terminal["error"]["kind"], "export", "{terminal}");
+    let message = terminal["error"]["message"].as_str().expect("message");
+    assert!(message.contains("ignore case"), "{message}");
 }
 
 /// Bad export requests get a typed refusal, not a stream.

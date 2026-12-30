@@ -114,8 +114,8 @@ impl Readers {
                     let repo = Repository::open(&path).expect("reader open");
                     let (mut ws, mut main) = (Vec::new(), Vec::new());
                     loop {
-                        ws.push(observe_workspace(&repo));
                         main.push(observe_main(&repo));
+                        ws.push(observe_workspace(&repo));
                         if ws.len() == 1 {
                             ready.fetch_add(1, Ordering::SeqCst);
                         }
@@ -133,7 +133,9 @@ impl Readers {
         Readers { stop, handles }
     }
 
-    /// Stop the readers and return every observation (workspace, main).
+    /// Stop the readers and return every observation (workspace, main): two
+    /// lists of one length, each `main` read just before the workspace read
+    /// at the same place.
     fn finish(self) -> (Vec<Observation>, Vec<Observation>) {
         self.stop.store(true, Ordering::SeqCst);
         let (mut ws, mut main) = (Vec::new(), Vec::new());
@@ -203,6 +205,14 @@ fn reads_during_a_clean_merge_see_the_pre_or_post_state() {
     assert!(post_ws == post_main, "a clean merge commits its workspace");
     assert_pre_or_post("workspace", &ws, &pre_ws, &post_ws);
     assert_pre_or_post("main", &main, &pre_main, &post_main);
+    // As a pair: the workspace moves first, so nobody finds the branch ahead
+    // of it, which would read as a change that undoes the merge.
+    for (main, ws) in main.iter().zip(&ws) {
+        assert!(
+            main != &post_main || ws == &post_ws,
+            "the branch went first"
+        );
+    }
 }
 
 #[test]
