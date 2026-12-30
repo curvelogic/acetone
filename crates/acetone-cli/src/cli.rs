@@ -165,8 +165,8 @@ pub enum Command {
     Blame {
         /// The node's primary label.
         label: String,
-        /// The node's key value (single-column keys; an integer-looking
-        /// value is treated as an integer, as `get-node` does).
+        /// The node's key value (single-column keys; same parsing rule as
+        /// `put-node`).
         key: String,
         /// One line per commit: the full hash and the subject, without
         /// trailers.
@@ -650,10 +650,11 @@ pub enum Command {
     PutNode {
         /// Primary label; it must be declared.
         label: String,
-        /// Key value (parsed as an integer if it looks like one, else a
-        /// string — see the CLI-level docs).
+        /// Key value, read as the type the schema declares for it; with none
+        /// declared, an integer if it is a whole number, else a string.
         key: String,
-        /// A `KEY=VALUE` non-key property; may be repeated.
+        /// A `KEY=VALUE` non-key property, read by the same rule as the key;
+        /// may be repeated.
         #[arg(long = "prop")]
         prop: Vec<String>,
     },

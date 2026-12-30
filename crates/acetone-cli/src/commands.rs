@@ -662,8 +662,28 @@ fn blame(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(label, key)?;
-    let commits = repo.blame(&node_key)?;
+    let mut node_key = single_key(&repo, label, key);
+    let mut commits = match &node_key {
+        Ok(node_key) => repo.blame(node_key)?,
+        Err(_) => Vec::new(),
+    };
+    // If the workspace has no such node, its history says which reading of
+    // the key names it.
+    let snapshot = repo.workspace_snapshot()?;
+    let gone = match &node_key {
+        Ok(node_key) => snapshot.get_node(node_key)?.is_none(),
+        Err(_) => true,
+    };
+    if commits.is_empty()
+        && gone
+        && let (_, Some(integer)) = key_readings(&snapshot, label, key)?
+    {
+        commits = repo.blame(&integer)?;
+        if !commits.is_empty() {
+            node_key = Ok(integer);
+        }
+    }
+    let node_key = node_key?;
     if commits.is_empty() {
         // Distinguish "never existed" (the get-node precedent: not found,
         // nonzero) from "exists only uncommitted in the workspace" (a real
@@ -679,7 +699,7 @@ fn blame(
             emit_json(&Json::Array(Vec::new()));
         } else {
             // Echo the key actually probed, not the raw argument — a value
-            // the int-or-string heuristic reinterpreted ('007' -> 7) must
+            // read as an integer ('007' -> 7) must
             // not echo a key that was never looked up (the get-node and
             // acetone.blame conventions).
             outln!(
@@ -1057,9 +1077,66 @@ pub(crate) fn render_conflict(c: &MergeConflict) -> String {
     }
 }
 
-fn single_key(label: &str, key: &str) -> Result<NodeKey> {
-    NodeKey::new(label, vec![parse_value(key)])
-        .with_context(|| format!("building key for label {label:?}"))
+/// The declaration of `label`, if it has one.
+fn label_def(
+    snapshot: &acetone_core::Snapshot<'_>,
+    label: &str,
+) -> Result<Option<acetone_core::model::schema::LabelDef>> {
+    use acetone_core::model::schema::SchemaEntry;
+    Ok(snapshot
+        .schema_entries()?
+        .into_iter()
+        .find_map(|entry| match entry {
+            SchemaEntry::Label { name, def } if name == label => Some(def),
+            _ => None,
+        }))
+}
+
+/// The nodes that `key` may name for `label`, whose key is one property, the
+/// likeliest first.
+///
+/// `key` is read as the type the label declares. A `float` property also
+/// admits an integer, and a query stores one as it is, so `8` can name a node
+/// whose key is the integer too. It is then the only reading of an integer
+/// that no float holds. The error, for a key that no reading allows, is that
+/// of the declared type.
+fn key_readings(
+    snapshot: &acetone_core::Snapshot<'_>,
+    label: &str,
+    key: &str,
+) -> Result<(Result<NodeKey>, Option<NodeKey>)> {
+    let def = label_def(snapshot, label)?;
+    let declared = def.as_ref().and_then(|def| match def.key() {
+        [name] => def.types().get(name).copied(),
+        _ => None,
+    });
+    let read = |declared| {
+        let value = parse_value(key, declared)
+            .with_context(|| format!("reading the key of label {label:?}"))?;
+        NodeKey::new(label, vec![value])
+            .with_context(|| format!("building key for label {label:?}"))
+    };
+    let integer = (declared == Some(acetone_core::model::schema::PropertyType::Float))
+        .then(|| read(None).ok())
+        .flatten()
+        .filter(|node| matches!(node.key(), [Value::Int(_)]));
+    Ok((read(declared), integer))
+}
+
+/// The node that `key` names for `label`: one that is in the workspace, by
+/// any reading of the key, or else the key a new node would have.
+fn single_key(repo: &Repository, label: &str, key: &str) -> Result<NodeKey> {
+    let snapshot = repo.workspace_snapshot()?;
+    let (node, integer) = key_readings(&snapshot, label, key)?;
+    if let Ok(node) = &node
+        && snapshot.get_node(node)?.is_some()
+    {
+        return Ok(node.clone());
+    }
+    match integer {
+        Some(integer) if snapshot.get_node(&integer)?.is_some() => Ok(integer),
+        _ => node,
+    }
 }
 
 /// Parse the repeatable `--type <property>:<type>` flag.
@@ -2022,8 +2099,8 @@ fn rekey(
     message: &str,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let old = single_key(label, old_key)?;
-    let new = single_key(label, new_key)?;
+    let old = single_key(&repo, label, old_key)?;
+    let new = single_key(&repo, label, new_key)?;
     let rekeyed = repo.rekey(&old, &new, message);
     if let Err(acetone_core::graph::GraphError::KeyLengthMismatch { key, .. }) = &rekeyed {
         let names: Vec<String> = key.iter().map(|name| format_label(name)).collect();
@@ -2079,11 +2156,17 @@ fn put_node(
     props: &[String],
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(label, key)?;
+    let node_key = single_key(&repo, label, key)?;
+    let def = label_def(&repo.workspace_snapshot()?, label)?;
     let mut properties = BTreeMap::new();
     for raw in props {
         let (name, value) = parse_kv(raw, "--prop")?;
-        properties.insert(name.to_owned(), parse_value(value));
+        let declared = def.as_ref().and_then(|def| def.types().get(name).copied());
+        let value = parse_value(value, declared).with_context(|| match declared {
+            Some(ty) => format!("--prop {} (declared {})", format_label(name), ty.as_str()),
+            None => format!("--prop {}", format_label(name)),
+        })?;
+        properties.insert(name.to_owned(), value);
     }
     let record = NodeRecord::new(std::iter::empty::<String>(), properties);
     // Constraint guard (acetone-9gw, PR #184 review): plumbing must not
@@ -2093,10 +2176,7 @@ fn put_node(
     // refuses it: its nodes would have no key to be found by (ADR-0094).
     {
         let snapshot = repo.workspace_snapshot()?;
-        let declared = snapshot.schema_entries()?.iter().any(|entry| {
-            matches!(entry, acetone_core::model::schema::SchemaEntry::Label { name, .. } if name == label)
-        });
-        if !declared {
+        if def.is_none() {
             bail!(
                 "unknown label {} (not declared in the schema): declare it and its key first, \
                  with `acetone declare-label`",
@@ -2249,7 +2329,7 @@ fn get_node(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(label, key)?;
+    let node_key = single_key(&repo, label, key)?;
     let snapshot = repo.workspace_snapshot()?;
     match snapshot.get_node(&node_key)? {
         // Absence is a non-zero exit so scripts can detect it. On the JSON
@@ -2320,8 +2400,8 @@ fn put_edge(
     dst_key: &str,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let src = single_key(src_label, src_key)?;
-    let dst = single_key(dst_label, dst_key)?;
+    let src = single_key(&repo, src_label, src_key)?;
+    let dst = single_key(&repo, dst_label, dst_key)?;
     let edge_key = EdgeKey::new(src, rtype, dst, Value::Null).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
     let mut txn = repo.begin_write()?;
