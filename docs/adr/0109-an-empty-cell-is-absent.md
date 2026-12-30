@@ -1,4 +1,4 @@
-# ADR-0106: An empty CSV cell is an absent property
+# ADR-0109: An empty CSV cell is an absent property
 
 *Status: accepted (Phase 14, `acetone-rrbj.4`) · Date: 2026-12-30 · Amends: ADR-0021*
 

@@ -293,7 +293,7 @@ fine.)
   reads these kinds of value should read the objects; `docs/protocol.md` lists
   them. Format impact: none. Library: new `acetone_model::json`.
 
-- **Breaking: an empty CSV cell is an absent property** (ADR-0106,
+- **Breaking: an empty CSV cell is an absent property** (ADR-0109,
   acetone-rrbj.4). `import` used to read it as the empty string, or fail where
   the column is a number. `""` in a cell is the empty string, and `export`
   writes the two that way, so a sparse CSV with declared types reads back to

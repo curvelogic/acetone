@@ -14,7 +14,7 @@
 //! **lossy** export: a cell is text, so a value comes back as its own type
 //! only if the schema declares one (`declare-label --type`), and an empty cell
 //! stands for a null as well as an absent property (the empty string is `""`,
-//! ADR-0106). Use `json`/`ndjson` when a faithful round-trip matters.
+//! ADR-0109). Use `json`/`ndjson` when a faithful round-trip matters.
 //!
 //! Whole-graph export is not yet self-describing: reimport needs the caller to
 //! supply each relationship type's endpoint labels (`--from`/`--to`) and
