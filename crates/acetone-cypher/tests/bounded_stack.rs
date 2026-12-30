@@ -1,6 +1,6 @@
 //! How much stack a query takes does not grow with the length of its
-//! patterns, and its longest expressions fit the stack a thread has by
-//! default.
+//! patterns, and long chains of operators and deep nesting fit the stack a
+//! thread has by default.
 
 use std::collections::BTreeMap;
 
@@ -105,9 +105,11 @@ fn a_long_pattern_takes_no_more_stack() {
     }
 }
 
-/// Every kind of expression, as deep as the parser allows.
+/// Each operator that chains and each kind of nesting listed here, as deep as
+/// the parser allows. Not covered: a pattern's own property maps, which cost
+/// the parser more.
 #[test]
-fn the_deepest_expressions_fit_the_default_stack() {
+fn deep_expressions_fit_the_default_stack() {
     let chained = MAX_AST_DEPTH - 1;
     let nested = MAX_DEPTH - 2;
     let chain = |before: &str, middle: &str, after: &str, n: usize| {
