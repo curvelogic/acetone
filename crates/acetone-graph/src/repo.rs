@@ -2580,15 +2580,13 @@ impl Repository {
     /// ancestor that is itself a proper ancestor of another common ancestor
     /// is not lowest and is dropped. For the ordinary (non-criss-cross)
     /// topology this leaves exactly one commit. On a criss-cross history
-    /// several maximal common ancestors can remain; any is a valid base and
-    /// the three-way merge over it is deterministic, so the smallest by hash
-    /// is chosen for a stable choice. This keeps the merge reproducible
-    /// *within a repository* (which is all Invariant #4 requires — merge is a
-    /// pure function of the chosen base); note the tie-break is over the
-    /// commit hash, which embeds a wall-clock timestamp, so two repositories
-    /// built from the same logical criss-cross history could pick different
-    /// bases. This is not git's recursive-merge "virtual base" — a documented
-    /// simplification for v0.1 (spec §7).
+    /// several can remain, and which of them is taken can decide the result:
+    /// where the two crossings settled a conflict differently, the merge
+    /// keeps the value that the base does not hold. The choice is therefore
+    /// made on content, the smallest manifest address, so that repositories
+    /// with the same history and chunk parameters merge alike; a commit's hash
+    /// holds the time (ADR-0106). This is not git's recursive merge, which
+    /// builds a virtual base and would report that conflict.
     ///
     /// Public so a merge inspector can re-derive the three-way base of an
     /// in-progress merge (`acetone.conflicts`, acetone-s7d): the base's values
@@ -2631,10 +2629,18 @@ impl Repository {
                 .ok_or_else(|| GraphError::NotACommit { name: id.to_hex() })?;
             stack.extend(commit.parents);
         }
-        // A finite non-empty DAG always has a maximal element, so the
-        // difference is non-empty here; `min` is a total, deterministic
-        // tie-break (unchanged from the old implementation).
-        Ok(common.difference(&dominated).min().copied())
+        // A finite non-empty DAG always has a maximal element, so there is at
+        // least one here. Bases with the same manifest merge alike; between
+        // those the hash only makes the choice stable.
+        let bases: Vec<Hash> = common.difference(&dominated).copied().collect();
+        if let [only] = bases[..] {
+            return Ok(Some(only));
+        }
+        let mut by_content = Vec::with_capacity(bases.len());
+        for base in bases {
+            by_content.push((self.commit_manifest_hash(&base)?, base));
+        }
+        Ok(by_content.into_iter().min().map(|(_, base)| base))
     }
 
     /// Compare-and-swap the per-worktree workspace ref. `expected` is its

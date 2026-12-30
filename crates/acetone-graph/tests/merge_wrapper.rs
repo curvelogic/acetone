@@ -17,12 +17,12 @@ use std::path::Path;
 
 use acetone_graph::GraphError;
 use acetone_graph::merge::{ConflictMap, MergeConflict, MergeOutcome};
-use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::repo::{InitOptions, Repository, ResolveSide};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, SchemaEntry};
-use acetone_store::CommitStore;
+use acetone_store::{ChunkStore, CommitStore};
 
 fn init(dir: &Path) -> Repository {
     Repository::init(&dir.join("g.git"), InitOptions::default()).expect("init")
@@ -334,10 +334,10 @@ fn merging_into_an_unborn_branch_adopts_theirs_wholesale() {
 // --- (5) criss-cross histories -----------------------------------------------
 
 #[test]
-fn criss_cross_merge_base_is_the_min_hash_tie_break() {
+fn criss_cross_merge_base_is_the_smallest_manifest() {
     // Criss-cross: A and B each merge the other, then the two merge commits
     // merge. Their common-ancestor set has two maximal elements (A and B);
-    // the documented tie-break picks the smaller hash, deterministically.
+    // the documented tie-break picks the smaller manifest address.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
     let base = commit_node(&repo, 1, 10, "base");
@@ -364,11 +364,15 @@ fn criss_cross_merge_base_is_the_min_hash_tie_break() {
     assert_ne!(m1, m2, "the two crossings are distinct commits");
 
     // The merge base of the crossing tips: both A and B are maximal common
-    // ancestors; the tie-break takes the smaller hash. Asked twice — the
+    // ancestors; the tie-break takes the smaller manifest. Asked twice — the
     // choice is stable.
-    let expected = a.min(b);
+    let manifest = |commit: &acetone_store::Hash| {
+        let bytes = manifest_bytes(&repo, &commit.to_hex());
+        repo.store().put(&bytes).expect("address")
+    };
+    let expected = std::cmp::min_by_key(a, b, manifest);
     let chosen = repo.merge_base(&m1, &m2).expect("merge base");
-    assert_eq!(chosen, Some(expected), "min-hash tie-break");
+    assert_eq!(chosen, Some(expected), "smallest-manifest tie-break");
     assert_eq!(
         repo.merge_base(&m1, &m2).expect("merge base again"),
         Some(expected),
@@ -397,6 +401,60 @@ fn criss_cross_merge_base_is_the_min_hash_tie_break() {
         manifest_bytes(&orepo, &oracle.to_hex()),
         "the criss-cross merge resolves to the union"
     );
+}
+
+/// A criss-cross whose two crossings settled one conflict differently, and
+/// what merging them gives. `attempt` changes only the messages, and so the
+/// hashes of the commits. Returns whether A's hash is the smaller, and the
+/// merged value.
+fn merge_a_disputed_criss_cross(attempt: usize) -> (bool, String) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    let base = commit_node(&repo, 1, 10, "base");
+    let a = commit_node(&repo, 1, 20, &format!("A {attempt}"));
+    repo.create_branch("ba", Some(&a.to_hex())).expect("branch");
+    repo.create_branch("bb", Some(&base.to_hex()))
+        .expect("branch");
+    repo.checkout_branch("bb").expect("checkout");
+    let b = commit_node(&repo, 1, 30, &format!("B {attempt}"));
+
+    // Each side merges the other and keeps its own value.
+    for (branch, other) in [("main", "bb"), ("bb", "ba")] {
+        repo.checkout_branch(branch).expect("checkout");
+        let outcome = repo.merge(other, "cross").expect("merge");
+        assert!(matches!(outcome, MergeOutcome::Conflicts(_)), "{outcome:?}");
+        repo.resolve_all(ResolveSide::Ours).expect("resolve");
+        let tx = repo.begin_write().expect("begin");
+        tx.commit("cross", &[], None).expect("commit");
+    }
+
+    repo.checkout_branch("main").expect("checkout");
+    let merged = match repo.merge("bb", "M3").expect("merge") {
+        MergeOutcome::Merged(_) => {
+            let snapshot = repo.snapshot("main").expect("snapshot");
+            let value = snapshot.get_node(&node(1)).expect("read").expect("node");
+            format!("clean: {value:?}")
+        }
+        MergeOutcome::Conflicts(conflicts) => format!("conflicts: {conflicts:?}"),
+        other => panic!("{other:?}"),
+    };
+    (a < b, merged)
+}
+
+/// Which of two bases is taken decides which side's value a criss-cross merge
+/// keeps, so it must not turn on commit hashes, which hold the time.
+#[test]
+fn a_criss_cross_merges_the_same_whatever_the_commit_hashes() {
+    let mut seen = BTreeMap::new();
+    for attempt in 0..64 {
+        let (a_is_smaller, merged) = merge_a_disputed_criss_cross(attempt);
+        seen.insert(a_is_smaller, merged);
+        if seen.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 2, "both hash orders were tried");
+    assert_eq!(seen[&true], seen[&false]);
 }
 
 // --- (6) merging into a branch other than main -------------------------------
