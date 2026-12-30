@@ -928,17 +928,30 @@ pub fn check_path_graph(
     Ok(report)
 }
 
-/// Whether anything of the graph called `name` is here: its marker, a branch
-/// or a workspace. A graph that has lost one of them is still checked.
+/// Whether anything of the graph called `name` is here: its marker, its
+/// `HEAD`, a workspace, a branch or a tag. A graph that has lost some of them
+/// is still checked.
 fn holds_graph_named(
     store: &GitStore,
     name: &str,
     ns: &GraphRefNamespace,
 ) -> Result<bool, GraphError> {
     let marker = format!("{}{name}", crate::repo::GRAPHS_REF_PREFIX);
-    Ok(store.read_ref(&marker)?.is_some()
-        || store.read_ref(ns.workspace_ref())?.is_some()
-        || !store.list_refs(ns.branch_prefix())?.is_empty())
+    let refs = [marker.as_str(), ns.workspace_ref(), ns.head_ref()];
+    // One that cannot be read, or is symbolic, is there: the check reports it.
+    if refs
+        .into_iter()
+        .chain(ns.legacy_workspace_ref())
+        .any(|reference| !matches!(store.read_ref(reference), Ok(None)))
+    {
+        return Ok(true);
+    }
+    for prefix in [ns.branch_prefix(), ns.tag_prefix()] {
+        if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether this is a repository acetone has nothing to do with: none of
@@ -1004,9 +1017,24 @@ fn check_store(
     // A detached HEAD may be all that leads to its commit. One at a commit
     // that holds no graph is somebody's code, beside a graph on a branch.
     let head = ns.head_ref();
-    let detached = match (store.read_head(head)?, store.head_commit_id(head)?) {
-        (None, Some(at)) if !store.is_commit_without_graph(&at) => Some((head.to_owned(), at)),
-        _ => None,
+    let checked_out = store
+        .read_head(head)
+        .and_then(|branch| Ok((branch, store.head_commit_id(head)?)));
+    let detached = match checked_out {
+        Ok((None, Some(at))) if !store.is_commit_without_graph(&at) => Some((head.to_owned(), at)),
+        Ok(_) => None,
+        // The branches and tags are checked all the same.
+        Err(err) => {
+            report.not_checked(
+                Severity::Error,
+                &Origin::Ref {
+                    reference: head.to_owned(),
+                },
+                None,
+                format!("what is checked out cannot be read: {err}"),
+            );
+            None
+        }
     };
     let (branches, tags) = (ns.branch_prefix(), ns.tag_prefix());
     check_commit_tips(store, branches, detached, false, &mut verified, report)?;

@@ -4663,6 +4663,92 @@ fn fsck_checks_the_commit_of_a_detached_head() {
     assert!(found.contains("(via HEAD)"), "{found}");
 }
 
+/// `fsck` is for damaged repositories: a `HEAD` that cannot be read is one
+/// finding among others, and keeps nothing else from being checked.
+#[test]
+fn fsck_checks_everything_else_when_head_cannot_be_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let git = |repo: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_string()
+    };
+    let fill = |repo: &Path, graph: &[&str]| {
+        for args in [
+            &["declare-label", "H", "--key", "n"][..],
+            &["query", "CREATE (:H {n: 1})"],
+            &["commit", "-m", "one"],
+        ] {
+            let out = acetone(repo, &[args, graph].concat());
+            assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        }
+    };
+    let lose_manifest = |repo: &Path, git_dir: &Path, version: &str| {
+        let blob = git(
+            repo,
+            &["rev-parse", &format!("{version}:.acetone/manifest")],
+        );
+        let object = git_dir.join("objects").join(&blob[..2]).join(&blob[2..]);
+        std::fs::remove_file(object).expect("the manifest is a loose object");
+    };
+
+    // A graph of its own: HEAD on a branch that is itself symbolic, then empty.
+    let one = dir.path().join("one");
+    assert!(init(&one).status.success());
+    fill(&one, &[]);
+    let git_dir = std::path::PathBuf::from(git(&one, &["rev-parse", "--absolute-git-dir"]));
+    lose_manifest(&one, &git_dir, "main");
+    git(
+        &one,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/main"],
+    );
+    for head in ["ref: refs/heads/alias\n", ""] {
+        std::fs::write(git_dir.join("HEAD"), head).expect("write HEAD");
+        let out = acetone(&one, &["fsck"]);
+        assert!(!out.status.success());
+        let found = stdout(&out);
+        assert!(found.contains("ref HEAD: "), "{head:?}: {found}");
+        assert!(found.contains("(via refs/heads/main)"), "{head:?}: {found}");
+    }
+
+    // Two graphs side by side: one's bad pointer does not hide the other.
+    let two = dir.path().join("two");
+    std::fs::create_dir(&two).expect("mkdir");
+    git(&two, &["init", "-q", "-b", "main"]);
+    for graph in ["g", "h"] {
+        assert!(
+            acetone(&two, &["init", "--co-tenant", graph])
+                .status
+                .success()
+        );
+        fill(&two, &["--graph", graph]);
+    }
+    lose_manifest(&two, &two.join(".git"), "refs/heads/acetone/h/main");
+    let (alias, main) = ("refs/heads/acetone/g/alias", "refs/heads/acetone/g/main");
+    git(&two, &["symbolic-ref", alias, main]);
+    git(&two, &["symbolic-ref", "refs/acetone/g/HEAD", alias]);
+    let out = acetone(&two, &["fsck"]);
+    assert!(!out.status.success());
+    let found = stdout(&out);
+    assert!(found.contains("ref refs/acetone/g/HEAD: "), "{found}");
+    assert!(found.contains("(via refs/heads/acetone/h/main)"), "{found}");
+
+    // A graph that has lost its marker and has a symbolic workspace is there.
+    git(&two, &["update-ref", "-d", "refs/acetone/graphs/g"]);
+    let workspace = "refs/worktree/acetone/g/workspace";
+    let tree = git(&two, &["rev-parse", workspace]);
+    git(&two, &["update-ref", "refs/acetone/elsewhere", &tree]);
+    git(&two, &["symbolic-ref", workspace, "refs/acetone/elsewhere"]);
+    let out = acetone(&two, &["fsck", "--graph", "g"]);
+    let found = stdout(&out);
+    assert!(found.contains("(via refs/heads/acetone/g/main)"), "{found}");
+}
+
 /// Mid-merge, a detached `HEAD` need not be at the merge's own side, and what
 /// is left to repair must not depend on it.
 #[test]
