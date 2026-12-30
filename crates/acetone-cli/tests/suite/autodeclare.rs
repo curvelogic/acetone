@@ -18,6 +18,13 @@ fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     repo
 }
 
+/// The one number that `query`, returned as `found`, gives.
+fn found(repo: &std::path::Path, query: &str) -> i64 {
+    let csv = ok(&acetone(repo, &["query", "--format", "csv", query]));
+    let value = csv.lines().nth(1).expect("a row");
+    value.parse().unwrap_or_else(|_| panic!("{csv}"))
+}
+
 const COIN: &str = "MATCH (a:Entity {id: 1}), (b:Entity {id: 2}) \
                     CREATE (a)-[:MENTORS]->(b)";
 
@@ -157,8 +164,8 @@ fn put_edge_refuses_an_undeclared_type_unless_asked_to_declare_it() {
     let note = "autodeclared relationship type \"my type\"";
     assert!(stderr(&out).contains(note), "{}", stderr(&out));
     assert!(ok(&acetone(&repo, &["schema"])).contains("my type"));
-    let found = "MATCH ()-[r:`my type`]->() RETURN count(r) AS found";
-    assert!(ok(&acetone(&repo, &["query", found])).contains('1'));
+    let read = "MATCH ()-[r:`my type`]->() RETURN count(r) AS found";
+    assert_eq!(found(&repo, read), 1);
     assert!(ok(&acetone(&repo, &["fsck"])).contains("fsck: clean"));
 
     // It is declared now, so neither run declares anything.
@@ -181,22 +188,16 @@ fn put_edge_declares_nothing_during_a_merge() {
     run(&["declare-rel-type", "R", "--type", "w:string"]);
     run(&["commit", "-m", "theirs"]);
     refused(&acetone(&repo, &["merge", "main"]));
-    let edge = [
-        "put-edge",
-        "Entity",
-        "1",
-        "R",
-        "Entity",
-        "2",
-        "--autodeclare",
-    ];
-    let error = refused(&acetone(&repo, &edge));
-    assert!(error.contains("merge is in progress"), "{error}");
-    let conflicts = run(&[
-        "query",
-        "CALL acetone.conflicts() YIELD kind RETURN count(*) AS n",
-    ]);
-    assert!(conflicts.contains('1'), "{conflicts}");
+    for more in [&[][..], &["--autodeclare"]] {
+        let edge = ["put-edge", "Entity", "1", "R", "Entity", "2"];
+        let error = refused(&acetone(&repo, &[&edge[..], more].concat()));
+        let advice = "finish the merge, then declare it if it is still not declared";
+        assert!(error.contains(advice), "{error}");
+        assert!(error.contains("a merge is in progress"), "{error}");
+        assert!(!error.contains("declare-rel-type"), "{error}");
+    }
+    let conflicts = "CALL acetone.conflicts() YIELD kind RETURN count(*) AS found";
+    assert_eq!(found(&repo, conflicts), 1);
 }
 
 /// `import` holds it too, for a source file and for a whole-graph export.
@@ -233,7 +234,7 @@ fn import_refuses_an_undeclared_type_unless_asked_to_declare_it() {
     let log = ok(&acetone(&repo, &["log", "--oneline"]));
     assert_eq!(log.lines().count(), 2, "one commit has both: {log}");
     let read = "MATCH ()-[r:MENTORS]->() RETURN count(r) AS found";
-    assert!(ok(&acetone(&repo, &["query", read])).contains('2'));
+    assert_eq!(found(&repo, read), 2);
 
     // An export from a graph that an earlier version wrote: its manifest does
     // not declare the type that a table holds.
@@ -288,6 +289,6 @@ fn fsck_names_a_type_that_a_merge_left_undeclared() {
         let out = run(&["fsck"]);
         assert!(!out.contains("workspace"), "{out}");
         let read = format!("MATCH ()-[r:{rtype}]->() RETURN count(r) AS found");
-        assert!(run(&["query", &read]).contains('1'));
+        assert_eq!(found(&repo, &read), 1);
     }
 }

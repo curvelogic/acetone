@@ -21,6 +21,7 @@ enough.
    `ImportOptions::autodeclare` and `ImportOutcome::Committed::autodeclared`.
 3. **`put-edge` declares nothing while a merge is unfinished**, for ADR-0060's
    reason: the type may be missing because its declarations are in conflict.
+   Its message says to finish the merge first, and offers no command.
    `import` does not run then at all.
 4. **`fsck` names the undeclared types that a version has relationships of**, one
    advisory for each type, with the number of relationships. A graph that

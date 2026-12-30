@@ -207,8 +207,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             autodeclare,
             json,
         } => put_edge(
-            repo_path,
-            graph,
+            &open(repo_path, graph)?,
             (&src_label, &src_key),
             &rtype,
             (&dst_label, &dst_key),
@@ -2737,10 +2736,8 @@ fn node_to_json(key: &NodeKey, record: &NodeRecord) -> Json {
     })
 }
 
-#[allow(clippy::too_many_arguments)] // the flags map 1:1 to arguments
 fn put_edge(
-    repo_path: &Path,
-    graph: Option<&str>,
+    repo: &Repository,
     (src_label, src_key): (&str, &str),
     rtype: &str,
     (dst_label, dst_key): (&str, &str),
@@ -2749,26 +2746,32 @@ fn put_edge(
     json: bool,
 ) -> Result<()> {
     use acetone_core::model::schema::{RelTypeDef, SchemaEntry};
-    let repo = open(repo_path, graph)?;
     // Everything below is read from the workspace this transaction locked.
     let mut txn = repo.begin_write()?;
-    let src = read_key(&repo, src_label, src_key)?;
-    let dst = read_key(&repo, dst_label, dst_key)?;
+    let src = read_key(repo, src_label, src_key)?;
+    let dst = read_key(repo, dst_label, dst_key)?;
     let snapshot = repo.workspace_snapshot()?;
     let def = rel_type_def(&snapshot, rtype)?;
     let coined = def.is_none();
     if coined {
+        // Its declaration may be one of the merge's conflicts, which a new one
+        // would settle (ADR-0060).
+        if snapshot.merge_in_progress() {
+            return Err(
+                anyhow::Error::from(GraphError::MergeInProgress).context(format!(
+                    "relationship type {} is not declared, and its declaration may be one of the \
+                 merge's conflicts: finish the merge, then declare it if it is still not \
+                 declared",
+                    format_label(rtype)
+                )),
+            );
+        }
         if !autodeclare {
             bail!(
                 "unknown relationship type {0} (not declared in the schema): declare it \
                  first, with `acetone declare-rel-type {0}`, or give --autodeclare",
                 format_label(rtype)
             );
-        }
-        // Its declaration may be one of the merge's conflicts, which this
-        // would settle (ADR-0060).
-        if snapshot.merge_in_progress() {
-            return Err(acetone_core::graph::GraphError::MergeInProgress.into());
         }
         let def = RelTypeDef::new(None, BTreeMap::new(), [])?;
         txn.put_schema(&SchemaEntry::RelType {

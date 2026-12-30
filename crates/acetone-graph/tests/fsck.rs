@@ -1275,10 +1275,6 @@ fn satisfied_constraints_yield_no_findings() {
     assert!(report.is_clean(), "findings: {:?}", report.findings);
 }
 
-/// Anchor completeness (acetone-5a8): a commit whose chunks/ tree omits
-/// reachable chunks verifies clean structurally TODAY but would lose
-/// them to a foreign git gc — fsck must name it as an error, and a
-/// fully-anchored sibling must stay clean.
 /// acetone-3r0z.3 (ADR-0126): earlier versions stored relationships of types
 /// that nothing declares, so that no query could name them.
 #[test]
@@ -1393,6 +1389,10 @@ fn an_undeclared_type_in_a_merge_waits_for_the_merge() {
     );
 }
 
+/// Anchor completeness (acetone-5a8): a commit whose chunks/ tree omits
+/// reachable chunks verifies clean structurally TODAY but would lose
+/// them to a foreign git gc — fsck must name it as an error, and a
+/// fully-anchored sibling must stay clean.
 #[test]
 fn unanchored_reachable_chunks_are_an_error() {
     let dir = tempfile::tempdir().expect("tempdir");
