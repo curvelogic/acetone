@@ -238,9 +238,9 @@ fn a_write_whose_read_failed_saves_nothing() {
     }
 }
 
-/// `[1, 2]` is above `[1.0, 2)`, though its encoding is not: whether the graph
-/// has been loaded or not, and in a node the statement has changed or not, a
-/// range over lists scans.
+/// `[1, 2]` equals `[1.0, 2]`, though its encoding sorts below: whether the
+/// graph has been loaded or not, and in a node the statement has changed or
+/// not, a range over lists scans.
 #[test]
 fn a_range_over_lists_is_scanned_for() {
     let find = "MATCH (n:L) WHERE n.v >= [1.0, 2] SET n.hit = true";
