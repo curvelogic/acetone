@@ -1,6 +1,6 @@
 # ADR-0104: A match filters and stops early, and the row limit counts results
 
-*Status: accepted (Phase 14, `acetone-yljb.4`, `.6`) · Date: 2026-12-30 · Amends: ADR-0036, ADR-0074 §6, ADR-0100 §5*
+*Status: accepted (Phase 14, `acetone-yljb.4`, `.6`) · Date: 2026-12-30 · Amends: ADR-0036, ADR-0074 §6, ADR-0100 §5 · Amended by: ADR-0108 (a daemon query's memory)*
 
 ## Context
 

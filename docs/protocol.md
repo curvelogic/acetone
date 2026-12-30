@@ -376,7 +376,10 @@ typed refusal leaves the connection usable.
 ## Budgets and bounds
 
 Per-query budgets are the CLI's (wall-clock via `--timeout`, the
-governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps the rows a
+governed scan budget, 1 MiB of query text), but a query may hold 1 GiB of rows
+and values at once, by estimate, where the CLI allows 4 GiB. Past that it is
+answered `exec`, with `query exceeded the memory resource limit`, and a write
+changes nothing. The daemon additionally caps the rows a
 query returns at 100,000 (it materialises results before streaming, and the peak sums
 across `--max-concurrent`, default 4), and answers `result-too-large` past that. Rows
 that a query only passes from clause to clause do not count. A write that
