@@ -406,7 +406,8 @@ branch; send the full ref path), `branch-held` (another worktree has it
 checked out), `branch-moved` (the workspace started from an older commit of
 its branch; retrying does not help), `nothing-to-commit`,
 `merge-in-progress`, `concurrent-modification`, and `invalid-author` (a `params.author` git
-cannot store). New kinds may be added; clients should treat
+cannot store). A CLI command with `--json` gives the same kinds for an error of
+the graph library, and `other` for the rest. New kinds may be added; clients should treat
 unknown kinds as terminal errors.
 
 A **payload-protocol violation** — an over-cap stream, a non-chunk

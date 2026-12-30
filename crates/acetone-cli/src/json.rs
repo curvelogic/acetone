@@ -1,4 +1,4 @@
-//! Shared machine-readable (`--json`) output for the read commands.
+//! Shared machine-readable (`--json`) output.
 //!
 //! **Stability:** the JSON *shape* emitted here is deliberately NOT a
 //! stability commitment pre-1.0 and may change at any minor release, with the

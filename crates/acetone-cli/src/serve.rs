@@ -41,7 +41,10 @@ use acetone_core::cypher::session::{Outcome, QueryError, Session};
 use acetone_core::graph::GraphError;
 use acetone_core::graph::lock::{DaemonLock, StaleLockOutcome, break_stale_lock};
 use acetone_core::graph::repo::Repository;
-use acetone_core::store::{Signature, StoreError};
+use acetone_core::store::Signature;
+
+use crate::documents;
+use crate::failure::graph_error_kind;
 
 /// Serialises stale-writer-lock recovery across this daemon's connection
 /// threads (ADR-0074 §8): with at most one recoverer active in the process,
@@ -1614,14 +1617,7 @@ fn run_fsck(
             for finding in &report.findings {
                 write_frame(stream, &json!({"id": id, "finding": finding.to_string()}))?;
             }
-            write_frame(
-                stream,
-                &json!({"id": id, "ok": {
-                    "clean": report.is_clean(),
-                    "errors": report.error_count(),
-                    "advisories": report.advisory_count(),
-                }}),
-            )
+            write_frame(stream, &json!({"id": id, "ok": documents::fsck(&report)}))
         }
         Err(e) => write_frame(
             stream,
@@ -2048,30 +2044,7 @@ fn request_author(author: &Json) -> std::result::Result<Option<Signature>, Autho
 /// distinct kinds so a machine client can tell a retriable lock conflict from
 /// a permanent one; the message carries the detail.
 fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> Result<()> {
-    let kind = match e {
-        GraphError::Locked { .. } => "locked",
-        GraphError::DirtyWorkspace => "dirty-workspace",
-        GraphError::NoSuchBranch { .. } => "no-such-branch",
-        GraphError::BranchExists { .. } => "branch-exists",
-        GraphError::NoCurrentBranch => "no-current-branch",
-        GraphError::NoCommits => "no-commits",
-        GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
-        GraphError::NothingToCommit => "nothing-to-commit",
-        GraphError::BranchHeld { .. } => "branch-held",
-        // Not "concurrent-modification": a retry is refused again until the
-        // workspace is discarded or its changes are moved to another branch.
-        GraphError::BranchMoved { .. } => "branch-moved",
-        GraphError::MergeInProgress | GraphError::DiscardDuringMerge => "merge-in-progress",
-        GraphError::Store(StoreError::InvalidSignature { .. }) => "invalid-author",
-        // "concurrent-modification" (a ref/workspace moved under us — reload
-        // and retry), deliberately NOT "conflict": that would collide with
-        // the merge verb's `outcome:"conflicts"` ok-frame, which is
-        // resolve-these DATA, not a retriable error (PR #270 review M-4).
-        GraphError::BranchConflict { .. } | GraphError::WorkspaceConflict { .. } => {
-            "concurrent-modification"
-        }
-        _ => "graph",
-    };
+    let kind = graph_error_kind(e);
     write_frame(
         stream,
         &json!({"id": id, "error": {"kind": kind, "message": e.to_string()}}),
@@ -2109,10 +2082,7 @@ fn run_commit(
         }
     });
     match committed {
-        Ok(commit) => write_frame(
-            stream,
-            &json!({"id": id, "ok": {"commit": commit.to_hex()}}),
-        ),
+        Ok(commit) => write_frame(stream, &json!({"id": id, "ok": documents::commit(&commit)})),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
@@ -2169,7 +2139,10 @@ fn run_checkout(
     let repo = served.repo;
     let branch = params.needed("branch");
     match with_lock_recovery(repo, is_graph_locked, || repo.checkout_branch(branch)) {
-        Ok(()) => write_frame(stream, &json!({"id": id, "ok": {"checked_out": branch}})),
+        Ok(()) => write_frame(
+            stream,
+            &json!({"id": id, "ok": documents::checkout(branch)}),
+        ),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
@@ -2187,7 +2160,7 @@ fn run_merge(
     let repo = served.repo;
     if params.flag("abort") {
         return match with_lock_recovery(repo, is_graph_locked, || repo.abort_merge()) {
-            Ok(()) => write_frame(stream, &json!({"id": id, "ok": {"aborted": true}})),
+            Ok(()) => write_frame(stream, &json!({"id": id, "ok": documents::merge_aborted()})),
             Err(e) => graph_error_frame(stream, id, &e),
         };
     }
@@ -2198,41 +2171,17 @@ fn run_merge(
     match with_lock_recovery(repo, is_graph_locked, || {
         repo.merge_with_author(refspec, message, params.author.clone())
     }) {
-        Ok(acetone_core::graph::merge::MergeOutcome::AlreadyUpToDate) => {
-            write_frame(stream, &json!({"id": id, "ok": {"outcome": "up-to-date"}}))
-        }
-        Ok(acetone_core::graph::merge::MergeOutcome::FastForward(head)) => write_frame(
-            stream,
-            &json!({"id": id, "ok": {"outcome": "fast-forward", "head": head.to_hex()}}),
-        ),
-        Ok(acetone_core::graph::merge::MergeOutcome::Merged(commit)) => write_frame(
-            stream,
-            &json!({"id": id, "ok": {"outcome": "merged", "commit": commit.to_hex()}}),
-        ),
-        Ok(acetone_core::graph::merge::MergeOutcome::Conflicts(_)) => {
-            // The merge is now in progress, so its conflicts are the
-            // workspace's: list them as the change report's typed items
-            // (acetone-y629), derived the same way, so a client matches a
-            // conflict to its node or edge without parsing a display string.
-            match crate::report::conflict_items(repo) {
-                Ok(items) => write_frame(
-                    stream,
-                    &json!({"id": id, "ok": {
-                        "outcome": "conflicts",
-                        "count": items.len(),
-                        "conflicts": items,
-                    }}),
-                ),
-                // The merge has already entered merge-in-progress, so this
-                // error does not mean the merge failed: protocol.md tells
-                // the client to read `status` and list the conflicts another
-                // way (acetone-d5is.7).
-                Err(e) => write_frame(
-                    stream,
-                    &json!({"id": id, "error": {"kind": "report", "message": format!("{e:#}")}}),
-                ),
-            }
-        }
+        Ok(outcome) => match documents::merge(repo, &outcome) {
+            Ok(ok) => write_frame(stream, &json!({"id": id, "ok": ok})),
+            // The merge has already entered merge-in-progress, so this error
+            // does not mean the merge failed: protocol.md tells the client to
+            // read `status` and list the conflicts another way
+            // (acetone-d5is.7).
+            Err(e) => write_frame(
+                stream,
+                &json!({"id": id, "error": {"kind": "report", "message": format!("{e:#}")}}),
+            ),
+        },
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
@@ -2250,7 +2199,10 @@ fn run_discard(
     match with_lock_recovery(served.repo, is_graph_locked, || {
         served.repo.discard_workspace()
     }) {
-        Ok(discarded) => write_frame(stream, &json!({"id": id, "ok": {"discarded": discarded}})),
+        Ok(discarded) => write_frame(
+            stream,
+            &json!({"id": id, "ok": documents::discard(discarded)}),
+        ),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }
@@ -2277,7 +2229,7 @@ fn run_resolve(
         }
     };
     match with_lock_recovery(repo, is_graph_locked, || repo.resolve_all(side)) {
-        Ok(n) => write_frame(stream, &json!({"id": id, "ok": {"resolved": n}})),
+        Ok(n) => write_frame(stream, &json!({"id": id, "ok": documents::resolve(n)})),
         Err(e) => graph_error_frame(stream, id, &e),
     }
 }

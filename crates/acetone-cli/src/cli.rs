@@ -120,6 +120,10 @@ pub enum Command {
         /// acetone's neutral identity. The committer is always acetone.
         #[arg(long, value_name = "AUTHOR")]
         author: Option<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Discard the workspace's uncommitted changes.
     ///
@@ -128,7 +132,12 @@ pub enum Command {
     /// throws away every writer's staged changes, including a running
     /// daemon's. Refused while a merge is in progress: use
     /// `acetone merge --abort` to back out of a merge.
-    Discard,
+    Discard {
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show commit history, newest first.
     ///
     /// By default follows the current branch's first-parent chain — the
@@ -249,6 +258,10 @@ pub enum Command {
     Checkout {
         /// Branch to switch to.
         branch: String,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Show the graph-level difference between two versions.
     ///
@@ -299,6 +312,7 @@ pub enum Command {
     /// editing the graph, then `acetone commit` to complete (it re-validates
     /// first). `merge --abort`
     /// discards the merge and restores the pre-merge branch tip.
+    /// Exits 3 when the merge stops on conflicts.
     Merge {
         /// The version to merge in (a branch or tag short name, full ref
         /// name or commit hash, optionally with git ancestry suffixes such
@@ -317,6 +331,10 @@ pub enum Command {
         /// Abandon a merge in progress, restoring the pre-merge branch tip.
         #[arg(long, conflicts_with_all = ["refspec", "message", "author"])]
         abort: bool,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Resolve a merge in progress by taking one whole side.
     ///
@@ -332,6 +350,10 @@ pub enum Command {
         /// Take the merged-in version's value for every conflict.
         #[arg(long = "all-theirs", conflicts_with = "all_ours")]
         all_theirs: bool,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
 
     // ---- Schema ----
@@ -362,6 +384,10 @@ pub enum Command {
         /// label (UNIQUE constraint); repeat.
         #[arg(long = "unique")]
         unique: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Declare a relationship type (schema).
     ///
@@ -380,6 +406,10 @@ pub enum Command {
         /// query results. Declared types do not close the shape (ADR-0070).
         #[arg(long = "type", value_name = "PROPERTY:TYPE")]
         r#type: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Declare a property index over `(label, properties)`.
     ///
@@ -397,6 +427,10 @@ pub enum Command {
         /// An indexed property; repeat, in order, for a composite index.
         #[arg(long = "property", required = true)]
         property: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Rebuild every declared index and the reverse edge map.
     ///
@@ -408,7 +442,12 @@ pub enum Command {
     /// reports as not anchored. For any of these in a committed version, run
     /// `migrate`, which repairs them throughout history. Refused during a
     /// merge.
-    Reindex,
+    Reindex {
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the declared schema — labels and keys, relationship types and indexes.
     ///
     /// Prints the repository's declared schema, grouped into labels (with their
@@ -600,9 +639,14 @@ pub enum Command {
     /// reverse edge map and every index are exactly what the edges and nodes
     /// imply (repair with `reindex`); and that the node, edge, reverse edge
     /// and index maps are stored in canonical form. Breaches of a declared
-    /// constraint are advisories. Exits non-zero when any error-severity
+    /// constraint are advisories. Exits 4 when any error-severity
     /// finding exists.
-    Fsck,
+    Fsck {
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
+    },
     /// Consolidate the object store into a packfile.
     ///
     /// Packs the object store into a self-contained packfile (spec §3.1,
@@ -621,6 +665,10 @@ pub enum Command {
         /// Delete no unreachable objects.
         #[arg(long, conflicts_with = "grace_days")]
         keep_unreachable: bool,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Rewrite all history under new chunk parameters.
     ///
@@ -649,6 +697,10 @@ pub enum Command {
         /// Target maximum chunk size in bytes (default: the repo's current value).
         #[arg(long)]
         max_bytes: Option<u32>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
 
     // ---- Plumbing ----
@@ -663,6 +715,10 @@ pub enum Command {
         /// may be repeated.
         #[arg(long = "prop")]
         prop: Vec<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Look up a node by label and key.
     GetNode {
@@ -693,6 +749,10 @@ pub enum Command {
         /// any other type refuses it.
         #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
         disc: Option<String>,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// List nodes, in key order.
     ListNodes {
@@ -720,6 +780,10 @@ pub enum Command {
         /// Commit message.
         #[arg(short = 'm', long)]
         message: String,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
     /// Rename a relationship type, healing near-duplicate predicates that
     /// autodeclare accumulates (acetone-lwv2). Rewrites every edge of OLD to
@@ -740,7 +804,56 @@ pub enum Command {
         /// Commit message.
         #[arg(short = 'm', long, default_value = "rename relationship type")]
         message: String,
+        /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
+        /// may change at any minor release.
+        #[arg(long)]
+        json: bool,
     },
+}
+
+impl Command {
+    /// Whether the command was asked for JSON, so that a failure is told in
+    /// JSON too.
+    pub fn json(&self) -> bool {
+        match self {
+            Command::Status { json }
+            | Command::Commit { json, .. }
+            | Command::Discard { json }
+            | Command::Log { json, .. }
+            | Command::Blame { json, .. }
+            | Command::Branch { json, .. }
+            | Command::Tag { json, .. }
+            | Command::Checkout { json, .. }
+            | Command::Diff { json, .. }
+            | Command::Report { json, .. }
+            | Command::Merge { json, .. }
+            | Command::Resolve { json, .. }
+            | Command::DeclareLabel { json, .. }
+            | Command::DeclareRelType { json, .. }
+            | Command::DeclareIndex { json, .. }
+            | Command::Reindex { json }
+            | Command::Schema { json, .. }
+            | Command::Graph {
+                action: GraphAction::List { json },
+            }
+            | Command::Fsck { json }
+            | Command::Gc { json, .. }
+            | Command::Migrate { json, .. }
+            | Command::PutNode { json, .. }
+            | Command::GetNode { json, .. }
+            | Command::PutEdge { json, .. }
+            | Command::ListNodes { json, .. }
+            | Command::Rekey { json, .. }
+            | Command::RenameRelType { json, .. } => *json,
+            Command::Init { .. }
+            | Command::Attach
+            | Command::Import { .. }
+            | Command::Export { .. }
+            | Command::Query { .. }
+            | Command::Serve { .. }
+            | Command::Shell { .. } => false,
+        }
+    }
 }
 
 /// Actions on the schema beyond printing it.

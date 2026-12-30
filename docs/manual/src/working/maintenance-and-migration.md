@@ -44,7 +44,7 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   are named, per version.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
-exit status is non-zero. That includes a wrong index or reverse edge map,
+exit status is 4. That includes a wrong index or reverse edge map,
 because queries answer from them; [`acetone reindex`](schema-and-indexes.md)
 rebuilds both. **Advisories** leave the exit status alone. A breach of a
 constraint or key (possible in repositories written before writes, imports and
