@@ -36,7 +36,7 @@ use std::time::Duration;
 use gix::ObjectId;
 
 use crate::error::{StoreError, reason};
-use crate::expire::{Expired, files_in, push_children};
+use crate::expire::{Expired, Named, files_in, push_children};
 use crate::git::GitStore;
 use crate::hash::Hash;
 use crate::pack::{self, PackEntry, PackWriter};
@@ -243,10 +243,12 @@ impl GitStore {
 
         self.clear_leftovers(options.expire_unreachable.unwrap_or(DEFAULT_EXPIRY))?;
 
+        // Before the refs are read, so that a hint added from here on, which may
+        // be about chunks those refs do not reach, stays in the file.
+        let hints_before = self.hints_len()?;
         // Split the refs into the graph's roots (what we pack) and the rest
         // (the prune guard — objects we must not disturb).
         let (pack_roots, guard_roots) = self.classify_ref_roots(is_graph_ref)?;
-        let hints_before = self.hints_len()?;
 
         // Everything but chunks goes into the pack as the walk reads it, and
         // the chunks after, so that no body is read twice. Nothing is
@@ -487,8 +489,10 @@ impl GitStore {
     /// features and cannot overflow the stack on a hostile deep tree. The flag
     /// is whether every object named was found.
     ///
-    /// `visit` is given the contents of everything but blobs. A blob refers to
-    /// nothing, so its body is not read here: its header says what it is.
+    /// `visit` is given the contents of everything but files. A blob that a tree
+    /// lists as a file refers to nothing, so its body is not read here. Anything
+    /// else is read and checked whatever its header says: a damaged commit can
+    /// read as a blob, and what it leads to must not be taken for unreachable.
     fn reachable_from(
         &self,
         roots: &[ObjectId],
@@ -496,20 +500,26 @@ impl GitStore {
     ) -> Result<(Vec<(ObjectId, gix::object::Kind)>, bool), StoreError> {
         use gix::object::Kind;
 
-        let mut stack: Vec<ObjectId> = roots.to_vec();
+        let mut stack: Vec<Named> = roots.iter().map(|oid| Named::object(*oid)).collect();
         let mut seen: HashSet<ObjectId> = HashSet::new();
-        let mut out: Vec<(ObjectId, Kind)> = Vec::new();
+        // Files whose bodies were not read. One that is also named in another
+        // way is read then.
+        let mut files: HashSet<ObjectId> = HashSet::new();
         let mut complete = true;
-        while let Some(oid) = stack.pop() {
-            if !seen.insert(oid) {
+        let mut out: Vec<(ObjectId, Kind)> = Vec::new();
+        while let Some(Named { oid, file }) = stack.pop() {
+            if seen.contains(&oid) || (file && files.contains(&oid)) {
                 continue;
             }
             let hash = Hash::from_oid(oid);
-            let kind = self.find_header(&hash)?.map(|header| header.kind());
-            if kind == Some(Kind::Blob) {
-                out.push((oid, Kind::Blob));
-                continue;
+            if file {
+                let header = self.find_header(&hash)?;
+                if header.is_some_and(|header| header.kind() == Kind::Blob) {
+                    files.insert(oid);
+                    continue;
+                }
             }
+            seen.insert(oid);
             let Some((kind, data)) = self.read_any_capped(&hash)? else {
                 // A ref target or tag reference that is not actually present.
                 // Nothing to pack; leave it out (git would report it broken,
@@ -518,9 +528,13 @@ impl GitStore {
                 continue;
             };
             push_children(oid, kind, &data, &mut stack)?;
-            visit(oid, kind, &data)?;
+            if kind != Kind::Blob {
+                visit(oid, kind, &data)?;
+            }
             out.push((oid, kind));
         }
+        files.retain(|oid| !seen.contains(oid));
+        out.extend(files.into_iter().map(|oid| (oid, Kind::Blob)));
         Ok((out, complete))
     }
 
@@ -528,11 +542,7 @@ impl GitStore {
     /// chunk that others are deltas against is held until the last of those
     /// is written; the plan puts them soon after it.
     fn pack_chunks(&self, plan: Plan, pack: &mut PackWriter) -> Result<(), StoreError> {
-        let mut dependents: HashMap<ObjectId, usize> = HashMap::new();
-        for base in plan.base.values() {
-            *dependents.entry(*base).or_default() += 1;
-        }
-        let mut held: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+        let mut bases = Bases::new(&plan);
         for oid in plan.order {
             let (kind, data) = self.read_any_capped(&Hash::from_oid(oid))?.ok_or_else(|| {
                 StoreError::corrupt(
@@ -542,7 +552,7 @@ impl GitStore {
             })?;
             let base = match plan.base.get(&oid) {
                 Some(base) => {
-                    let data = held.get(base).ok_or_else(|| {
+                    let data = bases.held.get(base).ok_or_else(|| {
                         StoreError::corrupt("consolidation", "a delta base was not written first")
                     })?;
                     Some((*base, data.as_slice()))
@@ -557,17 +567,7 @@ impl GitStore {
             };
             pack.add(&entry)
                 .map_err(|e| StoreError::backend("writing pack", e))?;
-            if let Some((base, _)) = base
-                && let Some(left) = dependents.get_mut(&base)
-            {
-                *left -= 1;
-                if *left == 0 {
-                    held.remove(&base);
-                }
-            }
-            if dependents.contains_key(&oid) {
-                held.insert(oid, data);
-            }
+            bases.written(oid, plan.base.get(&oid), data);
         }
         Ok(())
     }
@@ -632,10 +632,12 @@ impl GitStore {
     /// so that it holds a line for each reachable chunk that has a predecessor
     /// and not one for every chunk ever written.
     ///
-    /// What follows was added while this run was reading the refs, and may be
-    /// about chunks no ref reached yet, so it stays as it is. Writers add to
-    /// the file without a lock: a line added in the moment before the rename is
-    /// lost, which costs one delta and nothing else.
+    /// What follows was added since this run began, and may be about chunks no
+    /// ref reached when the refs were read, so it stays as it is. Two kinds of
+    /// hint are lost, which costs a larger pack and nothing else: those of a
+    /// save that had recorded them when the run began and moved its ref after
+    /// the refs were read, and, since writers take no lock, a line added in the
+    /// moment before the rename.
     fn compact_hints(&self, hints: &Hints, before: u64) -> Result<(), StoreError> {
         if before == 0 {
             return Ok(());
@@ -1262,7 +1264,44 @@ pub(crate) fn fsync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
         .map_err(|e| StoreError::backend("fsyncing an object directory", e))
 }
 
-/// What a walk does with each object it reads whole.
+/// The delta bases that [`GitStore::pack_chunks`] still needs, with their
+/// contents.
+struct Bases {
+    /// How many deltas against each base are still to be written.
+    waiting: HashMap<ObjectId, usize>,
+    held: HashMap<ObjectId, Vec<u8>>,
+}
+
+impl Bases {
+    fn new(plan: &Plan) -> Self {
+        let mut waiting: HashMap<ObjectId, usize> = HashMap::new();
+        for base in plan.base.values() {
+            *waiting.entry(*base).or_default() += 1;
+        }
+        Bases {
+            waiting,
+            held: HashMap::new(),
+        }
+    }
+
+    /// Note that `oid` has been written against `base`: let go of the base if
+    /// that was the last to need it, and hold `oid` if others need it.
+    fn written(&mut self, oid: ObjectId, base: Option<&ObjectId>, data: Vec<u8>) {
+        if let Some(base) = base
+            && let Some(left) = self.waiting.get_mut(base)
+        {
+            *left -= 1;
+            if *left == 0 {
+                self.held.remove(base);
+            }
+        }
+        if self.waiting.contains_key(&oid) {
+            self.held.insert(oid, data);
+        }
+    }
+}
+
+/// What a walk does with each object it reads whole, other than blobs.
 type Visit<'a> = &'a mut dyn FnMut(ObjectId, gix::object::Kind, &[u8]) -> Result<(), StoreError>;
 
 #[cfg(test)]
@@ -1344,25 +1383,16 @@ mod tests {
         assert_eq!(plan.order.len(), all.len());
         assert_bases_first(&plan);
 
-        let mut waiting: HashMap<ObjectId, usize> = HashMap::new();
-        for base in plan.base.values() {
-            *waiting.entry(*base).or_default() += 1;
-        }
-        let (mut held, mut most) = (0, 0);
+        let mut bases = Bases::new(&plan);
+        let mut most = 0;
         for oid in &plan.order {
-            if waiting.contains_key(oid) {
-                held += 1;
-                most = most.max(held);
-            }
-            if let Some(base) = plan.base.get(oid) {
-                let left = waiting.get_mut(base).expect("counted");
-                *left -= 1;
-                if *left == 0 {
-                    held -= 1;
-                }
-            }
+            let base = plan.base.get(oid);
+            assert!(base.is_none_or(|base| bases.held.contains_key(base)));
+            bases.written(*oid, base, Vec::new());
+            most = most.max(bases.held.len());
         }
         assert!(most <= 2, "{most} bases held");
+        assert!(bases.held.is_empty());
     }
 
     #[test]
@@ -1558,6 +1588,46 @@ mod tests {
             assert_eq!(read.iter().filter(|hash| *hash == chunk).count(), 1);
         }
         assert!(!read.contains(&unwanted));
+    }
+
+    /// The same when something is due, and what stays is walked too: here a
+    /// chunk in a pack that acetone did not write.
+    #[test]
+    fn a_run_that_deletes_reads_no_chunk_that_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, _) = six_versions(dir.path());
+        let body = b"in a pack of git's";
+        let staying = store.put(body).expect("put");
+        let pack_dir = store.objects_dir().join("pack");
+        std::fs::create_dir_all(&pack_dir).expect("dir");
+        let kind = store.object_hash();
+        let temp = pack_dir.join("new");
+        let entry = PackEntry {
+            oid: staying.oid(),
+            kind: gix::object::Kind::Blob,
+            data: body,
+            base: None,
+        };
+        let pack = pack::write_pack(&temp, kind, &[entry]);
+        let stem = pack_dir.join(format!("pack-{}", pack.trailer));
+        std::fs::write(
+            stem.with_extension("idx"),
+            pack::write_idx(kind, &pack).expect("index"),
+        )
+        .expect("write");
+        std::fs::rename(&temp, stem.with_extension("pack")).expect("rename");
+        std::fs::remove_file(store.loose_path(&staying.oid())).expect("remove");
+        let due = store.put(b"nothing refers to this").expect("put");
+
+        BODIES_READ.take();
+        let options = ConsolidateOptions {
+            expire_unreachable: Some(Duration::ZERO),
+            ..Default::default()
+        };
+        assert_eq!(store.consolidate(options).expect("gc").expired, 1);
+        let read = BODIES_READ.take();
+        assert!(!read.contains(&staying) && !read.contains(&due));
+        assert!(store.get(&staying).expect("get").is_some());
     }
 
     #[test]

@@ -128,20 +128,26 @@ The two costs listed under *Deferred scaling* are gone.
   tag into a temporary pack as it reads it and only reads the headers of
   chunks. The chunks follow, each version chain finished before the next
   starts, so few bases are held at a time. A run reads
-  each body once, except that something other than a chunk which both the graph
-  and other refs reach is read by both walks. Deleting unreachable objects
+  each body once, with two exceptions: something other than a chunk which both
+  the graph and other refs reach is read by both walks, and a blob that a ref
+  or tag names directly is read by the walk and again for the pack. Deleting unreachable objects
   afterwards (ADR-0095) reads commits and trees again, never chunks.
 - **The index is still built in memory**, at some tens of bytes an object, as
   is the set of reachable objects.
 - **The hints file is cut down after each run** to the last hint for each
   reachable chunk, those of other graphs in the repository included, and
-  anything appended since the run began. Losing a hint costs pack size, never
-  data.
+  anything appended since the run began. A save in progress as the run begins
+  can lose its hints. Losing one costs pack size, never data.
 - **Damage found half way** stops the run as before: the temporary pack is
-  deleted, and nothing in use has been changed. A blob that only refs outside
+  deleted, and nothing in use has been changed. A file that only refs outside
   the graph reach is no longer read whole or compared with its hash: `gc`
   neither packs nor deletes it. One whose header cannot be read still stops the
-  run.
+  run. This holds only for what a tree lists as a file. What a ref, commit, tag
+  or directory entry names is read and checked even if its header says "blob",
+  because a damaged commit can read as one, and what it leads to would then be
+  deleted as unreachable.
+- **The finished pack is read back** and compared with a hash kept while
+  writing, since the originals are deleted next.
 
 Peak memory of a first `gc` over 300,000 nodes (26,905 objects, a 68 MB pack)
 went from 95 MiB to 20 MiB, and of a second from 151 MiB to 85 MiB, which counts

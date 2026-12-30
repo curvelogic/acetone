@@ -258,13 +258,14 @@ impl GitStore {
     /// get: an object that is missing or damaged is kept and leads nowhere,
     /// since most of what it visits is garbage already.
     fn add_reachable(&self, roots: Vec<ObjectId>, seen: &mut HashSet<ObjectId>) {
-        let mut stack = roots;
-        while let Some(oid) = stack.pop() {
+        let mut stack: Vec<Named> = roots.into_iter().map(Named::object).collect();
+        while let Some(Named { oid, .. }) = stack.pop() {
             if !seen.insert(oid) {
                 continue;
             }
             let hash = Hash::from_oid(oid);
-            // A blob leads nowhere, so its body is not read.
+            // A blob leads nowhere, so its body is not read. A damaged object
+            // that reads as one would lead nowhere here either way.
             let header = self.find_header(&hash);
             if matches!(header, Ok(Some(header)) if header.kind() == Kind::Blob) {
                 continue;
@@ -628,19 +629,34 @@ impl GitStore {
     }
 }
 
+/// An object to visit in a walk.
+pub(crate) struct Named {
+    pub(crate) oid: ObjectId,
+    /// Whether it was named by a tree entry for a file (or a symbolic link),
+    /// which can only be a blob.
+    pub(crate) file: bool,
+}
+
+impl Named {
+    /// One named by a ref, a commit, a tag or a tree entry for a directory.
+    pub(crate) fn object(oid: ObjectId) -> Self {
+        Named { oid, file: false }
+    }
+}
+
 /// Push the objects that `oid`, whose contents are `data`, refers to.
 pub(crate) fn push_children(
     oid: ObjectId,
     kind: Kind,
     data: &[u8],
-    stack: &mut Vec<ObjectId>,
+    stack: &mut Vec<Named>,
 ) -> Result<(), StoreError> {
     match kind {
         Kind::Commit => {
             let commit = gix::objs::CommitRef::from_bytes(data, oid.kind())
                 .map_err(|e| StoreError::corrupt("commit for consolidation", reason(&e)))?;
-            stack.push(commit.tree());
-            stack.extend(commit.parents());
+            stack.push(Named::object(commit.tree()));
+            stack.extend(commit.parents().map(Named::object));
         }
         Kind::Tree => {
             let tree = gix::objs::TreeRef::from_bytes(data, oid.kind())
@@ -648,14 +664,17 @@ pub(crate) fn push_children(
             for entry in tree.entries {
                 // A submodule's commit lives in another repository.
                 if !entry.mode.is_commit() {
-                    stack.push(entry.oid.to_owned());
+                    stack.push(Named {
+                        oid: entry.oid.to_owned(),
+                        file: entry.mode.is_blob_or_symlink(),
+                    });
                 }
             }
         }
         Kind::Tag => {
             let tag = gix::objs::TagRef::from_bytes(data, oid.kind())
                 .map_err(|e| StoreError::corrupt("tag for consolidation", reason(&e)))?;
-            stack.push(tag.target());
+            stack.push(Named::object(tag.target()));
         }
         Kind::Blob => {}
     }

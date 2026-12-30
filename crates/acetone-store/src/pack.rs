@@ -382,10 +382,13 @@ fn choose_delta(entry: &PackEntry<'_>, hash_len: usize) -> Option<(ObjectId, Vec
 /// The header comes first and says how many objects there are, which is not
 /// known until the last is added. So [`PackWriter::finish`] corrects it and
 /// then reads the file through to work out the checksum, as git does when it
-/// completes a thin pack.
+/// completes a thin pack. Like git, it compares what it reads back with a hash
+/// kept while writing, since the caller deletes the originals next.
 pub(crate) struct PackWriter {
     out: BufWriter<File>,
     hash_kind: Kind,
+    /// Hash of everything written after the header.
+    written: gix::hash::Hasher,
     offset: u64,
     index_entries: Vec<IdxEntry>,
     deltas: usize,
@@ -394,6 +397,8 @@ pub(crate) struct PackWriter {
 
 /// Where in the header the number of objects is.
 const COUNT_AT: u64 = 8;
+/// The header is a signature, a version and the number of objects.
+const HEADER_LEN: u64 = 12;
 
 impl PackWriter {
     /// Start a pack in `file`, which must be empty and open for reading and
@@ -407,7 +412,8 @@ impl PackWriter {
         Ok(PackWriter {
             out,
             hash_kind,
-            offset: COUNT_AT + 4,
+            written: gix::hash::hasher(hash_kind),
+            offset: HEADER_LEN,
             index_entries: Vec::new(),
             deltas: 0,
             whole: 0,
@@ -433,6 +439,7 @@ impl PackWriter {
             }
         }
         self.out.write_all(&bytes)?;
+        self.written.update(&bytes);
         self.index_entries.push(IdxEntry {
             oid: entry.oid,
             offset: self.offset,
@@ -450,28 +457,34 @@ impl PackWriter {
         file.seek(SeekFrom::Start(COUNT_AT))?;
         file.write_all(&count.to_be_bytes())?;
         file.seek(SeekFrom::Start(0))?;
+        let mut header = [0; HEADER_LEN as usize];
+        file.read_exact(&mut header)?;
         let mut hasher = gix::hash::hasher(self.hash_kind);
+        hasher.update(&header);
+        let mut read_back = gix::hash::hasher(self.hash_kind);
         let mut buffer = vec![0; 1 << 20];
-        let mut hashed = 0u64;
         loop {
             match file.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => {
                     hasher.update(&buffer[..read]);
-                    hashed += read as u64;
+                    read_back.update(&buffer[..read]);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
-        if hashed != self.offset {
+        let finished = |hasher: gix::hash::Hasher| {
+            hasher
+                .try_finalize()
+                .map_err(|e| io::Error::other(crate::error::reason(&e)))
+        };
+        if finished(read_back)? != finished(self.written)? {
             return Err(io::Error::other(
-                "the pack file changed while it was written",
+                "the pack file does not hold what was written to it",
             ));
         }
-        let trailer = hasher
-            .try_finalize()
-            .map_err(|e| io::Error::other(crate::error::reason(&e)))?;
+        let trailer = finished(hasher)?;
         file.write_all(trailer.as_slice())?;
         file.sync_all()?;
         Ok(PackFile {
@@ -766,5 +779,41 @@ mod tests {
             Some((blob_entry(&unrelated, None).oid, &unrelated)),
         );
         assert!(choose_delta(&entry, Kind::Sha1.len_in_bytes()).is_none());
+    }
+
+    /// The originals are deleted once the pack is installed, so a pack that
+    /// does not read back as it was written must not be completed.
+    #[test]
+    fn a_pack_that_reads_back_differently_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("p");
+        let data = b"some contents";
+        let start = || {
+            let mut options = File::options();
+            options.read(true).write(true).create(true).truncate(true);
+            let file = options.open(&path).expect("open");
+            let mut writer = PackWriter::new(file, Kind::Sha1).expect("start");
+            let entry = PackEntry {
+                oid: hash_bytes(Kind::Sha1, data),
+                kind: gix::object::Kind::Blob,
+                data,
+                base: None,
+            };
+            writer.add(&entry).expect("add");
+            writer.out.flush().expect("flush");
+            writer
+        };
+        start().finish().expect("an undamaged pack");
+
+        let writer = start();
+        let mut bytes = std::fs::read(&path).expect("read");
+        *bytes.last_mut().expect("bytes") ^= 1;
+        std::fs::write(&path, &bytes).expect("write");
+        assert!(writer.finish().is_err(), "one bit differs");
+
+        let writer = start();
+        bytes.pop();
+        std::fs::write(&path, &bytes).expect("write");
+        assert!(writer.finish().is_err(), "one byte is missing");
     }
 }

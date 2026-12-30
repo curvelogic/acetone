@@ -1039,3 +1039,132 @@ fn a_run_for_one_graph_keeps_the_hints_of_another() {
         .expect("gc");
     assert_eq!(main.deltas, 18);
 }
+
+/// Another graph's commit, damaged so that it reads as a blob, stops the run.
+/// Taken for a file, it would hide what it leads to, which the run would then
+/// delete.
+#[test]
+fn a_commit_that_reads_as_a_blob_stops_the_run() {
+    /// How the commit comes to be named.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Named {
+        ByRef,
+        ByTag,
+        AsParent,
+        /// By a ref, after a tree has listed it as a file.
+        AsFileToo,
+    }
+    use Named::*;
+    for (packed, named) in [
+        (true, ByRef),
+        (false, ByRef),
+        (false, ByTag),
+        (false, AsParent),
+        (false, AsFileToo),
+    ] {
+        let case = format!("packed: {packed}, {named:?}");
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        let chunks = build_history(&store, 2, 2);
+        let other = start_afresh(&store, "refs/heads/other", 90);
+        let commit = store
+            .read_ref("refs/heads/other")
+            .expect("ref")
+            .expect("commit");
+        let hex = commit.to_hex();
+        let loose = |hex: &str| repo.join("objects").join(&hex[..2]).join(&hex[2..]);
+        let sound = std::fs::read(loose(&hex)).expect("read");
+
+        // The commit has to be sound while git makes something that names it.
+        match named {
+            ByRef | AsFileToo => {}
+            ByTag => {
+                git(&repo, &["tag", "-a", "-m", "t", "t", &hex]);
+                git(&repo, &["update-ref", "-d", "refs/heads/other"]);
+            }
+            AsParent => {
+                let tree = git(&repo, &["mktree"]);
+                let args = ["commit-tree", "-p", &hex, "-m", "child", tree.trim()];
+                let child = git(&repo, &args);
+                git(&repo, &["update-ref", "refs/heads/other", child.trim()]);
+            }
+        }
+        std::fs::remove_file(loose(&hex)).expect("remove");
+        if packed {
+            std::fs::write(loose(&hex), &sound).expect("write");
+            let list = dir.path().join("list");
+            std::fs::write(&list, format!("{hex}\n")).expect("write");
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["pack-objects", "-q", "objects/pack/pack"])
+                .stdin(std::fs::File::open(&list).expect("open"))
+                .output()
+                .expect("run git");
+            assert!(out.status.success(), "{case}: {out:?}");
+            std::fs::remove_file(loose(&hex)).expect("remove");
+            let packs = pack_files(&repo);
+            let pack = packs
+                .iter()
+                .find(|path| path.extension().is_some_and(|e| e == "pack"))
+                .expect("a pack");
+            let mut bytes = std::fs::read(pack).expect("read");
+            assert_eq!(bytes[12] >> 4 & 7, 1, "{case}: a commit");
+            bytes[12] ^= 0x20;
+            std::fs::remove_file(pack).expect("remove");
+            std::fs::write(pack, &bytes).expect("write");
+        } else {
+            let blob = std::fs::read(loose(&chunks[0].0.to_hex())).expect("read");
+            std::fs::write(loose(&hex), blob).expect("write");
+        }
+        if named == AsFileToo {
+            // Refs are walked last to first, so this tree comes before `other`.
+            let list = dir.path().join("list");
+            std::fs::write(&list, format!("100644 blob {hex}\tfile\n")).expect("write");
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .arg("mktree")
+                .stdin(std::fs::File::open(&list).expect("open"))
+                .output()
+                .expect("run git");
+            assert!(out.status.success(), "{case}: {out:?}");
+            let tree = String::from_utf8(out.stdout).expect("text");
+            let last = git(&repo, &["commit-tree", "-m", "last", tree.trim()]);
+            git(&repo, &["update-ref", "refs/heads/z", last.trim()]);
+        }
+
+        let store = GitStore::open(&repo).expect("reopen");
+        let mut options = ConsolidateOptions::default();
+        options.expire_unreachable = Some(std::time::Duration::ZERO);
+        let result = store.consolidate_scoped(options, &|name| name == "refs/heads/main");
+        assert!(
+            matches!(result, Err(StoreError::HashMismatch { .. })),
+            "{case}: {result:?}"
+        );
+        assert!(store.get(&other).expect("get").is_some(), "{case}");
+    }
+}
+
+/// A ref can name a blob, as those that list a repository's graphs do.
+#[test]
+fn a_ref_to_a_blob_is_no_obstacle() {
+    let (_dir, store) = new_store();
+    build_history(&store, 2, 2);
+    let ours = store.put(b"named by the graph").expect("put");
+    let theirs = store.put(b"named by another").expect("put");
+    store
+        .overwrite_ref("refs/acetone/graphs/a", &ours)
+        .expect("ref");
+    store
+        .overwrite_ref("refs/acetone/graphs/b", &theirs)
+        .expect("ref");
+    let mut options = ConsolidateOptions::default();
+    options.expire_unreachable = Some(std::time::Duration::ZERO);
+    store
+        .consolidate_scoped(options, &|name| name != "refs/acetone/graphs/b")
+        .expect("gc");
+    for blob in [ours, theirs] {
+        assert!(store.get(&blob).expect("get").is_some());
+    }
+}
