@@ -249,9 +249,11 @@ Streamed frame vocabulary (each carries the request's `id`):
   neither `label` nor `edge`, every table streams, each announced by a
   `table` frame (terminal `ok {"tables": n}`). The text is rendered by
   the same code as `acetone export`; the peer names its own files. In
-  the whole-graph mode, a label the CLI would refuse a filename for is
-  refused on the wire too (an explicitly named single-table export is
-  the escape hatch, as in the CLI).
+  the whole-graph mode, a name the CLI would refuse a file for is refused
+  on the wire too, as are two labels, or two types, that differ only in
+  case or in how an accent is encoded (an explicitly named single-table export is the escape hatch, as
+  in the CLI). A label and a type can have the same name: `kind` tells
+  their tables apart.
 - **`fsck`** `{}` — findings stream as `finding` frames (raw strings —
   sanitising for a terminal is the displaying side's job); terminal
   `ok {"clean", "errors", "advisories"}`. Integrity errors are data.

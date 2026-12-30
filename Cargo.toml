@@ -50,7 +50,8 @@ gix = { version = "0.90", default-features = false, features = [
 # ChunkStore::get — the prolly layer caches and shares chunks without copying.
 # MIT, maintained by the tokio team.
 bytes = "1"
-# tempfile (dev): temporary repositories in tests. MIT/Apache-2.0.
+# tempfile: temporary repositories in tests, and the CLI's staged export
+# (ADR-0102). MIT/Apache-2.0.
 tempfile = "3"
 # insta (dev): snapshot testing for user-facing text — Cypher error messages
 # and CLI help/failure output — so wording changes surface as reviewable diffs

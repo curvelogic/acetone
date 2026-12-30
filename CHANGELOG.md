@@ -228,6 +228,24 @@ fine.)
   shows escaped quotes. The daemon's `merge` verb lists the same items
   in place of rendered strings. See `docs/protocol.md`.
 
+- **Breaking: a whole-graph export writes to two directories, all or nothing**
+  (ADR-0102): `nodes/<label>.<ext>` and `relationships/<type>.<ext>`, in place
+  of `<label>.<ext>` and `rel-<type>.<ext>`. A label `rel-K` and a type `K`
+  used to share a file, and the nodes were lost. An export that fails now
+  leaves the directory as it was. Two labels, or two types, that differ only
+  in case, or only in how an accent is encoded, are refused, by the daemon
+  too. A symbolic link at a table's place is replaced, not written through.
+  **What to do:** read the files from their new places, and export the names
+  that are refused one at a time.
+
+- **Breaking: stdout holds data alone** (ADR-0102, acetone-d5is.15).
+  `export` to stdout, and a `query` that writes with `--format json` or
+  `csv`, now print the line about the result (`exported 5 T edge(s)`,
+  `1 node created`) on stderr. A redirected table imports again, and piped
+  JSON parses. **What to do:** a script that reads that line beside data
+  should read stderr. The `table` format of `query` has not changed. A table
+  exported to stdout also keeps the spaces and blank cells at its end.
+
 - **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
   NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
   used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to
