@@ -8,6 +8,7 @@
 use bytes::Bytes;
 
 use crate::error::StoreError;
+use crate::git::AnchorTree;
 use crate::hash::Hash;
 
 /// Content-addressed chunk storage.
@@ -279,6 +280,10 @@ pub struct NewCommit<'a> {
     /// chunk data is copied, and shards shared between versions deduplicate as
     /// tree objects.
     pub anchors: &'a [Hash],
+    /// The same set as a tree that is already in the store. When set,
+    /// [`Self::anchors`] is not used, and nothing checks this one: the caller
+    /// answers for its being the complete set, with every chunk present.
+    pub anchor_tree: Option<AnchorTree>,
     /// Author identity (git-native). Defaults to the neutral
     /// [`Signature::default`].
     pub author: Signature,
@@ -304,6 +309,7 @@ impl<'a> NewCommit<'a> {
             trailers: &[],
             parents: &[],
             anchors: &[],
+            anchor_tree: None,
             author: Signature::default(),
             committer: Signature::default(),
         }
@@ -453,7 +459,9 @@ pub trait CommitStore {
     /// [`NewCommit::anchors`] for why the anchor list must be the complete
     /// chunk set of the version). Every anchor must already exist in the
     /// store as a blob; a missing or non-blob anchor is a typed error, so
-    /// a commit that succeeds is guaranteed `git fsck`-connected.
+    /// a commit that succeeds is guaranteed `git fsck`-connected. With
+    /// [`NewCommit::anchor_tree`] set, that tree is used unread, and both
+    /// guarantees rest on the caller.
     /// Trailers are appended to the message as the final paragraph in git
     /// trailer format.
     fn create_commit(&self, commit: &NewCommit<'_>) -> Result<Hash, StoreError>;
