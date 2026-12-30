@@ -45,6 +45,8 @@ only by ADR. History of note within major 1:
 - **0.8**: on SIGTERM a connection with no request in progress closes at once,
   where it used to be served one more request (see "Transports and
   lifecycle").
+- **0.8**: `import` refuses a relationship type that is not declared (breaking;
+  ADR-0126). It accepts `autodeclare`, and its reply lists the types declared.
 
 ## Transports and lifecycle
 
@@ -271,16 +273,18 @@ nested past 128 levels arrived as `null`.
   cross the wire** (ADR-0074 §4) — this and `import` receive bytes,
   never file names.
 - **`import`** `{format, label?|edge?, from?, to?, disc?, labels?, branch?,
-  message?, author?, batch_size?}` + inbound chunks — the source streams to a
+  message?, author?, batch_size?, autodeclare?}` + inbound chunks — the source streams to a
   daemon-private file the peer never names; terminal `ok` carries
-  `{"imported": true, "commit", "nodes", "edges", "repeated", "minted"}` or
+  `{"imported": true, "commit", "nodes", "edges", "repeated", "minted",
+  "autodeclared"}` or
   `{"imported": false, "repeated"}` for a no-change import. `nodes` and
   `edges` count each key once; `repeated` is how many rows had the key of an
   earlier row, the last of which was used; `minted` is how many rows of a
   `KEY SURROGATE` label had no `_id`, so that each made a new node (sending
-  them again makes new nodes again). A bad `author` is
-  refused after the chunks are drained, so the connection stays in
-  sync.
+  them again makes new nodes again); `autodeclared` lists the relationship types
+  that `autodeclare: true` declared. Without it, an undeclared type is refused.
+  A bad `author` is refused after the chunks are drained, so the connection
+  stays in sync.
 - **`commit`** `{message, trailer?, allow_empty?, author?}` → `ok {"commit":
   <hex>}`. `trailer` is an array of `"Key=value"` strings recorded as
   commit trailers. A `message` that is empty, or whose last paragraph

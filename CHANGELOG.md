@@ -263,6 +263,16 @@ fine.)
   the node's own edges, not every edge. Format impact: none. Library: new
   `GraphError::RekeySameKey`, `RekeyAcrossLabels` and `KeyLengthMismatch`.
 
+- **Breaking: `import` and `put-edge` refuse a relationship type that is not
+  declared** (acetone-3r0z.3, ADR-0126), as Cypher does. They used to store the
+  relationship, though no query could then name its type. `fsck` names the types
+  already stored so. **What to do:** run `acetone declare-rel-type` first, or
+  pass the new `--autodeclare`, which declares the type with the data; the
+  daemon's `import` takes `autodeclare`. To import an export of a graph that
+  `fsck` names, pass it too. Library: new `ImportOptions::autodeclare` and
+  `ImportOutcome::Committed::autodeclared`; `put_edge` has not changed. Format
+  impact: none.
+
 - **Breaking: `acetone init --co-tenant` refuses a graph name that already
   has branches in the repository** (ADR-0092, acetone-dxhx.3), local or
   remote-tracking. In a clone it used to put an empty graph over the real

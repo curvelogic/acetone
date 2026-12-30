@@ -3,7 +3,7 @@
 //! predicate on demand, the coined type round-trips through `schema`, and
 //! the default path still refuses — the criterion-3 CLI round-trip.
 
-use crate::common::{acetone, init, shell, stderr, stdout};
+use crate::common::{acetone, init, ok, refused, shell, stderr, stdout};
 
 /// A repository with an `Entity` label and two nodes, built through the CLI.
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -129,4 +129,165 @@ fn the_shell_meta_command_toggles_coinage() {
     let schema = acetone(&repo, &["schema"]);
     assert!(stdout(&schema).contains("MENTORS"));
     assert!(!stdout(&schema).contains("UNSANCTIONED"));
+}
+
+/// acetone-3r0z.3 (ADR-0126): `put-edge` holds the rule that Cypher does.
+#[test]
+fn put_edge_refuses_an_undeclared_type_unless_asked_to_declare_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let put = |more: &[&str]| {
+        let edge = ["put-edge", "Entity", "1", "my type", "Entity", "2"];
+        acetone(&repo, &[&edge[..], more].concat())
+    };
+    let error = refused(&put(&[]));
+    assert!(
+        error.contains(
+            "unknown relationship type \"my type\" (not declared in the schema): declare it \
+             first, with `acetone declare-rel-type \"my type\"`, or give --autodeclare"
+        ),
+        "{error}"
+    );
+    assert!(ok(&acetone(&repo, &["status"])).contains("edges: 0"));
+
+    // stdout is the relationship alone, for a script.
+    let out = put(&["--autodeclare", "--json"]);
+    let edge: serde_json::Value = serde_json::from_str(&ok(&out)).expect("JSON");
+    assert_eq!(edge["rel_type"], "my type");
+    let note = "autodeclared relationship type \"my type\"";
+    assert!(stderr(&out).contains(note), "{}", stderr(&out));
+    assert!(ok(&acetone(&repo, &["schema"])).contains("my type"));
+    let found = "MATCH ()-[r:`my type`]->() RETURN count(r) AS found";
+    assert!(ok(&acetone(&repo, &["query", found])).contains('1'));
+    assert!(ok(&acetone(&repo, &["fsck"])).contains("fsck: clean"));
+
+    // It is declared now, so neither run declares anything.
+    assert_eq!(stderr(&put(&[])), "");
+    assert_eq!(stderr(&put(&["--autodeclare"])), "");
+}
+
+/// A type can be missing from the schema because its declarations are in
+/// conflict, and a new one would settle that without a word.
+#[test]
+fn put_edge_declares_nothing_during_a_merge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let run = |args: &[&str]| ok(&acetone(&repo, args));
+    run(&["commit", "-m", "base"]);
+    run(&["branch", "other"]);
+    run(&["declare-rel-type", "R", "--type", "w:int"]);
+    run(&["commit", "-m", "ours"]);
+    run(&["checkout", "other"]);
+    run(&["declare-rel-type", "R", "--type", "w:string"]);
+    run(&["commit", "-m", "theirs"]);
+    refused(&acetone(&repo, &["merge", "main"]));
+    let edge = [
+        "put-edge",
+        "Entity",
+        "1",
+        "R",
+        "Entity",
+        "2",
+        "--autodeclare",
+    ];
+    let error = refused(&acetone(&repo, &edge));
+    assert!(error.contains("merge is in progress"), "{error}");
+    let conflicts = run(&[
+        "query",
+        "CALL acetone.conflicts() YIELD kind RETURN count(*) AS n",
+    ]);
+    assert!(conflicts.contains('1'), "{conflicts}");
+}
+
+/// `import` holds it too, for a source file and for a whole-graph export.
+#[test]
+fn import_refuses_an_undeclared_type_unless_asked_to_declare_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    ok(&acetone(&repo, &["commit", "-m", "seed"]));
+    let source = dir.path().join("mentors.ndjson");
+    std::fs::write(&source, "{\"a\":1,\"b\":2}\n{\"a\":2,\"b\":1}\n").expect("write");
+    let import = |more: &[&str]| {
+        let source = source.to_str().expect("path");
+        let args = [
+            "import", "-f", "ndjson", source, "--edge", "MENTORS", "--from", "Entity=a", "--to",
+            "Entity=b",
+        ];
+        acetone(&repo, &[&args[..], more].concat())
+    };
+    let error = refused(&import(&[]));
+    assert!(
+        error.contains(
+            "row 1 (line 1): unknown relationship type \"MENTORS\": declare it before importing, \
+             with `acetone declare-rel-type \"MENTORS\"`, or import with --autodeclare"
+        ),
+        "{error}"
+    );
+    assert!(ok(&acetone(&repo, &["status"])).contains("clean"));
+
+    let out = ok(&import(&["--autodeclare"]));
+    assert!(out.contains("2 edge(s)"), "{out}");
+    let note = "autodeclared relationship type \"MENTORS\"";
+    assert!(out.contains(note), "{out}");
+    assert!(ok(&acetone(&repo, &["status"])).contains("clean"));
+    let log = ok(&acetone(&repo, &["log", "--oneline"]));
+    assert_eq!(log.lines().count(), 2, "one commit has both: {log}");
+    let read = "MATCH ()-[r:MENTORS]->() RETURN count(r) AS found";
+    assert!(ok(&acetone(&repo, &["query", read])).contains('2'));
+
+    // An export from a graph that an earlier version wrote: its manifest does
+    // not declare the type that a table holds.
+    let export = dir.path().join("export");
+    let export = export.to_str().expect("path");
+    ok(&acetone(&repo, &["export", "-f", "json", "--out", export]));
+    let manifest = std::path::Path::new(export).join("acetone-export.json");
+    let text = std::fs::read_to_string(&manifest).expect("manifest");
+    let mut json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    json["schema"]["relationship_types"] = serde_json::json!([]);
+    std::fs::write(&manifest, json.to_string()).expect("write");
+    let other = tempfile::tempdir().expect("tempdir");
+    let fresh = other.path().join("repo");
+    init(&fresh);
+    let error = refused(&acetone(&fresh, &["import", export]));
+    assert!(
+        error.contains("unknown relationship type \"MENTORS\""),
+        "{error}"
+    );
+    let out = ok(&acetone(&fresh, &["import", export, "--autodeclare"]));
+    assert!(out.contains(note), "{out}");
+    crate::export::assert_same_roots(dir.path(), other.path());
+}
+
+/// One branch renames a type, and the other adds a relationship of the old one:
+/// the merge leaves it undeclared. `fsck` says so, and each remedy that the
+/// manual gives works.
+#[test]
+fn fsck_names_a_type_that_a_merge_left_undeclared() {
+    for (remedy, rtype) in [
+        (&["declare-rel-type", "OLD"][..], "OLD"),
+        (&["rename-rel-type", "OLD", "NEW", "-m", "move"], "NEW"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = seeded_repo(&dir);
+        let run = |args: &[&str]| ok(&acetone(&repo, args));
+        run(&["declare-rel-type", "OLD"]);
+        run(&["commit", "-m", "base"]);
+        run(&["branch", "other"]);
+        run(&["rename-rel-type", "OLD", "NEW", "-m", "rename"]);
+        run(&["checkout", "other"]);
+        run(&["put-edge", "Entity", "1", "OLD", "Entity", "2"]);
+        run(&["commit", "-m", "add"]);
+        run(&["checkout", "main"]);
+        run(&["merge", "other"]);
+        let named = "workspace refs/worktree/acetone/workspace / edges_fwd: 1 relationship(s) \
+                     have the type \"OLD\", which the schema does not declare; declare it with \
+                     `acetone declare-rel-type \"OLD\"`";
+        let out = run(&["fsck"]);
+        assert!(out.contains(named), "{out}");
+        run(remedy);
+        let out = run(&["fsck"]);
+        assert!(!out.contains("workspace"), "{out}");
+        let read = format!("MATCH ()-[r:{rtype}]->() RETURN count(r) AS found");
+        assert!(run(&["query", &read]).contains('1'));
+    }
 }

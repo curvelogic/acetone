@@ -977,6 +977,7 @@ const VERBS: &[Verb] = &[
             ("message", Kind::Text),
             ("author", Kind::Author),
             ("batch_size", Kind::Count),
+            ("autodeclare", Kind::Flag),
         ],
         apart: &[
             ("label", &["edge", "from", "to", "disc"]),
@@ -2060,6 +2061,7 @@ fn run_import(
             params.text("message"),
             params.author.clone(),
             batch_size,
+            params.flag("autodeclare"),
         )
     });
     drop(staged);
@@ -2074,11 +2076,12 @@ fn run_import(
             edges,
             repeated,
             minted,
+            autodeclared,
         }) => write_frame(
             stream,
             &json!({"id": id, "ok": {
                 "imported": true, "nodes": nodes, "edges": edges, "repeated": repeated,
-                "minted": minted, "commit": commit.to_hex(),
+                "minted": minted, "autodeclared": autodeclared, "commit": commit.to_hex(),
             }}),
         ),
         // `{e:#}` renders anyhow's whole cause chain, not just the outer

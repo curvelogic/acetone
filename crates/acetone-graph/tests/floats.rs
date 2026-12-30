@@ -486,6 +486,7 @@ fn import(
         author: None,
         batch_size: Some(batch),
         schema: Vec::new(),
+        autodeclare: false,
     };
     import::run(repo, &mut VecExtractor::new("e", records), options)
 }

@@ -98,6 +98,7 @@ fn opts(branch: Option<&str>) -> ImportOptions {
         author: None,
         batch_size: BATCH_SIZE.get(),
         schema: Vec::new(),
+        autodeclare: false,
     }
 }
 
@@ -376,6 +377,7 @@ fn invalid_provenance_fails_before_staging_leaving_workspace_clean() {
         author: None,
         batch_size: None,
         schema: Vec::new(),
+        autodeclare: false,
     };
     assert!(import(&repo, &mut mock, bad).is_err());
     // Workspace untouched, still on the original branch.
@@ -1230,10 +1232,13 @@ fn edge_import_enforces_the_declared_discriminator() {
         vec![host_edge("PLAIN", Value::String("x".into()), &[])],
         "declares no discriminator",
     );
-    // ... and on a type that is not declared at all.
+    // A type that is not declared at all takes no relationship.
     refused(
-        vec![host_edge("UNDECLARED", Value::String("x".into()), &[])],
-        "declares no discriminator",
+        vec![
+            host_edge("PLAIN", Value::Null, &[]),
+            host_edge("UNDECLARED", Value::Null, &[]),
+        ],
+        "unknown relationship type \"UNDECLARED\": declare it before importing",
     );
     // A deferred-type discriminator (here a date, as a library extractor
     // may supply) cannot form identity, as on the Cypher path.
@@ -1265,6 +1270,70 @@ fn edge_import_enforces_the_declared_discriminator() {
         .map(|(k, _)| k.disc().clone())
         .collect();
     assert_eq!(discs, vec![Value::Int(1), Value::Int(2)]);
+}
+
+/// acetone-3r0z.3 (ADR-0126): asked to, an import declares the types that the
+/// source uses and the schema lacks, in its own commit, and says which.
+fn an_import_declares_types_only_when_asked() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let repo = init_repo(dir.path());
+    parallel_fixture(&repo);
+    let schema = |repo: &Repository| {
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        snapshot.schema_entries().expect("schema")
+    };
+    let before = schema(&repo);
+    let head = repo.head_commit().expect("head");
+    let asked = ImportOptions {
+        autodeclare: true,
+        ..opts(None)
+    };
+    let rows = |last: Value| Mock {
+        name: "rows".into(),
+        records: vec![
+            host_edge("ZOO", Value::Null, &[]),
+            host_edge("PLAIN", Value::Null, &[]),
+            host_edge("ANT", Value::Null, &[]),
+            host_edge("ZOO", last, &[]),
+        ],
+    };
+
+    // A later row fails: nothing stays, the declarations included.
+    let mut bad = rows(Value::Int(1));
+    let err = import(&repo, &mut bad, asked.clone()).expect_err("a type without one");
+    assert!(
+        err.to_string().contains("declares no discriminator"),
+        "{err}"
+    );
+    assert_eq!(repo.head_commit().expect("head"), head);
+    assert_eq!(schema(&repo), before);
+    assert!(!repo.is_dirty().expect("dirty"));
+
+    let outcome = import(&repo, &mut rows(Value::Null), asked.clone()).expect("import");
+    let ImportOutcome::Committed {
+        edges,
+        autodeclared,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(edges, 3);
+    assert_eq!(autodeclared, ["ANT", "ZOO"]);
+    let mut expected = before;
+    expected.extend(["ANT", "ZOO"].map(|name| SchemaEntry::RelType {
+        name: name.into(),
+        def: RelTypeDef::new(None, BTreeMap::new(), []).expect("rtype"),
+    }));
+    expected.sort_by_key(SchemaEntry::map_key);
+    assert_eq!(schema(&repo), expected);
+    assert!(!repo.is_dirty().expect("dirty"));
+
+    // They are declared now, so a second import has nothing to add.
+    assert_eq!(
+        import(&repo, &mut rows(Value::Null), asked).expect("import"),
+        ImportOutcome::NoChange { repeated: 1 }
+    );
 }
 
 /// An empty string is a discriminator value like any other — as for a
@@ -1473,6 +1542,7 @@ macro_rules! at_every_batch_size {
 }
 
 at_every_batch_size! {
+    an_import_declares_types_only_when_asked,
     imports_nodes_with_provenance_trailers,
     unchanged_reimport_is_a_detected_noop,
     imports_edges_maintaining_both_edge_maps,

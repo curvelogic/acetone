@@ -11,7 +11,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
 use acetone_prolly::{ChunkParams, reachable_chunks};
 use acetone_store::{
     AnchorCache, CommitStore, Hash, NewCommit, RefStore, WorkspaceAnchors, WorkspaceStart,
@@ -47,6 +47,11 @@ fn init(dir: &std::path::Path) -> Repository {
     let name = "Host".into();
     tx.put_schema(&SchemaEntry::Label { name, def })
         .expect("declare label");
+    tx.put_schema(&SchemaEntry::RelType {
+        name: "LINK".into(),
+        def: RelTypeDef::new(None, BTreeMap::new(), []).expect("relationship type"),
+    })
+    .expect("declare relationship type");
     tx.save().expect("save");
     repo
 }

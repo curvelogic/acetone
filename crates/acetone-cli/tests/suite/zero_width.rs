@@ -119,6 +119,11 @@ fn projected_identifier_columns_escape_zero_width_in_table_and_csv_not_json() {
         .status
         .success()
     );
+    assert!(
+        acetone(dir, &["declare-rel-type", &hostile_rtype])
+            .status
+            .success()
+    );
     let c1 = commit_hex(&acetone(dir, &["commit", "-m", "one"]));
     assert!(
         acetone(dir, &["put-node", &hostile_label, "2"])

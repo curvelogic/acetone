@@ -244,6 +244,7 @@ fn import_refuses_an_injected_author_before_pulling_or_branching() {
         author: Some(forged()),
         batch_size: None,
         schema: Vec::new(),
+        autodeclare: false,
     };
     let err = acetone_graph::import::run(&repo, &mut NeverPulled, opts).expect_err("refused");
     assert!(

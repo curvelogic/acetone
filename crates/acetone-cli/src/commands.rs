@@ -204,6 +204,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             dst_label,
             dst_key,
             disc,
+            autodeclare,
             json,
         } => put_edge(
             repo_path,
@@ -212,6 +213,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             &rtype,
             (&dst_label, &dst_key),
             disc.as_deref(),
+            autodeclare,
             json,
         ),
         Command::ListNodes { label, json } => list_nodes(repo_path, graph, label.as_deref(), json),
@@ -280,6 +282,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             message,
             author,
             batch_size,
+            autodeclare,
         } => crate::import::run(
             repo_path,
             graph,
@@ -295,6 +298,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             message.as_deref(),
             author.as_deref(),
             batch_size,
+            autodeclare,
         ),
     }
 }
@@ -2733,6 +2737,7 @@ fn node_to_json(key: &NodeKey, record: &NodeRecord) -> Json {
     })
 }
 
+#[allow(clippy::too_many_arguments)] // the flags map 1:1 to arguments
 fn put_edge(
     repo_path: &Path,
     graph: Option<&str>,
@@ -2740,14 +2745,38 @@ fn put_edge(
     rtype: &str,
     (dst_label, dst_key): (&str, &str),
     disc: Option<&str>,
+    autodeclare: bool,
     json: bool,
 ) -> Result<()> {
+    use acetone_core::model::schema::{RelTypeDef, SchemaEntry};
     let repo = open(repo_path, graph)?;
     // Everything below is read from the workspace this transaction locked.
     let mut txn = repo.begin_write()?;
     let src = read_key(&repo, src_label, src_key)?;
     let dst = read_key(&repo, dst_label, dst_key)?;
-    let disc = edge_discriminator(&repo, rtype, disc)?;
+    let snapshot = repo.workspace_snapshot()?;
+    let def = rel_type_def(&snapshot, rtype)?;
+    let coined = def.is_none();
+    if coined {
+        if !autodeclare {
+            bail!(
+                "unknown relationship type {0} (not declared in the schema): declare it \
+                 first, with `acetone declare-rel-type {0}`, or give --autodeclare",
+                format_label(rtype)
+            );
+        }
+        // Its declaration may be one of the merge's conflicts, which this
+        // would settle (ADR-0060).
+        if snapshot.merge_in_progress() {
+            return Err(acetone_core::graph::GraphError::MergeInProgress.into());
+        }
+        let def = RelTypeDef::new(None, BTreeMap::new(), [])?;
+        txn.put_schema(&SchemaEntry::RelType {
+            name: rtype.to_owned(),
+            def,
+        })?;
+    }
+    let disc = edge_discriminator(def.as_ref(), rtype, disc)?;
     let integer = match acetone_core::model::coerce::equal_number(&disc) {
         Some(integer @ Value::Int(_)) => Some(integer),
         _ => None,
@@ -2756,6 +2785,9 @@ fn put_edge(
     let record = EdgeRecord::new(BTreeMap::new());
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
+    if coined {
+        errln!("autodeclared relationship type {}", format_label(rtype));
+    }
     // One stored under an integer discriminator keeps it (ADR-0116).
     if let Some(integer) = integer
         && repo.workspace_snapshot()?.get_edge(&edge_key)?.is_none()
@@ -2771,22 +2803,31 @@ fn put_edge(
     Ok(())
 }
 
-/// The discriminator of a relationship of type `rtype`, by the rule Cypher and
-/// `import` follow (spec §2): a type that declares one needs a value, and no
-/// other type takes one.
-fn edge_discriminator(repo: &Repository, rtype: &str, given: Option<&str>) -> Result<Value> {
-    use acetone_core::model::schema::{PropertyType, SchemaEntry};
-    let def = repo
-        .workspace_snapshot()?
+/// What the schema says of the relationship type `rtype`, if it declares it.
+fn rel_type_def(
+    snapshot: &acetone_core::Snapshot<'_>,
+    rtype: &str,
+) -> Result<Option<acetone_core::model::schema::RelTypeDef>> {
+    use acetone_core::model::schema::SchemaEntry;
+    Ok(snapshot
         .schema_entries()?
         .into_iter()
         .find_map(|entry| match entry {
             SchemaEntry::RelType { name, def } if name == rtype => Some(def),
             _ => None,
-        });
-    let declared = def
-        .as_ref()
-        .and_then(|def| Some((def.discriminator()?, def)));
+        }))
+}
+
+/// The discriminator of a relationship of type `rtype`, by the rule Cypher and
+/// `import` follow (spec §2): a type that declares one needs a value, and no
+/// other type takes one.
+fn edge_discriminator(
+    def: Option<&acetone_core::model::schema::RelTypeDef>,
+    rtype: &str,
+    given: Option<&str>,
+) -> Result<Value> {
+    use acetone_core::model::schema::PropertyType;
+    let declared = def.and_then(|def| Some((def.discriminator()?, def)));
     let ((name, def), given) = match (declared, given) {
         (None, None) => return Ok(Value::Null),
         (None, Some(_)) => bail!(

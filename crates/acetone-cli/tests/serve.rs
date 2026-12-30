@@ -1237,6 +1237,55 @@ fn the_import_verb_says_how_many_ids_it_made() {
     );
 }
 
+/// acetone-3r0z.3 (ADR-0126): as `query` does, `import` declares a relationship
+/// type only when asked, and says which.
+#[test]
+fn the_import_verb_declares_a_type_only_when_asked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let status = acetone(&repo, &["commit", "-m", "seed"]).status;
+    assert!(status.success());
+    let nodes = acetone(&repo, &["list-nodes", "--json"]);
+    let nodes: serde_json::Value = serde_json::from_slice(&nodes.stdout).expect("JSON");
+    let label = nodes[0]["label"].as_str().expect("label").to_owned();
+    let key = nodes[0]["key"][0].clone();
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let mut import = |autodeclare: bool| {
+        let end = |field: &str| format!("{label}={field}");
+        let params = serde_json::json!({
+            "format": "ndjson", "edge": "COINED", "from": end("a"), "to": end("b"),
+            "autodeclare": autodeclare,
+        });
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": 1, "verb": "import", "params": params}),
+        );
+        let row = format!("{}\n", serde_json::json!({"a": key, "b": key}));
+        write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": row}));
+        write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
+        let mut frame = read_frame(&mut s);
+        while frame.get("ok").is_none() && frame.get("error").is_none() {
+            frame = read_frame(&mut s);
+        }
+        frame
+    };
+    let frame = import(false);
+    let message = frame["error"]["message"].as_str().expect("refused");
+    assert!(
+        message.contains("unknown relationship type \"COINED\""),
+        "{frame}"
+    );
+    let frame = import(true);
+    assert_eq!(frame["ok"]["edges"], 1, "{frame}");
+    assert_eq!(
+        frame["ok"]["autodeclared"],
+        serde_json::json!(["COINED"]),
+        "{frame}"
+    );
+}
+
 #[test]
 fn an_over_cap_import_payload_is_refused_and_closes() {
     let dir = tempfile::tempdir().expect("tempdir");

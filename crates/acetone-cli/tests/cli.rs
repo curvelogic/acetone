@@ -83,7 +83,9 @@ fn scripted_session_exercises_every_command() {
     let out = acetone(&repo, &["put-node", "Person", "2", "--prop", "name='Bob'"]);
     assert!(out.status.success(), "{}", stderr(&out));
 
-    // put-edge.
+    // put-edge, once its type is declared.
+    let out = acetone(&repo, &["declare-rel-type", "KNOWS"]);
+    assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(&repo, &["put-edge", "Person", "1", "KNOWS", "Person", "2"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&out).contains("put edge \"Person\" [1] -\"KNOWS\"-> \"Person\" [2]"));
@@ -92,7 +94,7 @@ fn scripted_session_exercises_every_command() {
     let out = acetone(&repo, &["status"]);
     let text = stdout(&out);
     assert!(text.contains("workspace: dirty"));
-    assert!(text.contains("nodes: 2, edges: 1, schema entries: 1"));
+    assert!(text.contains("nodes: 2, edges: 1, schema entries: 2"));
 
     // checkout while dirty is refused, not silently discarded.
     let out = acetone(&repo, &["checkout", "main"]);
@@ -2108,6 +2110,7 @@ fn resolution_left_violations_surface_through_resolve_conflicts_and_commit() {
             .status
             .success()
     );
+    assert!(acetone(&repo, &["declare-rel-type", "R"]).status.success());
     assert!(
         acetone(&repo, &["put-node", "N", "1", "--prop", "v='base'"])
             .status

@@ -156,6 +156,7 @@ fn import_checks_the_message_before_pulling_or_branching() {
         author: None,
         batch_size: None,
         schema: Vec::new(),
+        autodeclare: false,
     };
     acetone_graph::import::run(&repo, &mut NeverPulled, opts).expect_err("refused");
     assert_eq!(repo.branches().expect("branches"), before);

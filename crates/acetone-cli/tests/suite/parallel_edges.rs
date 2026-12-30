@@ -408,7 +408,12 @@ fn put_edge_takes_the_discriminator_its_type_declares() {
     };
     refused("CITES", &[], "declares discriminator property \"run\"");
     refused("PLAIN", &["--disc", "x"], "declares no discriminator");
-    refused("UNDECLARED", &["--disc", "x"], "declares no discriminator");
+    refused("UNDECLARED", &["--disc", "x"], "unknown relationship type");
+    refused(
+        "UNDECLARED",
+        &["--disc", "x", "--autodeclare"],
+        "declares no discriminator",
+    );
     refused(
         "DATED",
         &["--disc", "'2026-01-02'"],

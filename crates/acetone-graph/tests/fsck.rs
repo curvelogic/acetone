@@ -1279,6 +1279,120 @@ fn satisfied_constraints_yield_no_findings() {
 /// reachable chunks verifies clean structurally TODAY but would lose
 /// them to a foreign git gc — fsck must name it as an error, and a
 /// fully-anchored sibling must stay clean.
+/// acetone-3r0z.3 (ADR-0126): earlier versions stored relationships of types
+/// that nothing declares, so that no query could name them.
+#[test]
+fn undeclared_relationship_types_are_named_once_each() {
+    use acetone_model::schema::{RelTypeDef, SchemaEntry};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let declare = |name: &str| {
+        let mut txn = repo.begin_write().expect("begin");
+        let def = RelTypeDef::new(None, Default::default(), []).expect("rtype");
+        let name = name.to_owned();
+        txn.put_schema(&SchemaEntry::RelType { name, def })
+            .expect("declare");
+        txn.save().expect("save");
+    };
+    let found = || -> Vec<(bool, String)> {
+        let report = fsck::check(&repo).expect("fsck");
+        assert_eq!(report.error_count(), 0, "{report:?}");
+        let findings = report.findings.into_iter();
+        findings
+            .map(|f| {
+                assert_eq!(f.kind, FindingKind::ConstraintViolation);
+                assert_eq!(f.map, Some(MapId::EdgesFwd));
+                (matches!(f.origin, Origin::Workspace { .. }), f.detail)
+            })
+            .collect()
+    };
+
+    let mut txn = repo.begin_write().expect("begin");
+    for name in ["a", "b"] {
+        txn.put_node(&node("N", name), &NodeRecord::new([], Default::default()))
+            .expect("node");
+    }
+    for (src, rtype, dst) in [("a", "OLD", "b"), ("b", "OLD", "a"), ("a", "my type", "b")] {
+        let key = EdgeKey::new(node("N", src), rtype, node("N", dst), Value::Null).expect("key");
+        txn.put_edge(&key, &EdgeRecord::default()).expect("edge");
+    }
+    txn.save().expect("save");
+    // Nothing is declared, so a query can name any type.
+    assert_eq!(found(), []);
+
+    declare("KNOWN");
+    let old = "2 relationship(s) have the type \"OLD\", which the schema does not declare; ";
+    let mine = "1 relationship(s) have the type \"my type\", which the schema does not declare; ";
+    let of_workspace = |what: &str, name: &str| {
+        let remedy = format!("declare it with `acetone declare-rel-type {name:?}`");
+        (true, format!("{what}{remedy}"))
+    };
+    assert_eq!(
+        found(),
+        [of_workspace(old, "OLD"), of_workspace(mine, "my type")]
+    );
+
+    declare("my type");
+    assert_eq!(found(), [of_workspace(old, "OLD")]);
+    let txn = repo.begin_write().expect("begin");
+    txn.commit("one left", &[], None).expect("commit");
+    declare("OLD");
+    let committed = "a commit cannot be corrected, only a later one";
+    assert_eq!(found(), [(false, format!("{old}{committed}"))]);
+}
+
+/// While a merge is unfinished, a type can be undeclared because its two
+/// declarations are in conflict, and declaring it would settle that.
+#[test]
+fn an_undeclared_type_in_a_merge_waits_for_the_merge() {
+    use acetone_model::schema::{PropertyType, RelTypeDef, SchemaEntry};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init_repo(dir.path());
+    let declare = |ty: PropertyType| {
+        let mut txn = repo.begin_write().expect("begin");
+        let types = [("w".to_owned(), ty)].into();
+        let def = RelTypeDef::new(None, types, []).expect("rtype");
+        let name = "R".to_owned();
+        txn.put_schema(&SchemaEntry::RelType { name, def })
+            .expect("declare");
+        txn.commit("declare", &[], None).expect("commit");
+    };
+    let mut txn = repo.begin_write().expect("begin");
+    txn.put_node(&node("N", "a"), &NodeRecord::new([], Default::default()))
+        .expect("node");
+    let key = EdgeKey::new(node("N", "a"), "R", node("N", "a"), Value::Null).expect("key");
+    txn.put_edge(&key, &EdgeRecord::default()).expect("edge");
+    let label = acetone_model::schema::LabelDef::new(vec!["id".into()], Default::default(), [], []);
+    txn.put_schema(&SchemaEntry::Label {
+        name: "N".into(),
+        def: label.expect("label"),
+    })
+    .expect("declare");
+    txn.commit("base", &[], None).expect("commit");
+    repo.create_branch("theirs", None).expect("branch");
+    declare(PropertyType::Int);
+    repo.checkout_branch("theirs").expect("checkout");
+    declare(PropertyType::String);
+    repo.checkout_branch("main").expect("checkout");
+    let outcome = repo.merge("theirs", "merge").expect("merge");
+    assert!(
+        matches!(outcome, acetone_graph::merge::MergeOutcome::Conflicts(_)),
+        "{outcome:?}"
+    );
+    let report = fsck::check(&repo).expect("fsck");
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| matches!(f.origin, Origin::Workspace { .. }))
+        .expect("the workspace's finding");
+    assert!(
+        finding.detail.ends_with(
+            "does not declare; finish the merge, then declare it if it is still not declared"
+        ),
+        "{finding}"
+    );
+}
+
 #[test]
 fn unanchored_reachable_chunks_are_an_error() {
     let dir = tempfile::tempdir().expect("tempdir");

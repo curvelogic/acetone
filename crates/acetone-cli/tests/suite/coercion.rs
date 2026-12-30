@@ -159,6 +159,8 @@ fn an_import_error_names_the_row_the_column_and_the_value() {
 fn an_edge_error_names_the_source_file_s_own_column() {
     let (dir, repo) = repo();
     import(&repo, "csv", "T", "id\n1\n2\n").expect("nodes");
+    ok(&repo, &["declare-rel-type", "R"]);
+    ok(&repo, &["commit", "-m", "declare R"]);
     let source = dir.path().join("edges.csv");
     let run = |text: &str| {
         std::fs::write(&source, text).expect("write");

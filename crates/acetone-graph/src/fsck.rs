@@ -151,7 +151,8 @@ pub enum FindingKind {
     /// Advisory: a node breaches a declared schema constraint (existence,
     /// declared property type, or UNIQUE, spec §2), or contradicts the key its
     /// label declares (ADR-0094); or a relationship breaches a declared property
-    /// type, or lacks the discriminator its type declares. The write and import paths
+    /// type, lacks the discriminator its type declares, or has a type that the
+    /// schema does not declare (ADR-0126). The write and import paths
     /// now enforce these (acetone-9gw, ADR-0066), but a repository written
     /// before enforcement — or by a foreign tool — may carry breaches; fsck
     /// names them without failing, because the data is structurally intact.
@@ -1841,6 +1842,13 @@ fn check_manifest(
         && let Some(schema) = verified.schema.entries(&schema_map, decode_schema, report)
         && let Some(edges) = verified.edges.entries(&edges_map, decode_edge, report)
     {
+        check_undeclared_types(
+            origin,
+            &schema,
+            &edges,
+            manifest.conflicts.is_some(),
+            report,
+        );
         check_relationship_types(origin, &schema, &edges, report);
         check_declared_floats(origin, &schema, &[], &edges, report);
     }
@@ -2178,6 +2186,64 @@ fn constraints_not_checked(origin: &Origin, err: &dyn fmt::Display, report: &mut
         Some(MapId::Nodes),
         format!("declared constraints were not checked: {err}"),
     );
+}
+
+/// Advisory check that the schema declares the type of every relationship
+/// (ADR-0126): one finding for each type, as one declaration puts right all of
+/// its relationships. `import` and `put-edge` stored them up to 0.7.0.
+///
+/// A graph that declares nothing is schema-free: a query can name any type in
+/// it, so nothing is wrong.
+fn check_undeclared_types(
+    origin: &Origin,
+    schema: &[SchemaEntry],
+    edge_list: &[(EdgeKey, EdgeRecord)],
+    merging: bool,
+    report: &mut Findings,
+) {
+    let declared: BTreeSet<&str> = schema
+        .iter()
+        .filter_map(|entry| match entry {
+            SchemaEntry::RelType { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if schema.is_empty() {
+        return;
+    }
+    let mut found = std::collections::BTreeMap::<&str, usize>::new();
+    for (key, _) in edge_list {
+        if !declared.contains(key.rtype()) {
+            *found.entry(key.rtype()).or_default() += 1;
+        }
+    }
+    for (rtype, count) in found {
+        report.add(
+            FindingKind::ConstraintViolation.severity(),
+            FindingKind::ConstraintViolation,
+            origin,
+            Some(MapId::EdgesFwd),
+            None,
+            || {
+                let rtype = display::format_label(rtype);
+                let remedy = match origin {
+                    Origin::Commit { .. } => {
+                        "a commit cannot be corrected, only a later one".to_owned()
+                    }
+                    // A declaration in conflict is not in the schema, and
+                    // making one now would settle the conflict.
+                    _ if merging => "finish the merge, then declare it if it is still \
+                                     not declared"
+                        .to_owned(),
+                    _ => format!("declare it with `acetone declare-rel-type {rtype}`"),
+                };
+                format!(
+                    "{count} relationship(s) have the type {rtype}, which the schema does \
+                     not declare; {remedy}"
+                )
+            },
+        );
+    }
 }
 
 /// The same advisory for relationships (acetone-7qw.12): every one holds values

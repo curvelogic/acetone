@@ -69,6 +69,7 @@ fn run(
         author: None,
         batch_size,
         schema: Vec::new(),
+        autodeclare: false,
     };
     import(repo, &mut VecExtractor::new("test", records), opts)
 }
