@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::keys::equality_key;
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord, RecordEncodeError};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
@@ -1022,25 +1023,29 @@ pub(crate) fn validate_merged<S: ChunkStore>(
         &mut violations,
     )?;
 
-    // UNIQUE: group merged nodes by (label, property, value); a group of two
+    /// The first value of a group, and the keys of the nodes in it.
+    type Sharing<'a> = (&'a acetone_model::Value, Vec<Vec<u8>>);
+    // UNIQUE: group merged nodes by (label, property, equal value); a group of two
     // or more is a collision. Report it when the merge is responsible — a
     // colliding node changed, or the constraint is newly declared.
-    let mut groups: BTreeMap<(String, String, Vec<u8>), Vec<Vec<u8>>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String, Vec<u8>), Sharing<'_>> = BTreeMap::new();
     for (key, record) in &all_nodes {
         let Some(def) = labels.get(key.label()) else {
             continue;
         };
         for property in def.unique() {
-            if let Some(value) = crate::constraints::held(record.properties(), property) {
-                let value_enc = encode_value(value).map_err(RecordEncodeError::from)?;
+            if let Some(value) = crate::constraints::held(record.properties(), property)
+                && let Some(same) = equality_key(value)
+            {
                 groups
-                    .entry((key.label().to_owned(), property.clone(), value_enc))
-                    .or_default()
+                    .entry((key.label().to_owned(), property.clone(), same))
+                    .or_insert_with(|| (value, Vec::new()))
+                    .1
                     .push(key.encode()?);
             }
         }
     }
-    for ((label, property, value), nodes) in groups {
+    for ((label, property, _), (value, nodes)) in groups {
         if nodes.len() < 2 {
             continue;
         }
@@ -1052,7 +1057,7 @@ pub(crate) fn validate_merged<S: ChunkStore>(
             violations.push(GraphViolation::UniqueViolation {
                 label,
                 property,
-                value,
+                value: encode_value(value).map_err(RecordEncodeError::from)?,
                 nodes,
             });
         }

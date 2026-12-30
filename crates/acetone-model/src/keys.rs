@@ -182,6 +182,23 @@ pub fn encode_key(tuple: &[Value]) -> Result<Vec<u8>, KeyEncodeError> {
     Ok(out)
 }
 
+/// The bytes by which two values are the same value: equal for equal values
+/// and no others (ADR-0116). `1` and `1.0` are one value, in a list too, and so
+/// are `0.0` and `-0.0`. `None` for a value that equals nothing: NaN, or a list
+/// holding one. A date, time or byte string equals only one of its own type.
+///
+/// For comparing only: nothing stores these bytes.
+pub fn equality_key(value: &Value) -> Option<Vec<u8>> {
+    fn one_kind(value: &Value) -> Value {
+        match value {
+            Value::Float(_) => crate::coerce::equal_number(value).unwrap_or_else(|| value.clone()),
+            Value::List(items) => Value::List(items.iter().map(one_kind).collect()),
+            _ => value.clone(),
+        }
+    }
+    encode_key(&[one_kind(value)]).ok()
+}
+
 /// Encode a key tuple, appending to `out` (for composing prefixes).
 pub fn encode_key_into(out: &mut Vec<u8>, tuple: &[Value]) -> Result<(), KeyEncodeError> {
     for value in tuple {

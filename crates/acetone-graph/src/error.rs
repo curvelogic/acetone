@@ -549,6 +549,20 @@ pub enum GraphError {
         /// The written value's type name.
         actual: &'static str,
     },
+    /// An integer was written to a property declared `float`, and no float
+    /// equals it (ADR-0116).
+    #[error(
+        "cannot write {place}: property {property:?} is declared float, and {reason}. Write a \
+         float, or declare the property int"
+    )]
+    InexactFloat {
+        /// The node or relationship, rendered and escaped for display.
+        place: String,
+        /// The property declared `float`.
+        property: String,
+        /// Which integer, and why it is refused.
+        reason: acetone_model::coerce::CoercionError,
+    },
     /// A history rewrite (`acetone migrate`) hit an internal inconsistency
     /// (a cycle in the commit graph, or a reachable commit that vanished), or
     /// a commit whose graph version it cannot rewrite.

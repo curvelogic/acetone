@@ -2,6 +2,8 @@
 //! and one that an earlier version stored reads as absent.
 
 mod common;
+#[path = "common/stored.rs"]
+mod stored;
 
 use std::collections::BTreeMap;
 
@@ -16,17 +18,15 @@ use acetone_graph::import::{
 };
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::projection::{edge_tables, node_table};
-use acetone_graph::repo::{
-    InitOptions, RenamePolicy, Repository, ResolveSide, WORKTREE_WORKSPACE_REF,
-};
+use acetone_graph::repo::{InitOptions, RenamePolicy, Repository, ResolveSide};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
-use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
 use common::assert_sound;
 use proptest::prelude::*;
+use stored::store_as_0_7_0;
 
 type Props = BTreeMap<String, Value>;
 
@@ -66,62 +66,6 @@ fn repo_with(def: LabelDef) -> (tempfile::TempDir, Repository) {
         .expect("rel type");
     tx.commit("schema", &[], None).expect("commit");
     (dir, repo)
-}
-
-/// Store `nodes` and `edges` as they are, nulls included, as 0.7.0 did, and
-/// commit them.
-fn store_as_0_7_0(
-    repo: &Repository,
-    nodes: &[(NodeKey, NodeRecord)],
-    edges: &[(EdgeKey, EdgeRecord)],
-) {
-    let store = repo.store();
-    let mut manifest = manifest(repo);
-    let params = manifest.chunk_params;
-    let put = |root: &MapRoot, entries: Vec<(Vec<u8>, Vec<u8>)>| {
-        let ops = entries.into_iter().map(|(k, v)| BatchOp::Put(k, v));
-        let root = root.to_root(params).expect("root");
-        MapRoot::from_root(&apply_batch(store, &root, ops).expect("apply"))
-    };
-    manifest.nodes = put(
-        &manifest.nodes,
-        nodes
-            .iter()
-            .map(|(k, r)| (k.encode().expect("key"), r.encode().expect("record")))
-            .collect(),
-    );
-    manifest.edges_fwd = put(
-        &manifest.edges_fwd,
-        edges
-            .iter()
-            .map(|(k, r)| (k.encode_fwd().expect("key"), r.encode().expect("record")))
-            .collect(),
-    );
-    manifest.edges_rev = put(
-        &manifest.edges_rev,
-        edges
-            .iter()
-            .map(|(k, _)| (k.encode_rev().expect("key"), Vec::new()))
-            .collect(),
-    );
-    let mut anchors = Vec::new();
-    for root in [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ] {
-        let root = root.to_root(params).expect("root");
-        anchors.extend(reachable_chunks(store, &root).expect("reachable"));
-    }
-    let tree = store
-        .write_workspace_tree(&manifest.encode(), &anchors)
-        .expect("tree");
-    store
-        .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
-        .expect("ref");
-    let tx = repo.begin_write().expect("begin");
-    tx.commit("as 0.7.0 stored it", &[], None).expect("commit");
 }
 
 fn manifest(repo: &Repository) -> Manifest {

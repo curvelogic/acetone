@@ -26,6 +26,7 @@ use std::ops::ControlFlow;
 
 use acetone_graph::repo::{Repository, Snapshot};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::schema::{PropertyType, SchemaEntry};
 
 use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
@@ -75,6 +76,10 @@ pub enum QueryError {
     Graph(#[from] acetone_graph::GraphError),
     #[error("cannot write with a version pin: writes target the workspace, not a past version")]
     WriteAtVersion,
+    /// The caller's own check refused a write's result, so nothing was saved
+    /// ([`Session::run_checked`]). The text is the check's.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// A limit met while saving is the same error as one met while running.
@@ -155,11 +160,27 @@ impl<'r> Session<'r> {
         parameters: &BTreeMap<String, Value>,
         limits: &QueryLimits,
     ) -> Result<Outcome, QueryError> {
+        self.run_checked(cypher, parameters, limits, &|_| Ok(()))
+    }
+
+    /// As [`Session::run_with`], but a write is saved only if `check` accepts
+    /// its result (ADR-0117). For a caller that may be unable to hand the
+    /// result on: once a write is saved it is too late to refuse it. The
+    /// result is whole, advisories and counts included. A refusal is
+    /// [`QueryError::Refused`] and leaves the workspace as it was. A read
+    /// changes nothing, so `check` does not see it.
+    pub fn run_checked(
+        &self,
+        cypher: &str,
+        parameters: &BTreeMap<String, Value>,
+        limits: &QueryLimits,
+        check: &dyn Fn(&QueryResult) -> Result<(), String>,
+    ) -> Result<Outcome, QueryError> {
         // Made first, so the time limit covers the whole statement.
         let governor = Governor::new(*limits);
         let parsed = crate::parse(cypher)?;
         if is_write(&parsed) {
-            self.run_write(&parsed, cypher, parameters, &governor)
+            self.run_write(&parsed, cypher, parameters, &governor, check)
                 .map(Outcome::Write)
         } else {
             let snapshot = self.repo.workspace_snapshot()?;
@@ -248,6 +269,7 @@ impl<'r> Session<'r> {
         cypher: &str,
         parameters: &BTreeMap<String, Value>,
         governor: &Governor,
+        check: &dyn Fn(&QueryResult) -> Result<(), String>,
     ) -> Result<QueryResult, QueryError> {
         let mut txn = self.repo.begin_write()?;
         // Read the workspace the transaction locked, and run the query over it.
@@ -284,9 +306,6 @@ impl<'r> Session<'r> {
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
         drop(changes);
-        // The last check: saving is one step that either happens or does not.
-        governor.poll_clock()?;
-        txn.save()?;
         // A typo'd label guard on a write silently no-ops (or, negated,
         // hits everything) — the advisory matters at least as much here
         // as on reads.
@@ -300,6 +319,10 @@ impl<'r> Session<'r> {
                 acetone_model::display::format_label(name)
             ));
         }
+        check(&result).map_err(QueryError::Refused)?;
+        // The last check: saving is one step that either happens or does not.
+        governor.poll_clock()?;
+        txn.save()?;
         Ok(result)
     }
 }
@@ -517,6 +540,20 @@ struct RepoProcedures<'r> {
     repo: &'r Repository,
 }
 
+impl RepoProcedures<'_> {
+    /// Whether `label` is keyed on one property, declared `float`.
+    fn has_float_key(&self, label: &str) -> Result<bool, acetone_graph::GraphError> {
+        let schema = self.repo.workspace_snapshot()?.schema_entries()?;
+        Ok(schema.iter().any(|entry| match entry {
+            SchemaEntry::Label { name, def } => {
+                name == label
+                    && matches!(def.key(), [key] if def.types().get(key) == Some(&PropertyType::Float))
+            }
+            _ => false,
+        }))
+    }
+}
+
 impl ProcedureProvider for RepoProcedures<'_> {
     fn call(&self, name: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, String> {
         match name {
@@ -595,18 +632,52 @@ impl ProcedureProvider for RepoProcedures<'_> {
             "acetone.blame" => {
                 let label = as_string(&args[0], "acetone.blame", "label")?;
                 // The key is a single-column value: a string (read as an
-                // integer if it is one) or an integer literal. The CLI's key
+                // integer if it is one) or a number literal. The CLI's key
                 // arguments follow the declared type instead (ADR-0101).
-                let key_value = match &args[1] {
+                let mut key_value = match &args[1] {
                     Value::String(s) => parse_scalar(s),
                     Value::Int(n) => acetone_model::Value::Int(*n),
+                    Value::Float(x) => acetone_model::Value::Float(*x),
                     other => {
                         return Err(format!(
-                            "acetone.blame key must be a string or integer, got {}",
+                            "acetone.blame key must be a string or a number, got {}",
                             other.type_name()
                         ));
                     }
                 };
+                let blame = |key: &acetone_model::Value| {
+                    let key = NodeKey::new(label.as_str(), vec![key.clone()])
+                        .map_err(|e| e.to_string())?;
+                    self.repo.blame(&key).map_err(|e| e.to_string())
+                };
+                // A float key holds the float, or the integer if an earlier
+                // version wrote it (ADR-0116). The node that is there now
+                // comes first: a rekey leaves the other number a history.
+                let mut other = None;
+                if self.has_float_key(&label).map_err(|e| e.to_string())? {
+                    other = acetone_model::coerce::equal_number(&key_value);
+                }
+                if let Some(other) = &mut other {
+                    let snapshot = self.repo.workspace_snapshot().map_err(|e| e.to_string())?;
+                    let there = |value: &acetone_model::Value| {
+                        let key = NodeKey::new(label.as_str(), vec![value.clone()])
+                            .map_err(|e| e.to_string())?;
+                        let node = snapshot.get_node(&key).map_err(|e| e.to_string())?;
+                        Ok::<_, String>(node.is_some())
+                    };
+                    if !there(&key_value)? && there(other)? {
+                        std::mem::swap(&mut key_value, other);
+                    }
+                }
+                let mut commits = blame(&key_value)?;
+                if commits.is_empty()
+                    && let Some(other) = other
+                {
+                    commits = blame(&other)?;
+                    if !commits.is_empty() {
+                        key_value = other;
+                    }
+                }
                 // Echo the key column from the value actually looked up, not
                 // the raw argument: a string the heuristic reinterpreted
                 // ('007' -> Int(7)) must not echo a key that was never probed.
@@ -615,9 +686,6 @@ impl ProcedureProvider for RepoProcedures<'_> {
                     acetone_model::Value::String(s) => s.clone(),
                     other => acetone_model::display::format_value(other),
                 };
-                let node_key =
-                    NodeKey::new(label.as_str(), vec![key_value]).map_err(|e| e.to_string())?;
-                let commits = self.repo.blame(&node_key).map_err(|e| e.to_string())?;
                 // Subjects come from the same first-parent walk blame
                 // performed (both are newest-first over the identical
                 // chain), so "why is this fact here" is one call

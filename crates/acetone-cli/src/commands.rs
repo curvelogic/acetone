@@ -239,15 +239,21 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             stdio,
             max_concurrent,
             timeout,
-        } => match (socket, stdio) {
-            (Some(socket), false) => {
-                crate::serve::serve(repo_path, &socket, max_concurrent, timeout)
+        } => {
+            let target = crate::serve::Target {
+                repo_path: repo_path.to_path_buf(),
+                graph: graph.map(str::to_owned),
+            };
+            match (socket, stdio) {
+                (Some(socket), false) => {
+                    crate::serve::serve(target, &socket, max_concurrent, timeout)
+                }
+                (None, true) => crate::serve::serve_stdio(&target, max_concurrent, timeout),
+                // `--socket` + `--stdio` is refused by clap (conflicts_with).
+                (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
+                (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
             }
-            (None, true) => crate::serve::serve_stdio(repo_path, max_concurrent, timeout),
-            // `--socket` + `--stdio` is refused by clap (conflicts_with).
-            (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
-            (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
-        },
+        }
         Command::Shell { timeout } => crate::query::shell(repo_path, graph, timeout),
         Command::Fsck { json } => fsck(repo_path, graph, json),
         Command::Gc {
@@ -1254,18 +1260,18 @@ fn label_def(
         }))
 }
 
-/// The nodes that `key` may name for `label`, whose key is one property, the
+/// The nodes that `key_text` may name for `label`, whose key is one property, the
 /// likeliest first.
 ///
-/// `key` is read as the type the label declares. A `float` property also
-/// admits an integer, and a query stores one as it is, so `8` can name a node
-/// whose key is the integer too. It is then the only reading of an integer
-/// that no float holds. The error, for a key that no reading allows, is that
-/// of the declared type.
+/// `key_text` is read as the type the label declares. A version before ADR-0116
+/// could store an integer in a `float` key, so `8` and `8.0` can both name a
+/// node whose key is that integer. It is the only reading of an integer that no
+/// float holds. The error, for a key that no reading allows, is that of the
+/// declared type.
 fn key_readings(
     snapshot: &acetone_core::Snapshot<'_>,
     label: &str,
-    key: &str,
+    key_text: &str,
 ) -> Result<(Result<NodeKey>, Option<NodeKey>)> {
     let def = label_def(snapshot, label)?;
     let declared = def.as_ref().and_then(|def| match def.key() {
@@ -1273,16 +1279,25 @@ fn key_readings(
         _ => None,
     });
     let read = |declared| {
-        let value = parse_value(key, declared)
+        let value = parse_value(key_text, declared)
             .with_context(|| format!("reading the key of label {label:?}"))?;
         NodeKey::new(label, vec![value])
             .with_context(|| format!("building key for label {label:?}"))
     };
-    let integer = (declared == Some(acetone_core::model::schema::PropertyType::Float))
-        .then(|| read(None).ok())
-        .flatten()
-        .filter(|node| matches!(node.key(), [Value::Int(_)]));
-    Ok((read(declared), integer))
+    let key = read(declared);
+    let integer = if declared == Some(acetone_core::model::schema::PropertyType::Float) {
+        let integer = match &key {
+            Ok(key) => acetone_core::model::coerce::equal_number(&key.key()[0]),
+            Err(_) => parse_value(key_text, None).ok(),
+        };
+        match integer {
+            Some(integer @ Value::Int(_)) => Some(NodeKey::new(label, vec![integer])?),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Ok((key, integer))
 }
 
 /// The node that `key` names for `label`: one that is in the workspace, by
@@ -2355,7 +2370,9 @@ fn rekey(
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let old = single_key(&repo, label, old_key)?;
-    let new = single_key(&repo, label, new_key)?;
+    // The key the node will have, whatever is stored: rekeying `1` to `1`
+    // replaces an integer in a float key.
+    let new = key_readings(&repo.workspace_snapshot()?, label, new_key)?.0?;
     let rekeyed = repo.rekey(&old, &new, message);
     if let Err(acetone_core::graph::GraphError::KeyLengthMismatch { key, .. }) = &rekeyed {
         let names: Vec<String> = key.iter().map(|name| format_label(name)).collect();
@@ -2684,10 +2701,21 @@ fn put_edge(
     let src = single_key(&repo, src_label, src_key)?;
     let dst = single_key(&repo, dst_label, dst_key)?;
     let disc = edge_discriminator(&repo, rtype, disc)?;
-    let edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
+    let integer = match acetone_core::model::coerce::equal_number(&disc) {
+        Some(integer @ Value::Int(_)) => Some(integer),
+        _ => None,
+    };
+    let mut edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
+    // One stored under an integer discriminator keeps it (ADR-0116).
+    if let Some(integer) = integer
+        && repo.workspace_snapshot()?.get_edge(&edge_key)?.is_none()
+    {
+        let (src, dst) = (edge_key.src().clone(), edge_key.dst().clone());
+        edge_key = EdgeKey::new(src, rtype, dst, integer).context("building edge key")?;
+    }
     if json {
         emit_json(&Json::Object(edge_key_to_json(&edge_key)));
         return Ok(());

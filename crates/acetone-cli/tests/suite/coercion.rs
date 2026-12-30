@@ -262,29 +262,36 @@ fn put_node_refuses_what_import_refuses() {
 }
 
 #[test]
-fn a_float_key_finds_a_node_a_query_stored_under_an_integer() {
+fn a_float_key_finds_a_node_stored_under_an_integer() {
     let (_dir, repo) = repo();
+    // Integers written before the key was declared a float.
+    ok(&repo, &["declare-label", "F", "--key", "k"]);
+    ok(&repo, &["query", "CREATE (:F {k: 8}), (:F {k: 9})"]);
+    let large = "9007199254740993";
+    let absent = "9007199254740995";
+    ok(&repo, &["query", &format!("CREATE (:F {{k: {large}}})")]);
     ok(
         &repo,
         &["declare-label", "F", "--key", "k", "--type", "k:float"],
     );
-    ok(&repo, &["query", "CREATE (:F {k: 8})"]);
     ok(&repo, &["get-node", "F", "8"]);
+    ok(&repo, &["get-node", "F", "8.0"]);
     // The same node, not a second one beside it.
     ok(&repo, &["put-node", "F", "8", "--prop", "x=1"]);
-    assert!(ok(&repo, &["status"]).contains("nodes: 1"));
     // An integer that no float holds is found, but not added.
-    let large = "9007199254740993";
-    let absent = "9007199254740995";
-    ok(&repo, &["query", &format!("CREATE (:F {{k: {large}}})")]);
     assert!(ok(&repo, &["get-node", "F", large]).contains(large));
     ok(&repo, &["put-node", "F", large, "--prop", "x=1"]);
-    assert!(ok(&repo, &["status"]).contains("nodes: 2"));
+    assert!(ok(&repo, &["status"]).contains("nodes: 3"));
     ok(&repo, &["declare-rel-type", "R"]);
     ok(&repo, &["put-edge", "F", large, "R", "F", "8"]);
     let message = refused(&repo, &["put-node", "F", absent]);
     assert!(message.contains("cannot be held exactly"), "{message}");
     ok(&repo, &["commit", "-m", "floats"]);
+    // The repair that `fsck` advises.
+    assert!(ok(&repo, &["fsck"]).contains("rekey it to the float"));
+    assert!(ok(&repo, &["rekey", "F", "9", "9", "-m", "float"]).contains("[9] -> \"F\" [9.0]"));
+    let error = refused(&repo, &["rekey", "F", "9", "9", "-m", "again"]);
+    assert!(error.contains("the same"), "{error}");
     ok(&repo, &["rekey", "F", large, "3.5", "-m", "rekey"]);
     ok(&repo, &["get-node", "F", "3.5"]);
     ok(&repo, &["query", "MATCH (n:F {k: 8}) DETACH DELETE n"]);
@@ -297,4 +304,30 @@ fn a_float_key_finds_a_node_a_query_stored_under_an_integer() {
     assert!(ok(&repo, &["blame", "F", "8"]).contains("no committed history"));
     ok(&repo, &["put-node", "F", "2.5"]);
     ok(&repo, &["get-node", "F", "2.5"]);
+}
+
+#[test]
+fn put_edge_names_the_relationship_it_wrote() {
+    let (_dir, repo) = repo();
+    let doc = repo.with_file_name("schema.json");
+    let by = |types: &str| {
+        let text = format!(
+            r#"{{"relationship_types": [{{"name": "BY", "discriminator": "by"{types}}}]}}"#
+        );
+        std::fs::write(&doc, text).expect("write");
+        ok(&repo, &["schema", "apply", doc.to_str().expect("path")]);
+    };
+    let put = |by: &str| {
+        let ends = ["put-edge", "Plain", "a", "BY", "Plain", "a"];
+        ok(&repo, &[&ends[..], &["--disc", by]].concat())
+    };
+    ok(&repo, &["put-node", "Plain", "a"]);
+    by("");
+    assert!(put("7").contains("[7]"));
+    // Declared over the integer there, which stays; a new one is a float.
+    by(r#", "types": {"by": "float"}"#);
+    for given in ["7", "7.0"] {
+        assert!(put(given).contains("[7]"), "{given}");
+    }
+    assert!(put("8").contains("[8.0]"));
 }

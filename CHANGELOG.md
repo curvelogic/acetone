@@ -62,6 +62,23 @@ fine.)
   import of a source with nulls may make one commit that only drops them.
   Format impact: none.
 
+- **Breaking: a `float` property stores floats, and `1` equals `1.0` under
+  `UNIQUE`** (acetone-3r0z.1, acetone-3r0z.2, ADR-0116). A query or a library
+  call that wrote `1` to a property, key or discriminator declared `float`
+  stored the integer, so `CREATE (:N {id: 1})` and `CREATE (:N {id: 1.0})` made
+  two nodes. They now name one, and an integer that no float equals is refused. If one is
+  already in such a property, its node or relationship cannot be changed until
+  the property has another value or is declared `int`.
+  `UNIQUE` takes `1` and `1.0` for one value, whatever type is declared, as
+  `DISTINCT` does. `acetone.blame` finds a float key by either number, and takes
+  a float. **What to do:** run `fsck`. It lists integers stored in float
+  properties, which are still found by either number, and values that now
+  collide. The manual gives the
+  [repair](docs/manual/src/working/schema-and-indexes.md#integers-in-a-float-property).
+  Library: new `PropertyType::stored_form`, `coerce::equal_number`,
+  `keys::equality_key`, `Snapshot::stored_node_keys` and
+  `GraphError::InexactFloat`. Format impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that
@@ -144,6 +161,29 @@ fine.)
   stays below 64 KiB a second, after 30 seconds, is disconnected, and
   `busy` can now answer a request too. **What to do:** collect a slow
   source before importing it over the socket, and retry on `busy`.
+
+- **An error from a `query` on the daemon means that nothing was saved**
+  (ADR-0117). A write that returned a row too large for one frame was saved and
+  then answered with an error; it is now refused before it is saved. For the
+  same reason a request's `id` may take at most 1 KiB, and a merge that stops on
+  more conflicts than one frame can list is answered with a `report` error,
+  where the connection just closed. An advisory over 1 MiB is cut short: one
+  too long for a frame closed the connection too, even after a write was saved.
+  **What to do:** return less from a write,
+  such as the key alone. Library: `Session::run_checked` lets a caller refuse a
+  write's result before it is saved. **Breaking (library):** `QueryError` gains
+  `Refused`.
+
+- **A daemon with idle clients stops at once on SIGTERM.** It waited for each
+  one, up to 30 seconds. A request in progress is still finished. A connection
+  with none in progress is no longer served a last one after the signal.
+
+- **`acetone --graph <NAME> serve` serves the graph it names**, and fails if
+  there is none. The flag was ignored, so a repository with several graphs could
+  not be served at all.
+
+- **The example Python client covers every verb** and sends a document in pieces
+  of 64 KiB, so one larger than a frame works.
 
 - **`serve --socket` refuses a path that holds anything but a socket**, and
   leaves it as it is.
