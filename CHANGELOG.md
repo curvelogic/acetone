@@ -63,7 +63,7 @@ fine.)
   Format impact: none.
 
 - **Breaking: a relationship type cannot be declared with a required property**
-  (acetone-7qw.23, ADR-0120). Nothing ever enforced one. `schema apply`, the
+  (acetone-7qw.23, ADR-0121). Nothing ever enforced one. `schema apply`, the
   daemon's `schema-apply`, an import of a whole-graph export and the library's
   `put_schema` now refuse it. A schema that already has one still reads, and
   `acetone schema` marks it as not enforced. **What to do:** take `required`

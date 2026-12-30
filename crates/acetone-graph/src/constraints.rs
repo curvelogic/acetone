@@ -381,7 +381,7 @@ pub fn check_nodes(
 }
 
 /// Refuse to declare relationship type `name` as `def` if it has a required
-/// property: nothing enforces one on a relationship (ADR-0120).
+/// property: nothing enforces one on a relationship (ADR-0121).
 pub fn check_rel_type_def(name: &str, def: &RelTypeDef) -> Result<(), GraphError> {
     if def.exists().is_empty() {
         return Ok(());

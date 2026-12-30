@@ -396,7 +396,7 @@ impl RelTypeDef {
     /// parallel relationships of this type between the same endpoints
     /// (spec §2); `None` means the discriminator is always the default.
     /// `exists` is for reading what an earlier version stored: a transaction
-    /// refuses to declare a type with any, as nothing enforces them (ADR-0120).
+    /// refuses to declare a type with any, as nothing enforces them (ADR-0121).
     pub fn new(
         discriminator: Option<String>,
         types: BTreeMap<String, PropertyType>,

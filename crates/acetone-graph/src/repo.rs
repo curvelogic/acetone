@@ -3771,7 +3771,7 @@ impl<'r> Transaction<'r> {
     }
 
     /// Insert or replace a schema entry. A relationship type with a required
-    /// property is refused, since nothing enforces one (ADR-0120).
+    /// property is refused, since nothing enforces one (ADR-0121).
     pub fn put_schema(&mut self, entry: &SchemaEntry) -> Result<(), GraphError> {
         if let SchemaEntry::RelType { name, def } = entry {
             crate::constraints::check_rel_type_def(name, def)?;

@@ -310,7 +310,7 @@ are node-only — so they guard the declaration's honesty rather than query
 results, and declared types do not close the shape (ADR-0070).
 
 A relationship type cannot have a required property: nothing enforces one, so
-`schema apply` refuses it (ADR-0120). Earlier versions took it; `acetone schema`
+`schema apply` refuses it (ADR-0121). Earlier versions took it; `acetone schema`
 shows one that is stored as `(not enforced)`, in a note on stderr under
 `--json`. To take it away, apply the definition again without `required`.
 

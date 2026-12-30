@@ -1,4 +1,4 @@
-# ADR-0120: A relationship type cannot require a property
+# ADR-0121: A relationship type cannot require a property
 
 *Status: accepted (Phase 14, `acetone-7qw.23`) · Date: 2026-12-30 · Amends: ADR-0016*
 

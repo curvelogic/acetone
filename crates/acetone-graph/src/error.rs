@@ -550,7 +550,7 @@ pub enum GraphError {
         actual: &'static str,
     },
     /// A declaration gives a relationship type a required property, which
-    /// nothing enforces (ADR-0120).
+    /// nothing enforces (ADR-0121).
     #[error(
         "cannot declare relationship type {name:?} with required properties {properties:?}: \
          acetone does not enforce them on relationships. Leave them out (in a schema \

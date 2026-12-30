@@ -934,7 +934,7 @@ fn the_schema_apply_verb_applies_a_streamed_document() {
 }
 
 /// A relationship type with a required property is refused here as by the CLI
-/// (ADR-0120).
+/// (ADR-0121).
 #[test]
 fn the_schema_apply_verb_refuses_a_required_property_on_a_relationship() {
     let dir = tempfile::tempdir().expect("tempdir");

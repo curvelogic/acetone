@@ -1,6 +1,6 @@
 //! A relationship type with a required property is refused wherever a schema
 //! comes in, and one that an earlier version stored is shown for what it is
-//! (ADR-0120).
+//! (ADR-0121).
 
 #[path = "../../../acetone-graph/tests/common/stored_schema.rs"]
 mod stored_schema;

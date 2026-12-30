@@ -1,5 +1,5 @@
 //! A relationship type cannot be declared with a required property, and one
-//! that an earlier version stored is still read (ADR-0120).
+//! that an earlier version stored is still read (ADR-0121).
 
 #[path = "common/stored_schema.rs"]
 mod stored_schema;
@@ -7,8 +7,11 @@ mod stored_schema;
 use std::collections::BTreeMap;
 
 use acetone_graph::GraphError;
+use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{InitOptions, RenamePolicy, Repository};
+use acetone_graph::{Rechunk, rewrite_history};
 use acetone_model::schema::{RelTypeDef, SchemaEntry};
+use acetone_prolly::ChunkParams;
 use stored_schema::store_schema_as_0_7_0;
 
 fn rel_type(name: &str, required: &[&str]) -> SchemaEntry {
@@ -61,4 +64,38 @@ fn a_stored_one_is_read_renamed_and_can_be_taken_away() {
     tx.put_schema(&rel_type("S", &[])).expect("allowed");
     tx.save().expect("save");
     assert_eq!(entries(&repo), [rel_type("S", &[])]);
+}
+
+/// A stored one comes through a merge, from either branch, and `migrate`.
+#[test]
+fn a_merge_and_a_migration_keep_a_stored_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repository::init(dir.path(), InitOptions::default()).expect("init");
+    let commit = |entry: &SchemaEntry| {
+        store_schema_as_0_7_0(&repo, std::slice::from_ref(entry));
+        let tx = repo.begin_write().expect("begin");
+        tx.commit("as 0.7.0 stored it", &[], None).expect("commit");
+    };
+    commit(&rel_type("BASE", &[]));
+    repo.create_branch("other", None).expect("branch");
+    commit(&rel_type("OURS", &["a"]));
+    repo.checkout_branch("other").expect("checkout");
+    commit(&rel_type("THEIRS", &["b"]));
+    repo.checkout_branch("main").expect("checkout");
+    let merged = repo.merge("other", "merge").expect("merge");
+    assert!(matches!(merged, MergeOutcome::Merged(_)), "{merged:?}");
+    let all = [
+        rel_type("BASE", &[]),
+        rel_type("OURS", &["a"]),
+        rel_type("THEIRS", &["b"]),
+    ];
+    assert_eq!(entries(&repo), all);
+
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let params = ChunkParams::new(512, 10, 8192).expect("params");
+    assert_ne!(snapshot.manifest().chunk_params, params);
+    rewrite_history(&repo, &Rechunk::new(params)).expect("migrate");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    assert_eq!(snapshot.manifest().chunk_params, params);
+    assert_eq!(entries(&repo), all);
 }
