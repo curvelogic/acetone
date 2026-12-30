@@ -5,7 +5,10 @@
 
 mod common;
 
-use acetone_store::{CommitStore, GitStore, Hash, NewCommit, RefStore, Signature, StoreError};
+use acetone_store::{
+    ChunkStore, CommitStore, GitStore, GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore,
+    Signature, StoreError,
+};
 use common::{git, git_stdin, new_store, repo_path};
 
 /// One minimal acetone commit to hang tags off.
@@ -299,4 +302,46 @@ fn create_tag_refuses_a_message_carrying_a_signature_block() {
         store.create_tag("v1", &c, sneaky, &Signature::default()),
         Err(StoreError::SignedTagCreation { name }) if name == "v1"
     ));
+}
+
+/// acetone-rrbj.7: only commits have a short hash, and a tag's stands for the
+/// commit underneath.
+#[test]
+fn a_short_hash_finds_commits_and_what_tags_name() {
+    for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut options = GitStoreOptions::default();
+        options.object_format = format;
+        let store = GitStore::create_with(&dir.path().join("repo"), options).expect("store");
+        let first = commit(&store, "first");
+        let tag = store
+            .create_tag("v1", &first, "release", &Signature::default())
+            .expect("tag");
+        let blob = store.put(b"a chunk").expect("put");
+        // Long enough that nothing else here begins the same way.
+        let short = |hash: &Hash| hash.to_hex()[..13].to_owned();
+        let found = |prefix: &str| store.commits_with_prefix(prefix).expect("look up");
+        assert_eq!(found(&short(&first)), [first]);
+        // From a pack as from a loose object.
+        git(&dir.path().join("repo"), &["repack", "-q", "-a", "-d"]);
+        assert_eq!(found(&short(&first)), [first]);
+        assert_eq!(found(&short(&first).to_uppercase()), [first]);
+        assert_eq!(found(&short(&tag)), [first]);
+        assert_eq!(found(&short(&blob)), []);
+        let full = first.to_hex();
+        assert_eq!(found(&full[..full.len() - 1]), [first]);
+        // Not short hashes, whatever they begin.
+        for other in [
+            "",
+            &full[..3],
+            &full,
+            &format!("{full}0"),
+            &"0".repeat(52),
+            &"0".repeat(200),
+            "main",
+            "12é4",
+        ] {
+            assert_eq!(found(other), [], "{other:?}");
+        }
+    }
 }

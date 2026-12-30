@@ -117,9 +117,10 @@ pub(crate) fn graph_error_kind(error: &GraphError) -> &'static str {
         GraphError::BranchExists { .. } => "branch-exists",
         GraphError::NoCurrentBranch => "no-current-branch",
         GraphError::NoCommits => "no-commits",
-        GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
+        GraphError::AmbiguousRefspec { .. } | GraphError::AmbiguousHash { .. } => "ambiguous-ref",
         GraphError::NothingToCommit => "nothing-to-commit",
         GraphError::BranchHeld { .. } => "branch-held",
+        GraphError::BranchNotMerged { .. } => "branch-not-merged",
         // Not "concurrent-modification": a retry is refused again until the
         // workspace is discarded or its changes are moved to another branch.
         GraphError::BranchMoved { .. } => "branch-moved",

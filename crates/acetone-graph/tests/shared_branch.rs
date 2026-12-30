@@ -282,7 +282,7 @@ fn a_merge_in_progress_is_not_carried_and_its_branch_must_stand_still() {
         .expect("branch");
     assert!(matches!(
         f.wt.checkout_branch("rescue"),
-        Err(GraphError::DirtyWorkspace)
+        Err(GraphError::MergeInProgress)
     ));
     let refused = commit(&f.wt, "done");
     // `discard` and `checkout` refuse during a merge, so neither is advised.
