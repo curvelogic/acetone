@@ -45,8 +45,11 @@ for `gc` to track. Chunks stay loose until `gc`.
   nodes 13.0 s and 1.8 s; a merge where one side changed 60,000 nodes and the
   other added one 15.9 s and 1.2 s; `fsck` with 8,000 chunks missing 1.1 s and
   0.02 s. Reading every node (1.2 s) did not change.
-- Each open handle may hold 32 MiB more. The query memory limit (ADR-0087) does
-  not count it, as it is bounded by itself.
+- Each open handle may hold 32 MiB more, counting each chunk's own bytes and 256
+  more for keeping it. The query memory limit (ADR-0087) does not count it, as it
+  is bounded by itself. `serve` opens a handle for each connection and takes 256
+  at once, so 8 GiB in the worst case. Only the repository's owner can connect,
+  and one query may already hold 4 GiB, so the daemon gets no limit of its own.
 - A chunk damaged on disk after a handle has read it is noticed by the next
   handle, or by `fsck`, not by that one.
 - A merge no longer reads the side it takes, so it no longer notices damage in

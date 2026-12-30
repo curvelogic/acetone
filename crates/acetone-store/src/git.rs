@@ -26,7 +26,9 @@
 //! What reduced trust does *not* do: it cannot stop gix parsing the
 //! repo-local config file itself, and object/ref decoding still runs on
 //! untrusted bytes — which is why every decode path here returns `Result`
-//! and object sizes are checked against a hard cap before materialisation.
+//! and object sizes are checked against a hard cap: from the header, before
+//! materialisation, except for a chunk, whose read is bounded by gix's own
+//! limit for reduced trust (`GitStore::read_blob`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -60,7 +62,7 @@ pub const MAX_SYMREF_DEPTH: usize = 10;
 ///
 /// Prolly chunks target ~4 KiB (spec §3.2) and manifests are small, so any
 /// legitimate acetone object is orders of magnitude below this; a hostile
-/// multi-GiB blob is rejected from its header before allocation. Override
+/// multi-GiB blob is refused before it is allocated. Override
 /// via [`GitStoreOptions::max_chunk_size`] if a deployment needs more.
 pub const DEFAULT_MAX_CHUNK_SIZE: u64 = 64 * 1024 * 1024;
 
@@ -2144,7 +2146,9 @@ impl ChunkStore for GitStore {
         let Some(data) = self.read_blob(hash)? else {
             return Ok(None);
         };
-        let data = Bytes::from(data);
+        // A buffer that gix resolved a delta in has room for the base and the
+        // deltas too, and `Bytes` would keep all of it.
+        let data = Bytes::from(data.into_boxed_slice());
         if let Some(cache) = &self.read_cache {
             cache.borrow_mut().insert(*hash, data.clone());
         }
@@ -3050,5 +3054,62 @@ mod tests {
                 .map_err(|e| StoreError::backend("test", e))
         });
         assert!(found.expect("look up").is_some());
+    }
+
+    /// The buffer a delta is resolved in is several times the size of the
+    /// chunk, and what is kept in memory is counted by the chunk.
+    #[test]
+    fn a_chunk_read_from_a_delta_holds_no_more_than_its_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("r.git")).expect("create");
+        let mut state = 1u64;
+        let mut chunk: Vec<u8> = std::iter::repeat_with(|| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 56) as u8
+        })
+        .take(4096)
+        .collect();
+        let mut hashes = Vec::new();
+        for n in 0..8 {
+            chunk[n * 400] ^= 0xff;
+            hashes.push(store.put(&chunk).expect("put"));
+        }
+        let anchors = store
+            .write_anchor_tree(&hashes)
+            .expect("anchor")
+            .expect("some");
+        store
+            .write_ref("refs/heads/x", None, &Hash::from_oid(anchors.0))
+            .expect("ref");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(store.common_dir())
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).expect("text")
+        };
+        git(&["repack", "-adfq"]);
+        let deltas = git(&[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objecttype) %(deltabase)",
+        ]);
+        let whole = format!("blob {}", "0".repeat(40));
+        assert!(deltas.lines().any(|l| l.starts_with("blob") && l != whole));
+
+        // Keeps nothing, so each chunk returned is the only holder of its bytes.
+        let store = GitStore::open(store.common_dir())
+            .expect("open")
+            .remembering_reads(0);
+        for hash in &hashes {
+            let chunk = store.get(hash).expect("get").expect("stored");
+            let held = chunk.try_into_mut().expect("sole holder").capacity();
+            assert_eq!(held, 4096);
+        }
     }
 }
