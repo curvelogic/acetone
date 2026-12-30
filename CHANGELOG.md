@@ -68,6 +68,15 @@ fine.)
 
 - **`schema apply` reads at most 16 MiB**, as the daemon already did.
 
+- **The daemon refuses a request that it cannot follow to the letter**
+  (acetone-6dzw.1, ADR-0113). An unknown parameter or field, a value of the
+  wrong type, and parameters that contradict each other are now `bad-request`,
+  and nothing runs. They were ignored, so `{"dry_run": "true"}` applied the
+  schema. A refused `import` or `schema-apply` leaves the connection usable,
+  and a frame that is not JSON is answered before the connection closes.
+  **What to do:** send only the names in `docs/protocol.md`, and leave out a
+  parameter instead of sending `null` (only `author` may be `null`).
+
 - **One of the daemon's queries may hold 1 GiB** (ADR-0108), where the command
   line and the library allow 4 GiB, because the daemon runs several at once. A
   `MATCH` that names a small node meets it at some 400,000 matches, and at
