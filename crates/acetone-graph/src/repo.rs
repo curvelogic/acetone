@@ -1888,8 +1888,7 @@ impl Repository {
     pub fn blame(&self, key: &NodeKey) -> Result<Vec<Hash>, GraphError> {
         // Guard the key arity against the label's declared key tuple
         // (acetone-596): probing a composite-key label with a single value
-        // (the CLI's single-column key plumbing) would otherwise silently
-        // find nothing — a wrong answer, not an empty history. An
+        // would otherwise silently find nothing — a wrong answer, not an empty history. An
         // *undeclared* label stays schema-free: raw-plumbing graphs and
         // labels dropped from the current schema still blame by probing.
         let declared = self

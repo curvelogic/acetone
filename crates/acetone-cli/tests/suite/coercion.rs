@@ -258,6 +258,11 @@ fn put_node_refuses_what_import_refuses() {
         &repo,
         &["put-node", "T", "1", "--prop", "s='9223372036854775808'"],
     );
+    let message = refused(&repo, &["put-node", "T", "1", "--prop", "s=007"]);
+    assert!(
+        message.contains("cannot coerce int to string — quote text"),
+        "{message}"
+    );
 }
 
 #[test]

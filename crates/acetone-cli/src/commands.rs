@@ -1170,11 +1170,9 @@ fn key_readings(
             }
         );
     }
-    let coerce = |(value, name): (Value, &String)| match def.types().get(name) {
-        Some(declared) => declared
-            .coerce(value)
-            .with_context(|| format!("key property {}", format_label(name))),
-        None => Ok(value),
+    let coerce = |(value, name): (Value, &String)| {
+        crate::value::typed(value, def.types().get(name).copied())
+            .with_context(|| format!("key property {}", format_label(name)))
     };
     let declared = values
         .into_iter()

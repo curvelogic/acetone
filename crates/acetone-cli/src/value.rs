@@ -1,22 +1,33 @@
 //! Property-value parsing and display for the plumbing commands.
 //!
-//! A `--prop` or key argument is text, as a CSV cell is. If the schema
-//! declares a type for the property, the text is read as that type by the
-//! coercion table import uses (ADR-0101). If it declares none, an argument
-//! that is a whole number is an integer and any other is a string.
+//! A key, `--prop` or `--disc` argument is a Cypher literal, as `--param` is
+//! (ADR-0114). If the schema declares a type for the property, the coercion
+//! table that import uses (ADR-0101) then makes the literal a value of it.
 
 use acetone_core::model::Value;
 use acetone_core::model::schema::PropertyType;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
 /// Read one CLI argument as a Cypher literal, by the grammar of `--param`: a
 /// bare word is an error, never silently a string (ADR-0114). A property
 /// declared as `declared` then makes it a value of its type.
 pub fn read_literal(raw: &str, declared: Option<PropertyType>) -> Result<Value> {
     let value = literal(acetone_core::cypher::parse_literal(raw)?)?;
-    Ok(match declared {
-        Some(ty) => ty.coerce(value)?,
-        None => value,
+    typed(value, declared)
+}
+
+/// `value`, read from an argument, as the type that its property declares.
+pub fn typed(value: Value, declared: Option<PropertyType>) -> Result<Value> {
+    let Some(declared) = declared else {
+        return Ok(value);
+    };
+    let is_text = matches!(value, Value::String(_));
+    declared.coerce(value).map_err(|e| {
+        if declared == PropertyType::String && !is_text {
+            anyhow!("{e} — quote text, even if it is all digits: \"007\"")
+        } else {
+            e.into()
+        }
     })
 }
 
