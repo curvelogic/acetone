@@ -235,6 +235,10 @@ fine.)
 - **Creating many nodes in one statement takes time in proportion to their
   number**, where it grew with the square of it (acetone-yljb.1).
 
+- **Checking a long query with many pattern comprehensions no longer copies
+  every name in scope for each** (acetone-yljb.13). A 789 KB query took 16 s
+  before any limit applied.
+
 - **Breaking (library, `acetone-cypher`):** `Mutation` and
   `MutableGraph::into_log` are gone, as nothing read the log they exposed.
   `MutableGraph::changes` is now `into_changes` and takes the graph; its
