@@ -669,7 +669,9 @@ fn node_key_and_record(
     let mut key_values = Vec::with_capacity(key_names.len());
     for (at, name) in key_names.iter().enumerate() {
         let value = node.properties.get(name).ok_or_else(|| {
-            PersistError::Identity(format!("node {primary:?} is missing key property {name:?}"))
+            PersistError::Identity(format!(
+                "node {primary:?} is missing key property {name:?} (null counts as absent)"
+            ))
         })?;
         let converted = convert_value(value)?;
         // Defensive guard (acetone-7vw): the deferred types (Bytes and the

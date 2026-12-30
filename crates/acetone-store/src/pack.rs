@@ -272,17 +272,54 @@ pub(crate) fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> 
 // Pack writing
 // ---------------------------------------------------------------------------
 
+/// What gix holds at once to read an object packed as a delta: two buffers
+/// for the largest object on the way to it, and every delta on the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Chain {
+    largest: u64,
+    deltas: u64,
+}
+
+impl Chain {
+    fn whole(size: usize) -> Self {
+        Chain {
+            largest: size as u64,
+            deltas: 0,
+        }
+    }
+
+    fn with_delta(self, delta: usize, size: usize) -> Self {
+        Chain {
+            largest: self.largest.max(size as u64),
+            deltas: self.deltas + delta as u64,
+        }
+    }
+
+    fn bytes_to_read(self) -> u64 {
+        self.largest * 2 + self.deltas
+    }
+}
+
+/// An object already written that another may be stored as a delta against.
+#[derive(Clone, Copy)]
+pub(crate) struct Base<'a> {
+    pub oid: ObjectId,
+    pub data: &'a [u8],
+    /// What [`PackWriter::add`] returned for it.
+    pub chain: Chain,
+}
+
 /// One object to be written into a pack.
 pub(crate) struct PackEntry<'a> {
     pub oid: ObjectId,
     pub kind: gix::object::Kind,
     /// Raw (uncompressed, headerless) object data.
     pub data: &'a [u8],
-    /// Chosen delta base (OID and its raw data). The entry is stored as a
-    /// REF_DELTA only if the computed delta both beats the whole object and
-    /// validates (round-trips) against the object bytes; otherwise it is
-    /// stored whole.
-    pub base: Option<(ObjectId, &'a [u8])>,
+    /// Chosen delta base. The entry is stored as a
+    /// REF_DELTA only if the computed delta beats the whole object, can be read
+    /// back within the limit on one read, and validates (round-trips) against
+    /// the object bytes; otherwise it is stored whole.
+    pub base: Option<Base<'a>>,
 }
 
 /// Index information for one written entry.
@@ -357,20 +394,29 @@ const OBJ_REF_DELTA: u8 = 7;
 /// validated delta bytes and base OID, or `None` to store it whole.
 ///
 /// A delta is used only when it (a) is against a different object, (b) beats
-/// the whole object by more than the base reference it costs, and (c)
+/// the whole object by more than the base reference it costs, (c) takes at most
+/// `read_limit` bytes to read back, with the deltas its base needs, and (d)
 /// **round-trips** back to the exact object bytes — the guard that makes
 /// consolidation representation-only whatever the base hint (ADR-0011).
-fn choose_delta(entry: &PackEntry<'_>, hash_len: usize) -> Option<(ObjectId, Vec<u8>)> {
-    let (boid, bdata) = entry.base?;
-    if boid == entry.oid {
+fn choose_delta(
+    entry: &PackEntry<'_>,
+    hash_len: usize,
+    read_limit: u64,
+) -> Option<(ObjectId, Vec<u8>, Chain)> {
+    let base = entry.base?;
+    if base.oid == entry.oid {
         return None; // delta against itself would be a cycle
     }
-    let delta = encode_delta(bdata, entry.data)?;
+    let delta = encode_delta(base.data, entry.data)?;
     if delta.len() + hash_len >= entry.data.len() {
         return None; // whole object is at least as small
     }
-    match apply_delta(bdata, &delta) {
-        Ok(rebuilt) if rebuilt == entry.data => Some((boid, delta)),
+    let chain = base.chain.with_delta(delta.len(), entry.data.len());
+    if chain.bytes_to_read() > read_limit {
+        return None; // no reader of this store could resolve it
+    }
+    match apply_delta(base.data, &delta) {
+        Ok(rebuilt) if rebuilt == entry.data => Some((base.oid, delta, chain)),
         _ => None, // bad base hint: never emit a delta that does not verify
     }
 }
@@ -387,6 +433,7 @@ fn choose_delta(entry: &PackEntry<'_>, hash_len: usize) -> Option<(ObjectId, Vec
 pub(crate) struct PackWriter {
     out: BufWriter<File>,
     hash_kind: Kind,
+    read_limit: u64,
     /// Hash of everything written after the header.
     written: gix::hash::Hasher,
     offset: u64,
@@ -403,8 +450,9 @@ const HEADER_LEN: u64 = 12;
 impl PackWriter {
     /// Start a pack in `file`, which must be empty and open for reading and
     /// writing. `hash_kind` is the repository's object format, sizing object
-    /// ids, base references and the checksum.
-    pub(crate) fn new(file: File, hash_kind: Kind) -> io::Result<Self> {
+    /// ids, base references and the checksum. `read_limit` is how many bytes a
+    /// reader may allocate for one object.
+    pub(crate) fn new(file: File, hash_kind: Kind, read_limit: u64) -> io::Result<Self> {
         let mut out = BufWriter::with_capacity(1 << 20, file);
         out.write_all(b"PACK")?;
         out.write_all(&2u32.to_be_bytes())?;
@@ -412,6 +460,7 @@ impl PackWriter {
         Ok(PackWriter {
             out,
             hash_kind,
+            read_limit,
             written: gix::hash::hasher(hash_kind),
             offset: HEADER_LEN,
             index_entries: Vec::new(),
@@ -422,22 +471,25 @@ impl PackWriter {
 
     /// Add an object: as a REF_DELTA when [`choose_delta`] approves of its
     /// base, else whole. The base must be in the same pack, so that the pack
-    /// is self-contained and needs no thin completion.
-    pub(crate) fn add(&mut self, entry: &PackEntry<'_>) -> io::Result<()> {
+    /// is self-contained and needs no thin completion. Returns what reading it
+    /// takes, for a [`Base`] made of it.
+    pub(crate) fn add(&mut self, entry: &PackEntry<'_>) -> io::Result<Chain> {
         let mut bytes = Vec::new();
-        match choose_delta(entry, self.hash_kind.len_in_bytes()) {
-            Some((base, delta)) => {
+        let chain = match choose_delta(entry, self.hash_kind.len_in_bytes(), self.read_limit) {
+            Some((base, delta, chain)) => {
                 push_obj_header(OBJ_REF_DELTA, delta.len(), &mut bytes);
                 bytes.extend_from_slice(base.as_slice());
                 bytes.extend_from_slice(&zlib(&delta));
                 self.deltas += 1;
+                chain
             }
             None => {
                 push_obj_header(kind_code(entry.kind), entry.data.len(), &mut bytes);
                 bytes.extend_from_slice(&zlib(entry.data));
                 self.whole += 1;
+                Chain::whole(entry.data.len())
             }
-        }
+        };
         self.out.write_all(&bytes)?;
         self.written.update(&bytes);
         self.index_entries.push(IdxEntry {
@@ -446,7 +498,7 @@ impl PackWriter {
             crc32: crc32fast::hash(&bytes),
         });
         self.offset += bytes.len() as u64;
-        Ok(())
+        Ok(chain)
     }
 
     /// Complete the pack and make it durable.
@@ -559,7 +611,7 @@ pub(crate) fn write_pack(
 ) -> PackFile {
     let mut options = File::options();
     let file = options.read(true).write(true).create_new(true).open(path);
-    let mut writer = PackWriter::new(file.expect("create"), hash_kind).expect("start");
+    let mut writer = PackWriter::new(file.expect("create"), hash_kind, u64::MAX).expect("start");
     for entry in entries {
         writer.add(entry).expect("add");
     }
@@ -697,7 +749,11 @@ mod tests {
             oid,
             kind: gix::object::Kind::Blob,
             data,
-            base,
+            base: base.map(|(oid, data)| Base {
+                oid,
+                data,
+                chain: Chain::whole(data.len()),
+            }),
         }
     }
 
@@ -778,7 +834,42 @@ mod tests {
             &target,
             Some((blob_entry(&unrelated, None).oid, &unrelated)),
         );
-        assert!(choose_delta(&entry, Kind::Sha1.len_in_bytes()).is_none());
+        assert!(choose_delta(&entry, Kind::Sha1.len_in_bytes(), u64::MAX).is_none());
+    }
+
+    /// The limit counts the largest object on the chain twice, wherever on it
+    /// that is, and every delta; an object stored whole starts a new chain.
+    #[test]
+    fn a_delta_too_costly_to_read_is_stored_whole() {
+        let mut rng = Rng(0x11417);
+        let long = rand_bytes(&mut rng, 5000);
+        let short = &long[..3000];
+        let mut third = short.to_vec();
+        third.extend_from_slice(&rand_bytes(&mut rng, 100));
+        let len = |base: &[u8], target| encode_delta(base, target).expect("delta").len() as u64;
+        let (one, two) = (len(&long, short), len(short, &third));
+
+        let run = |read_limit| {
+            let file = tempfile::tempfile().expect("file");
+            let mut pack = PackWriter::new(file, Kind::Sha1, read_limit).expect("start");
+            let mut before: Option<Base<'_>> = None;
+            for data in [&long[..], short, &third] {
+                let mut entry = blob_entry(data, None);
+                entry.base = before;
+                let chain = pack.add(&entry).expect("add");
+                before = Some(Base {
+                    oid: entry.oid,
+                    data,
+                    chain,
+                });
+            }
+            (pack.deltas, before.expect("last").chain.bytes_to_read())
+        };
+        let needed = 2 * 5000 + one + two;
+        assert_eq!(run(needed), (2, needed));
+        assert_eq!(run(needed - 1), (1, 2 * 3100));
+        // The second is whole, so the third needs less than it did.
+        assert_eq!(run(2 * 5000 + one - 1), (1, 2 * 3100 + two));
     }
 
     /// The originals are deleted once the pack is installed, so a pack that
@@ -792,7 +883,7 @@ mod tests {
             let mut options = File::options();
             options.read(true).write(true).create(true).truncate(true);
             let file = options.open(&path).expect("open");
-            let mut writer = PackWriter::new(file, Kind::Sha1).expect("start");
+            let mut writer = PackWriter::new(file, Kind::Sha1, u64::MAX).expect("start");
             let entry = PackEntry {
                 oid: hash_bytes(Kind::Sha1, data),
                 kind: gix::object::Kind::Blob,

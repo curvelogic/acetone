@@ -1179,3 +1179,106 @@ fn a_ref_to_a_blob_is_no_obstacle() {
         assert!(store.get(&blob).expect("get").is_some());
     }
 }
+
+/// An object between gix's allocation limit for an untrusted repository
+/// (16 MiB) and the store's cap, and a smaller one whose delta needs more than
+/// that limit to resolve (acetone-yljb.17).
+#[test]
+fn what_the_store_accepts_it_reads_back_however_large() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let noise = |size: usize| -> Vec<u8> {
+        let mut rng = Rng(size as u64);
+        std::iter::repeat_with(|| rng.next().to_le_bytes())
+            .take(size / 8)
+            .flatten()
+            .collect()
+    };
+    let old = noise(9 << 20);
+    let mut new = old.clone();
+    new[4 << 20] ^= 0xff;
+    let stored: Vec<(Hash, Vec<u8>)> = [noise(17 << 20), old, new]
+        .into_iter()
+        .map(|data| (store.put(&data).expect("put"), data))
+        .collect();
+    store
+        .record_base_hints(&[(stored[2].0, stored[1].0)])
+        .expect("record hints");
+    let anchors: Vec<Hash> = stored.iter().map(|(hash, _)| *hash).collect();
+    let mut commit = NewCommit::new(b"large\n", "history\n", "large");
+    commit.anchors = &anchors;
+    let commit = store.create_commit(&commit).expect("commit");
+    store
+        .write_ref("refs/heads/main", None, &commit)
+        .expect("write ref");
+
+    // Which of the three did not read back, and why.
+    let unread = || -> Vec<(usize, String)> {
+        let store = GitStore::open(&repo).expect("open");
+        let read = stored.iter().map(|(hash, data)| match store.get(hash) {
+            Ok(Some(read)) if read[..] == data[..] => None,
+            Ok(_) => Some("missing or different".to_owned()),
+            Err(e) => Some(e.to_string()),
+        });
+        read.enumerate()
+            .filter_map(|(at, why)| Some((at, why?)))
+            .collect()
+    };
+    let loose = unread();
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!(stats.deltas, 1, "{stats:?}");
+    assert_eq!((loose, unread()), (Vec::new(), Vec::new()));
+}
+
+/// Versions of one value, each mostly rewritten, so that a full chain of deltas
+/// needs more than the store may allocate to read its end (acetone-yljb.17).
+#[test]
+fn a_chain_too_costly_to_read_is_never_packed() {
+    let (dir, _) = new_store();
+    let mut options = GitStoreOptions::default();
+    // 8 times this is less than 16 MiB, which is always allowed.
+    options.max_chunk_size = 1 << 20;
+    let open = || GitStore::open_with(&repo_path(&dir), options.clone()).expect("open");
+    let store = open();
+    let mut rng = Rng(17);
+    let mut data = vec![0u8; 1 << 20];
+    let mut versions: Vec<(Hash, Vec<u8>)> = Vec::new();
+    for at in 0..18 {
+        // All but the first or the last eighth, in turn.
+        let kept = data.len() / 8;
+        let range = if at % 2 == 0 {
+            kept..1 << 20
+        } else {
+            0..7 * kept
+        };
+        for bytes in data[range].chunks_mut(8) {
+            bytes.copy_from_slice(&rng.next().to_le_bytes());
+        }
+        let hash = store.put(&data).expect("put");
+        if let Some((before, _)) = versions.last() {
+            store.record_base_hints(&[(hash, *before)]).expect("hints");
+        }
+        versions.push((hash, data.clone()));
+    }
+    let anchors: Vec<Hash> = versions.iter().map(|(hash, _)| *hash).collect();
+    let mut commit = NewCommit::new(b"large\n", "history\n", "large");
+    commit.anchors = &anchors;
+    let commit = store.create_commit(&commit).expect("commit");
+    store
+        .write_ref("refs/heads/main", None, &commit)
+        .expect("write ref");
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    let store = open();
+    for (at, (hash, data)) in versions.iter().enumerate() {
+        let read = store
+            .get(hash)
+            .unwrap_or_else(|e| panic!("version {at}: {e}"));
+        assert!(read.as_deref() == Some(&data[..]), "version {at}");
+    }
+    // Two chains, where every version but the first could have been a delta.
+    assert_eq!(stats.deltas, 16, "{stats:?}");
+}

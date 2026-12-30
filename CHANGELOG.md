@@ -65,7 +65,8 @@ fine.)
 - **Breaking: null is no value** (acetone-h7j3, ADR-0061, ADR-0112). `CREATE`,
   `MERGE`, import and the library's `put_node` and `put_edge` now leave out a
   property given as null, as `SET` did; they used to store the null. `REQUIRE`
-  takes only a value, and two nulls no longer collide under `UNIQUE`. A null
+  takes only a value, and two nulls no longer collide under `UNIQUE`. The rest
+  of the statement sees the property as absent, in `keys()` for example. A null
   already stored reads as absent, in queries and exports too, and goes when its
   node or relationship is next written. **What to do:** run `fsck`: it names
   the nodes that have null for a required property. Give each a value. The first
@@ -641,7 +642,8 @@ fine.)
   relationship at a deleted node are now errors that say so. So are
   `startNode()` and `endNode()` when that end is deleted; they gave null.
   `RETURN n` still gives the node as it was, and `type(r)` still works. An
-  older version of the node, read with `AT`, can still be read. **What to do:** take what you need with `WITH` before the `DELETE`.
+  older version of the node, read with `AT`, can still be read. **What to do:**
+  take what you need with `WITH` before the `DELETE`.
 
 - **`DELETE` of something that is never a node, relationship or path is
   refused before the query runs** (acetone-2w0): a label (`DELETE n:Person`),
@@ -667,8 +669,9 @@ fine.)
   too, so restoring several properties from an older version in more than one
   clause lost all but the first. A write to a relationship through its older
   version keeps what has changed since; it put the older properties back.
-  Library: `EntityId` has `from_bytes` and `bytes()` in place of its public
-  field.
+  **Breaking in the library:** `EntityId` no longer has a public field.
+  **What to do:** make one with `EntityId::from_bytes` and read it with
+  `bytes()`.
 
 - **Breaking: a write during a merge resolves only the properties it
   names** (ADR-0088). When a merge conflicted on two properties of one node or
@@ -795,6 +798,18 @@ fine.)
   and `fsck` now share one check that a chunk lies where the tree says, so a
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
+
+- **A value over 16 MiB can be read back** (acetone-yljb.17). A node or
+  relationship may take up to 64 MiB, but one over 16 MiB was saved and then
+  stopped every query, `fsck` and `gc` that read it ("the object exceeds the
+  configured allocation limit"); so did one over about 8 MiB that `gc` had
+  packed against an earlier version of itself. Both can be read now, in
+  repositories that already hold them too. The exception is a value of many
+  megabytes that an earlier `gc` packed as one of a long run of versions, each
+  mostly rewritten: where reading it would take over 512 MiB it is still refused
+  ("Entry too large to fit in memory"), and git can still read it. `gc` no longer
+  packs values so. Reading a large value can take up to 512 MiB of memory.
+  Format impact: none.
 
 - **A conflict on a relationship shows its three values** (acetone-6jxh).
   `base`, `ours` and `theirs` were null for a relationship's property in

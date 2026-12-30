@@ -148,6 +148,14 @@ fn name_properties<'k>(
     bytes.saturating_mul(4)
 }
 
+/// Relationships of the base, by start node and type and then by id.
+#[derive(Default)]
+struct PresentRels {
+    rels: HashMap<(EntityId, String), HashMap<EntityId, RelValue>>,
+    /// Estimated bytes of the above.
+    bytes: u64,
+}
+
 /// A read-only base graph plus an overlay of pending creates. Reads merge
 /// the two; writes go to the overlay.
 ///
@@ -170,6 +178,8 @@ pub struct MutableGraph<'a> {
     /// consult these first.
     node_overrides: HashMap<EntityId, NodeValue>,
     rel_overrides: HashMap<EntityId, RelValue>,
+    /// See [`Self::base_rel`].
+    present_rels: RefCell<PresentRels>,
     /// Entities deleted this query. All reads exclude them, so a deleted
     /// node/relationship is invisible to later clauses. Deleted
     /// relationships keep their value so persistence can rebuild the edge
@@ -199,6 +209,7 @@ impl<'a> MutableGraph<'a> {
             changed: RefCell::default(),
             node_overrides: HashMap::new(),
             rel_overrides: HashMap::new(),
+            present_rels: RefCell::default(),
             deleted_nodes: HashSet::new(),
             deleted_rels: HashMap::new(),
             bytes: 0,
@@ -225,12 +236,14 @@ impl<'a> MutableGraph<'a> {
     }
 
     /// Create a node with `labels` and `properties`; returns the new node
-    /// value (its identity is freshly synthesised for this query).
+    /// value (its identity is freshly synthesised for this query). A null
+    /// leaves its property out, as `SET` does (ADR-0112).
     pub fn create_node(
         &mut self,
         labels: Vec<String>,
-        properties: BTreeMap<String, Value>,
+        mut properties: BTreeMap<String, Value>,
     ) -> NodeValue {
+        properties.retain(|_, value| !value.is_null());
         let node = NodeValue {
             id: self.fresh_id(),
             labels,
@@ -248,14 +261,16 @@ impl<'a> MutableGraph<'a> {
         node
     }
 
-    /// Create a relationship of `rel_type` from `start` to `end`.
+    /// Create a relationship of `rel_type` from `start` to `end`. A null leaves
+    /// its property out.
     pub fn create_rel(
         &mut self,
         start: EntityId,
         rel_type: String,
         end: EntityId,
-        properties: BTreeMap<String, Value>,
+        mut properties: BTreeMap<String, Value>,
     ) -> RelValue {
+        properties.retain(|_, value| !value.is_null());
         let rel = RelValue {
             id: self.fresh_id(),
             rel_type,
@@ -317,16 +332,28 @@ impl<'a> MutableGraph<'a> {
         })
     }
 
+    /// The base's present value of a relationship read from an older version.
+    /// All those of its type from its start are read at once and kept, so that
+    /// writing through every relationship of a hub reads the hub once.
     fn base_rel(&self, rel: &RelValue) -> Option<RelValue> {
-        self.base
-            .expand(
-                &rel.start,
-                Direction::Out,
-                std::slice::from_ref(&rel.rel_type),
-            )
-            .into_iter()
-            .map(|(now, _)| now)
-            .find(|now| now.id == rel.id)
+        let from = (rel.start.clone(), rel.rel_type.clone());
+        let present = &mut *self.present_rels.borrow_mut();
+        let rels = present.rels.entry(from).or_insert_with(|| {
+            let types = std::slice::from_ref(&rel.rel_type);
+            let rels: HashMap<_, _> = self
+                .base
+                .expand(&rel.start, Direction::Out, types)
+                .into_iter()
+                .map(|(rel, _)| (rel.id.clone(), rel))
+                .collect();
+            let held = |rel: &RelValue| rel.held_bytes().saturating_add(ENTRY_BYTES);
+            present.bytes = rels.values().map(held).fold(
+                present.bytes.saturating_add(ENTRY_BYTES),
+                u64::saturating_add,
+            );
+            rels
+        });
+        rels.get(&rel.id).cloned()
     }
 
     /// Whether `value` is a node or relationship the query has deleted.
@@ -353,6 +380,7 @@ impl<'a> MutableGraph<'a> {
     pub(crate) fn held_bytes(&self) -> u64 {
         self.bytes
             .saturating_add(self.changed.borrow().held_bytes())
+            .saturating_add(self.present_rels.borrow().bytes)
     }
 
     fn store_node(&mut self, node: NodeValue) {
@@ -905,6 +933,66 @@ impl GraphSource for MutableGraph<'_> {
 mod tests {
     use super::*;
     use crate::exec::source::{EmptyGraph, MemoryGraph};
+
+    /// Counts the expansions it is asked for.
+    struct CountsExpands(MemoryGraph, std::cell::Cell<usize>);
+
+    impl GraphSource for CountsExpands {
+        fn all_nodes(&self) -> Vec<NodeValue> {
+            self.0.all_nodes()
+        }
+
+        fn expand(
+            &self,
+            node: &EntityId,
+            direction: Direction,
+            types: &[String],
+        ) -> Vec<(RelValue, NodeValue)> {
+            self.1.set(self.1.get() + 1);
+            self.0.expand(node, direction, types)
+        }
+
+        fn node(&self, id: &EntityId) -> Option<NodeValue> {
+            self.0.node(id)
+        }
+    }
+
+    #[test]
+    fn writing_through_the_older_relationships_of_a_hub_reads_it_once() {
+        let mut base = MemoryGraph::new();
+        let hub = base.add_node(["A"], BTreeMap::new());
+        for _ in 0..20 {
+            let end = base.add_node(["A"], BTreeMap::new());
+            let now = BTreeMap::from([("v".to_owned(), Value::Int(2))]);
+            base.add_rel(&hub, "R", &end, now);
+        }
+        let older: Vec<RelValue> = base
+            .expand(&hub, Direction::Out, &[])
+            .into_iter()
+            .map(|(rel, _)| RelValue {
+                id: rel.id.older(),
+                properties: BTreeMap::from([("v".to_owned(), Value::Int(1))]),
+                ..rel
+            })
+            .collect();
+        let base = CountsExpands(base, 0.into());
+        let mut graph = MutableGraph::new(&base);
+        let before = graph.held_bytes();
+        for rel in &older {
+            assert!(matches!(
+                graph.current_rel(rel).properties["v"],
+                Value::Int(2)
+            ));
+        }
+        assert_eq!(base.1.get(), 1);
+        // What is kept counts against the memory limit.
+        let held: u64 = older.iter().map(RelValue::held_bytes).sum();
+        assert!(graph.held_bytes() - before >= held);
+        for rel in &older {
+            graph.set_rel_property(rel, "x".into(), Some(Value::Int(1)));
+        }
+        assert_eq!(base.1.get(), 1);
+    }
 
     #[test]
     fn overlay_ids_cannot_collide_with_storage_keys() {
