@@ -36,7 +36,7 @@
 //! [`string_probe_is_exact`]. Until ADR-0066 made a declared type a checked
 //! constraint there was nothing for a key pin to trust, so every string key
 //! pin declined and a primary-key point lookup cost a full scan. A lookup that
-//! finds nothing answers empty (ADR-0116), so the rule guards that too.
+//! finds nothing answers empty (ADR-0120), so the rule guards that too.
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};

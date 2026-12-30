@@ -311,7 +311,7 @@ fine.)
   now comes after the others. Library: new `Snapshot::nodes_bearing`,
   `Snapshot::nodes_of_label` and `NodeRecord::decode_secondary_labels`.
 
-- **Looking up a key that no node has no longer scans the label** (ADR-0116,
+- **Looking up a key that no node has no longer scans the label** (ADR-0120,
   acetone-yljb.7). On 200,000 nodes one such lookup took 0.52 s and now takes
   0.15 s, and 20 in one query took 2.1 s and now take the same 0.15 s; 200
   passed the scan limit. A `MERGE` of a new key gains too. Library:
@@ -319,7 +319,7 @@ fine.)
   has; new `GraphSource::has_key`, with a default.
 
 - **`AT` no longer misses rows where a label's key has since changed**
-  (ADR-0116). It looked up values of today's key property among the older
+  (ADR-0120). It looked up values of today's key property among the older
   version's keys.
 
 - **A statement that writes to a label with an unindexed `UNIQUE` property

@@ -538,7 +538,7 @@ impl GraphSource for GraphSnapshot {
     fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {
         // `by_key` holds the values that the filter compares, for every node
         // that bears the label, so when every probe misses a scan would find
-        // nothing either (ADR-0116). A node it leaves out has a null, NaN or
+        // nothing either (ADR-0120). A node it leaves out has a null, NaN or
         // unstorable key value, which equals no pin that has probes.
         if self.key_names.get(label)?.len() != key_values.len() {
             return None;

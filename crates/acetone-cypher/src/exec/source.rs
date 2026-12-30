@@ -80,7 +80,7 @@ pub trait GraphSource {
     /// `Float(1.0)`, distinct identities). `None` means this source
     /// cannot serve the seek — fall back to a label scan. An empty `Some`
     /// says that no node of `label` has the key, so a source may give it only
-    /// when a scan would find nothing either (ADR-0116).
+    /// when a scan would find nothing either (ADR-0120).
     fn nodes_by_key(&self, _label: &str, _key_values: &[Value]) -> Option<Vec<NodeValue>> {
         None
     }

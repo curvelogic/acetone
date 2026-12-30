@@ -1,4 +1,4 @@
-# ADR-0116: A key that no node has
+# ADR-0120: A key that no node has
 
 *Status: accepted (Phase 14, `acetone-yljb.7`) · Date: 2026-12-30 · Amends: ADR-0100*
 
@@ -22,9 +22,10 @@ version may have written some, and ADR-0094 has such a graph read as before.
    empty `Some`.
 2. **It still gives no answer, and the label is scanned**, where:
    - a value cannot be looked up: a whole float at or beyond 2^53, a null, a
-     NaN, or a string for a key property with no declared type. (In memory, a
-     null or a NaN gives an empty answer, a list gives none, and any string
-     can be looked up.)
+     NaN, a date, time or byte string read from an earlier row, or a string
+     for a key property not declared a string, integer, float or boolean. (In
+     memory, a null or a NaN gives an empty answer, a list gives none, and any
+     string can be looked up.)
    - some node bears the label as a secondary one. A lookup reads the keys of
      the nodes whose primary label it is, and `import --labels` can write a
      node that has another;
