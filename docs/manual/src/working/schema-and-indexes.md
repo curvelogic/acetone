@@ -42,7 +42,7 @@ error, not an update:
 
 ```console
 $ acetone query 'CREATE (:Host {name: "db1", region: "eu-west", os: "linux"})'
-error: CREATE of "Host" ["db1"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
+error: line 1, column 8: CREATE of "Host" ["db1"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
 ```
 
 `SET` and `REMOVE` must never touch key properties — a node cannot quietly
@@ -166,21 +166,22 @@ The constraints are enforced **at write time**. A missing required property:
 
 ```console
 $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mac: "02:42:0a:00:00:02"})'
-error: node "Interface" ["db1", "eth1"] is missing required property "mtu"
+error: line 1, column 8: node "Interface" ["db1", "eth1"] is missing required property "mtu"
 ```
 
 Null is no value, so `mtu: null` is refused with the same words. Setting a
-property to null leaves it out, in `CREATE`, `MERGE` and `SET` and in an
-import, and nodes without a unique property never collide on it. Versions up to
-0.7.0 could store a null, and counted it as a value here. Such a null reads as
-absent; `declare-label --require` names the nodes that have one, and `fsck` those
-that lack what their label requires. Write a value to repair them.
+property to null leaves it out, in `CREATE` and `SET` and in an import (a
+`MERGE` refuses to look for one), and nodes without a unique property never
+collide on it. Versions up to 0.7.0 could store a null, and counted it as a
+value here. Such a null reads as absent; `declare-label --require` names the
+nodes that have one, and `fsck` those that lack what their label requires.
+Write a value to repair them.
 
 A duplicated unique property:
 
 ```console
 $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mtu: 1500, mac: "02:42:0a:00:00:01"})'
-error: UNIQUE constraint on "Interface"."mac" violated: value already used by another node
+error: line 1, column 8: UNIQUE constraint on "Interface"."mac" violated: value already used by another node
 ```
 
 And done properly, both pass. Note the composite key working: a second
@@ -247,7 +248,7 @@ that lost its quoting rules — is refused rather than stored:
 
 ```console
 $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mtu: "9000", mac: "02:42:0a:00:00:02"})'
-error: property "mtu" of "Interface" ["db1", "eth1"] is declared int but the value written is of type string. A declared type is enforced (ADR-0066) because index seeks rely on it: a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type int, or redeclare the property's type.
+error: line 1, column 8: property "mtu" of "Interface" ["db1", "eth1"] is declared int but the value written is of type string. A declared type is enforced (ADR-0066) because index seeks rely on it: a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type int, or redeclare the property's type.
 ```
 
 A property that is absent, which null means too, satisfies any declared type —

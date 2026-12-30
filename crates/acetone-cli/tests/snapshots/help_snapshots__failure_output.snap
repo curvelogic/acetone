@@ -25,7 +25,7 @@ For more information, try '--help'.
 ### missing-colon-label
 argv:   acetone query CREATE (Topic {name: 'First'});
 status: 1
-stderr: error: cannot persist: this node has no labels — in Cypher a label is written with a colon, e.g. `(:Topic {…})`; a bare name like `(Topic {…})` is a variable, not a label
+stderr: error: line 1, column 8: cannot persist: this node has no labels — in Cypher a label is written with a colon, e.g. `(:Topic {…})`; a bare name like `(Topic {…})` is a variable, not a label
 
 ### schema-not-declared
 argv:   acetone query CREATE (:Widget {sku: 'a'});
@@ -55,12 +55,12 @@ stderr: error: line 1, column 28: unknown relationship type "NOPE" — declare i
 ### duplicate-key
 argv:   acetone query CREATE (:Topic {name: 'x'});
 status: 1
-stderr: error: CREATE of "Topic" ["x"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
+stderr: error: line 1, column 8: CREATE of "Topic" ["x"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
 
 ### duplicate-key-in-statement
 argv:   acetone query CREATE (:Topic {name: 'y'}) CREATE (:Topic {name: 'y'});
 status: 1
-stderr: error: CREATE creates the node "Topic" ["y"] twice in the same statement; each CREATE makes a new node and identity must be unique
+stderr: error: line 1, column 36: CREATE creates the node "Topic" ["y"] twice in the same statement; each CREATE makes a new node and identity must be unique
 
 ### get-node-not-found
 argv:   acetone get-node Topic 'missing'
@@ -95,4 +95,4 @@ stderr: error: line 1, column 32: invalid argument: SKIP/LIMIT needs a non-negat
 ### labelled-no-key
 argv:   acetone query CREATE (:Solo {x: 1});
 status: 1
-stderr: error: cannot persist: none of the labels ["Solo"] declares a key, so this node has no identity (Invariant #3) — declare one first, e.g. `acetone declare-label "Solo" --key <property>`
+stderr: error: line 1, column 8: cannot persist: none of the labels ["Solo"] declares a key, so this node has no identity (Invariant #3) — declare one first, e.g. `acetone declare-label "Solo" --key <property>`

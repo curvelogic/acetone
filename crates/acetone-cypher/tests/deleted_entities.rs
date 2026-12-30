@@ -259,11 +259,9 @@ fn a_write_through_an_older_version_keeps_what_changed_since() {
     assert_eq!(cells(&repo, query), [["6", "1", "8", "1"]]);
     let query = "MATCH (n:P {id: 1})-[r:R]->() RETURN n.v, r.w";
     assert_eq!(cells(&repo, query), [["6", "8"]]);
-    // One that is gone by now is made again, and is then as it is now.
-    run(&repo, "MATCH ()-[r:R]->() DELETE r");
     let query = "MATCH ()-[s:R]->() AT 'HEAD' WITH s, s AS t SET s.x = 1 SET t.y = 2 \
                  RETURN s.w, s.x, s.y";
-    assert_eq!(cells(&repo, query), [["7", "1", "2"]]);
+    assert_eq!(cells(&repo, query), [["8", "1", "2"]]);
 }
 
 #[test]

@@ -542,6 +542,15 @@ $ acetone query "MATCH (s:Service {name: \"identity\"}) AT 'bump-identity' RETUR
 1 row
 ```
 
+A query reads only what it needs of the version it names, and every `AT` in one
+query may name another. The labels and relationship types in the query must be
+declared in the schema you have now: for a label that only the older version
+declares, use `--at`.
+
+What `AT` gives you can be written to while the workspace still has it. `SET`,
+`REMOVE`, or a new relationship at a node that the workspace has since lost is an
+error; to bring a node back, `CREATE` it again.
+
 Write it bare and the parser tells you exactly what it wants — the same
 message appears for an unquoted commit hash:
 

@@ -203,9 +203,13 @@ fn a_change_keeps_the_key_an_earlier_version_stored() {
 #[test]
 fn a_node_whose_key_no_float_equals_can_still_be_written() {
     let (_dir, repo) = repo(false, false);
-    run(&repo, "CREATE (:P {id: 9007199254740993})").expect("create");
+    run(
+        &repo,
+        "CREATE (n:P {id: 9007199254740993})-[:BY {by: 9007199254740993}]->(n)",
+    )
+    .expect("create");
     declare(&repo, true, false);
-    run(&repo, "MATCH (n:P) SET n.y = 1").expect("set");
+    run(&repo, "MATCH (n:P)-[r:BY]->(n) SET n.y = 1, r.note = 1").expect("set");
     assert_eq!(ids(&repo), [Value::Int(9_007_199_254_740_993)]);
     for query in [
         "CREATE (:P {id: 9007199254740995})",

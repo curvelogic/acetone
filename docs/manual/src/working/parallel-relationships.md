@@ -81,7 +81,7 @@ Two relationships now join `web` to `api`, one per source. The rules are:
   ```console
   $ acetone query "MATCH (a:Service {name: 'web'}), (b:Service {name: 'api'})
                    CREATE (a)-[:DEPENDS_ON {source: 'scanner'}]->(b)"
-  error: cannot add the DEPENDS_ON relationship "Service" ["web"] -> "Service" ["api"]: it conflicts with an existing relationship with the same identity (source, type, target, discriminator — spec §2) — …
+  error: line 2, column 28: cannot add the DEPENDS_ON relationship "Service" ["web"] -> "Service" ["api"]: it conflicts with an existing relationship with the same identity (source, type, target, discriminator — spec §2) — …
   ```
 
 - **The value is mandatory.** A `CREATE` that omits the discriminator, or
@@ -90,7 +90,7 @@ Two relationships now join `web` to `api`, one per source. The rules are:
   ```console
   $ acetone query "MATCH (a:Service {name: 'web'}), (b:Service {name: 'api'})
                    CREATE (a)-[:DEPENDS_ON]->(b)"
-  error: cannot persist: relationship type "DEPENDS_ON" declares discriminator property "source": a created relationship must supply it (null counts as absent: it must supply a non-null value)
+  error: line 2, column 28: cannot persist: relationship type "DEPENDS_ON" declares discriminator property "source": a created relationship must supply it (null counts as absent: it must supply a non-null value)
   ```
 
 `MERGE` matches on the discriminator when you give it, so it is the
@@ -147,7 +147,7 @@ is:
 $ acetone query "MATCH ()-[r:DEPENDS_ON {source: 'manifest'}]->() SET r.seen = '2026-11-02'"
 1 property set
 $ acetone query "MATCH ()-[r:DEPENDS_ON {source: 'scanner'}]->() SET r.source = 'probe'"
-error: cannot persist: cannot modify or remove discriminator property "source" of a "DEPENDS_ON" relationship (relationship identity is immutable — delete and re-create it instead)
+error: line 1, column 53: cannot persist: cannot modify or remove discriminator property "source" of a "DEPENDS_ON" relationship (relationship identity is immutable — delete and re-create it instead)
 ```
 
 To "rename" a source, delete the relationship and create it again with the

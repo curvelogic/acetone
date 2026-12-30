@@ -18,34 +18,42 @@ error:  line 1, column 31: invalid argument: SKIP/LIMIT needs a non-negative int
 input:  MATCH (h:Host) DELETE h
 error:  line 1, column 23: invalid argument: cannot delete a node with relationships; use DETACH DELETE
 
+### run/merge-null
+input:  MERGE (:Host {hostname: 'c', os: null})
+error:  line 1, column 7: MERGE cannot look for a null, and property "os" is null: leave it out of the pattern, and give it a value with ON CREATE SET if it may have one
+
+### run/map-property
+input:  CREATE (h:Host {hostname: 'c'}) SET h.tags = [{a: 1}]
+error:  line 1, column 37: type error: property "tags" cannot hold a list that holds a map
+
 ### run/procedure-failure
 input:  MATCH (h:Host) CALL acetone.log('no-such-ref') YIELD commit RETURN commit
 error:  line 1, column 21: invalid argument: cannot resolve "no-such-ref" to a tag, branch, ref or commit
 
 ### save/duplicate-key
 input:  CREATE (:Host {hostname: 'a'})
-error:  CREATE of "Host" ["a"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
+error:  line 1, column 8: CREATE of "Host" ["a"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
 
 ### save/duplicate-key-in-statement
 input:  CREATE (:Host {hostname: 'c'}) CREATE (:Host {hostname: 'c'})
-error:  CREATE creates the node "Host" ["c"] twice in the same statement; each CREATE makes a new node and identity must be unique
+error:  line 1, column 39: CREATE creates the node "Host" ["c"] twice in the same statement; each CREATE makes a new node and identity must be unique
 
 ### save/missing-key
 input:  CREATE (:Host {os: 'x'})
-error:  cannot persist: node "Host" is missing key property "hostname" (null counts as absent)
+error:  line 1, column 8: cannot persist: node "Host" is missing key property "hostname" (null counts as absent)
 
 ### save/no-label
 input:  CREATE (n {hostname: 'c'})
-error:  cannot persist: this node has no labels — in Cypher a label is written with a colon, e.g. `(:Topic {…})`; a bare name like `(Topic {…})` is a variable, not a label
+error:  line 1, column 8: cannot persist: this node has no labels — in Cypher a label is written with a colon, e.g. `(:Topic {…})`; a bare name like `(Topic {…})` is a variable, not a label
 
 ### save/key-changed
 input:  MATCH (n) SET n.hostname = 'z'
-error:  SET must not change the key property of "Host" (node identity is immutable; a key change is a delete-plus-create — see rekey)
+error:  line 1, column 15: SET must not change the key property of "Host" (node identity is immutable; a key change is a delete-plus-create — see rekey)
 
 ### save/wrong-type
 input:  CREATE (:Host {hostname: 1})
-error:  property "hostname" of "Host" [1] is declared string but the value written is of type int. A declared type is enforced (ADR-0066) because seeks rely on it — index seeks and primary-key lookups alike — and a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type string, or redeclare the property's type.
+error:  line 1, column 8: property "hostname" of "Host" [1] is declared string but the value written is of type int. A declared type is enforced (ADR-0066) because seeks rely on it — index seeks and primary-key lookups alike — and a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type string, or redeclare the property's type.
 
 ### save/duplicate-relationship
 input:  MATCH (a {hostname: 'a'}), (b {hostname: 'b'}) CREATE (a)-[:RUNS]->(b)
-error:  cannot add the RUNS relationship "Host" ["a"] -> "Host" ["b"]: it conflicts with an existing relationship with the same identity (source, type, target, discriminator — spec §2) — modify the existing relationship with SET, delete it first, or give this one a different discriminator value (a type without a declared discriminator property can declare one to permit parallel relationships)
+error:  line 1, column 58: cannot add the RUNS relationship "Host" ["a"] -> "Host" ["b"]: it conflicts with an existing relationship with the same identity (source, type, target, discriminator — spec §2) — modify the existing relationship with SET, delete it first, or give this one a different discriminator value (a type without a declared discriminator property can declare one to permit parallel relationships)

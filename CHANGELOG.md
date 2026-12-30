@@ -660,6 +660,52 @@ fine.)
   field, `properties_removed`; new `ExecError::DeletedEntity`,
   `BindError::DeleteOfLabel` and `DeleteOfValue`.
 
+- **Breaking: `MERGE` refuses a null in its pattern** (acetone-ujss.8,
+  ADR-0127), as openCypher does. `MERGE (:P {id: 3, num: null})` made a node
+  that the same `MERGE` could not find, so a second run failed. The error names
+  the property, and nothing is saved. **What to do:** leave the property out of
+  the pattern and set it: `MERGE (n:P {id: 3}) ON CREATE SET n.num = $num`.
+  There a null still leaves it out. Library: new `ExecError::MergeOnNull`.
+  Format impact: none.
+
+- **Breaking: a write to something that only another version has is refused**
+  (acetone-ujss.9, ADR-0127). `MATCH … AT` and `acetone.diff` can give a query a
+  node or relationship that the workspace has since lost. `SET` and `REMOVE` on
+  such a node did nothing, and on a relationship brought it back. Both are now
+  errors that name it, as is creating a relationship at such a node. `DELETE`
+  of one does nothing, and is no longer counted. **What to do:** `CREATE` it
+  again if you want it back, or `MATCH` it in the workspace as well to write
+  only to what is there. Library: new `ExecError::AbsentEntity`;
+  `MutableGraph::current_rel`, `set_rel_property` and `set_rel_properties`
+  return an `Option`. Format impact: none.
+
+- **An error found while a query is saved says where the query wrote it**
+  (acetone-ujss.7, ADR-0127): `line 1, column 8: cannot persist: …`, as other
+  query errors do. An integer that a `float` property cannot hold gets a
+  position too, and the daemon now gives its kind as `persist`, not `graph`.
+  **Breaking (library):** `QueryError::Persist` holds the new `SaveError`, with
+  the `PersistError` in its `error` and the place in its `span`. A
+  `PersistError` no longer turns into a `QueryError` by itself: after
+  `persist_changes`, write `.map_err(SaveError::from)?`.
+
+- **Breaking: a map is refused as soon as a property is given one**
+  (acetone-ujss.12, ADR-0127), and so is a list that holds one, or a node, a
+  relationship or a path. It was refused when the query was saved, so a query
+  passed if it had removed the property or deleted the node by then, as in
+  `SET n.x = {a: 1} SET n.x = null`. The error is now a type error, and the
+  daemon gives its kind as `exec`, not `persist`. **What to do:** keep such a
+  value in a variable, with `WITH`, and give the property only what it can hold.
+  Format impact: none.
+
+- **`MATCH … AT` reads only what it needs** (acetone-75o, ADR-0128). It loaded
+  the whole version for each clause that named one. Finding one node by its key
+  in a version of 100,000 nodes took 0.8 s and takes 0.007 s; following every
+  relationship takes about as long as it did. Rows without an `ORDER BY` may
+  come in another order. A lookup by key may leave out a node that bears the
+  label only as a secondary one, as in any other query (acetone-ujss.11).
+  **Breaking (library):** `VersionResolver::at`
+  returns an `Rc`, not a `Box`. Format impact: none.
+
 - **Assignments in one `SET` see each other under every name**
   (acetone-in0). Where `a` and `b` are the same node, `SET a.v = 1, b.w = b.v`
   read the old `v`.

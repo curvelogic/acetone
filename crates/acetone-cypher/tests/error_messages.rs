@@ -216,6 +216,11 @@ const STORED_DIAGNOSTICS: &[(&str, &str)] = &[
     ("run/division-by-zero", "RETURN 1 / 0"),
     ("run/negative-limit", "MATCH (h:Host) RETURN h LIMIT -1"),
     ("run/delete-connected", "MATCH (h:Host) DELETE h"),
+    ("run/merge-null", "MERGE (:Host {hostname: 'c', os: null})"),
+    (
+        "run/map-property",
+        "CREATE (h:Host {hostname: 'c'}) SET h.tags = [{a: 1}]",
+    ),
     (
         "run/procedure-failure",
         "MATCH (h:Host) CALL acetone.log('no-such-ref') YIELD commit RETURN commit",

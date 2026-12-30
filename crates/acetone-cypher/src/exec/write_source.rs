@@ -1,4 +1,5 @@
-//! What a write statement reads the stored graph through (ADR-0123).
+//! What a write statement reads the stored graph through (ADR-0123), and what
+//! `MATCH … AT` reads another version through (ADR-0128).
 
 use std::cell::{Cell, OnceCell};
 use std::ops::ControlFlow;

@@ -293,6 +293,8 @@ pub fn virtual_diff_node(
     labels.push(change_label.to_string());
     labels.append(&mut node.labels);
     node.labels = labels;
+    // It is the node as another version has it, not as it is now.
+    node.id = node.id.older();
     node
 }
 

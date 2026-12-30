@@ -15,6 +15,7 @@ pub mod store_source;
 pub mod value;
 pub mod write;
 pub(crate) mod write_source;
+pub(crate) mod written_at;
 
 pub use adapter::{GraphSnapshot, catalogue_from_schema, key_names_from_schema, virtual_diff_node};
 pub use eval::{ExecError, ResourceLimit, Row};
@@ -95,6 +96,7 @@ impl QueryError {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::rc::Rc;
 
     fn run(query: &str) -> QueryResult {
         run_query(query, &EmptyGraph, &BTreeMap::new()).expect(query)
@@ -722,9 +724,9 @@ mod tests {
             fn base(&self) -> &dyn GraphSource {
                 &self.base
             }
-            fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String> {
+            fn at(&self, refspec: &str) -> Result<Rc<dyn GraphSource + '_>, String> {
                 match refspec {
-                    "old" => Ok(Box::new(old_graph())),
+                    "old" => Ok(Rc::new(old_graph())),
                     other => Err(format!("no such version '{other}'")),
                 }
             }
@@ -937,9 +939,9 @@ mod tests {
             fn base(&self) -> &dyn GraphSource {
                 &self.base
             }
-            fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String> {
+            fn at(&self, refspec: &str) -> Result<Rc<dyn GraphSource + '_>, String> {
                 match refspec {
-                    "old" => Ok(Box::new(host_graph(1))),
+                    "old" => Ok(Rc::new(host_graph(1))),
                     other => Err(format!("no such version '{other}'")),
                 }
             }

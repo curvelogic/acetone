@@ -104,6 +104,10 @@ impl Catalogue {
                 .any(|d| d.label() == label && d.properties().iter().any(|p| p == property))
     }
 
+    pub(crate) fn index(&self, name: &str) -> Option<&IndexDef> {
+        self.indexes.get(name)
+    }
+
     /// Every declared index, in name order.
     pub(crate) fn indexes(&self) -> impl Iterator<Item = &IndexDef> {
         self.indexes.values()

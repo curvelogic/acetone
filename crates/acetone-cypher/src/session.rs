@@ -21,9 +21,13 @@
 //! # Ok(()) }
 //! ```
 
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
+use std::rc::Rc;
+use std::time::Instant;
 
+use acetone_graph::GraphError;
 use acetone_graph::repo::{Repository, Snapshot};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::schema::SchemaEntry;
@@ -33,10 +37,11 @@ use crate::bind::{BindMode, Catalogue, bind};
 use crate::exec::value::Value;
 use crate::exec::write_source::WriteSource;
 use crate::exec::{
-    Governor, GraphSnapshot, GraphSource, ProcedureProvider, QueryLimits, QueryResult,
-    StoreBackedSource, VersionResolver, catalogue_from_schema, execute_with_governor,
-    key_names_from_schema, virtual_diff_node,
+    Governor, GraphSource, ProcedureProvider, QueryLimits, QueryResult, StoreBackedSource,
+    VersionResolver, catalogue_from_schema, execute_with_governor, key_names_from_schema,
+    virtual_diff_node,
 };
+use crate::persist::{PersistError, SaveError};
 
 /// The result of a [`Session::run`], carrying which kind of query ran so a
 /// caller can render a write summary without re-parsing. A `Write` has already
@@ -72,7 +77,7 @@ pub enum QueryError {
     #[error(transparent)]
     Exec(#[from] crate::exec::ExecError),
     #[error(transparent)]
-    Persist(crate::persist::PersistError),
+    Persist(SaveError),
     #[error(transparent)]
     Graph(#[from] acetone_graph::GraphError),
     #[error("cannot write with a version pin: writes target the workspace, not a past version")]
@@ -84,19 +89,20 @@ pub enum QueryError {
 }
 
 /// A limit met while saving is the same error as one met while running.
-impl From<crate::persist::PersistError> for QueryError {
-    fn from(error: crate::persist::PersistError) -> Self {
-        match error {
-            crate::persist::PersistError::Limit(limit) => QueryError::Exec(limit),
-            other => QueryError::Persist(other),
+impl From<SaveError> for QueryError {
+    fn from(refused: SaveError) -> Self {
+        match *refused.error {
+            PersistError::Limit(limit) => QueryError::Exec(limit),
+            _ => QueryError::Persist(refused),
         }
     }
 }
 
 impl QueryError {
-    /// A user-facing rendering. Parse/bind/execution errors carry a span and
-    /// render with the offending line and a caret against `source`; the rest
-    /// render as their message.
+    /// A user-facing rendering. Parse, bind and execution errors carry a span
+    /// and render with the line and column in `source`, and so does an error
+    /// in saving what one part of the query wrote; the rest render as their
+    /// message.
     pub fn render(&self, source: &str) -> String {
         match self {
             QueryError::Parse(e) => e.render(source),
@@ -107,7 +113,15 @@ impl QueryError {
                 // not part of their own Display (e.g. `GraphError::LockIo`'s
                 // I/O cause, acetone-cbl.3); this rendering is a plain
                 // string, so append the chain here — once — or it is lost.
-                let mut out = other.to_string();
+                let mut out = match other {
+                    QueryError::Persist(SaveError {
+                        span: Some(span), ..
+                    }) => {
+                        let (line, col) = span.line_col(source);
+                        format!("line {line}, column {col}: {other}")
+                    }
+                    _ => other.to_string(),
+                };
                 let mut cause = std::error::Error::source(other);
                 while let Some(err) = cause {
                     out.push_str(": ");
@@ -236,16 +250,15 @@ impl<'r> Session<'r> {
         let (catalogue, mode) = catalogue_and_mode(&schema);
         let bound = bind(cypher, parsed, &catalogue, mode)?;
         let base = StoreBackedSource::new(snapshot, &schema).with_deadline(governor.deadline());
-        let resolver = StoreResolver {
-            repo: self.repo,
-            base: &base,
-        };
+        let versions = versions(parsed);
+        let resolver =
+            StoreResolver::new(self.repo, &base, &catalogue, governor.deadline(), &versions);
         let procedures = RepoProcedures { repo: self.repo };
         let mut result =
             execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?.0;
         // A lazy read error cannot travel through the infallible source trait;
         // surface it now rather than return a silently-incomplete result.
-        if let Some(error) = base.take_error() {
+        if let Some(error) = base.take_error().or_else(|| resolver.take_error()) {
             return Err(QueryError::Graph(error));
         }
         result.advisories = undeclared_label_advisories(parsed, &catalogue, &result, &base);
@@ -293,17 +306,17 @@ impl<'r> Session<'r> {
             })?;
         }
         let base = WriteSource::new(&snapshot, &schema, governor.deadline());
-        let resolver = StoreResolver {
-            repo: self.repo,
-            base: &base,
-        };
+        let versions = versions(parsed);
+        let resolver =
+            StoreResolver::new(self.repo, &base, &catalogue, governor.deadline(), &versions);
         let procedures = RepoProcedures { repo: self.repo };
-        let (mut result, changes) =
-            execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?;
-        // A failed read answered as if nothing were there: save nothing.
-        if let Some(error) = base.take_error() {
+        let ran = execute_with_governor(&bound, &resolver, &procedures, parameters, governor);
+        // A failed read answered as if nothing were there: save nothing. It
+        // comes before an error of the query, which may be its doing.
+        if let Some(error) = base.take_error().or_else(|| resolver.take_error()) {
             return Err(QueryError::Graph(error));
         }
+        let (mut result, changes) = ran?;
         crate::persist::persist_changes_within(
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
@@ -480,14 +493,103 @@ fn catalogue_and_mode(schema: &[SchemaEntry]) -> (Catalogue, BindMode) {
     (catalogue, mode)
 }
 
-/// A version resolver whose base reads the store lazily: a
-/// [`StoreBackedSource`] for a read (ADR-0040), a [`WriteSource`] for a write
-/// (ADR-0123). Clause-group `AT <ref>` still materialises a
-/// [`GraphSnapshot`]: a boxed `GraphSource` must own its data, so it cannot
-/// borrow a per-call snapshot.
-struct StoreResolver<'r, 's> {
+/// One other version that a query reads with `AT`.
+struct Version<'r> {
+    refspec: String,
+    snapshot: Snapshot<'r>,
+    schema: Vec<SchemaEntry>,
+}
+
+/// Room for the versions that the `AT` clauses of `parsed` name.
+fn versions<'r>(parsed: &Query) -> Vec<OnceCell<Version<'r>>> {
+    let named = |clause: &&Clause| matches!(clause, Clause::Match(m) if m.at_ref.is_some());
+    let count = parsed.clauses.iter().filter(named).count();
+    std::iter::repeat_with(OnceCell::new).take(count).collect()
+}
+
+/// Resolves versions for a query: the base it was given, and those that `AT`
+/// names, each opened once. The last one is kept with what was read of it, for
+/// a clause that names it again. Only one is, as it may be a whole graph in
+/// memory (ADR-0128).
+struct StoreResolver<'r, 'v> {
     repo: &'r Repository,
-    base: &'s dyn GraphSource,
+    base: &'v dyn GraphSource,
+    /// What the query was bound against.
+    catalogue: &'v Catalogue,
+    deadline: Option<Instant>,
+    /// Filled from the front, one for each different refspec.
+    versions: &'v [OnceCell<Version<'r>>],
+    /// The version read last, by its place in `versions`.
+    last: RefCell<Option<(usize, Rc<WriteSource<'v>>)>>,
+    /// The first read of another version that failed.
+    error: Cell<Option<GraphError>>,
+}
+
+impl<'r, 'v> StoreResolver<'r, 'v> {
+    fn new(
+        repo: &'r Repository,
+        base: &'v dyn GraphSource,
+        catalogue: &'v Catalogue,
+        deadline: Option<Instant>,
+        versions: &'v [OnceCell<Version<'r>>],
+    ) -> Self {
+        StoreResolver {
+            repo,
+            base,
+            catalogue,
+            deadline,
+            versions,
+            last: RefCell::new(None),
+            error: Cell::new(None),
+        }
+    }
+
+    fn open(&self, refspec: &str) -> Result<Version<'r>, GraphError> {
+        let snapshot = self.repo.snapshot(refspec)?;
+        let mut schema = snapshot.schema_entries()?;
+        // The query looks things up in the indexes it was bound with. One of
+        // the same name here may be of another label or other properties, and
+        // would find other nodes.
+        schema.retain(|entry| match entry {
+            SchemaEntry::Index { name, def } => self.catalogue.index(name) == Some(def),
+            _ => true,
+        });
+        Ok(Version {
+            refspec: refspec.to_owned(),
+            snapshot,
+            schema,
+        })
+    }
+
+    /// The place of the version `refspec` names, opened if it was not yet.
+    fn place(&self, refspec: &str) -> Result<(usize, &'v Version<'r>), String> {
+        for (at, place) in self.versions.iter().enumerate() {
+            match place.get() {
+                Some(version) if version.refspec == refspec => return Ok((at, version)),
+                Some(_) => {}
+                None => {
+                    let version = self.open(refspec).map_err(|e| e.to_string())?;
+                    return Ok((at, place.get_or_init(|| version)));
+                }
+            }
+        }
+        // There is a place for every AT clause.
+        Err(format!("cannot open {refspec:?}"))
+    }
+
+    /// Let go of the version read last, but not of an error it met.
+    fn close_last(&self) {
+        if let Some((_, source)) = self.last.take() {
+            self.error.set(self.error.take().or(source.take_error()));
+        }
+    }
+
+    /// The first read of another version that failed. It was answered as if
+    /// nothing were there.
+    fn take_error(&self) -> Option<GraphError> {
+        self.close_last();
+        self.error.take()
+    }
 }
 
 impl VersionResolver for StoreResolver<'_, '_> {
@@ -495,21 +597,19 @@ impl VersionResolver for StoreResolver<'_, '_> {
         self.base
     }
 
-    fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String> {
-        materialise_at(self.repo, refspec)
+    fn at(&self, refspec: &str) -> Result<Rc<dyn GraphSource + '_>, String> {
+        let (at, version) = self.place(refspec)?;
+        if let Some((last, source)) = &*self.last.borrow()
+            && *last == at
+        {
+            return Ok(source.clone());
+        }
+        self.close_last();
+        let source = WriteSource::new(&version.snapshot, &version.schema, self.deadline);
+        let source = Rc::new(source);
+        *self.last.borrow_mut() = Some((at, source.clone()));
+        Ok(source)
     }
-}
-
-/// Materialise the graph at `refspec` as an owned [`GraphSnapshot`] for a
-/// clause-group `AT`. Used by both resolvers (the boxed source must be owned).
-fn materialise_at(repo: &Repository, refspec: &str) -> Result<Box<dyn GraphSource>, String> {
-    let snapshot = repo.snapshot(refspec).map_err(|e| e.to_string())?;
-    let nodes = snapshot.nodes().map_err(|e| e.to_string())?;
-    let edges = snapshot.edges().map_err(|e| e.to_string())?;
-    let schema = snapshot.schema_entries().map_err(|e| e.to_string())?;
-    Ok(Box::new(GraphSnapshot::from_records_with_schema(
-        &nodes, &edges, &schema,
-    )))
 }
 
 /// Serves `CALL acetone.*` history procedures (spec §5.2) from the open
@@ -1117,4 +1217,49 @@ fn edge_entity(key: &EdgeKey) -> Value {
 /// model (`acetone_model::display::format_edge_key`).
 fn format_edge_key(key: &EdgeKey) -> String {
     acetone_model::display::format_edge_key(key)
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::exec::MemoryGraph;
+    use acetone_graph::repo::InitOptions;
+    use acetone_model::schema::LabelDef;
+
+    #[test]
+    fn a_version_named_twice_is_opened_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+        let mut txn = repo.begin_write().expect("begin");
+        txn.put_schema(&SchemaEntry::Label {
+            name: "P".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        })
+        .expect("schema");
+        txn.commit("one", &[], None).expect("commit");
+        repo.create_branch("a", None).expect("branch");
+        let query = "MATCH (n) AT 'a' MATCH (m) MATCH (o) AT 'main' MATCH (p) AT 'a' RETURN 1";
+        let versions = versions(&crate::parse(query).expect("parse"));
+        assert_eq!(versions.len(), 3);
+        let (base, catalogue) = (MemoryGraph::new(), Catalogue::default());
+        let resolver = StoreResolver::new(&repo, &base, &catalogue, None, &versions);
+        for refspec in ["a", "main", "a", "main", "a"] {
+            resolver.at(refspec).expect(refspec);
+        }
+        let opened = versions.iter().filter_map(OnceCell::get);
+        let opened: Vec<&str> = opened.map(|v| v.refspec.as_str()).collect();
+        assert_eq!(opened, ["a", "main"]);
+        // The last one is kept with what was read of it, and no other is.
+        let last = resolver.at("a").expect("a");
+        assert!(Rc::ptr_eq(&last, &resolver.at("a").expect("a")));
+        let kept = Rc::downgrade(&last);
+        drop(last);
+        assert_eq!(kept.strong_count(), 1);
+        resolver.at("main").expect("main");
+        assert_eq!(kept.strong_count(), 0);
+        // One that cannot be opened takes no place.
+        resolver.at("nope").err().expect("no such ref");
+        assert!(versions[2].get().is_none());
+    }
 }
