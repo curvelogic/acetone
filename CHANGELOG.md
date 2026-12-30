@@ -613,6 +613,15 @@ fine.)
   gave `None`; ask `current_branch` whether a branch is checked out.
   New: `Repository::merge_ours`.
 
+- **Clearer messages** (acetone-6g5.8, acetone-7bn.20, acetone-becn).
+  `branch`, `tag` and `import --branch` in a repository with no commit now say
+  that nothing is committed yet, not that a branch is missing; the library
+  returns `GraphError::NoCommits` and the daemon the kind `no-commits`, where
+  both had `NoCurrentBranch` for this. A path that cannot be opened is named
+  once. `fsck` escapes an invisible character in the name of a ref or an index.
+  A mistyped name is no longer compared with names of a very different length,
+  so a schema with an enormous name cannot slow down the error.
+
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,
   used to be rewritten under a new, valid hash, after which `fsck` said clean.

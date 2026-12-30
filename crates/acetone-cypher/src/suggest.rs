@@ -47,6 +47,10 @@ fn distance(a: &str, b: &str) -> usize {
     prev[m]
 }
 
+/// Characters of a name past which no suggestion is made: the comparison takes
+/// time that grows with the product of the two lengths.
+const MAX_TARGET: usize = 256;
+
 /// The closest candidate to `target`, or `None` if nothing is close enough.
 ///
 /// "Close enough" is an edit distance within `max(1, len/3)` where `len` is
@@ -55,9 +59,22 @@ fn distance(a: &str, b: &str) -> usize {
 /// the smaller distance, then lexicographically, so the result is
 /// deterministic regardless of candidate iteration order.
 pub fn nearest<'a>(target: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
-    let threshold = (target.chars().count() / 3).max(1);
+    let len = target.chars().count();
+    if len > MAX_TARGET {
+        return None;
+    }
+    let threshold = (len / 3).max(1);
+    // Names whose lengths differ by more than the threshold are further apart
+    // than it. The schema may come from anyone, so a long name is not read to
+    // its end, and never compared.
+    let folded = |name: &str, most| name.chars().flat_map(char::to_lowercase).take(most).count();
+    let target_len = folded(target, usize::MAX);
     let mut best: Option<(usize, &str)> = None;
     for candidate in candidates {
+        let candidate_len = folded(candidate, target_len + threshold + 1);
+        if candidate_len.abs_diff(target_len) > threshold {
+            continue;
+        }
         let d = distance(target, candidate);
         if d > threshold {
             continue;
@@ -136,6 +153,29 @@ mod tests {
         let backward = nearest("ba", ["ca", "aa"].into_iter());
         assert_eq!(forward, Some("aa".to_owned()));
         assert_eq!(backward, Some("aa".to_owned()));
+    }
+
+    #[test]
+    fn nearest_does_not_compare_names_of_very_different_length() {
+        // Comparing any of these in full would take hours.
+        let long = "a".repeat(10_000_000);
+        assert_eq!(nearest(&long, [long.as_str()].into_iter()), None);
+        assert_eq!(
+            nearest("Hsot", [long.as_str(), "Host"].into_iter()),
+            Some("Host".to_owned())
+        );
+        // The longest name that is still compared.
+        let most = "a".repeat(MAX_TARGET);
+        assert_eq!(
+            nearest(&most, [&most[1..]].into_iter()),
+            Some(most[1..].to_owned())
+        );
+    }
+
+    #[test]
+    fn nearest_compares_lengths_as_it_compares_letters() {
+        // Folding the case of one letter here gives two.
+        assert_eq!(nearest("İİİ", ["i̇i̇i̇"].into_iter()), Some("i̇i̇i̇".to_owned()));
     }
 
     #[test]

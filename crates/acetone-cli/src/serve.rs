@@ -1833,6 +1833,7 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
         GraphError::NoSuchBranch { .. } => "no-such-branch",
         GraphError::BranchExists { .. } => "branch-exists",
         GraphError::NoCurrentBranch => "no-current-branch",
+        GraphError::NoCommits => "no-commits",
         GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
         GraphError::NothingToCommit => "nothing-to-commit",
         GraphError::BranchHeld { .. } => "branch-held",

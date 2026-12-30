@@ -1390,7 +1390,7 @@ fn check_commit_tips(
                             &origin,
                             None,
                             format!(
-                                "{reference} is an annotated tag that could not be peeled: {err}"
+                                "{reference:?} is an annotated tag that could not be peeled: {err}"
                             ),
                         ),
                     }

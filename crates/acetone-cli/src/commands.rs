@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use acetone_core::graph::fsck::{Finding, MapId, Origin};
 use acetone_core::graph::merge::{ConflictMap, MergeConflict, MergeOutcome};
-use acetone_core::graph::{InitOptions, Repository};
+use acetone_core::graph::{GraphError, InitOptions, Repository};
 use acetone_core::model::Value;
 use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
 use acetone_core::model::records::{EdgeRecord, NodeRecord};
-use acetone_core::store::{ConsolidateOptions, ObjectFormat};
+use acetone_core::store::{ConsolidateOptions, ObjectFormat, StoreError};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::Command;
@@ -271,17 +272,36 @@ fn graph_list(repo_path: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// `finding` with the characters escaped that would hide in the names of its
+/// ref and its index, as every other name on the terminal has them.
+fn with_visible_names(finding: &Finding) -> Finding {
+    let mut finding = finding.clone();
+    match &mut finding.origin {
+        Origin::Workspace { reference }
+        | Origin::Commit { reference, .. }
+        | Origin::Ref { reference } => *reference = sanitise_identifier(reference),
+        Origin::File { path } => *path = sanitise_identifier(&path.display().to_string()).into(),
+    }
+    if let Some(MapId::Index(name)) = &mut finding.map {
+        *name = sanitise_identifier(name);
+    }
+    finding
+}
+
 fn fsck(repo_path: &Path, graph: Option<&str>) -> Result<()> {
     // Open only the store (not a full Repository): fsck must run even when the
     // default workspace manifest is damaged — precisely when it is needed
     // (acetone-zhp). `Repository::open` would fail-fast decoding that manifest.
     // `--graph` scopes the check to one graph of a multi-graph repo.
     let report = acetone_core::graph::fsck::check_path_graph(repo_path, graph)
-        .with_context(|| format!("checking repository at {}", repo_path.display()))?;
+        .map_err(|e| not_opened(e, repo_path, "checking repository"))?;
     for finding in &report.findings {
         // Findings embed repository-controlled text (index names, ref
         // names, decode-error detail): sanitise at the terminal boundary.
-        outln!("{}", sanitise_line(&finding.to_string()));
+        outln!(
+            "{}",
+            sanitise_line(&with_visible_names(finding).to_string())
+        );
     }
     if report.is_clean() {
         outln!("fsck: clean");
@@ -354,9 +374,25 @@ fn init(
 pub(crate) fn open(repo_path: &Path, graph: Option<&str>) -> Result<Repository> {
     match graph {
         Some(name) => Repository::open_graph(repo_path, name)
-            .with_context(|| format!("opening graph {name:?} at {}", repo_path.display())),
-        None => Repository::open(repo_path)
-            .with_context(|| format!("opening repository at {}", repo_path.display())),
+            .map_err(|e| not_opened(e, repo_path, &format!("opening graph {name:?}"))),
+        None => {
+            Repository::open(repo_path).map_err(|e| not_opened(e, repo_path, "opening repository"))
+        }
+    }
+}
+
+/// Why `doing` failed, naming `path` once: the error of a directory with no
+/// repository names it, and so does the store's for a path that is no
+/// directory.
+fn not_opened(error: GraphError, path: &Path, doing: &str) -> anyhow::Error {
+    let at = format!("{doing} at {}", path.display());
+    match std::fs::metadata(path) {
+        Err(why) => anyhow::Error::new(why).context(at),
+        Ok(found) if !found.is_dir() => anyhow::anyhow!("not a directory").context(at),
+        Ok(_) if matches!(error, GraphError::Store(StoreError::NotARepository { .. })) => {
+            anyhow::Error::new(error).context(doing.to_owned())
+        }
+        Ok(_) => anyhow::Error::new(error).context(at),
     }
 }
 
@@ -2533,4 +2569,29 @@ fn list_nodes(
         outln!("{}", format_node_key(key));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acetone_core::graph::fsck::{FindingKind, Severity};
+
+    #[test]
+    fn a_finding_shows_an_invisible_character_in_its_index_and_file() {
+        let finding = with_visible_names(&Finding {
+            severity: Severity::Advisory,
+            kind: FindingKind::IndexInconsistency,
+            origin: Origin::File {
+                path: "a\u{200b}b".into(),
+            },
+            map: Some(MapId::Index("by\u{200b}name".to_owned())),
+            chunk: None,
+            detail: "wrong".to_owned(),
+            stands_for: 1,
+        });
+        assert_eq!(
+            finding.to_string(),
+            "[advisory] file a\\u{200b}b / index by\\u{200b}name: wrong"
+        );
+    }
 }
