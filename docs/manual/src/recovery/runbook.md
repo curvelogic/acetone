@@ -121,8 +121,12 @@ $ TZ=UTC ps -o pid,lstart,args -p 15145
   container is invisible from the next.
 - **A process that started after the lock was taken**: the writer died and its
   id was given out again, whatever the new process is. The lock is stale.
-- **A process that started before**: it is a live writer. Wait for it and try
-  again. A large `import`, a `gc` or a `migrate` can take minutes.
+- **A process that started before**, and is acetone or a program that uses it:
+  it is a live writer. Wait for it and try again. A large `import`, a `gc` or a
+  `migrate` can take minutes.
+- **A process that started before, and is something else**: the id was given out
+  somewhere else, by another container or another machine. Look for the writer
+  there.
 
 `status`, `fsck` and queries take no lock, so you can look at the graph
 meanwhile.
@@ -185,8 +189,9 @@ process is running against the repository, in any worktree or container, and
 delete it.
 
 **Prevention.** Let a write finish: a command stops at once on Ctrl-C or
-SIGTERM, and leaves its lock. `acetone serve` finishes the requests it is
-serving when it gets SIGTERM, for up to 30 seconds by default
+SIGTERM, and leaves its lock. So does `acetone serve --stdio`: stop it by closing
+its standard input. `acetone serve --socket` finishes the requests it is serving
+when it gets SIGTERM, for up to 30 seconds by default
 (`ACETONE_SERVE_DRAIN_GRACE_SECS`), so its supervisor should wait at least as
 long before it kills it.
 

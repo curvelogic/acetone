@@ -202,11 +202,12 @@ error: repository is locked by another writer (pid=15145 unix-time=1798600556 st
 ```
 
 If that process is still running, let it finish and run your command again. If
-it was stopped before it finished, by Ctrl-C or a kill, the file stays behind and the commands below go on failing until
-you remove it: [the runbook](../recovery/runbook.md#a-stale-writer-lock) says
-how to be sure. acetone does not remove it for you on the command line. A
-running [`acetone serve`](../reference/cli.md) does: when one of its own
-writes meets the lock of a dead process, it removes the lock and carries on.
+it was stopped before it finished, by Ctrl-C or a kill, the file stays behind
+and the commands below go on failing until you remove it:
+[the runbook](../recovery/runbook.md#a-stale-writer-lock) says how to be sure.
+acetone does not remove it for you on the command line. A running
+[`acetone serve`](../reference/cli.md) does: when one of its own writes meets
+the lock of a dead process, it removes the lock and carries on.
 
 What takes the lock and what does not:
 
