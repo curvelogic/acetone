@@ -100,6 +100,7 @@ fn graph_exit(error: &GraphError) -> Exit {
         | GraphError::WorkspaceConflict { .. }
         | GraphError::Store(StoreError::CasFailed { .. }) => Exit::TryAgain,
         GraphError::MergeViolations(_) => Exit::Conflicts,
+        GraphError::AfterRecovery { source, .. } => graph_exit(source),
         _ => Exit::Failed,
     }
 }
@@ -131,6 +132,7 @@ pub(crate) fn graph_error_kind(error: &GraphError) -> &'static str {
         GraphError::BranchConflict { .. } | GraphError::WorkspaceConflict { .. } => {
             "concurrent-modification"
         }
+        GraphError::AfterRecovery { source, .. } => graph_error_kind(source),
         _ => "graph",
     }
 }
@@ -151,11 +153,16 @@ mod tests {
     fn an_error_keeps_its_code_and_kind_under_context() {
         let conflict = || GraphError::BranchConflict { name: "b".into() };
         let workspace = || GraphError::WorkspaceConflict { name: "w".into() };
+        let recovered = || GraphError::AfterRecovery {
+            backups: None,
+            source: Box::new(conflict()),
+        };
         let store = || GraphError::Store(StoreError::CasFailed { name: "r".into() });
         for (error, code, kind) in [
             (locked(), Exit::TryAgain, "locked"),
             (conflict(), Exit::TryAgain, "concurrent-modification"),
             (workspace(), Exit::TryAgain, "concurrent-modification"),
+            (recovered(), Exit::TryAgain, "concurrent-modification"),
             (store(), Exit::TryAgain, "graph"),
             (
                 GraphError::MergeViolations(Vec::new()),
