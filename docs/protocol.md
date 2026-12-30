@@ -32,6 +32,10 @@ only by ADR. History of note within major 1:
 - **0.8**: `busy` can also answer a request, and a peer that stays too
   slow is disconnected (ADR-0090; see "Keeping up").
 - **0.8**: `status` gains `workspace_commit` (additive).
+- **0.8**: a request is held to what its verb takes (breaking; ADR-0113).
+  An unknown name, a wrong type or parameters that contradict each other are
+  `bad-request`, where they used to be ignored; see "What a request may say".
+  A frame that cannot be read is answered before the connection closes.
 
 ## Transports and lifecycle
 
@@ -63,10 +67,11 @@ worktree — either transport — fails fast naming the running holder.
 
 Every frame is a 4-byte **big-endian length** followed by that many
 bytes of **UTF-8 JSON** (one object). Frames above **16 MiB** are
-refused at the framing layer; an oversized inbound frame closes the
-connection. Requests and responses are JSON objects; responses echo the
-request's `id` verbatim. Three error frames can arrive **without** an
-`id`: `busy` (sent in place of the hello by a daemon at its connection
+refused at the framing layer. An inbound frame that is too large, or is not
+JSON, is answered with a `bad-request` without an `id`, and the connection
+closes. Requests and responses are JSON objects; responses echo the
+request's `id` verbatim. Four error frames can arrive **without** an
+`id`: `bad-request` for a frame that cannot be read, `busy` (sent in place of the hello by a daemon at its connection
 cap, or in answer to a large frame it has no room for),
 `protocol-mismatch`, and a connection-setup `internal` error — a
 client must tolerate an id-less error as its first frame.
@@ -122,6 +127,29 @@ exactly one **terminal frame**: `{"id", "ok": {…}}` or
 connection; a client wanting parallelism opens connections (socket
 transport). Connections are views onto the **one shared per-worktree
 workspace**, exactly like concurrent CLI processes.
+
+### What a request may say
+
+Each verb below lists the parameters it takes. Before anything runs, a
+request is refused with `bad-request`, naming the fault, if
+
+- it has a field other than `id`, `verb` and `params`, or `params` is not an
+  object;
+- `params` has a name the verb does not take, or lacks one it needs;
+- a value is not of its type: a flag is `true` or `false`, not `"true"` or
+  `1`. `null` is no value, so leave out what you do not want to give; only
+  `author` may be `null`;
+- two parameters contradict each other: `abort: true` with anything else,
+  `delete` with `name` or `refspec`, `refspec` without `name` on `branch`,
+  `all_ours` with `all_theirs`, and `label` with `edge`; on `import`, also
+  `label` with `from`, `to` or `disc`, and `edge` with `labels`.
+
+A name given twice in one JSON object is not detected: the last one counts.
+
+The payload of a `schema-apply` or `import` that is refused this way is read
+to its `chunk_end` before the answer is sent, so send it all the same; the
+connection then serves the next request. A `chunk` or `chunk_end` frame where
+a request belongs, as after a misspelt `schema-apply`, closes the connection.
 
 Streamed frame vocabulary (each carries the request's `id`):
 
@@ -253,7 +281,8 @@ nested past 128 levels arrived as `null`.
 - **`branch`** `{name?, refspec?, delete?}` — with `name` creates (→
   `ok {"created": <name>, "at": <hex>}`); with `delete` removes (→
   `ok {"deleted": <name>, "was": <hex>}`); with neither, lists (→
-  `ok {"branches": [{"name", "head"}]}`).
+  `ok {"branches": [{"name", "head"}]}`). `refspec` is where to create
+  `name`, and is refused without it.
 - **`checkout`** `{branch}` → `ok {"checked_out"}`.
 - **`merge`** `{refspec, message?, author?}` or `{abort: true}` → `ok
   {"outcome": "merged"|"fast-forward"|"up-to-date"|"conflicts"}` plus,
@@ -376,10 +405,11 @@ cannot store). New kinds may be added; clients should treat
 unknown kinds as terminal errors.
 
 A **payload-protocol violation** — an over-cap stream, a non-chunk
-frame inside a payload, or EOF before `chunk_end` — answers its typed
+frame inside a payload, a frame with both `chunk` and `chunk_end`, a chunk
+frame outside a payload, or EOF before `chunk_end` — answers its typed
 error and then **closes the connection**: the chunk stream is
-desynchronised and cannot be resumed. `busy` closes it too. Every other
-typed refusal leaves the connection usable.
+desynchronised and cannot be resumed. `busy` closes it too, and so does a frame that cannot be read. Every
+other typed refusal leaves the connection usable.
 
 ## Budgets and bounds
 
