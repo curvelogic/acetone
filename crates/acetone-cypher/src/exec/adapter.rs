@@ -42,8 +42,8 @@ pub struct GraphSnapshot {
     by_index: HashMap<String, std::collections::BTreeMap<Vec<u8>, Vec<usize>>>,
     /// `(label, runtime-faithful encoded key tuple)` → node indices
     /// (KeySeek), under every label the node bears, primary or secondary, so
-    /// that a miss means what a scan's would. Keyed by the concatenated per-component encoding of the
-    /// node's *runtime* key values — the same representation
+    /// that a miss means what a scan's would. Keyed by the concatenated
+    /// per-component encoding of the node's *runtime* key values — the same representation
     /// `node_satisfies` filters — so a seek and the filter agree on
     /// equality. Values are vectors: numeric cross-typing means distinct
     /// stored keys (`Int(1)`, `Float(1.0)`) can collide under runtime

@@ -746,8 +746,8 @@ fn a_declared_string_key_is_seekable_and_agrees_with_the_scan() {
 
 /// The hazard, where a lookup finds something and yet too little.
 ///
-/// Two nodes
-/// under one label whose key values are distinct when stored (`String` vs
+/// Two nodes under one label whose key values are distinct when stored
+/// (`String` vs
 /// `Bytes` encodings) but equal at runtime, because the `Bytes` value's
 /// ADR-0038 carrier decays to the same hex rendering under `eq3`. A raw
 /// string probe then finds the first, declares itself served, and silently

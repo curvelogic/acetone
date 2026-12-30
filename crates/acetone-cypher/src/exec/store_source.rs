@@ -48,6 +48,7 @@ use acetone_graph::repo::Snapshot;
 use acetone_model::Value as ModelValue;
 use acetone_model::graph_keys::prefix_successor;
 use acetone_model::graph_keys::{NodeKey, index_value_prefix};
+use acetone_model::records::NodeRecord;
 use acetone_model::schema::{PropertyType, SchemaEntry};
 use std::ops::Bound;
 
@@ -127,9 +128,9 @@ pub struct StoreBackedSource<'s> {
     /// to every re-anchored seek, +43% on the per-row point-seek path
     /// (PR #224 review finding 3).
     node_count: Cell<Option<usize>>,
-    /// Which declared labels some node bears as a secondary one, read once if
-    /// a key lookup finds nothing.
-    secondary: OnceCell<HashSet<String>>,
+    /// The declared labels with a node that a key lookup may not see, read
+    /// once if a lookup finds nothing.
+    unseen: OnceCell<HashSet<String>>,
     /// When the query runs out of time.
     deadline: Option<Instant>,
 }
@@ -226,7 +227,7 @@ impl<'s> StoreBackedSource<'s> {
             indexes,
             error: Cell::new(None),
             node_count: Cell::new(None),
-            secondary: OnceCell::new(),
+            unseen: OnceCell::new(),
             deadline: None,
         }
     }
@@ -269,44 +270,80 @@ impl<'s> StoreBackedSource<'s> {
         Some(candidate_cap(rows))
     }
 
-    /// Whether no node of `label` can have a key that its probes missed.
-    ///
-    /// A probe reads the key of the nodes whose primary label is `label`. Two
-    /// kinds of node could match and not be read: one that bears `label` as a
-    /// secondary one, and, until a merge is finished, one stored under another
-    /// branch's idea of the key (ADR-0096).
+    /// Whether a scan of `label` would find no node with a key that a lookup
+    /// missed. False if that cannot be told: the scan then answers, and reports
+    /// a failed read or a passed deadline itself.
     fn a_missed_key_is_absent(&self, label: &str) -> bool {
-        if self.snapshot.merge_in_progress() {
-            return false;
+        if self.unseen.get().is_none()
+            && let Ok(Some(found)) = self.labels_with_unseen_nodes()
+        {
+            let _ = self.unseen.set(found);
         }
-        if let Some(secondary) = self.secondary.get() {
-            return !secondary.contains(label);
-        }
-        match self.declared_secondary_labels() {
-            Ok(Some(found)) => !self.secondary.get_or_init(|| found).contains(label),
-            // Out of time: the scan reports it.
-            Ok(None) => false,
-            Err(e) => self.fail(e, false),
-        }
+        self.unseen
+            .get()
+            .is_some_and(|unseen| !unseen.contains(label))
     }
 
-    /// The declared labels that some node bears as a secondary one, or `None`
-    /// if the deadline passes first.
-    fn declared_secondary_labels(&self) -> Result<Option<HashSet<String>>, GraphError> {
+    /// The declared labels with a node that a scan could match and a lookup of
+    /// its stored key would not see, or `None` if the deadline passes first.
+    ///
+    /// Such a node bears the label as a secondary one; or its key is not what
+    /// the schema says, as during a merge (ADR-0096) or where an earlier
+    /// version declared the label over data that contradicts it (ADR-0066,
+    /// ADR-0094).
+    fn labels_with_unseen_nodes(&self) -> Result<Option<HashSet<String>>, GraphError> {
         const NODES_PER_CLOCK_READ: usize = 1024;
-        let mut found = HashSet::new();
-        for (at, labels) in self.snapshot.secondary_labels()?.enumerate() {
+        let mut unseen = HashSet::new();
+        for (at, node) in self.snapshot.scan_nodes()?.enumerate() {
             if at % NODES_PER_CLOCK_READ == 0 && self.deadline.is_some_and(|d| Instant::now() >= d)
             {
                 return Ok(None);
             }
-            for label in labels? {
+            let (key, record) = node?;
+            for label in NodeRecord::decode_secondary_labels(&record)? {
                 if self.key_names.contains_key(&label) {
-                    found.insert(label);
+                    unseen.insert(label);
                 }
             }
+            let key = NodeKey::decode(&key)?;
+            if !unseen.contains(key.label()) && !self.key_is_as_declared(&key, &record)? {
+                unseen.insert(key.label().to_owned());
+            }
         }
-        Ok(Some(found))
+        Ok(Some(unseen))
+    }
+
+    /// Whether a node reads as having the key it is stored under, and that key
+    /// is of the declared shape and types. True of an undeclared label.
+    fn key_is_as_declared(&self, key: &NodeKey, record: &[u8]) -> Result<bool, GraphError> {
+        let (Some(names), Some(types)) = (
+            self.key_names.get(key.label()),
+            self.key_types.get(key.label()),
+        ) else {
+            return Ok(true);
+        };
+        let values = key.key();
+        if values.len() != names.len()
+            || types
+                .iter()
+                .zip(values)
+                .any(|(declared, value)| declared.is_some_and(|d| !d.matches(value)))
+        {
+            return Ok(false);
+        }
+        // A key property in the record is what the node reads as. Its name is
+        // in the record's bytes, so most records need no decoding.
+        let named = |name: &String| {
+            name.is_empty() || record.windows(name.len()).any(|w| w == name.as_bytes())
+        };
+        if !names.iter().any(named) {
+            return Ok(true);
+        }
+        let record = NodeRecord::decode(record)?;
+        Ok(names
+            .iter()
+            .zip(values)
+            .all(|(name, value)| record.properties().get(name).is_none_or(|p| p == value)))
     }
 
     /// Fetch and build one node by its stored key, recording any read error.
@@ -738,7 +775,7 @@ impl StoreBackedSource<'_> {
         // Candidate-superset semantics as everywhere else: probe both
         // numeric encodings (3 == 3.0 in openCypher but they encode
         // differently), and a probe set we cannot form means "cannot
-        // serve" — scan — never "definitively absent".
+        // serve": the caller scans.
         //
         // Values for a key of another shape, as a hint bound against another
         // version's schema may carry, are not a lookup that can miss.
@@ -750,8 +787,7 @@ impl StoreBackedSource<'_> {
         for (component, value) in key_values.iter().enumerate() {
             let alternatives = match value {
                 // Null/NaN can never be a key value (keys are non-null),
-                // so nothing matches — but say "cannot serve" rather than
-                // asserting absence.
+                // so nothing matches; the scan says so.
                 Value::Null => return None,
                 Value::Float(f) if f.is_nan() => return None,
                 Value::Int(n) => vec![ModelValue::Int(*n), ModelValue::Float(*n as f64)],
@@ -1033,7 +1069,7 @@ mod tests {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&schema[0]).expect("schema");
         let key = NodeKey::new("N", vec![ModelValue::Int(1)]).expect("key");
-        let record = acetone_model::records::NodeRecord::new([], BTreeMap::new());
+        let record = NodeRecord::new([], BTreeMap::new());
         txn.put_node(&key, &record).expect("node");
         txn.save().expect("save");
         let snapshot = repo.workspace_snapshot().expect("snapshot");

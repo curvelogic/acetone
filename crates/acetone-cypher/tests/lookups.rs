@@ -503,6 +503,62 @@ fn a_missed_key_is_not_absent_while_a_node_bears_the_label_as_a_secondary_one() 
     assert!(store.take_error().is_none());
 }
 
+/// Earlier versions could declare a label over nodes that contradict it, and
+/// such a graph still reads as it did (ADR-0094). The source is given the
+/// declaration here, because a save now refuses it.
+#[test]
+fn a_missed_key_is_not_absent_where_a_node_contradicts_its_label() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+    let typed = |name: &str, key: &[&str]| SchemaEntry::Label {
+        name: name.into(),
+        def: LabelDef::new(
+            key.iter().map(|k| (*k).to_owned()).collect(),
+            BTreeMap::from([("s".to_owned(), PropertyType::String)]),
+            [],
+            [],
+        )
+        .expect("label"),
+    };
+    let schema = [
+        typed("Other", &["k"]),
+        typed("Short", &["k", "j"]),
+        typed("Bytes", &["s"]),
+        typed("Same", &["k"]),
+    ];
+    let mut tx = repo.begin_write().expect("begin");
+    for (label, key, record) in [
+        // The record holds another value for the key.
+        ("Other", MV::Int(1), ints(&[("k", 5)])),
+        // The key has one value of two, and the record has the second.
+        ("Short", MV::Int(1), ints(&[("j", 2)])),
+        // Reads as the string "ab", and is stored as something else.
+        ("Bytes", MV::Bytes(vec![0xab]), ints(&[])),
+        // The record repeats the key, and agrees.
+        ("Same", MV::Int(1), ints(&[("k", 1)])),
+    ] {
+        let key = NodeKey::new(label, vec![key]).expect("key");
+        tx.put_node(&key, &NodeRecord::new([], record))
+            .expect("node");
+    }
+    tx.save().expect("save");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let store = StoreBackedSource::new(&snapshot, &schema);
+    for query in [
+        "MATCH (n:Other {k: 5}) RETURN n",
+        "MATCH (n:Short {k: 1, j: 2}) RETURN n",
+        "MATCH (n:Bytes {s: 'ab'}) RETURN n",
+    ] {
+        assert_eq!(answer(query, &schema, &store).len(), 1, "{query}");
+    }
+    assert!(
+        store
+            .nodes_by_key("Same", &[Value::Int(5)])
+            .is_some_and(|found| found.is_empty())
+    );
+    assert!(store.take_error().is_none());
+}
+
 /// Until a merge is finished, a node may be stored under one branch's key
 /// while the schema declares the other's.
 #[test]
