@@ -491,7 +491,7 @@ Options:
   -h, --help           Print help
 
 ========== acetone put-edge --help ==========
-Insert or replace an edge (plumbing; no properties, no discriminator)
+Insert or replace an edge (plumbing; no properties)
 
 Usage: acetone put-edge [OPTIONS] <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY>
 
@@ -503,6 +503,7 @@ Arguments:
   <DST_KEY>    Destination node's key value
 
 Options:
+      --disc <VALUE>   The value of the discriminator, for a relationship type that declares one (same parsing rule as a key). Such a type needs it, and any other type refuses it
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
   -h, --help           Print help

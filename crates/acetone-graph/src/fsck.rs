@@ -149,7 +149,8 @@ pub enum FindingKind {
     PackFile,
     /// Advisory: a node breaches a declared schema constraint (existence,
     /// declared property type, or UNIQUE, spec §2), or contradicts the key its
-    /// label declares (ADR-0094). The write and import paths
+    /// label declares (ADR-0094); or a relationship breaches a declared property
+    /// type, or lacks the discriminator its type declares. The write and import paths
     /// now enforce these (acetone-9gw, ADR-0066), but a repository written
     /// before enforcement — or by a foreign tool — may carry breaches; fsck
     /// names them without failing, because the data is structurally intact.
@@ -2109,7 +2110,8 @@ fn constraints_not_checked(origin: &Origin, err: &dyn fmt::Display, report: &mut
 }
 
 /// The same advisory for relationships (acetone-7qw.12): every one holds values
-/// of its type's declared property types. `fsck` is the detector for manifests
+/// of its type's declared property types, and a value of the discriminator if
+/// its type declares one (acetone-d5is.17). `fsck` is the detector for manifests
 /// assembled outside a transaction (spec §2/§10 — a FormatTransform, or a
 /// repository written before enforcement).
 fn check_relationship_types(
@@ -2118,22 +2120,48 @@ fn check_relationship_types(
     edge_list: &[(EdgeKey, EdgeRecord)],
     report: &mut Findings,
 ) {
-    let typed: std::collections::BTreeMap<_, _> = schema
+    let judged: std::collections::BTreeMap<_, _> = schema
         .iter()
         .filter_map(|entry| match entry {
-            SchemaEntry::RelType { name, def } if !def.types().is_empty() => {
+            SchemaEntry::RelType { name, def }
+                if !def.types().is_empty() || def.discriminator().is_some() =>
+            {
                 Some((name.as_str(), def))
             }
             _ => None,
         })
         .collect();
-    if typed.is_empty() {
+    if judged.is_empty() {
         return;
     }
+    let remedy = match origin {
+        Origin::Commit { .. } => "a commit cannot be corrected, only a later one",
+        _ => "delete it and create it again with one",
+    };
     for (key, record) in edge_list {
-        let Some(def) = typed.get(key.rtype()) else {
+        let Some(def) = judged.get(key.rtype()) else {
             continue;
         };
+        // Written before `import` and `put-edge` asked for one. Two of them
+        // between the same nodes would be one relationship.
+        if let Some(name) = def.discriminator()
+            && matches!(key.disc(), Value::Null)
+        {
+            report.add(
+                Severity::Advisory,
+                FindingKind::ConstraintViolation,
+                origin,
+                Some(MapId::EdgesFwd),
+                None,
+                || {
+                    format!(
+                        "relationship {} has no value for {name:?}, the discriminator its \
+                         type declares; {remedy}",
+                        acetone_model::display::format_edge_key(key),
+                    )
+                },
+            );
+        }
         for (property, declared, actual) in
             crate::constraints::rel_type_violations(key, record, def)
         {

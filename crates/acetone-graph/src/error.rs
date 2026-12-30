@@ -428,9 +428,10 @@ pub enum GraphError {
     #[error(
         "cannot change relationship type {rtype:?}'s discriminator while relationships of \
          that type exist: the discriminator decides which stored position a declared type \
-         governs and which parallel relationships are distinct, so changing it needs an \
-         explicit migrate (note `declare-rel-type` cannot express a discriminator, so \
-         redeclaring a discriminated type through the CLI would silently drop it)"
+         governs and which parallel relationships are distinct. Delete the relationships, \
+         change the declaration with `schema apply`, and create them again \
+         (`declare-rel-type` cannot express a discriminator, so redeclaring a \
+         discriminated type with it would drop the discriminator)"
     )]
     RelDiscriminatorChanged {
         /// The relationship type whose discriminator would change.

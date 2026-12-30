@@ -535,6 +535,15 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **`put-edge` and `fsck` know about discriminators** (acetone-d5is.16,
+  acetone-d5is.17). `put-edge` stored a relationship without the discriminator
+  its type declares; it now refuses, and takes the value with the new `--disc`.
+  `fsck` reports such relationships already stored, as advisories: a repository
+  that was clean may now have some, and the manual says how to mend them
+  (*Parallel relationships*). The refusal to change a discriminator in use no
+  longer points to `migrate`, which cannot do it. **What to do:** add
+  `--disc <value>` where a script calls `put-edge` for such a type.
+
 - **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
   `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,
   whatever its `id`, and the properties of its relationships were ignored too.
