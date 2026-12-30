@@ -35,17 +35,17 @@ stderr: error: line 1, column 8: unknown label "Widget" (not declared in the sch
 ### parse-error
 argv:   acetone query MATCH (n) RETRUN n
 status: 1
-stderr: error: line 1, column 11: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, SET, REMOVE, DELETE or DETACH DELETE), found 'RETRUN'
+stderr: error: line 1, column 11: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, MERGE, SET, REMOVE, DELETE or DETACH DELETE), found 'RETRUN'
 
 ### rel-missing-colon
 argv:   acetone query CREATE (:Topic {name: 'a'})-[LINK]->(:Topic {name: 'b'});
 status: 1
-stderr: error: line 1, column 28: CREATE requires a relationship type — write it with a colon, e.g. `[:LINK]`; a bare `[LINK]` is a variable, not a type
+stderr: error: line 1, column 28: CREATE and MERGE need a relationship type — write it with a colon, e.g. `[:LINK]`; a bare `[LINK]` is a variable, not a type
 
 ### rel-multiple-types
 argv:   acetone query CREATE (:Topic {name: 'a'})-[:LINK|OTHER]->(:Topic {name: 'b'});
 status: 1
-stderr: error: line 1, column 28: CREATE requires exactly one relationship type
+stderr: error: line 1, column 28: CREATE and MERGE need exactly one relationship type
 
 ### rel-unknown-type
 argv:   acetone query CREATE (:Topic {name: 'a'})-[:NOPE]->(:Topic {name: 'b'});

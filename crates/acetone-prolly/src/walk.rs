@@ -16,7 +16,7 @@
 //! [`collect_reachable_chunks`] calls: every chunk already collected
 //! prunes its whole subtree from later walks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use acetone_store::{ChunkStore, Hash};
 
@@ -163,6 +163,61 @@ pub fn collect_reachable_chunks<S: ChunkStore>(
         }
     }
     Ok(())
+}
+
+/// [`collect_reachable_chunks`] for many versions of the same maps, when each
+/// version's own set is wanted.
+///
+/// It remembers the children of every internal node it has read, so a version
+/// costs reads only for the internal nodes no earlier version had. It holds
+/// those child lists for as long as it lives, and no leaves.
+///
+/// Only the level of a node is checked, not the keys it holds, so this does
+/// not verify a tree: use [`verify_reachable`](crate::verify_reachable).
+#[derive(Debug, Default)]
+pub struct ChunkWalker {
+    /// By address and level: a root can claim the wrong height for a chunk
+    /// already read at the right one, and that must still fail.
+    children: HashMap<(Hash, u8), Vec<Hash>>,
+}
+
+impl ChunkWalker {
+    /// Add every chunk reachable from `root` to `out`, skipping what is there.
+    pub fn collect<S: ChunkStore>(
+        &mut self,
+        store: &S,
+        root: &Root,
+        out: &mut HashSet<Hash>,
+    ) -> Result<(), ProllyError> {
+        if !out.insert(root.hash) || root.top_level() == 0 {
+            return Ok(());
+        }
+        let mut frontier = vec![(root.hash, root.top_level())];
+        while let Some((hash, level)) = frontier.pop() {
+            let children = match self.children.get(&(hash, level)) {
+                Some(children) => children,
+                None => {
+                    let node = Located {
+                        hash,
+                        level,
+                        last_key: None,
+                        min_key: None,
+                    };
+                    let Node::Inner(refs) = node.read(store)? else {
+                        unreachable!("level > 0 checked by the read")
+                    };
+                    let hashes = refs.iter().map(|r| r.hash).collect();
+                    self.children.entry((hash, level)).or_insert(hashes)
+                }
+            };
+            for child in children {
+                if out.insert(*child) && level > 1 {
+                    frontier.push((*child, level - 1));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The complete transitive chunk set of one root, sorted and deduplicated

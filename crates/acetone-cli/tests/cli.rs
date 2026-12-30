@@ -291,6 +291,59 @@ fn fsck_reports_clean_and_detects_damage() {
     assert!(stderr(&out).contains("integrity"), "{}", stderr(&out));
 }
 
+/// A chunk that 25 commits share is lost: the total counts every version, the
+/// list stops at a limit.
+#[test]
+fn fsck_counts_the_faults_it_does_not_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("g");
+    assert!(init(&repo).status.success());
+    assert!(
+        acetone(&repo, &["declare-label", "P", "--key", "id"])
+            .status
+            .success()
+    );
+    for i in 0..25 {
+        let node = format!("CREATE (:P {{id: {i}}})");
+        assert!(acetone(&repo, &["query", &node]).status.success());
+        assert!(acetone(&repo, &["commit", "-m", "c"]).status.success());
+    }
+    let chunks = |commit: &str| -> std::collections::BTreeSet<String> {
+        let args = ["-C", repo.to_str().unwrap(), "ls-tree", "-r", commit];
+        let out = Command::new("git").args(args).output().expect("git");
+        stdout(&out)
+            .lines()
+            .filter(|line| line.contains(".acetone/chunks/"))
+            .map(|line| line.split_whitespace().nth(2).unwrap().to_owned())
+            .collect()
+    };
+    // The schema: the one map that no commit after the first changes, apart
+    // from the empty ones.
+    let (first, last) = (chunks("main~24"), chunks("main"));
+    let schema = first
+        .intersection(&last)
+        .find(|hash| {
+            let args = ["-C", repo.to_str().unwrap(), "cat-file", "-s", hash];
+            let out = Command::new("git").args(args).output().expect("git");
+            stdout(&out).trim().parse::<usize>().unwrap() > 16
+        })
+        .expect("the schema chunk");
+    std::fs::remove_file(repo.join("objects").join(&schema[..2]).join(&schema[2..]))
+        .expect("remove");
+
+    let out = acetone(&repo, &["fsck"]);
+    assert!(!out.status.success());
+    let text = stdout(&out);
+    assert!(
+        text.contains("and 6 more of this kind (missing chunk)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fsck: 26 error(s), 26 advisory(ies)"),
+        "{text}"
+    );
+}
+
 fn git_rev_parse(repo: &Path, refname: &str) -> String {
     let out = Command::new("git")
         .args(["-C", repo.to_str().unwrap(), "rev-parse", refname])

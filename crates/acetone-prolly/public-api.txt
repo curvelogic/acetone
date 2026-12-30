@@ -304,6 +304,38 @@ impl<T> core::convert::From<T> for acetone_prolly::ChunkSetChange
 pub fn acetone_prolly::ChunkSetChange::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_prolly::ChunkSetChange
 pub type acetone_prolly::ChunkSetChange::Output = T
+pub struct acetone_prolly::ChunkWalker
+impl acetone_prolly::ChunkWalker
+pub fn acetone_prolly::ChunkWalker::collect<S: acetone_store::store::ChunkStore>(&mut self, &S, &acetone_prolly::Root, &mut std::collections::hash::set::HashSet<acetone_store::hash::Hash>) -> core::result::Result<(), acetone_prolly::ProllyError>
+impl core::default::Default for acetone_prolly::ChunkWalker
+pub fn acetone_prolly::ChunkWalker::default() -> acetone_prolly::ChunkWalker
+impl core::fmt::Debug for acetone_prolly::ChunkWalker
+pub fn acetone_prolly::ChunkWalker::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for acetone_prolly::ChunkWalker
+impl core::marker::Send for acetone_prolly::ChunkWalker
+impl core::marker::Sync for acetone_prolly::ChunkWalker
+impl core::marker::Unpin for acetone_prolly::ChunkWalker
+impl core::marker::UnsafeUnpin for acetone_prolly::ChunkWalker
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_prolly::ChunkWalker
+impl core::panic::unwind_safe::UnwindSafe for acetone_prolly::ChunkWalker
+impl<T, U> core::convert::Into<U> for acetone_prolly::ChunkWalker where U: core::convert::From<T>
+pub fn acetone_prolly::ChunkWalker::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_prolly::ChunkWalker where U: core::convert::Into<T>
+pub type acetone_prolly::ChunkWalker::Error = core::convert::Infallible
+pub fn acetone_prolly::ChunkWalker::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_prolly::ChunkWalker where U: core::convert::TryFrom<T>
+pub type acetone_prolly::ChunkWalker::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_prolly::ChunkWalker::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for acetone_prolly::ChunkWalker where T: 'static + ?core::marker::Sized
+pub fn acetone_prolly::ChunkWalker::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_prolly::ChunkWalker where T: ?core::marker::Sized
+pub fn acetone_prolly::ChunkWalker::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_prolly::ChunkWalker where T: ?core::marker::Sized
+pub fn acetone_prolly::ChunkWalker::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for acetone_prolly::ChunkWalker
+pub fn acetone_prolly::ChunkWalker::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_prolly::ChunkWalker
+pub type acetone_prolly::ChunkWalker::Output = T
 pub struct acetone_prolly::Conflict
 pub acetone_prolly::Conflict::base: core::option::Option<bytes::bytes::Bytes>
 pub acetone_prolly::Conflict::key: bytes::bytes::Bytes

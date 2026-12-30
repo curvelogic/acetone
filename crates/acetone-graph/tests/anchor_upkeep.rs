@@ -13,7 +13,9 @@ use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
 use acetone_prolly::{ChunkParams, reachable_chunks};
-use acetone_store::{CommitStore, Hash, NewCommit, RefStore, WorkspaceAnchors, WorkspaceStart};
+use acetone_store::{
+    AnchorCache, CommitStore, Hash, NewCommit, RefStore, WorkspaceAnchors, WorkspaceStart,
+};
 
 fn host(id: i64) -> NodeKey {
     NodeKey::new("Host", vec![Value::Int(id)]).expect("node key")
@@ -86,7 +88,12 @@ fn check(repo: &Repository, step: &str) {
     if let Some(tip) = store.read_ref("refs/heads/main").expect("ref") {
         let commit = store.read_commit(&tip).expect("read").expect("commit");
         let manifest = Manifest::decode(&commit.manifest).expect("manifest");
-        let anchors = store.commit_anchors(&tip).expect("read").expect("anchors");
+        let anchors: BTreeSet<Hash> = store
+            .commit_anchors(&tip, &mut AnchorCache::default())
+            .expect("read")
+            .expect("anchors")
+            .iter()
+            .collect();
         assert_eq!(anchors, chunks(repo, &manifest), "{step}: commit");
     }
 }

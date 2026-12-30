@@ -28,13 +28,16 @@
 //! untrusted bytes — which is why every decode path here returns `Result`
 //! and object sizes are checked against a hard cap before materialisation.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bytes::Bytes;
 
 use crate::error::{StoreError, reason};
 use crate::hash::Hash;
+use crate::read_cache::ReadCache;
 use crate::store::{
     ChunkStore, Commit, CommitStore, NewCommit, RefStore, RefSwing, RewriteCommit, TagObject,
 };
@@ -147,6 +150,8 @@ pub struct GitStore {
     /// Whether every object body read is hashed and compared with its
     /// address; see [`GitStore::verifying_reads`].
     verify_reads: bool,
+    /// Chunks already read; see [`GitStore::remembering_reads`].
+    read_cache: Option<RefCell<ReadCache>>,
     /// The handle `is_packed_now` asks, and the time the pack directory had
     /// changed last when it was opened.
     packs: std::cell::RefCell<Option<(Option<std::time::SystemTime>, gix::odb::Handle)>>,
@@ -159,6 +164,28 @@ impl std::fmt::Debug for GitStore {
             .field("max_chunk_size", &self.max_chunk_size)
             .finish()
     }
+}
+
+/// The chunks an anchor tree lists. Its parts are shared with the
+/// [`AnchorCache`] it was read through.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnchorSet {
+    /// One set for each shard tree, in tree order.
+    shards: Vec<Arc<BTreeSet<Hash>>>,
+}
+
+impl AnchorSet {
+    /// Every chunk listed.
+    pub fn iter(&self) -> impl Iterator<Item = Hash> + '_ {
+        self.shards.iter().flat_map(|shard| shard.iter().copied())
+    }
+}
+
+/// Shard trees read so far, by address, for [`GitStore::commit_anchors`]. Only
+/// sound ones are kept, so a faulty one is reported each time it is met.
+#[derive(Debug, Default)]
+pub struct AnchorCache {
+    shards: HashMap<Hash, Arc<BTreeSet<Hash>>>,
 }
 
 /// What a workspace ref's object offers as gc anchors (acetone-2ck.11).
@@ -228,6 +255,7 @@ impl GitStore {
             repo,
             max_chunk_size: options.max_chunk_size,
             verify_reads: false,
+            read_cache: None,
             packs: Default::default(),
         })
     }
@@ -246,8 +274,19 @@ impl GitStore {
             repo: self.repo.clone(),
             max_chunk_size: self.max_chunk_size,
             verify_reads: true,
+            read_cache: None,
             packs: Default::default(),
         }
+    }
+
+    /// This handle, keeping up to `bytes` of the chunks it reads in memory, so
+    /// that one read again soon costs nothing. For a caller that reads whole
+    /// maps many times over, as `fsck` does. A chunk kept is one that passed
+    /// every check this handle makes. Its file is not looked at again, so this
+    /// is not for a caller that must notice later damage.
+    pub fn remembering_reads(mut self, bytes: usize) -> Self {
+        self.read_cache = Some(RefCell::new(ReadCache::new(bytes)));
+        self
     }
 
     /// Open the git repository that **encloses** `path`, discovering it by
@@ -1554,10 +1593,15 @@ impl GitStore {
     /// commit (fsck anchor-completeness, acetone-5a8). `Ok(None)` when
     /// the commit tree has no `chunks/` entry (a commit anchoring
     /// nothing — an empty graph — writes none).
+    ///
+    /// `cache` holds the parts of anchor trees read so far. Consecutive
+    /// commits share most of theirs, so a walk over history passes the same
+    /// one each time.
     pub fn commit_anchors(
         &self,
         id: &Hash,
-    ) -> Result<Option<std::collections::BTreeSet<Hash>>, StoreError> {
+        cache: &mut AnchorCache,
+    ) -> Result<Option<AnchorSet>, StoreError> {
         let what = "commit anchor tree";
         let header = self
             .find_header(id)?
@@ -1565,7 +1609,7 @@ impl GitStore {
         let data = self.read_object_checked(id, &header, gix::object::Kind::Commit, what)?;
         let commit = gix::objs::CommitRef::from_bytes(&data, self.repo.object_hash())
             .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
-        self.anchors_under_root_tree(&Hash::from_oid(commit.tree()), what)
+        self.anchors_under_root_tree(&Hash::from_oid(commit.tree()), what, cache)
     }
 
     /// The anchor shape behind a WORKSPACE ref (ADR-0044/huo — the
@@ -1580,10 +1624,12 @@ impl GitStore {
         })?;
         match header.kind() {
             gix::object::Kind::Blob => Ok(WorkspaceAnchors::PreHuoBlob),
-            gix::object::Kind::Tree => match self.anchors_under_root_tree(ref_value, what)? {
-                Some(anchors) => Ok(WorkspaceAnchors::Anchored(anchors)),
-                None => Ok(WorkspaceAnchors::TreeUnanchored),
-            },
+            gix::object::Kind::Tree => {
+                match self.anchors_under_root_tree(ref_value, what, &mut AnchorCache::default())? {
+                    Some(anchors) => Ok(WorkspaceAnchors::Anchored(anchors.iter().collect())),
+                    None => Ok(WorkspaceAnchors::TreeUnanchored),
+                }
+            }
             other => Err(StoreError::corrupt(
                 what,
                 format!("unexpected object kind {other:?}"),
@@ -1598,7 +1644,8 @@ impl GitStore {
         &self,
         tree_hash: &Hash,
         what: &'static str,
-    ) -> Result<Option<std::collections::BTreeSet<Hash>>, StoreError> {
+        cache: &mut AnchorCache,
+    ) -> Result<Option<AnchorSet>, StoreError> {
         let read_tree = |hash: &Hash| -> Result<Vec<u8>, StoreError> {
             let header = self
                 .find_header(hash)?
@@ -1632,9 +1679,14 @@ impl GitStore {
             .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
         // Two-level sharding: each top entry is a shard tree whose blob
         // entries' object ids ARE the anchored chunk hashes.
-        let mut anchors = std::collections::BTreeSet::new();
+        let mut anchors = AnchorSet::default();
         for shard in &chunks_tree.entries {
             let shard_hash = Hash::from_oid(shard.oid.to_owned());
+            if let Some(known) = cache.shards.get(&shard_hash) {
+                anchors.shards.push(Arc::clone(known));
+                continue;
+            }
+            let mut hashes = BTreeSet::new();
             let shard_data = read_tree(&shard_hash)?;
             let shard_tree = gix::objs::TreeRef::from_bytes(&shard_data, self.repo.object_hash())
                 .map_err(|e| StoreError::corrupt(what, reason(&e)))?;
@@ -1650,8 +1702,11 @@ impl GitStore {
                         "anchor shard contains a non-blob entry (two-level blobs-only layout is normative)",
                     ));
                 }
-                anchors.insert(Hash::from_oid(entry.oid.to_owned()));
+                hashes.insert(Hash::from_oid(entry.oid.to_owned()));
             }
+            let hashes = Arc::new(hashes);
+            cache.shards.insert(shard_hash, Arc::clone(&hashes));
+            anchors.shards.push(hashes);
         }
         Ok(Some(anchors))
     }
@@ -1874,14 +1929,20 @@ impl ChunkStore for GitStore {
     }
 
     fn get(&self, hash: &Hash) -> Result<Option<Bytes>, StoreError> {
-        match self.find_header(hash)? {
-            None => Ok(None),
-            Some(header) => {
-                let data =
-                    self.read_object_checked(hash, &header, gix::object::Kind::Blob, "blob")?;
-                Ok(Some(Bytes::from(data)))
-            }
+        if let Some(cache) = &self.read_cache
+            && let Some(data) = cache.borrow_mut().get(hash)
+        {
+            return Ok(Some(data));
         }
+        let Some(header) = self.find_header(hash)? else {
+            return Ok(None);
+        };
+        let data = self.read_object_checked(hash, &header, gix::object::Kind::Blob, "blob")?;
+        let data = Bytes::from(data);
+        if let Some(cache) = &self.read_cache {
+            cache.borrow_mut().insert(*hash, data.clone());
+        }
+        Ok(Some(data))
     }
 
     fn max_chunk_size(&self) -> u64 {

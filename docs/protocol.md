@@ -229,7 +229,10 @@ Streamed frame vocabulary (each carries the request's `id`):
   the reply is a `report` error, yet the merge **is** in progress on the
   shared workspace: read `status`, and list the conflicts with `report`
   or `CALL acetone.conflicts()`.
-- **`resolve`** `{all_ours|all_theirs}` → `ok {"resolved": n}`.
+- **`resolve`** `{all_ours|all_theirs}` → `ok {"resolved": n}`. The resolved
+  graph may still have graph-level violations, such as a relationship to a
+  node that side deleted: `status` counts them and `commit` refuses until they
+  are repaired.
 - **`discard`** `{}` → `ok {"discarded": bool}`. Resets the shared
   workspace to the checked-out commit (the empty graph on an unborn
   branch), throwing away **every** connection's staged changes, not

@@ -9,16 +9,16 @@ from a run of the whole corpus, and CI fails when they are out of date.
 
 <!-- generated:figure -->
 
-**2,227 of 3,897 scenarios pass (57.15%), 213 fail and 1,457 are unsupported.**
+**2,232 of 3,897 scenarios pass (57.27%), 208 fail and 1,457 are unsupported.**
 
 TCK commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`.
 
 | Outcome | Scenarios | Share | Meaning |
 |---|---|---|---|
-| passed, by running the query | 1,916 | 49.17% | the rows, the side effects and any control query matched |
+| passed, by running the query | 1,921 | 49.29% | the rows, the side effects and any control query matched |
 | passed, by refusing the query | 311 | 7.98% | the TCK demands a compile-time error, and acetone gave it |
 | **failed**, accepted | 205 | 5.26% | the TCK demands a compile-time error, and acetone accepted the query |
-| **failed**, refused | 7 | 0.18% | the query is valid, and acetone refused it |
+| **failed**, refused | 2 | 0.05% | the query is valid, and acetone refused it |
 | **failed**, wrong result | 1 | 0.03% | wrong rows, wrong side effects, or an error when run |
 | unsupported, deferred syntax | 1,125 | 28.87% | acetone refused syntax or a function it does not claim to support |
 | unsupported, different error | 65 | 1.67% | acetone refused the query, as the TCK demands, with a different error |
@@ -32,7 +32,7 @@ By area of the corpus:
 
 | Area | Scenarios | Passed | Failed | Unsupported | Pass rate |
 |---|---|---|---|---|---|
-| clauses | 1,251 | 970 | 44 | 237 | 77.54% |
+| clauses | 1,251 | 975 | 39 | 237 | 77.94% |
 | expressions | 2,616 | 1,246 | 169 | 1,201 | 47.63% |
 | useCases | 30 | 11 | 0 | 19 | 36.67% |
 
@@ -97,11 +97,6 @@ result on others.
 |---|---|
 | refused | `clauses/create/Create3` [2] WITH-CREATE |
 | refused | `clauses/create/Create3` [3] MATCH-CREATE-WITH-CREATE |
-| refused | `clauses/merge/Merge5` [11] Use outgoing direction when unspecified |
-| refused | `clauses/merge/Merge5` [12] Match outgoing relationship when direction unspecified |
-| refused | `clauses/merge/Merge5` [13] Match both incoming and outgoing relationships when direction unspecified |
-| refused | `clauses/set/Set1` [3] Set a property by selecting the node using a simple expression |
-| refused | `clauses/set/Set1` [4] Set a property by selecting the relationship using a simple expression |
 | wrong result | `expressions/graph/Graph8` [8] Using `keys()` and `IN` to check property existence |
 
 <!-- /generated:failures -->
@@ -126,7 +121,7 @@ Such a query is refused with an error. It is never run as something else.
 
 <!-- generated:parse-rejections -->
 
-The parser accepts 3,846 of the 3,897 queries under test and refuses 51.
+The parser accepts 3,848 of the 3,897 queries under test and refuses 49.
 
 | Outcome | Feature | Count | Scenarios |
 |---|---|---|---|
@@ -139,7 +134,6 @@ The parser accepts 3,846 of the 3,897 queries under test and refuses 51.
 | passed | `expressions/literals/Literals7` | 3 | 19, 20, 21 |
 | passed | `expressions/literals/Literals8` | 8 | 19, 20, 21, 23, 24, 25, 26, 27 |
 | passed | `expressions/mathematical/Mathematical3` | 1 | 1 |
-| **failed** | `clauses/set/Set1` | 2 | 3, 4 |
 | unsupported | `clauses/union/Union1` | 5 | 1, 2, 3, 4, 5 |
 | unsupported | `clauses/union/Union2` | 5 | 1, 2, 3, 4, 5 |
 | unsupported | `clauses/union/Union3` | 2 | 1, 2 |

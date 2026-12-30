@@ -71,6 +71,8 @@ mod expire;
 mod git;
 mod hash;
 mod pack;
+mod pack_check;
+mod read_cache;
 mod store;
 
 pub use bytes::Bytes;
@@ -78,11 +80,12 @@ pub use bytes::Bytes;
 pub use consolidate::{ConsolidateOptions, ConsolidateStats, DEFAULT_EXPIRY};
 pub use error::StoreError;
 pub use git::{
-    AnchorTree, ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore, GitStoreOptions, MAX_SYMREF_DEPTH,
-    MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors, WorkspaceStart, validate_message,
-    validate_trailer,
+    AnchorCache, AnchorSet, AnchorTree, ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore,
+    GitStoreOptions, MAX_SYMREF_DEPTH, MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors,
+    WorkspaceStart, validate_message, validate_trailer,
 };
 pub use hash::Hash;
+pub use pack_check::{PackFault, PackFaultKind};
 pub use store::{
     ChunkStore, Commit, CommitStore, Identity, NewCommit, RefStore, RefSwing, RewriteCommit,
     Signature, TagObject,

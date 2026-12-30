@@ -238,6 +238,8 @@ pub struct SortItem {
 pub struct CallClause {
     /// Dotted procedure name, e.g. `["acetone", "diff"]`.
     pub procedure: Vec<String>,
+    /// Where the procedure's name stands.
+    pub name_span: Span,
     pub args: Vec<Expr>,
     pub yield_items: Vec<YieldItem>,
     /// `YIELD *` — every declared column, expanded at bind time.
@@ -251,6 +253,7 @@ pub struct CallClause {
 pub struct YieldItem {
     pub column: String,
     pub alias: Option<String>,
+    pub span: Span,
 }
 
 // --- Patterns --------------------------------------------------------------
@@ -773,6 +776,12 @@ impl Query {
     /// queries deeper than its `MAX_AST_DEPTH`, so consumers (binder,
     /// planner, Drop) may rely on the bound.
     pub fn depth(&self) -> usize {
+        self.deepest().map_or(0, |(depth, _)| depth)
+    }
+
+    /// The depth of the most deeply nested expression, and where the whole
+    /// expression it belongs to stands.
+    pub(crate) fn deepest(&self) -> Option<(usize, Span)> {
         let mut roots: Vec<&Expr> = Vec::new();
         for clause in &self.clauses {
             match clause {
@@ -840,12 +849,17 @@ impl Query {
                 }
             }
         }
-        let mut max = 0usize;
-        let mut stack: Vec<(&Expr, usize)> = roots.into_iter().map(|e| (e, 1)).collect();
-        while let Some((expr, depth)) = stack.pop() {
-            max = max.max(depth);
-            for child in expr.children() {
-                stack.push((child, depth + 1));
+        let mut max: Option<(usize, Span)> = None;
+        let mut stack: Vec<(&Expr, usize)> = Vec::new();
+        for root in roots {
+            stack.push((root, 1));
+            while let Some((expr, depth)) = stack.pop() {
+                if max.is_none_or(|(deepest, _)| depth > deepest) {
+                    max = Some((depth, root.span()));
+                }
+                for child in expr.children() {
+                    stack.push((child, depth + 1));
+                }
             }
         }
         max
