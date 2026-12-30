@@ -14,6 +14,7 @@ use serde_json::Value as Json;
 use unicode_width::UnicodeWidthStr;
 
 use crate::export::{csv_field, spreadsheet_text};
+use crate::failure::Failure;
 use crate::json::{TooDeep, check_nesting, query_to_json};
 use crate::output::{errln, outln};
 use crate::value::{sanitise_identifier, sanitise_line};
@@ -90,7 +91,7 @@ pub fn run(
         None => {
             let outcome = session
                 .run_with(cypher, &params, &limits)
-                .map_err(|e| anyhow!("{}", render_query_error(&e, cypher, timeout_secs)))?;
+                .map_err(|e| query_failure(&e, cypher, timeout_secs))?;
             render_outcome(&outcome, format, None)?;
         }
     }
@@ -186,8 +187,17 @@ fn at_error(
         acetone_core::cypher::session::QueryError::WriteAtVersion => {
             anyhow!("cannot write with --at: writes target the workspace, not a past version")
         }
-        other => anyhow!("{}", render_query_error(&other, cypher, timeout_secs)),
+        other => query_failure(&other, cypher, timeout_secs),
     }
+}
+
+/// A session error as text, with the exit code it had before.
+fn query_failure(
+    error: &acetone_core::cypher::session::QueryError,
+    cypher: &str,
+    timeout_secs: u64,
+) -> anyhow::Error {
+    Failure::of_query(error, render_query_error(error, cypher, timeout_secs)).into()
 }
 
 /// Render a session error, appending an actionable hint when what tripped is
@@ -600,10 +610,13 @@ fn json_string(text: &str) -> String {
 
 // --- Shell REPL --------------------------------------------------------------
 
-/// Whether processing an input line should end the session.
+/// What came of an input line.
 enum Outcome {
+    /// It ends the session.
     Quit,
     Continue,
+    /// It completed a statement or command that failed, which it has said.
+    Failed,
 }
 
 /// The interactive Cypher REPL. When stdin is a terminal it uses `rustyline`
@@ -625,11 +638,12 @@ pub fn shell(repo_path: &std::path::Path, graph: Option<&str>, timeout_secs: u64
         // Non-interactive: read lines plainly, no editing/history/prompts.
         let stdin = io::stdin();
         let mut line = String::new();
+        let mut failed = 0_usize;
         loop {
             line.clear();
             if stdin.read_line(&mut line).context("reading input")? == 0 {
                 // Run an unterminated final statement.
-                flush_pending(
+                let last = flush_pending(
                     repo_path,
                     graph,
                     &mut buffer,
@@ -638,9 +652,10 @@ pub fn shell(repo_path: &std::path::Path, graph: Option<&str>, timeout_secs: u64
                     timeout_secs,
                     &mut autodeclare,
                 );
+                failed += usize::from(matches!(last, Outcome::Failed));
                 break; // EOF
             }
-            if let Outcome::Quit = process_shell_line(
+            match process_shell_line(
                 repo_path,
                 graph,
                 &mut buffer,
@@ -650,8 +665,14 @@ pub fn shell(repo_path: &std::path::Path, graph: Option<&str>, timeout_secs: u64
                 timeout_secs,
                 &mut autodeclare,
             ) {
-                break;
+                Outcome::Quit => break,
+                Outcome::Continue => {}
+                Outcome::Failed => failed += 1,
             }
+        }
+        // A script has no one to read its errors as they come.
+        if failed > 0 {
+            anyhow::bail!("{failed} statement(s) or command(s) failed");
         }
         return Ok(());
     }
@@ -792,7 +813,10 @@ fn process_shell_line(
                 Ok(false) => {}
                 // Errors go to stderr so they never interleave with result
                 // output on stdout (informational meta output stays on stdout).
-                Err(e) => errln!("error: {e:#}"),
+                Err(e) => {
+                    errln!("error: {e:#}");
+                    return Outcome::Failed;
+                }
             }
             return Outcome::Continue;
         }
@@ -827,6 +851,7 @@ fn process_shell_line(
     ) {
         // Query errors go to stderr, keeping stdout as the pure result stream.
         errln!("error: {e:#}");
+        return Outcome::Failed;
     }
     Outcome::Continue
 }
@@ -842,20 +867,21 @@ fn flush_pending(
     params: &mut BTreeMap<String, Value>,
     timeout_secs: u64,
     autodeclare: &mut bool,
-) {
-    if !buffer.trim().is_empty() {
-        // A blank line is already a statement terminator; reuse that path.
-        let _ = process_shell_line(
-            repo_path,
-            graph,
-            buffer,
-            format,
-            params,
-            "",
-            timeout_secs,
-            autodeclare,
-        );
+) -> Outcome {
+    if buffer.trim().is_empty() {
+        return Outcome::Continue;
     }
+    // A blank line is already a statement terminator; reuse that path.
+    process_shell_line(
+        repo_path,
+        graph,
+        buffer,
+        format,
+        params,
+        "",
+        timeout_secs,
+        autodeclare,
+    )
 }
 
 fn run_in_shell(
@@ -875,7 +901,7 @@ fn run_in_shell(
     let outcome = Session::new(&repo)
         .autodeclare(autodeclare)
         .run_with(cypher, params, &cli_limits(timeout_secs))
-        .map_err(|e| anyhow!("{}", render_query_error(&e, cypher, timeout_secs)))?;
+        .map_err(|e| query_failure(&e, cypher, timeout_secs))?;
     render_outcome(&outcome, format, Some(SHELL_ROW_CAP))
 }
 
@@ -1007,7 +1033,7 @@ fn handle_meta(
             }
             // No `--author` in the shell: the GIT_AUTHOR_* fallback applies,
             // exactly as for a bare `acetone commit`.
-            crate::commands::commit(repo_path, graph, rest, &[], false, None)?;
+            crate::commands::commit(repo_path, graph, rest, &[], false, None, false)?;
         }
         "schema" => {
             let (_pos, flags) = parse_meta_args(rest);
@@ -1028,9 +1054,13 @@ fn handle_meta(
             let types = flags.get("type").cloned().unwrap_or_default();
             let require = flags.get("require").cloned().unwrap_or_default();
             let unique = flags.get("unique").cloned().unwrap_or_default();
-            crate::commands::declare_label(
-                repo_path, graph, label, &key, &types, &require, &unique,
-            )?;
+            let flags = crate::commands::LabelFlags {
+                key: &key,
+                types: &types,
+                require: &require,
+                unique: &unique,
+            };
+            crate::commands::declare_label(repo_path, graph, label, flags, false)?;
         }
         "declare-rel-type" => {
             let (pos, flags) = parse_meta_args(rest);
@@ -1038,7 +1068,7 @@ fn handle_meta(
                 anyhow!("usage: :declare-rel-type <TYPE> [--type P:T ...] [--type P:T ...]")
             })?;
             let types = flags.get("type").cloned().unwrap_or_default();
-            crate::commands::declare_rel_type(repo_path, graph, rtype, &types)?;
+            crate::commands::declare_rel_type(repo_path, graph, rtype, &types, false)?;
         }
         "declare-index" => {
             let (pos, flags) = parse_meta_args(rest);
@@ -1053,7 +1083,7 @@ fn handle_meta(
             if props.is_empty() {
                 anyhow::bail!("usage: :declare-index <name> --label <L> --property <p>...");
             }
-            crate::commands::declare_index(repo_path, graph, name, label, &props)?;
+            crate::commands::declare_index(repo_path, graph, name, label, &props, false)?;
         }
         "checkout" => {
             let refspec = rest
