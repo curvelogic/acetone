@@ -306,6 +306,8 @@ fn a_float_key_finds_a_node_stored_under_an_integer() {
     // But not for a new node under the float: it has no history yet.
     ok(&repo, &["put-node", "F", "8"]);
     assert!(ok(&repo, &["blame", "F", "8"]).contains("no committed history"));
+    let call = "CALL acetone.blame('F', 8) YIELD subject RETURN subject";
+    assert_eq!(ok(&repo, &["query", "-f", "csv", call]), "subject\n");
     ok(&repo, &["put-node", "F", "2.5"]);
     ok(&repo, &["get-node", "F", "2.5"]);
 }

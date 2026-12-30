@@ -642,8 +642,9 @@ $ acetone query "CALL acetone.blame('Service', 'identity')"
 ```
 
 The key is of the type it is written as: `'7'` and `7` name two nodes, and so
-do `8` and `8.0`. Give a key of several properties as a list, such as
-`['web1', 8080]`.
+do `8` and `8.0`, unless the key is declared `float`. Then
+[either number finds the node](schema-and-indexes.md#integers-in-a-float-property).
+Give a key of several properties as a list, such as `['web1', 8080]`.
 
 The CLI wraps this as `acetone blame Service '"identity"'` — the same trail
 rendered as `log` renders it, hash and subject per line with any
