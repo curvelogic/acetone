@@ -144,6 +144,32 @@ fn string_index_seek_matches_the_scan() {
     assert_eq!(names(scan), vec!["a".to_string(), "b".to_string()]);
 }
 
+/// Visiting gives the nodes of a scan, in its order, and stops when told to.
+#[test]
+fn visiting_nodes_agrees_with_the_scan() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    let snap = repo.workspace_snapshot().expect("snap");
+    let src = source_over(&snap);
+    for labels in [vec![], vec!["Host".to_owned()], vec!["Missing".to_owned()]] {
+        let scan: Vec<_> = src.nodes_by_labels(&labels).iter().map(id_of).collect();
+        assert_eq!(scan.is_empty(), labels == ["Missing"]);
+        for most in 1..=scan.len() + 1 {
+            let mut seen = Vec::new();
+            src.visit_nodes(&labels, &mut |node| {
+                seen.push(id_of(&node));
+                if seen.len() == most {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+            assert_eq!(seen, scan[..most.min(scan.len())], "{labels:?} {most}");
+        }
+    }
+    assert!(src.take_error().is_none());
+}
+
 #[test]
 fn numeric_index_seek_probes_int_and_float() {
     let (_d, repo) = repo();

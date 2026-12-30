@@ -73,7 +73,9 @@ already have as a process, and removes the temptation to add any.*
    long-lived process does not return that peak to the OS the way
    process-per-command does — so the worst case at `--max-concurrent`
    is that peak *summed*. The daemon therefore caps result rows at
-   **100,000** (well below the library default of 1,000,000); the host,
+   **100,000** (well below the library default of 1,000,000) *(ADR-0104:
+   that counts the rows returned; the memory limit of ADR-0087 bounds the
+   rest)*; the host,
    which owns admission, sets the concurrency. A truly incremental
    (non-materialising) result path is future work if the ceiling binds.
 7. **Lifecycle.** The host starts and stops the daemon. On start: bind
