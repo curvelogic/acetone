@@ -172,7 +172,7 @@ fn visiting_nodes_agrees_with_the_scan() {
 }
 
 /// A query on a label reads the nodes that bear it, as the primary label or
-/// not, and no others: the others here cannot be read (ADR-0111). A write still
+/// not, and no others: the others here cannot be read (ADR-0115). A write still
 /// loads every node.
 #[test]
 fn a_query_on_a_label_leaves_other_nodes_unread() {

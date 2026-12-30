@@ -4976,7 +4976,7 @@ impl<'s> Snapshot<'s> {
     /// others, each part in key order. Only a node's record says which
     /// secondary labels it bears, so the second part passes over every other
     /// node, but reads no further into its record than those labels
-    /// (ADR-0111). A caller that stops within the first part never starts it.
+    /// (ADR-0115). A caller that stops within the first part never starts it.
     pub fn nodes_bearing<'a>(
         &'a self,
         labels: &'a [String],

@@ -236,7 +236,7 @@ fine.)
   number**, where it grew with the square of it (acetone-yljb.1).
 
 - **A match on a label no longer decodes every other label's nodes**
-  (ADR-0111, acetone-yljb.2). On 200,000 nodes, counting another label's 4
+  (ADR-0115, acetone-yljb.2). On 200,000 nodes, counting another label's 4
   took 0.59 s and now takes 0.06 s, and with `LIMIT 1` or `list-nodes --label`
   3 ms. Without an `ORDER BY`, a node that bears the label as a secondary one
   now comes after the others. Library: new `Snapshot::nodes_bearing`,
@@ -244,7 +244,7 @@ fine.)
 
 - **A statement that writes to a label with an unindexed `UNIQUE` property
   scans that label once**, not the whole graph for each node it writes
-  (ADR-0111, acetone-7qw.15).
+  (ADR-0115, acetone-7qw.15).
 
 - **Breaking (library, `acetone-cypher`):** `Mutation` and
   `MutableGraph::into_log` are gone, as nothing read the log they exposed.

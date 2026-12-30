@@ -8,7 +8,7 @@
 //!   only those node records (the scalability win the secondary index exists
 //!   for);
 //! - `expand` reads only a node's incident edges (`edges_fwd`/`edges_rev`);
-//! - a match on a label decodes only the nodes that bear it (ADR-0111), though
+//! - a match on a label decodes only the nodes that bear it (ADR-0115), though
 //!   it passes over the stored bytes of the others;
 //! - a match on every node still reads the version, but a seek/expand-anchored
 //!   query never reaches it.

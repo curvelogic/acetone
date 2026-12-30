@@ -1,5 +1,5 @@
 //! Reading by label gives exactly the nodes that a filter over every node
-//! gives (acetone-yljb.2, ADR-0111), whatever labels they bear and in however
+//! gives (acetone-yljb.2, ADR-0115), whatever labels they bear and in however
 //! many chunks they are stored.
 
 use std::collections::BTreeMap;

@@ -417,7 +417,7 @@ fn nodes_decoded(
 }
 
 /// Reading a label decodes the nodes that bear it and no others
-/// (acetone-yljb.2, ADR-0111).
+/// (acetone-yljb.2, ADR-0115).
 #[test]
 fn reading_a_label_decodes_only_the_nodes_that_bear_it() {
     let node = |label: &str, id| NodeKey::new(label, vec![Value::Int(id)]).expect("key");

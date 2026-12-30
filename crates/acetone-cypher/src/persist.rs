@@ -673,7 +673,7 @@ fn node_key_and_record(
 /// superseded). The stored probe is one lookup in a declared
 /// single-property index over `(label, property)` when there is one. The
 /// values claimed without one wait for [`Self::check_unindexed`], which
-/// reads each of their labels once for the whole statement (ADR-0111).
+/// reads each of their labels once for the whole statement (ADR-0115).
 /// Uniqueness is type-exact (`1` and `1.0` do not collide), and both ways
 /// compare the value's own key encoding.
 struct UniqueChecker<'a> {

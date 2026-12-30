@@ -1,4 +1,4 @@
-# ADR-0111: What reading a label reads
+# ADR-0115: What reading a label reads
 
 *Status: accepted (Phase 14, `acetone-yljb.2`, `acetone-7qw.15`) · Date: 2026-12-30 · Amends: ADR-0040*
 
