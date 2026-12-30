@@ -79,6 +79,13 @@ fine.)
   `keys::equality_key`, `Snapshot::stored_node_keys` and
   `GraphError::InexactFloat`. Format impact: none.
 
+- **An integer and a float compare exactly** (acetone-7qw.18, ADR-0122).
+  `9007199254740993 = 9007199254740992.0` was true, because the integer was
+  rounded first; it is now false, and `<`, `IN`, `ORDER BY`, `min` and `max`
+  follow, as `DISTINCT` already did. Numbers up to 2^53 compare as before. A
+  key or index lookup of a float past 2^53 no longer scans the label. Format
+  impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that

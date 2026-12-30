@@ -248,7 +248,7 @@ fn numeric_cross_type_query_matches_a_scan_end_to_end() {
     );
 
     // Past 2^53 not every integer is a float: 2^53+1 rounds to the pin, and
-    // does not equal it (ADR-0121).
+    // does not equal it (ADR-0122).
     let big_stored = vec![(
         NodeKey::new("M", vec![ModelValue::String("c".into())]).expect("k"),
         NodeRecord::new(

@@ -702,7 +702,7 @@ fn cartesian_probes(values: &[&Value]) -> Option<Vec<Vec<u8>>> {
 }
 
 /// The stored numbers that equal `value`: itself, and the equal number of the
-/// other type if there is one (`3 = 3.0`; ADR-0121). `None` if `value` is no
+/// other type if there is one (`3 = 3.0`; ADR-0122). `None` if `value` is no
 /// number; empty for NaN, which equals nothing. Every seek probes these.
 pub(crate) fn equal_numbers(value: &Value) -> Option<Vec<ModelValue>> {
     let own = match value {
@@ -1652,7 +1652,7 @@ mod tests {
     }
 
     /// The precision edge: an integral float pin past 2^53 equals one integer,
-    /// though others round to it (ADR-0121). End to end the seek gives what a
+    /// though others round to it (ADR-0122). End to end the seek gives what a
     /// scan does.
     #[test]
     fn key_seek_is_exact_at_the_float_precision_edge() {

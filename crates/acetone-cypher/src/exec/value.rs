@@ -313,7 +313,7 @@ impl Value {
         }
     }
 
-    /// How two numbers compare, by their exact values (ADR-0121). `None` if
+    /// How two numbers compare, by their exact values (ADR-0122). `None` if
     /// either is NaN, or is no number. Equality, ordering and [`equivalent`]
     /// all come here, and [`distinct_key`] and the seek probes agree with it.
     ///
@@ -896,6 +896,9 @@ mod tests {
         assert_eq!(nan.eq3(&nan), Some(false));
         assert_eq!(nan.eq3(&Value::Float(1.0)), Some(false));
         assert_eq!(nan.cmp3(&Value::Float(1.0)), None);
+        // A seek for it looks for nothing.
+        let probes = crate::exec::adapter::equal_numbers(&nan);
+        assert_eq!(probes, Some(Vec::new()));
     }
 
     #[test]
@@ -951,26 +954,38 @@ mod tests {
         assert_eq!(rendered, "\"a\\u{1b}[31mb\\nc\"");
     }
 
-    /// Numbers where rounding an integer to a float would lie, and others.
-    fn number() -> impl Strategy<Value = Value> {
-        const EDGES: [i64; 4] = [0, 1 << 53, i64::MAX, i64::MIN];
-        let near = || {
-            (0..EDGES.len(), -3i64..4, any::<bool>()).prop_map(|(edge, by, negate)| {
-                let n = EDGES[edge].saturating_add(by);
-                if negate { n.saturating_neg() } else { n }
-            })
-        };
+    /// Numbers next to one another at `edge`, where rounding an integer to a
+    /// float can lie.
+    fn near(edge: i64) -> impl Strategy<Value = Value> {
+        let int = move || (-3i64..4).prop_map(move |by| edge.saturating_add(by));
         prop_oneof![
-            near().prop_map(Value::Int),
-            near().prop_map(|n| Value::Float(n as f64)),
-            near().prop_map(|n| Value::Float((n as f64).next_up())),
-            (-8i64..8).prop_map(|n| Value::Float(n as f64 / 2.0)),
+            int().prop_map(Value::Int),
+            int().prop_map(|n| Value::Float(n as f64)),
+            int().prop_map(|n| Value::Float((n as f64).next_up())),
+            int().prop_map(|n| Value::Float(n as f64 + 0.5)),
+        ]
+    }
+
+    fn edge() -> impl Strategy<Value = i64> {
+        proptest::sample::select(vec![0, 1 << 53, -(1 << 53), i64::MAX, i64::MIN])
+    }
+
+    fn number() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            edge().prop_flat_map(near),
             any::<i64>().prop_map(Value::Int),
-            any::<i64>().prop_map(|n| Value::Float(n as f64)),
             any::<f64>().prop_map(Value::Float),
             Just(Value::Float(f64::INFINITY)),
             Just(Value::Float(f64::NEG_INFINITY)),
             Just(Value::Float(f64::NAN)),
+        ]
+    }
+
+    /// Two numbers, mostly close to one another.
+    fn two_numbers() -> impl Strategy<Value = (Value, Value)> {
+        prop_oneof![
+            3 => edge().prop_flat_map(|at| (near(at), near(at))),
+            1 => (number(), number()),
         ]
     }
 
@@ -1001,9 +1016,9 @@ mod tests {
 
     proptest! {
         /// Equality, ordering, sorting, DISTINCT and the numbers that a seek
-        /// probes all follow the exact values (ADR-0121).
+        /// probes all follow the exact values (ADR-0122).
         #[test]
-        fn numbers_compare_exactly_everywhere(a in number(), b in number()) {
+        fn numbers_compare_exactly_everywhere((a, b) in two_numbers()) {
             let exact = exact_order(&a, &b);
             let equal = exact == Some(Ordering::Equal);
             prop_assert_eq!(a.cmp3(&b), exact);

@@ -1,5 +1,5 @@
 //! Integers and floats compare by their exact values, past 2^53 too, and a
-//! seek finds what a scan does (ADR-0121).
+//! seek finds what a scan does (ADR-0122).
 
 use std::collections::BTreeMap;
 
@@ -155,6 +155,24 @@ fn a_seek_finds_what_a_scan_does_at_every_edge() {
             }
         }
     }
+}
+
+/// A float that only a rounded integer would equal is no node's key, and a
+/// lookup says so without a scan.
+#[test]
+fn a_float_past_the_edge_that_equals_nothing_is_a_miss() {
+    let (_dir, repo, schema, _) = graph();
+    let mut txn = repo.begin_write().expect("begin");
+    let rounded = NodeKey::new("N", vec![Stored::Int(P53 + 5)]).expect("key");
+    txn.put_node(&rounded, &NodeRecord::default())
+        .expect("node");
+    txn.save().expect("save");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let source = StoreBackedSource::new(&snapshot, &schema);
+    // 2^53 + 5 rounds to 2^53 + 4.
+    let pin = Value::Float((P53 + 5) as f64);
+    let found = source.nodes_by_key("N", &[pin]).expect("served");
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
