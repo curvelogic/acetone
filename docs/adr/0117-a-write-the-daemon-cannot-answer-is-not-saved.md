@@ -30,8 +30,12 @@ nothing was saved.
 - **Rows are encoded twice**, once to look and once to send, for writes only.
   Keeping the first encoding would hold a second copy of the whole result.
 - **A read is not checked.** Nothing is lost when it fails part of the way.
-- **An `id` takes at most 1 KiB as JSON.** Then the frames with no rows always
-  fit.
+- **An advisory is cut short at 1 MiB**, for a read too, and says so. A query
+  that names very many undeclared properties can bring a longer one. It is a
+  note, and no reason to refuse the write.
+- **An `id` takes at most 1 KiB as JSON.** Then every frame that follows a
+  query's save fits: its rows are checked, its advisories are bounded, and its
+  `ok` holds only counts.
 - **A list of conflicts that does not fit is a `report` error**, which the
   protocol already defines as "the merge is in progress; list them another
   way". Undoing the merge instead would leave no way to do a large one.

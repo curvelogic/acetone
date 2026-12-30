@@ -212,10 +212,13 @@ class AcetoneClient:
         request_id = self._next_id
         # The daemon refuses a null, so what was not given is left out.
         params = {name: value for name, value in params.items() if value is not None}
+        # Before the request goes: text that is not valid Unicode raises here,
+        # where the daemon is not yet waiting for the rest of a payload.
+        data = None if payload is None else payload.encode("utf-8")
         try:
             self._send_frame({"id": request_id, "verb": verb, "params": params})
-            if payload is not None:
-                for piece in pieces(payload):
+            if data is not None:
+                for piece in pieces(data):
                     self._send_frame({"id": request_id, "chunk": piece})
                 self._send_frame({"id": request_id, "chunk_end": True})
         except (BrokenPipeError, ConnectionResetError):
@@ -270,10 +273,9 @@ class AcetoneClient:
         return json.loads(self._read_exactly(length).decode("utf-8"))
 
 
-def pieces(text):
-    """`text` in pieces of at most CHUNK_BYTES as UTF-8, none of which ends
-    inside a character."""
-    data = text.encode("utf-8")
+def pieces(data):
+    """The UTF-8 text `data` in pieces of at most CHUNK_BYTES, none of which
+    ends inside a character."""
     start = 0
     while start < len(data):
         end = min(start + CHUNK_BYTES, len(data))
@@ -289,6 +291,13 @@ def main():
         sys.exit(2)
     client = AcetoneClient(sys.argv[1])
     try:
+        # Text that cannot be sent is refused here, and the connection is still
+        # good for the next request.
+        try:
+            client.import_source('{"id": "\ud800"}', "ndjson", label="Demo")
+        except UnicodeEncodeError as e:
+            print("not sent:", type(e).__name__)
+
         # Imports first, while the workspace is clean: each one commits.
         source = '{"id": "imported-1"}\n{"id": "imported-2"}\n'
         print("imported:", client.import_source(source, "ndjson", label="Demo"))

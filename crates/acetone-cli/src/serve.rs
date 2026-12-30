@@ -216,6 +216,8 @@ impl Read for PacedSocket {
                         return Ok(0);
                     }
                 }
+                // A signal ended the wait, not the peer: still idle.
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 done => {
                     self.idle = false;
                     return done;
@@ -1352,7 +1354,7 @@ fn run_query(
                 }
             }
             for advisory in &result.advisories {
-                write_frame(stream, &json!({"id": id, "advisory": advisory}))?;
+                write_frame(stream, &advisory_frame(id, advisory))?;
             }
             let mut ok = json!({"rows": result.rows.len()});
             if is_write {
@@ -1402,6 +1404,20 @@ fn run_query(
             )
         }
     }
+}
+
+/// The most of one advisory that is sent. JSON can take six bytes for one, so
+/// its frame always fits.
+const MAX_ADVISORY_BYTES: usize = 1024 * 1024;
+
+/// One advisory's frame, its text cut short if it is very long. Advisories go
+/// out after a write is saved, and a note is no reason to refuse the write.
+fn advisory_frame(id: &Json, text: &str) -> Json {
+    if text.len() <= MAX_ADVISORY_BYTES {
+        return json!({"id": id, "advisory": text});
+    }
+    let kept = &text[..text.floor_char_boundary(MAX_ADVISORY_BYTES)];
+    json!({"id": id, "advisory": format!("{kept}… (cut short: {} bytes in all)", text.len())})
 }
 
 const OVERSIZED_ROW: &str = "a result row exceeds the wire frame cap";
@@ -1932,7 +1948,7 @@ fn run_schema_apply(
         crate::commands::schema_apply_core(repo, &text, dry_run, |line| plan.push(line))
     });
     for line in plan {
-        write_frame(stream, &json!({"id": id, "advisory": line}))?;
+        write_frame(stream, &advisory_frame(id, &line))?;
     }
     match outcome {
         Ok(o) => {
@@ -3375,6 +3391,58 @@ mod tests {
         }
         let refused = ("result-too-large".to_owned(), json!(0));
         assert_eq!(told, [refused, ("none".to_owned(), json!(1))]);
+    }
+
+    /// A note about a query can be longer than a frame. It is cut short, and
+    /// the query answered: a write is saved, and a read ends as it should.
+    #[test]
+    fn an_advisory_longer_than_a_frame_is_cut_short() {
+        let dir = busy_repo();
+        let label = "L".repeat(200);
+        let schema = json!({"labels": [
+            {"name": label, "key": ["id"], "types": {"typed": "string"}},
+        ]});
+        // The note repeats the label with each property.
+        let properties: String = (0..90_000).map(|n| format!(", p{n}: 1")).collect();
+        let ask = |cypher: String| json!({"id": 1, "verb": "query", "params": {"cypher": cypher}});
+        let (replies, failed) = converse(
+            dir.path(),
+            &send_json(&[
+                json!({"id": 0, "verb": "schema-apply"}),
+                json!({"chunk": schema.to_string()}),
+                json!({"chunk_end": true}),
+                ask(format!("CREATE (:{label} {{id: 'w'{properties}}})")),
+                ask(format!(
+                    "MATCH (n:{label} {{id: 'x'{properties}}}) RETURN n.id"
+                )),
+                ask(format!("MATCH (n:{label}) RETURN count(n)")),
+            ]),
+        );
+        assert!(!failed);
+        let [.., note, wrote, read_note, read, row, _] = replies.as_slice() else {
+            let short = |r: &Json| r.to_string().chars().take(200).collect::<String>();
+            panic!("{:?}", replies.iter().map(short).collect::<Vec<_>>());
+        };
+        for note in [note, read_note] {
+            let text = note["advisory"].as_str().expect("an advisory");
+            assert!(text.starts_with("note: properties are not among"));
+            assert!(text.contains("… (cut short: "), "{}", text.len());
+        }
+        assert_eq!(wrote["ok"]["write"]["nodes_created"], 1, "{wrote}");
+        assert_eq!(read["ok"]["rows"], 0, "{read}");
+        assert_eq!(row["row"]["values"][0], 1, "{row}");
+    }
+
+    /// The longest advisory fits in a frame whatever its characters, with the
+    /// longest `id`, and is never cut inside a character.
+    #[test]
+    fn the_longest_advisory_fits_in_a_frame() {
+        let id = json!("i".repeat(MAX_ID_BYTES - 2));
+        for c in ["\u{1}", "\u{2020}", "x"] {
+            encoded(&advisory_frame(&id, &c.repeat(MAX_FRAME_BYTES as usize))).expect("fits");
+        }
+        let exact = "x".repeat(MAX_ADVISORY_BYTES);
+        assert_eq!(advisory_frame(&id, &exact)["advisory"], exact);
     }
 
     /// Every reply repeats the `id`, so its length is limited before anything

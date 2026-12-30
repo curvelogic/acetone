@@ -150,7 +150,9 @@ fine.)
   then answered with an error; it is now refused before it is saved. For the
   same reason a request's `id` may take at most 1 KiB, and a merge that stops on
   more conflicts than one frame can list is answered with a `report` error,
-  where the connection just closed. **What to do:** return less from a write,
+  where the connection just closed. An advisory over 1 MiB is cut short: one
+  too long for a frame closed the connection too, even after a write was saved.
+  **What to do:** return less from a write,
   such as the key alone. Library: `Session::run_checked` lets a caller refuse a
   write's result before it is saved. **Breaking (library):** `QueryError` gains
   `Refused`.

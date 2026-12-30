@@ -646,6 +646,7 @@ fn a_non_rust_python_client_drives_a_full_session() {
     );
     // Every verb answered as it should.
     for expected in [
+        "not sent: UnicodeEncodeError",
         "'nodes': 2, 'repeated': 0",
         "'nodes': 300",
         "read: ['d.id'] -> [['from-python']]",
@@ -1271,11 +1272,15 @@ fn the_daemon_recovers_a_stale_writer_lock_but_not_a_live_one() {
 }
 
 fn sigterm(d: &Daemon) {
+    signal(d, "-TERM");
+}
+
+fn signal(d: &Daemon, name: &str) {
     assert!(
         Command::new("kill")
-            .args(["-TERM", &d.child.id().to_string()])
+            .args([name, &d.child.id().to_string()])
             .status()
-            .expect("send SIGTERM")
+            .expect("send a signal")
             .success()
     );
 }
@@ -1353,6 +1358,12 @@ fn sigterm_does_not_wait_for_idle_connections() {
     assert!(read_frame(&mut used)["ok"].is_object());
     let _fresh = hello(&socket);
     let _silent = UnixStream::connect(&socket).expect("connect");
+    // On Linux, stopping and continuing a process interrupts its reads. The
+    // connections are no less idle for it.
+    for name in ["-STOP", "-CONT"] {
+        signal(&daemon, name);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
 
     let start = std::time::Instant::now();
     sigterm(&daemon);

@@ -444,7 +444,8 @@ across `--max-concurrent`, default 4), and answers `result-too-large` past that.
 that a query only passes from clause to clause do not count. A write that
 returns too many rows is refused before anything is written, and so is one
 that returns a single row over the frame cap: an error in answer to a `query`
-always means that nothing was saved. A read finds an over-long row only when it
+always means that nothing was saved. An `advisory` over 1 MiB is cut short, and
+says so. A read finds an over-long row only when it
 comes to it, so rows can come before that `result-too-large`. A separate cap bounds open
 connections (256, socket transport); on the socket transport,
 a peer that does not [keep up](#keeping-up) is disconnected — the
