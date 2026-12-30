@@ -16,6 +16,9 @@ name = "acetone-cli"
 version = "0.7.0"
 dependencies = [
  "acetone-core",
+ "acetone-graph",
+ "acetone-model",
+ "acetone-prolly",
  "anyhow",
  "clap",
  "csv",

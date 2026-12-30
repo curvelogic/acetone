@@ -1935,6 +1935,11 @@ pub(crate) fn schema_apply_core(
         let existing = current
             .iter()
             .find(|c| describe(c) == (kind.clone(), name.clone()));
+        if let SchemaEntry::RelType { name, def } = entry
+            && existing != Some(entry)
+        {
+            acetone_core::graph::constraints::check_rel_type_def(name, def)?;
+        }
         match existing {
             None => {
                 on_plan(format!("{kind} {}: add", format_label(&name)));
@@ -2122,6 +2127,15 @@ pub(crate) fn schema(
 
     if json {
         emit_json(&schema_document(&entries));
+        // The document is what `schema apply` reads, so the mark is not in it.
+        for (name, def) in &rel_types {
+            if !def.exists().is_empty() {
+                errln!(
+                    "note: the required properties of relationship type {} are not enforced",
+                    format_label(name)
+                );
+            }
+        }
         return Ok(());
     }
 
@@ -2199,7 +2213,10 @@ pub(crate) fn schema(
                 clauses.push(format!("types ({})", pairs.join(", ")));
             }
             if !def.exists().is_empty() {
-                clauses.push(format!("required {}", name_list(def.exists())));
+                clauses.push(format!(
+                    "required {} (not enforced)",
+                    name_list(def.exists())
+                ));
             }
             if clauses.is_empty() {
                 outln!("  {}", format_label(name));

@@ -549,6 +549,19 @@ pub enum GraphError {
         /// The written value's type name.
         actual: &'static str,
     },
+    /// A declaration gives a relationship type a required property, which
+    /// nothing enforces (ADR-0120).
+    #[error(
+        "cannot declare relationship type {name:?} with required properties {properties:?}: \
+         acetone does not enforce them on relationships. Leave them out (in a schema \
+         document, leave out \"required\")"
+    )]
+    RequiredOnRelType {
+        /// The relationship type.
+        name: String,
+        /// The properties it was to require.
+        properties: Vec<String>,
+    },
     /// An integer was written to a property declared `float`, and no float
     /// equals it (ADR-0116).
     #[error(
