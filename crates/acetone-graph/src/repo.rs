@@ -2028,8 +2028,7 @@ impl Repository {
     pub fn blame(&self, key: &NodeKey) -> Result<Vec<Hash>, GraphError> {
         // Guard the key arity against the label's declared key tuple
         // (acetone-596): probing a composite-key label with a single value
-        // (the CLI's single-column key plumbing) would otherwise silently
-        // find nothing — a wrong answer, not an empty history. An
+        // would otherwise silently find nothing — a wrong answer, not an empty history. An
         // *undeclared* label stays schema-free: raw-plumbing graphs and
         // labels dropped from the current schema still blame by probing.
         let declared = self
@@ -5258,6 +5257,21 @@ impl<'s> Snapshot<'s> {
             }
         }
         Ok(stored)
+    }
+
+    /// The keys that may name the node that `key` names, stored or not, `key`
+    /// itself first. The others hold the equal integer or float where the label
+    /// declares a `float` key column (ADR-0116); a label that declares none, or
+    /// is not declared, has only `key`.
+    pub fn node_key_spellings(&self, key: &NodeKey) -> Result<Vec<NodeKey>, GraphError> {
+        for entry in self.schema_entries()? {
+            if let SchemaEntry::Label { name, def } = entry
+                && name == key.label()
+            {
+                return crate::floats::node_spellings(key, &def);
+            }
+        }
+        Ok(vec![key.clone()])
     }
 
     /// The keys under which the relationship that `key` names is stored, as

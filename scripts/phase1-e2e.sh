@@ -48,10 +48,10 @@ step "init"
 step "plumbing writes"
 "$ACETONE" --repo "$REPO" declare-label Host --key name
 "$ACETONE" --repo "$REPO" declare-label Service --key name
-"$ACETONE" --repo "$REPO" put-node Host web1 --prop os=linux --prop cores=8
-"$ACETONE" --repo "$REPO" put-node Host web2 --prop os=bsd
-"$ACETONE" --repo "$REPO" put-node Service db --prop tier=0
-"$ACETONE" --repo "$REPO" put-edge Host web1 DEPENDS_ON Service db
+"$ACETONE" --repo "$REPO" put-node Host '"web1"' --prop 'os="linux"' --prop cores=8
+"$ACETONE" --repo "$REPO" put-node Host '"web2"' --prop 'os="bsd"'
+"$ACETONE" --repo "$REPO" put-node Service '"db"' --prop tier=0
+"$ACETONE" --repo "$REPO" put-edge Host '"web1"' DEPENDS_ON Service '"db"'
 "$ACETONE" --repo "$REPO" status | grep -q "nodes: 3, edges: 1" \
     || fail "status must count 3 nodes, 1 edge"
 
@@ -66,7 +66,7 @@ step "commit with trailer"
 step "branch, mutate, commit"
 "$ACETONE" --repo "$REPO" branch feature
 "$ACETONE" --repo "$REPO" checkout feature
-"$ACETONE" --repo "$REPO" put-node Host web3 --prop os=linux
+"$ACETONE" --repo "$REPO" put-node Host '"web3"' --prop 'os="linux"'
 "$ACETONE" --repo "$REPO" commit -m "add web3"
 
 step "root-level diff: diverged branches have different manifest roots"
@@ -95,7 +95,7 @@ FSCK_OUT="$(git -C "$REPO" fsck --strict 2>&1)" \
 
 step "gc survival: committed versions survive git gc --prune=now"
 git -C "$REPO" gc --prune=now --quiet
-"$ACETONE" --repo "$REPO" get-node Host web1 | grep -q '"os": "linux"' \
+"$ACETONE" --repo "$REPO" get-node Host '"web1"' | grep -q '"os": "linux"' \
     || fail "node data must survive gc"
 "$ACETONE" --repo "$REPO" fsck | grep -q "fsck: clean" || fail "fsck must be clean after gc"
 
@@ -116,7 +116,7 @@ if [ -n "${E2E_REMOTE:-}" ]; then
     git -C "$CLONE" update-ref refs/acetone/workspaces/default \
         "$(git -C "$CLONE" rev-parse main:.acetone/manifest)"
     git -C "$CLONE" symbolic-ref HEAD refs/heads/main
-    "$ACETONE" --repo "$CLONE" get-node Host web1 | grep -q '"os": "linux"' \
+    "$ACETONE" --repo "$CLONE" get-node Host '"web1"' | grep -q '"os": "linux"' \
         || fail "clone must serve node data"
     "$ACETONE" --repo "$CLONE" log | grep -q "initial infrastructure" \
         || fail "clone must serve history"

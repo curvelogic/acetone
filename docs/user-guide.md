@@ -63,7 +63,9 @@ acetone query 'MATCH (h:Host) WHERE h.os = "bsd" SET h.os = "freebsd"'
 Cypher REPL with `:checkout`, `:log`, `:diff` conveniences.
 
 Plumbing commands (`put-node`, `put-edge`, `get-node`, `list-nodes`, `rekey`)
-manipulate single entities without Cypher — handy in scripts.
+manipulate single entities without Cypher — handy in scripts. Their keys and
+values are Cypher literals, as `--param`'s are, so text is in quotes:
+`acetone put-node Host '"web1"' --prop 'os="linux"' --prop cores=8`.
 
 ## Machine-readable output
 
@@ -81,7 +83,7 @@ when another writer was at work and the command can be run again. The manual's
 
 ```sh
 acetone status --json
-acetone get-node Host web1 --json
+acetone get-node Host '"web1"' --json
 acetone schema --json | jq '.labels[].name'
 ```
 

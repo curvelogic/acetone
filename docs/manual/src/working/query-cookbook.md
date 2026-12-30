@@ -966,8 +966,7 @@ $ acetone query 'CALL acetone.diff("7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33", "
 ```
 
 **Blame.** Which commits touched an entity — `CALL acetone.blame(label,
-key)` walks history for one node (for the single-property keys used
-throughout this manual, pass the key value directly), and the `subject`
+key)` walks history for one node, and the `subject`
 column answers "why is this fact here" in the same call. Postgres was
 written by the seed commit and the 16.4 upgrade:
 
@@ -982,7 +981,7 @@ $ acetone query 'CALL acetone.blame("Service", "postgres")'
 2 rows
 ```
 
-The same answer is a CLI one-liner — `acetone blame Service postgres`
+The same answer is a CLI one-liner — `acetone blame Service '"postgres"'`
 prints each commit as `log` prints it, provenance trailers included.
 
 **Conflicts.** During a merge that stopped on conflicts, `CALL

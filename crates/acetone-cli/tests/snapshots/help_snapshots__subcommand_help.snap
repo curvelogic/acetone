@@ -397,23 +397,23 @@ Options:
           Print help (see a summary with '-h')
 
 ========== acetone put-node --help ==========
-Insert or replace a node (plumbing; single-column keys only)
+Insert or replace a node (plumbing)
 
 Usage: acetone put-node [OPTIONS] <LABEL> <KEY>
 
 Arguments:
   <LABEL>  Primary label; it must be declared
-  <KEY>    Key value, read as the type the schema declares for it; with none declared, an integer if it is a whole number, else a string
+  <KEY>    The key: a Cypher literal, so text is in quotes: 7, '"web1"'. For a key of several properties, a list with a value for each: '["a", 1]'. A value is then read as the type the schema declares, if it does
 
 Options:
-      --prop <PROP>    A `KEY=VALUE` non-key property, read by the same rule as the key; may be repeated
+      --prop <PROP>    A `KEY=VALUE` non-key property, whose VALUE is a literal too ('os="linux"'); null leaves it out. May be repeated
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
       --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
   -h, --help           Print help
 
 ========== acetone rekey --help ==========
-Change a node's key (single-column keys).
+Change a node's key.
 
 A key change is modelled as delete-plus-create in one commit (Invariant #3); incident edges are rewritten onto the new key. `SET` cannot change a key. Refused while the workspace has uncommitted changes or a merge is in progress.
 
@@ -424,10 +424,10 @@ Arguments:
           The node's primary label
 
   <OLD_KEY>
-          The current key value
+          The current key, written as for `put-node`
 
   <NEW_KEY>
-          The new key value
+          The new key
 
 Options:
   -m, --message <MESSAGE>
@@ -511,7 +511,7 @@ Usage: acetone get-node [OPTIONS] <LABEL> <KEY>
 
 Arguments:
   <LABEL>  Primary label
-  <KEY>    Key value (same parsing rule as `put-node`)
+  <KEY>    The node's key, written as for `put-node`
 
 Options:
       --json           Emit machine-readable JSON (the node object, or `null` on a miss with a non-zero exit). The JSON shape is unstable pre-1.0 and may change at any minor release
@@ -526,13 +526,13 @@ Usage: acetone put-edge [OPTIONS] <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST
 
 Arguments:
   <SRC_LABEL>  Source node's primary label
-  <SRC_KEY>    Source node's key value
+  <SRC_KEY>    Source node's key, written as for `put-node`
   <RTYPE>      Relationship type
   <DST_LABEL>  Destination node's primary label
-  <DST_KEY>    Destination node's key value
+  <DST_KEY>    Destination node's key, written as for `put-node`
 
 Options:
-      --disc <VALUE>   The value of the discriminator, for a relationship type that declares one (same parsing rule as a key). Such a type needs it, and any other type refuses it
+      --disc <VALUE>   The value of the discriminator, for a relationship type that declares one, a literal as for a key. Such a type needs it, and any other type refuses it
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
       --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release

@@ -26,7 +26,7 @@ use std::ops::ControlFlow;
 
 use acetone_graph::repo::{Repository, Snapshot};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::schema::{PropertyType, SchemaEntry};
+use acetone_model::schema::SchemaEntry;
 
 use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
@@ -521,20 +521,6 @@ struct RepoProcedures<'r> {
     repo: &'r Repository,
 }
 
-impl RepoProcedures<'_> {
-    /// Whether `label` is keyed on one property, declared `float`.
-    fn has_float_key(&self, label: &str) -> Result<bool, acetone_graph::GraphError> {
-        let schema = self.repo.workspace_snapshot()?.schema_entries()?;
-        Ok(schema.iter().any(|entry| match entry {
-            SchemaEntry::Label { name, def } => {
-                name == label
-                    && matches!(def.key(), [key] if def.types().get(key) == Some(&PropertyType::Float))
-            }
-            _ => false,
-        }))
-    }
-}
-
 impl ProcedureProvider for RepoProcedures<'_> {
     fn call(&self, name: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, String> {
         match name {
@@ -612,60 +598,49 @@ impl ProcedureProvider for RepoProcedures<'_> {
             }
             "acetone.blame" => {
                 let label = as_string(&args[0], "acetone.blame", "label")?;
-                // The key is a single-column value: a string (read as an
-                // integer if it is one) or a number literal. The CLI's key
-                // arguments follow the declared type instead (ADR-0101).
-                let mut key_value = match &args[1] {
-                    Value::String(s) => parse_scalar(s),
-                    Value::Int(n) => acetone_model::Value::Int(*n),
-                    Value::Float(x) => acetone_model::Value::Float(*x),
-                    other => {
-                        return Err(format!(
-                            "acetone.blame key must be a string or a number, got {}",
-                            other.type_name()
-                        ));
-                    }
+                // The key is of the type it is given as, so '7' and 7 name two
+                // nodes. A list gives one value for each key property.
+                let given = match &args[1] {
+                    Value::List(items) => items.as_slice(),
+                    value => std::slice::from_ref(value),
                 };
-                let blame = |key: &acetone_model::Value| {
-                    let key = NodeKey::new(label.as_str(), vec![key.clone()])
-                        .map_err(|e| e.to_string())?;
-                    self.repo.blame(&key).map_err(|e| e.to_string())
-                };
+                let given = given
+                    .iter()
+                    .map(crate::persist::convert_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                let mut node_key = NodeKey::new(label.as_str(), given)
+                    .map_err(|e| format!("acetone.blame argument key: {e}"))?;
                 // A float key holds the float, or the integer if an earlier
                 // version wrote it (ADR-0116). The node that is there now
                 // comes first: a rekey leaves the other number a history.
-                let mut other = None;
-                if self.has_float_key(&label).map_err(|e| e.to_string())? {
-                    other = acetone_model::coerce::equal_number(&key_value);
-                }
-                if let Some(other) = &mut other {
-                    let snapshot = self.repo.workspace_snapshot().map_err(|e| e.to_string())?;
-                    let there = |value: &acetone_model::Value| {
-                        let key = NodeKey::new(label.as_str(), vec![value.clone()])
-                            .map_err(|e| e.to_string())?;
-                        let node = snapshot.get_node(&key).map_err(|e| e.to_string())?;
-                        Ok::<_, String>(node.is_some())
-                    };
-                    if !there(&key_value)? && there(other)? {
-                        std::mem::swap(&mut key_value, other);
+                let snapshot = self.repo.workspace_snapshot().map_err(|e| e.to_string())?;
+                let names = snapshot
+                    .node_key_spellings(&node_key)
+                    .map_err(|e| e.to_string())?;
+                let mut there = None;
+                for key in &names {
+                    if there.is_none()
+                        && snapshot.get_node(key).map_err(|e| e.to_string())?.is_some()
+                    {
+                        there = Some(key.clone());
                     }
                 }
-                let mut commits = blame(&key_value)?;
-                if commits.is_empty()
-                    && let Some(other) = other
-                {
-                    commits = blame(&other)?;
+                let mut commits = Vec::new();
+                for key in there.map_or(names, |key| vec![key]) {
+                    commits = self.repo.blame(&key).map_err(|e| e.to_string())?;
                     if !commits.is_empty() {
-                        key_value = other;
+                        node_key = key;
+                        break;
                     }
                 }
-                // Echo the key column from the value actually looked up, not
-                // the raw argument: a string the heuristic reinterpreted
-                // ('007' -> Int(7)) must not echo a key that was never probed.
-                let key_display = match &key_value {
-                    acetone_model::Value::Int(n) => n.to_string(),
-                    acetone_model::Value::String(s) => s.clone(),
-                    other => acetone_model::display::format_value(other),
+                // Echo the key that was looked up, not the raw argument.
+                let key_display = match (&args[1], node_key.key()) {
+                    (Value::List(_), values) => acetone_model::display::format_value(
+                        &acetone_model::Value::List(values.to_vec()),
+                    ),
+                    (_, [acetone_model::Value::String(s)]) => s.clone(),
+                    (_, values) => acetone_model::display::format_value(&values[0]),
                 };
                 // Subjects come from the same first-parent walk blame
                 // performed (both are newest-first over the identical
@@ -1085,16 +1060,6 @@ fn as_string(value: &Value, procedure: &str, arg: &str) -> Result<String, String
             "{procedure} argument {arg} must be a string, got {}",
             other.type_name()
         )),
-    }
-}
-
-/// How `acetone.blame` reads a key given as a string, whatever type the schema
-/// declares: a bare integer parses as [`acetone_model::Value::Int`], anything else stays a
-/// string.
-fn parse_scalar(raw: &str) -> acetone_model::Value {
-    match raw.parse::<i64>() {
-        Ok(i) => acetone_model::Value::Int(i),
-        Err(_) => acetone_model::Value::String(raw.to_owned()),
     }
 }
 

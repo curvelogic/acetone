@@ -174,8 +174,7 @@ pub enum Command {
     Blame {
         /// The node's primary label.
         label: String,
-        /// The node's key value (single-column keys; same parsing rule as
-        /// `put-node`).
+        /// The node's key, written as for `put-node`.
         key: String,
         /// One line per commit: the full hash and the subject, without
         /// trailers.
@@ -708,15 +707,16 @@ pub enum Command {
     },
 
     // ---- Plumbing ----
-    /// Insert or replace a node (plumbing; single-column keys only).
+    /// Insert or replace a node (plumbing).
     PutNode {
         /// Primary label; it must be declared.
         label: String,
-        /// Key value, read as the type the schema declares for it; with none
-        /// declared, an integer if it is a whole number, else a string.
+        /// The key: a Cypher literal, so text is in quotes: 7, '"web1"'. For a
+        /// key of several properties, a list with a value for each: '["a", 1]'.
+        /// A value is then read as the type the schema declares, if it does.
         key: String,
-        /// A `KEY=VALUE` non-key property, read by the same rule as the key;
-        /// may be repeated.
+        /// A `KEY=VALUE` non-key property, whose VALUE is a literal too
+        /// ('os="linux"'); null leaves it out. May be repeated.
         #[arg(long = "prop")]
         prop: Vec<String>,
         /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
@@ -728,7 +728,7 @@ pub enum Command {
     GetNode {
         /// Primary label.
         label: String,
-        /// Key value (same parsing rule as `put-node`).
+        /// The node's key, written as for `put-node`.
         key: String,
         /// Emit machine-readable JSON (the node object, or `null` on a miss
         /// with a non-zero exit). The JSON shape is unstable pre-1.0 and may
@@ -740,16 +740,16 @@ pub enum Command {
     PutEdge {
         /// Source node's primary label.
         src_label: String,
-        /// Source node's key value.
+        /// Source node's key, written as for `put-node`.
         src_key: String,
         /// Relationship type.
         rtype: String,
         /// Destination node's primary label.
         dst_label: String,
-        /// Destination node's key value.
+        /// Destination node's key, written as for `put-node`.
         dst_key: String,
         /// The value of the discriminator, for a relationship type that
-        /// declares one (same parsing rule as a key). Such a type needs it, and
+        /// declares one, a literal as for a key. Such a type needs it, and
         /// any other type refuses it.
         #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
         disc: Option<String>,
@@ -768,7 +768,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Change a node's key (single-column keys).
+    /// Change a node's key.
     ///
     /// A key change is modelled as delete-plus-create in one commit
     /// (Invariant #3); incident edges are rewritten onto the new key. `SET`
@@ -777,9 +777,9 @@ pub enum Command {
     Rekey {
         /// The node's primary label.
         label: String,
-        /// The current key value.
+        /// The current key, written as for `put-node`.
         old_key: String,
-        /// The new key value.
+        /// The new key.
         new_key: String,
         /// Commit message.
         #[arg(short = 'm', long)]

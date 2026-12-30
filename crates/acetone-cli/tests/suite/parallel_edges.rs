@@ -411,22 +411,26 @@ fn put_edge_takes_the_discriminator_its_type_declares() {
     refused("UNDECLARED", &["--disc", "x"], "declares no discriminator");
     refused(
         "DATED",
-        &["--disc", "2026-01-02"],
+        &["--disc", "'2026-01-02'"],
         "cannot form relationship identity",
     );
 
-    // Read as the declared type: a string, although it looks like a number.
-    let out = ok(&put("CITES", &["--disc", "7"]));
+    refused("COPIES", &["--disc", "null"], "cannot be null");
+    refused("COPIES", &["--disc", "[1]"], "discriminator");
+    refused("COPIES", &["--disc", "x"], "quote strings");
+    refused("CITES", &["--disc", "7"], "cannot coerce int to string");
+
+    let out = ok(&put("CITES", &["--disc", "'7'"]));
     assert_eq!(
         out,
         "put edge \"Doc\" [1] -\"CITES\"-> \"Doc\" [2] [\"7\"]\n"
     );
-    // Without one, by its shape, a negative number included.
+    // A negative number is not taken for an option.
     let out = ok(&put("COPIES", &["--disc", "-7"]));
     assert_eq!(out, "put edge \"Doc\" [1] -\"COPIES\"-> \"Doc\" [2] [-7]\n");
     // Another value is another relationship; the same value is the same one.
-    ok(&put("CITES", &["--disc", "8"]));
-    ok(&put("CITES", &["--disc", "8"]));
+    ok(&put("CITES", &["--disc", "'8'"]));
+    ok(&put("CITES", &["--disc", "'8'"]));
     let count = ok(&acetone(
         &repo,
         &[
@@ -455,7 +459,7 @@ fn fsck_names_a_relationship_without_its_discriminator() {
     ok(&acetone(
         &repo,
         &[
-            "put-edge", "Doc", "2", "CITES", "Doc", "1", "--disc", "sound",
+            "put-edge", "Doc", "2", "CITES", "Doc", "1", "--disc", "'sound'",
         ],
     ));
     ok(&acetone(
@@ -594,7 +598,7 @@ fn the_refusal_to_change_a_discriminator_says_what_to_do() {
     let (dir, repo) = repo_for_put_edge();
     ok(&acetone(
         &repo,
-        &["put-edge", "Doc", "1", "CITES", "Doc", "2", "--disc", "a"],
+        &["put-edge", "Doc", "1", "CITES", "Doc", "2", "--disc", "'a'"],
     ));
     let doc = dir.path().join("changed.json");
     std::fs::write(

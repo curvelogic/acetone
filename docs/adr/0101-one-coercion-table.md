@@ -1,6 +1,6 @@
 # ADR-0101: One coercion table for values from outside
 
-*Status: accepted (Phase 14, `acetone-rrbj.1`) · Date: 2026-12-29 · Amends: ADR-0021, ADR-0066 · Amended by: ADR-0105 (text for the other types), ADR-0116 (queries store the float too)*
+*Status: accepted (Phase 14, `acetone-rrbj.1`) · Date: 2026-12-29 · Amends: ADR-0021, ADR-0066 · Amended by: ADR-0105 (text for the other types), ADR-0114 (plumbing arguments are literals), ADR-0116 (queries store the float too)*
 
 ## Context
 
@@ -55,9 +55,8 @@ holds too for an integer that no float holds, which a query or an earlier
 version's `put-node` can have stored there; `put-node` now refuses to add a
 node under one.
 
-`acetone.blame('S', '007')` still reads its key by the old rule until
-`acetone-rrbj.6`, so it differs from `acetone blame S 007` where the key is
-declared a string.
+`acetone.blame` uses the type its key is given as, and no longer reads text as a
+number (ADR-0114).
 
 ## Consequences
 

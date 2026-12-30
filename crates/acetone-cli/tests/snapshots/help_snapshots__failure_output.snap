@@ -63,12 +63,12 @@ status: 1
 stderr: error: CREATE creates the node "Topic" ["y"] twice in the same statement; each CREATE makes a new node and identity must be unique
 
 ### get-node-not-found
-argv:   acetone get-node Topic missing
+argv:   acetone get-node Topic 'missing'
 status: 1
 stderr: error: not found
 
 ### rekey-missing-node
-argv:   acetone rekey Topic absent present -m r
+argv:   acetone rekey Topic 'absent' 'present' -m r
 status: 1
 stderr: error: rekeying "Topic" ["absent"]: no node "Topic" with key ["absent"]
 

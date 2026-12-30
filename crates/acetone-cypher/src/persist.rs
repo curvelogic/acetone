@@ -1105,7 +1105,7 @@ fn deferred_type_name(value: &ModelValue) -> Option<&'static str> {
 /// encoder remains the semantic authority for storable depth (it rejects
 /// anything past its own, lower cap of 128); this guard only bounds the
 /// recursion getting there.
-fn convert_value(value: &Value) -> Result<ModelValue, PersistError> {
+pub(crate) fn convert_value(value: &Value) -> Result<ModelValue, PersistError> {
     convert_value_at(value, 0)
 }
 
