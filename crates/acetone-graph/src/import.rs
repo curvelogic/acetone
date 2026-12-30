@@ -256,6 +256,10 @@ pub struct ImportOptions {
     /// differs from the repository's is refused: an import adds to a schema
     /// and never changes what it says.
     pub schema: Vec<SchemaEntry>,
+    /// Declare a relationship type that the source uses and the schema lacks,
+    /// with no discriminator and no property types (ADR-0060). Without it, such
+    /// a type fails the import.
+    pub autodeclare: bool,
 }
 
 /// The result of an import run.
@@ -281,6 +285,9 @@ pub enum ImportOutcome {
         /// that each got a new one (ADR-0124). Importing the source again adds
         /// them again.
         minted: usize,
+        /// The relationship types declared because of
+        /// [`ImportOptions::autodeclare`], in name order.
+        autodeclared: Vec<String>,
     },
 }
 
@@ -438,6 +445,7 @@ fn import_into_workspace(
         edges: counts.edges,
         repeated: counts.repeated,
         minted: counts.minted,
+        autodeclared: counts.autodeclared,
     })
 }
 
@@ -480,12 +488,14 @@ fn declare_missing(repo: &Repository, schema: &[SchemaEntry]) -> Result<(), Grap
 }
 
 /// What a source held: nodes and edges by distinct key, and the records whose
-/// key an earlier one had; and the nodes given a new `_id`.
+/// key an earlier one had; the nodes given a new `_id`; and the relationship
+/// types that the import declared.
 struct Counts {
     nodes: usize,
     edges: usize,
     repeated: usize,
     minted: usize,
+    autodeclared: Vec<String>,
 }
 
 /// Counts distinct keys, in 16 bytes a record.
@@ -524,11 +534,12 @@ fn stream_batches(
     extractor: &mut dyn SourceExtractor,
     opts: &ImportOptions,
 ) -> Result<Counts, GraphError> {
-    let (labels, rtypes) = schema_maps(repo)?;
+    let (labels, mut rtypes) = schema_maps(repo)?;
     let batch_size = opts.batch_size.unwrap_or(DEFAULT_IMPORT_BATCH).max(1);
     let mut tracker = ConstraintTracker::seed(repo, &labels)?;
     let mut records = 0usize;
     let mut minted = 0usize;
+    let mut autodeclared = std::collections::BTreeSet::new();
     let mut node_keys = KeyCounter::default();
     let mut edge_keys = KeyCounter::default();
     let mut done = false;
@@ -537,6 +548,7 @@ fn stream_batches(
         // batch stages anything.
         let mut node_puts: Vec<(NodeKey, NodeRecord)> = Vec::new();
         let mut edge_puts: Vec<(EdgeKey, EdgeRecord)> = Vec::new();
+        let mut schema_puts: Vec<SchemaEntry> = Vec::new();
         while node_puts.len() + edge_puts.len() < batch_size {
             let Some(record) = extractor.next_record()? else {
                 done = true;
@@ -570,6 +582,24 @@ fn stream_batches(
                 } => {
                     let src_key = endpoint_key(&src, &labels, SourceField::SourceKey, &at)?;
                     let dst_key = endpoint_key(&dst, &labels, SourceField::TargetKey, &at)?;
+                    if !rtypes.contains_key(&rtype) {
+                        if !opts.autodeclare {
+                            return Err(at.record(format!(
+                                "unknown relationship type {rtype:?}: declare it before \
+                                 importing, with `acetone declare-rel-type {}`, or import \
+                                 with --autodeclare",
+                                acetone_model::display::format_label(&rtype)
+                            )));
+                        }
+                        let def =
+                            RelTypeDef::new(None, BTreeMap::new(), []).map_err(|e| at.record(e))?;
+                        schema_puts.push(SchemaEntry::RelType {
+                            name: rtype.clone(),
+                            def: def.clone(),
+                        });
+                        autodeclared.insert(rtype.clone());
+                        rtypes.insert(rtype.clone(), def);
+                    }
                     let def = rtypes.get(&rtype);
                     let properties = crate::constraints::without_nulls(properties);
                     let discriminator =
@@ -589,6 +619,9 @@ fn stream_batches(
         }
 
         let mut txn = repo.begin_write()?;
+        for entry in &schema_puts {
+            txn.put_schema(entry)?;
+        }
         let stored = repo.workspace_snapshot()?;
         for (key, record) in &mut node_puts {
             // The node this row replaces may be stored under the equal integer
@@ -622,6 +655,7 @@ fn stream_batches(
         edges,
         repeated: records - nodes - edges,
         minted,
+        autodeclared: autodeclared.into_iter().collect(),
     })
 }
 

@@ -85,7 +85,9 @@ workspace, `acetone migrate` for one in a commit.
 The advisory kinds are constraint breaches, nodes that contradict their label's
 key, relationships
 [without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
-their type declares, and "nothing to verify" refs.
+their type declares,
+[relationship types that nothing declares](../working/schema-and-indexes.md#a-relationship-type-that-nothing-declares),
+and "nothing to verify" refs.
 
 ## A stale writer lock
 

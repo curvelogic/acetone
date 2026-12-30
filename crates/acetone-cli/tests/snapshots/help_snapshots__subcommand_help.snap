@@ -527,13 +527,14 @@ Usage: acetone put-edge [OPTIONS] <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST
 Arguments:
   <SRC_LABEL>  Source node's primary label
   <SRC_KEY>    Source node's key, written as for `put-node`
-  <RTYPE>      Relationship type
+  <RTYPE>      Relationship type; it must be declared
   <DST_LABEL>  Destination node's primary label
   <DST_KEY>    Destination node's key, written as for `put-node`
 
 Options:
       --disc <VALUE>   The value of the discriminator, for a relationship type that declares one, a literal as for a key. Such a type needs it, and any other type refuses it
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --autodeclare    Declare the relationship type too, if the schema lacks it (ADR-0060). Off by default
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
       --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
   -h, --help           Print help
@@ -707,6 +708,9 @@ Options:
 
       --batch-size <BATCH_SIZE>
           Records staged per transaction batch (memory tuning, ADR-0062); the final graph is batch-size independent
+
+      --autodeclare
+          Declare a relationship type that the source uses and the schema lacks, in the import's own commit (ADR-0060). Off by default: such a type fails the import
 
   -h, --help
           Print help (see a summary with '-h')

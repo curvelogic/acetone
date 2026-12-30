@@ -214,7 +214,7 @@ For experimentation and open-vocabulary ingestion there is a sanctioned
 fast path: `acetone query --autodeclare` (or the shell's
 `:autodeclare on`) lets a **write** coin the relationship type on first
 use, appending it to the schema in the same transaction as the data
-(ADR-0060). It is off by default, never coins on a read, and refuses
+(ADR-0060). `import` and `put-edge` take `--autodeclare` too. It is off by default, never coins on a read, and refuses
 while a merge is unresolved — see the
 [CLI reference](../reference/cli.md).
 
@@ -421,6 +421,24 @@ list has more than one node, add a property that only the wrong one has. Then
 put `DETACH DELETE h` in place of `RETURN h` and change nothing else. If no
 property tells them apart, that deletes them all: create each again. A commit
 that holds such a node keeps it, and `fsck` goes on naming that commit.
+
+### A relationship type that nothing declares
+
+Up to 0.7.0, `import` and `put-edge` stored a relationship whose type was not
+declared. An untyped match finds it, but no query can name its type. The same is
+left when one branch renames a type and another, merged later, has added a
+relationship of the old one. `fsck` names each such type:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: 2 relationship(s) have the type "ON_RACK", which the schema does not declare; declare it with `acetone declare-rel-type "ON_RACK"`
+fsck: 0 error(s), 1 advisory(ies)
+```
+
+Declare the type, or, if the name is an old or a misspelt one, move the
+relationships to the right type: `acetone rename-rel-type ON_RACK IN_RACK
+-m "..."`, with `--merge` if the same nodes are already joined by one of that
+type.
 
 ## Changing schema on a populated graph
 

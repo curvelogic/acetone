@@ -1085,6 +1085,7 @@ impl<T> typenum::type_operators::Same for acetone_graph::import::ImportError
 pub type acetone_graph::import::ImportError::Output = T
 pub enum acetone_graph::import::ImportOutcome
 pub acetone_graph::import::ImportOutcome::Committed
+pub acetone_graph::import::ImportOutcome::Committed::autodeclared: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::import::ImportOutcome::Committed::commit: acetone_store::hash::Hash
 pub acetone_graph::import::ImportOutcome::Committed::edges: usize
 pub acetone_graph::import::ImportOutcome::Committed::minted: usize
@@ -1276,6 +1277,7 @@ impl<T> typenum::type_operators::Same for acetone_graph::import::EndpointRef
 pub type acetone_graph::import::EndpointRef::Output = T
 pub struct acetone_graph::import::ImportOptions
 pub acetone_graph::import::ImportOptions::author: core::option::Option<acetone_store::store::Signature>
+pub acetone_graph::import::ImportOptions::autodeclare: bool
 pub acetone_graph::import::ImportOptions::batch_size: core::option::Option<usize>
 pub acetone_graph::import::ImportOptions::branch: core::option::Option<alloc::string::String>
 pub acetone_graph::import::ImportOptions::message: core::option::Option<alloc::string::String>
@@ -3121,6 +3123,7 @@ impl<T> typenum::type_operators::Same for acetone_graph::import::ImportError
 pub type acetone_graph::import::ImportError::Output = T
 pub enum acetone_graph::ImportOutcome
 pub acetone_graph::ImportOutcome::Committed
+pub acetone_graph::ImportOutcome::Committed::autodeclared: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::ImportOutcome::Committed::commit: acetone_store::hash::Hash
 pub acetone_graph::ImportOutcome::Committed::edges: usize
 pub acetone_graph::ImportOutcome::Committed::minted: usize
@@ -3663,6 +3666,7 @@ impl<T> typenum::type_operators::Same for acetone_graph::refns::GraphRefNamespac
 pub type acetone_graph::refns::GraphRefNamespace::Output = T
 pub struct acetone_graph::ImportOptions
 pub acetone_graph::ImportOptions::author: core::option::Option<acetone_store::store::Signature>
+pub acetone_graph::ImportOptions::autodeclare: bool
 pub acetone_graph::ImportOptions::batch_size: core::option::Option<usize>
 pub acetone_graph::ImportOptions::branch: core::option::Option<alloc::string::String>
 pub acetone_graph::ImportOptions::message: core::option::Option<alloc::string::String>

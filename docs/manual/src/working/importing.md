@@ -312,6 +312,15 @@ $ acetone import --format csv ../racks.csv --label Rack
 error: importing: import mapping: no schema for label "Rack"; declare it before importing
 ```
 
+A relationship type is refused in the same way, with the command that declares
+it. For a source with many types, `--autodeclare` declares them as part of the
+import instead:
+
+```console
+$ acetone import --format csv ../runs_on.csv --edge RUNS_IN --from Service=service --to Host=host
+error: importing: import mapping: row 1 (line 2): unknown relationship type "RUNS_IN": declare it before importing, with `acetone declare-rel-type "RUNS_IN"`, or import with --autodeclare
+```
+
 **A missing key column.** This `hosts-nokey.csv` calls its first column
 `hostname`, but `Host`'s declared key property is `name`:
 

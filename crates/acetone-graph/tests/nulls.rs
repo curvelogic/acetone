@@ -103,6 +103,7 @@ fn run_import(repo: &Repository, records: Vec<ImportRecord>) -> Result<ImportOut
             author: None,
             batch_size: None,
             schema: Vec::new(),
+            autodeclare: false,
         },
     )
 }

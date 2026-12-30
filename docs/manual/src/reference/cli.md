@@ -453,6 +453,10 @@ and the value.
   `--label` and `--edge` are refused. The import declares what the schema lacks
   and brings in every table, in one commit, so it needs no schema beforehand.
   A definition that differs from the repository's is refused.
+- The relationship type must be declared, too. `--autodeclare` declares, in the
+  import's own commit, each type that the source uses and the schema lacks, and
+  the summary names them. A whole-graph export needs it only if its graph held
+  [a type that nothing declared](../working/schema-and-indexes.md#a-relationship-type-that-nothing-declares).
 - Rows that share a key are allowed: the last is used, and the summary counts
   the others. A repeated CSV column or JSON key is refused.
 - `--batch-size <N>` sets how many rows are held in memory at a time. It does
@@ -617,7 +621,8 @@ canonical form. All of those are errors. Declared-constraint breaches, nodes tha
 contradict their label's key, and relationships
 [without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
 their type declares are advisories, and so are
-[integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
+[relationship types that nothing declares](../working/schema-and-indexes.md#a-relationship-type-that-nothing-declares)
+and [integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1
@@ -694,9 +699,11 @@ path.
 Look up a node by label and key. With `--json`, prints the node object — or
 `null` on a miss, with a non-zero exit.
 
-### `acetone put-edge <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY> [--disc VALUE]`
+### `acetone put-edge <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY> [--disc VALUE] [--autodeclare]`
 
-Insert or replace an edge between two existing nodes. A relationship type that
+Insert or replace an edge between two existing nodes. The relationship type must
+be declared; `--autodeclare` declares it in the same save, and says so on stderr,
+but not while a merge is unresolved. A type that
 [declares a discriminator](../working/parallel-relationships.md) needs its value,
 with `--disc`; any other type refuses one. The value is a literal, as a node's
 key is.

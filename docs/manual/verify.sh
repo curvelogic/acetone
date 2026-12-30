@@ -169,6 +169,10 @@ assert_contains "$("$ACETONE" status)" 'nodes: 14, edges: 17, schema entries: 7'
 printf 'name,site\nr1,dc-lux\n' > ../racks.csv
 expect_error "$ACETONE" import --format csv ../racks.csv --label Rack
 assert_contains "$ERR_OUT" 'no schema for label "Rack"' "undeclared label is refused"
+expect_error "$ACETONE" import --format csv ../runs_on.csv --edge RUNS_IN \
+    --from Service=service --to Host=host
+assert_contains "$ERR_OUT" 'unknown relationship type "RUNS_IN"' \
+    "undeclared relationship type is refused"
 
 # ... and a dangling relationship is refused.
 printf 'service,host\nbilling,ghost9\n' > ../runs_on-ghost.csv

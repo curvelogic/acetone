@@ -645,6 +645,7 @@ pub fn run(
     message: Option<&str>,
     author: Option<&str>,
     batch_size: Option<usize>,
+    autodeclare: bool,
 ) -> Result<()> {
     // The CLI's authorship rule: --author, else GIT_AUTHOR_*, else neutral.
     let author = crate::author::resolve(author)?;
@@ -657,7 +658,15 @@ pub fn run(
                 source.display()
             );
         }
-        import_export(&repo, source, branch, message, author, batch_size)?
+        import_export(
+            &repo,
+            source,
+            branch,
+            message,
+            author,
+            batch_size,
+            autodeclare,
+        )?
     } else {
         import_core(
             &repo,
@@ -674,6 +683,7 @@ pub fn run(
             message,
             author,
             batch_size,
+            autodeclare,
         )?
     };
 
@@ -693,11 +703,18 @@ pub fn run(
             edges,
             repeated,
             minted,
+            autodeclared,
         } => {
             outln!(
                 "imported {nodes} node(s) and {edges} edge(s) onto {target}; commit {}",
                 commit.to_hex()
             );
+            for rtype in &autodeclared {
+                outln!(
+                    "autodeclared relationship type {}",
+                    crate::value::format_label(rtype)
+                );
+            }
             if minted > 0 {
                 outln!(
                     "{minted} row(s) had no _id, so each made a new node; importing them \
@@ -739,6 +756,7 @@ pub fn import_core(
     message: Option<&str>,
     author: Option<acetone_core::store::Signature>,
     batch_size: Option<usize>,
+    autodeclare: bool,
 ) -> Result<ImportOutcome> {
     let format = Format::parse(format)?;
     let mapping = build_mapping(label, edge, from, to, disc, labels)?;
@@ -758,6 +776,7 @@ pub fn import_core(
         author,
         batch_size,
         schema: Vec::new(),
+        autodeclare,
     };
     acetone_core::graph::import(repo, &mut extractor, opts).context("importing")
 }
@@ -771,6 +790,7 @@ fn import_export(
     message: Option<&str>,
     author: Option<acetone_core::store::Signature>,
     batch_size: Option<usize>,
+    autodeclare: bool,
 ) -> Result<ImportOutcome> {
     let (
         Manifest {
@@ -799,6 +819,7 @@ fn import_export(
         author,
         batch_size,
         schema,
+        autodeclare,
     };
     acetone_core::graph::import(repo, &mut extractor, opts).context("importing")
 }

@@ -74,6 +74,7 @@ fn import_opts(branch: Option<&str>) -> ImportOptions {
         author: None,
         batch_size: None,
         schema: Vec::new(),
+        autodeclare: false,
     }
 }
 

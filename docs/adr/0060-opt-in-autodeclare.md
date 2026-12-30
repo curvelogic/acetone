@@ -1,6 +1,6 @@
 # ADR-0060: Autodeclare is strictly opt-in — rel-types first, node labels gated on key inference
 
-*Status: accepted — direction proposed by Greg while dogfooding 0.1.0 (2026-07-11), analysis recorded on the bead, ratified by Greg at the Phase 9 grooming session (2026-07-24) · Date: 2026-07-24 · Bead: acetone-auz*
+*Status: accepted — direction proposed by Greg while dogfooding 0.1.0 (2026-07-11), analysis recorded on the bead, ratified by Greg at the Phase 9 grooming session (2026-07-24) · Date: 2026-07-24 · Bead: acetone-auz · Amended by: ADR-0126*
 
 ## Context
 

@@ -6,13 +6,14 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use acetone_graph::fsck::{Origin, check as fsck};
 use acetone_graph::merge::{MergeConflict, MergeOutcome};
 use acetone_graph::repo::{InitOptions, Repository, ResolveSide, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use common::{assert_derived_maps_match, assert_sound};
+use common::assert_derived_maps_match;
 use proptest::prelude::*;
 
 /// What an index may be declared on. `id` is the key, whose value is in the
@@ -150,6 +151,44 @@ fn stage(tx: &mut Transaction<'_>, model: &mut Model, op: &Op) {
     }
 }
 
+/// fsck finds nothing but the relationship types that nothing declares, and of
+/// the workspace exactly those, with how many relationships each has.
+#[track_caller]
+fn assert_sound(repo: &Repository) {
+    let snapshot = repo.workspace_snapshot().expect("workspace");
+    let schema = snapshot.schema_entries().expect("schema");
+    let declared = |name: &str| {
+        schema
+            .iter()
+            .any(|e| matches!(e, SchemaEntry::RelType { name: n, .. } if n == name))
+    };
+    let mut undeclared = BTreeMap::<String, usize>::new();
+    for (key, _) in snapshot.edges().expect("edges") {
+        if !declared(key.rtype()) {
+            *undeclared.entry(key.rtype().to_owned()).or_default() += 1;
+        }
+    }
+    let mut expected: BTreeSet<String> = undeclared
+        .iter()
+        .map(|(name, n)| {
+            format!("{n} relationship(s) have the type {name:?}, which the schema does not declare")
+        })
+        .collect();
+    let report = fsck(repo).expect("fsck");
+    for finding in &report.findings {
+        let what = finding.detail.split(';').next().expect("text");
+        let of_workspace = matches!(finding.origin, Origin::Workspace { .. });
+        // A commit's findings are those of an earlier step, or the workspace's.
+        assert!(
+            expected.remove(what)
+                || !of_workspace && what.ends_with("which the schema does not declare"),
+            "{finding:?}"
+        );
+    }
+    assert!(expected.is_empty(), "not named: {expected:?}, {report:?}");
+    assert_derived_maps_match(repo);
+}
+
 /// Apply `ops` to the current branch and commit, checking every saved state.
 fn run(repo: &Repository, model: &mut Model, ops: &[Op]) {
     let mut tx = repo.begin_write().expect("begin");
@@ -200,6 +239,7 @@ proptest! {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&label(false)).expect("label");
         tx.save().expect("save");
+        common::assert_sound(&repo);
 
         let mut model = Model::default();
         run(&repo, &mut model, &base);

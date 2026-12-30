@@ -534,6 +534,11 @@ pub enum Command {
         /// ADR-0062); the final graph is batch-size independent.
         #[arg(long)]
         batch_size: Option<usize>,
+        /// Declare a relationship type that the source uses and the schema
+        /// lacks, in the import's own commit (ADR-0060). Off by default: such a
+        /// type fails the import.
+        #[arg(long)]
+        autodeclare: bool,
     },
     /// Export a graph version as per-label and per-type tables.
     ///
@@ -742,7 +747,7 @@ pub enum Command {
         src_label: String,
         /// Source node's key, written as for `put-node`.
         src_key: String,
-        /// Relationship type.
+        /// Relationship type; it must be declared.
         rtype: String,
         /// Destination node's primary label.
         dst_label: String,
@@ -753,6 +758,10 @@ pub enum Command {
         /// any other type refuses it.
         #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
         disc: Option<String>,
+        /// Declare the relationship type too, if the schema lacks it
+        /// (ADR-0060). Off by default.
+        #[arg(long)]
+        autodeclare: bool,
         /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
         /// may change at any minor release.
         #[arg(long)]

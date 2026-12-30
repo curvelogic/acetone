@@ -48,6 +48,7 @@ step "init"
 step "plumbing writes"
 "$ACETONE" --repo "$REPO" declare-label Host --key name
 "$ACETONE" --repo "$REPO" declare-label Service --key name
+"$ACETONE" --repo "$REPO" declare-rel-type DEPENDS_ON
 "$ACETONE" --repo "$REPO" put-node Host '"web1"' --prop 'os="linux"' --prop cores=8
 "$ACETONE" --repo "$REPO" put-node Host '"web2"' --prop 'os="bsd"'
 "$ACETONE" --repo "$REPO" put-node Service '"db"' --prop tier=0
