@@ -48,6 +48,13 @@ fn manifest_at(repo: &Repository, refspec: &str) -> Manifest {
     repo.snapshot(refspec).expect("snapshot").manifest().clone()
 }
 
+/// Save what `edit` writes, breaches included, as earlier versions let it.
+fn stage(repo: &Repository, edit: impl FnOnce(&mut acetone_graph::repo::Transaction<'_>)) {
+    let mut tx = repo.begin_write().expect("begin");
+    edit(&mut tx);
+    tx.save_unchecked().expect("save");
+}
+
 /// Build base + two branches from edit closures, returning the three
 /// manifests ready for `merge_manifests`. `ours` runs on `main`; `theirs`
 /// runs on a fresh branch `other` forked at base.
@@ -57,21 +64,21 @@ fn diverge(
     ours: impl FnOnce(&mut acetone_graph::repo::Transaction<'_>),
     theirs: impl FnOnce(&mut acetone_graph::repo::Transaction<'_>),
 ) -> (Manifest, Manifest, Manifest) {
-    let mut tx = repo.begin_write().expect("begin");
-    base(&mut tx);
+    stage(repo, base);
+    let tx = repo.begin_write().expect("begin");
     let base_commit = tx.commit("base", &[], None).expect("commit");
     let base_m = manifest_at(repo, &base_commit.to_hex());
 
-    let mut tx = repo.begin_write().expect("begin");
-    ours(&mut tx);
+    stage(repo, ours);
+    let tx = repo.begin_write().expect("begin");
     let ours_commit = tx.commit("ours", &[], None).expect("commit");
     let ours_m = manifest_at(repo, &ours_commit.to_hex());
 
     repo.create_branch("other", Some(&base_commit.to_hex()))
         .expect("branch");
     repo.checkout_branch("other").expect("checkout");
-    let mut tx = repo.begin_write().expect("begin");
-    theirs(&mut tx);
+    stage(repo, theirs);
+    let tx = repo.begin_write().expect("begin");
     let theirs_commit = tx.commit("theirs", &[], None).expect("commit");
     let theirs_m = manifest_at(repo, &theirs_commit.to_hex());
 

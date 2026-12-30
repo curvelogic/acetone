@@ -369,6 +369,35 @@ fn the_names_a_write_decides_on_are_counted() {
     run(100).expect("it fits");
 }
 
+/// The save keeps each value of a UNIQUE property twice, to compare them.
+#[test]
+fn the_unique_values_a_write_compares_are_counted() {
+    let label = |unique: &[&str]| {
+        let unique = unique.iter().map(|name| (*name).to_owned());
+        let def = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], unique);
+        let def = def.expect("label");
+        SchemaEntry::Label {
+            name: "N".to_owned(),
+            def,
+        }
+    };
+    let parameters = BTreeMap::from([("v".to_owned(), Value::String("x".repeat(100_000)))]);
+    let run = |unique: &[&str], mib: u64| {
+        let (_dir, repo) = repo();
+        declare(&repo, &[label(unique)]);
+        let limits = QueryLimits::default().with_max_memory_bytes(mib * MIB);
+        Session::new(&repo).run_with(
+            "UNWIND range(1, 100) AS i CREATE (:N {id: i, u: $v + i})",
+            &parameters,
+            &limits,
+        )
+    };
+    run(&[], 30).expect("nothing to compare");
+    let error = run(&["u"], 30).expect_err("two copies of 10 MB more");
+    assert!(error.to_string().contains("memory"), "{error}");
+    run(&["u"], 60).expect("it fits");
+}
+
 /// The clock is read while the statement runs and again before it is saved,
 /// so a write out of time leaves the workspace and the writer lock alone.
 #[test]

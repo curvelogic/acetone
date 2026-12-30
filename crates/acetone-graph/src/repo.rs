@@ -48,6 +48,7 @@
 //! and rewritten as a tree on its next content change.
 
 use crate::conflicts::{NamedProperties, WrittenKeys};
+use crate::constraints::{Checker, ConstraintViolations, Definitions};
 use crate::diff::{EdgeChange, GraphDiff, NodeChange};
 use crate::error::{DirectoryContents, GraphError};
 use crate::lock::WriteLock;
@@ -59,7 +60,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
 use acetone_prolly::{BatchOp, ChunkParams, Root, chunk_set_change, collect_reachable_chunks};
 use acetone_store::{
     AnchorTree, ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats, GitStore,
@@ -2358,6 +2359,8 @@ impl Repository {
             nulled: Vec::new(),
             moved: HashSet::new(),
             takes_a_side: false,
+            unchecked: false,
+            deadline: None,
         })
     }
 
@@ -3062,187 +3065,6 @@ fn check_rel_disc_stability(
     Ok(())
 }
 
-/// A newly declared or retyped property type must hold over the data that
-/// already exists, or the declaration would be false the moment it landed.
-///
-/// [`Transaction::check_staged_node_types`] examines only what this
-/// transaction *writes*, so a schema-only transaction — declare `id: string`
-/// over nodes that are already there — slipped past it entirely. That is not
-/// a cosmetic gap: `store_source` decides a raw string probe is exact **from
-/// the declaration alone**, for index pins (`probe_value`) and, since
-/// `acetone-2ck.17`, for primary-key pins too. Retyping around existing data
-/// therefore turned a seek into a silent wrong answer — on node identity, in
-/// a repository built entirely through the public library API. The CLI's
-/// `declare-label` refuses this via `constraints::check_label`, but
-/// `Transaction::put_schema` is public and reaches storage without it.
-///
-/// Only labels whose declared types actually changed are scanned, and only
-/// the changed properties are judged — mirroring the merge path's
-/// responsibility rule (ADR-0066). A property whose declaration is unchanged
-/// was already enforced when its value was written.
-///
-/// Nodes this transaction also writes or deletes are skipped: they are
-/// [`Transaction::check_staged_node_types`]'s business, and skipping them is
-/// what lets a retype and its backfill land in **one** transaction rather
-/// than being repaired and refused at once. Deletes count, which matters
-/// because a *key* property cannot be repaired by rewriting a record —
-/// delete-and-recreate is the only route.
-///
-/// Cost: a prefix scan of the retyped label, on a schema change only. It is
-/// not free — [`check_label_key_stability`] scans nothing unless a key tuple
-/// changed, and then only probes for one node — but it is the same work the
-/// CLI's `declare-label` already did, moved from the CLI to the primitive
-/// every writer passes through, and cheaper: `constraints::check_label`
-/// materialises the label's nodes into a set, this streams them.
-fn check_retyped_labels(
-    store: &GitStore,
-    params: ChunkParams,
-    base_nodes: &MapRoot,
-    old_entries: &[SchemaEntry],
-    new_entries: &[SchemaEntry],
-    touched: &BTreeSet<Vec<u8>>,
-) -> Result<(), GraphError> {
-    let old_types: BTreeMap<&str, &BTreeMap<String, PropertyType>> = old_entries
-        .iter()
-        .filter_map(|entry| match entry {
-            SchemaEntry::Label { name, def } => Some((name.as_str(), def.types())),
-            _ => None,
-        })
-        .collect();
-    let root = base_nodes.to_root(params)?;
-    for entry in new_entries {
-        let SchemaEntry::Label { name, def } = entry else {
-            continue;
-        };
-        if def.types().is_empty() {
-            continue;
-        }
-        let previous = old_types.get(name.as_str()).copied();
-        let changed: BTreeSet<&str> = def
-            .types()
-            .iter()
-            .filter(|(property, declared)| {
-                previous.and_then(|types| types.get(*property)) != Some(*declared)
-            })
-            .map(|(property, _)| property.as_str())
-            .collect();
-        if changed.is_empty() {
-            continue;
-        }
-        let prefix = acetone_model::graph_keys::node_label_prefix(name);
-        for item in acetone_prolly::scan(
-            store,
-            &root,
-            (Bound::Included(prefix.as_slice()), Bound::Unbounded),
-        )? {
-            let (key, value) = item?;
-            if !key.starts_with(&prefix) {
-                break;
-            }
-            if touched.contains(&key[..]) {
-                continue;
-            }
-            let node = NodeKey::decode(&key)?;
-            let record = NodeRecord::decode(&value)?;
-            // The one definition of conformance, shared with the write-time,
-            // declare-time and merge-time checks — including its handling of
-            // key properties, whose values live in the node key rather than
-            // the record.
-            if let Some((property, declared, actual)) =
-                crate::constraints::type_violations(&node, &record, def)
-                    .into_iter()
-                    .find(|(property, _, _)| changed.contains(property.as_str()))
-            {
-                return Err(GraphError::PropertyTypeViolation {
-                    node: acetone_model::display::format_node_key(&node),
-                    property,
-                    declared: declared.as_str(),
-                    actual: actual.as_str(),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The edge counterpart of [`check_retyped_labels`] (acetone-7qw.12): a
-/// newly declared or retyped relationship property type must hold over the
-/// edges that already exist. Same responsibility rule — only changed
-/// properties are judged, and edges this transaction also writes or
-/// deletes are [`Transaction::check_staged_edge_types`]'s business, which
-/// is what lets a retype and its backfill land in one transaction.
-///
-/// Cost note, unlike labels: the forward edge map is keyed by SOURCE node,
-/// not relationship type, so there is no per-type prefix to scan — a
-/// rel-type retype streams the whole edge map once (all retyped rel types
-/// judged in that single pass). Still streaming, still schema-change-only.
-fn check_retyped_rel_types(
-    store: &GitStore,
-    params: ChunkParams,
-    base_edges: &MapRoot,
-    old_entries: &[SchemaEntry],
-    new_entries: &[SchemaEntry],
-    touched: &BTreeSet<Vec<u8>>,
-) -> Result<(), GraphError> {
-    let old_types: BTreeMap<&str, &BTreeMap<String, PropertyType>> = old_entries
-        .iter()
-        .filter_map(|entry| match entry {
-            SchemaEntry::RelType { name, def } => Some((name.as_str(), def.types())),
-            _ => None,
-        })
-        .collect();
-    // (rel type, def, changed property set) for every retype this save lands.
-    let mut retyped: BTreeMap<&str, (&RelTypeDef, BTreeSet<&str>)> = BTreeMap::new();
-    for entry in new_entries {
-        let SchemaEntry::RelType { name, def } = entry else {
-            continue;
-        };
-        if def.types().is_empty() {
-            continue;
-        }
-        let previous = old_types.get(name.as_str()).copied();
-        let changed: BTreeSet<&str> = def
-            .types()
-            .iter()
-            .filter(|(property, declared)| {
-                previous.and_then(|types| types.get(*property)) != Some(*declared)
-            })
-            .map(|(property, _)| property.as_str())
-            .collect();
-        if !changed.is_empty() {
-            retyped.insert(name.as_str(), (def, changed));
-        }
-    }
-    if retyped.is_empty() {
-        return Ok(());
-    }
-    let root = base_edges.to_root(params)?;
-    for item in acetone_prolly::scan(store, &root, ..)? {
-        let (key, value) = item?;
-        if touched.contains(&key[..]) {
-            continue;
-        }
-        let edge = EdgeKey::decode_fwd(&key)?;
-        let Some((def, changed)) = retyped.get(edge.rtype()) else {
-            continue;
-        };
-        let record = EdgeRecord::decode(&value)?;
-        if let Some((property, declared, actual)) =
-            crate::constraints::rel_type_violations(&edge, &record, def)
-                .into_iter()
-                .find(|(property, _, _)| changed.contains(property.as_str()))
-        {
-            return Err(GraphError::EdgePropertyTypeViolation {
-                edge: acetone_model::display::format_edge_key(&edge),
-                property,
-                declared: declared.as_str(),
-                actual: actual.as_str(),
-            });
-        }
-    }
-    Ok(())
-}
-
 /// A `GraphError::DanglingEdge` naming the offending edge and missing endpoint.
 fn dangling_edge(rtype: &str, role: &'static str, endpoint: &NodeKey) -> GraphError {
     GraphError::DanglingEdge {
@@ -3651,6 +3473,14 @@ fn batch_op_key(op: &BatchOp) -> &[u8] {
     }
 }
 
+/// For each key that `ops` writes, the place of the last op on it.
+fn last_ops(ops: &[BatchOp]) -> HashMap<&[u8], usize> {
+    ops.iter()
+        .enumerate()
+        .map(|(at, op)| (batch_op_key(op), at))
+        .collect()
+}
+
 /// The graph and branch short name in `acetone/<graph>/<branch>`, or `None`
 /// if `name` has another shape or the graph name is not a valid one.
 fn split_graph_branch(name: &str) -> Option<(&str, &str)> {
@@ -3790,11 +3620,10 @@ fn label_range(label: &str) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
 /// atomically by [`Transaction::save`] (or [`Transaction::commit`]).
 /// Holds the single-writer lock for its lifetime.
 ///
-/// Mutations are **raw map plumbing** in Phase 1: no schema validation,
-/// no constraint checks, no index maintenance (the `indexes` map rides
-/// along unchanged) — those arrive with the graph-semantics beads. What
-/// *is* enforced by construction: `edges_rev` is updated in the same
-/// atomic save as `edges_fwd` (spec §3.3).
+/// Staging a mutation judges little. The save does: it holds the state it
+/// would leave to the declared keys, types and constraints, and to every
+/// relationship having both its nodes, and it brings the indexes and
+/// `edges_rev` up to date in the same atomic step (spec §2, §3.3).
 #[derive(Debug)]
 pub struct Transaction<'r> {
     repo: &'r Repository,
@@ -3823,6 +3652,11 @@ pub struct Transaction<'r> {
     /// leave a dangling edge for the merge's completion to refuse
     /// (ADR-0028, amended).
     takes_a_side: bool,
+    /// Whether this save leaves `REQUIRE`, `UNIQUE` and discriminators
+    /// unjudged ([`Transaction::save_unchecked`]).
+    unchecked: bool,
+    /// When to give up comparing the writes with the stored graph.
+    deadline: Option<std::time::Instant>,
 }
 
 impl<'r> Transaction<'r> {
@@ -3952,130 +3786,70 @@ impl<'r> Transaction<'r> {
             && self.named.is_empty())
     }
 
-    /// Enforce declared keys (ADR-0094) and property types (spec §2,
-    /// ADR-0066) over the node records staged in this transaction.
+    /// Hold the staged writes to the declared keys (ADR-0094), and show them to
+    /// `checker` for the rest. Only the last write of each key counts there,
+    /// since it is what the save leaves.
     ///
-    /// This is the universal chokepoint: `cypher/persist.rs` enforces the same
-    /// rule earlier and with a friendlier message for Cypher writes, but
-    /// `put-node`, `rekey`, import and any library caller reach storage
-    /// through a `Transaction` without passing through it. Because
-    /// `store_source::probe_value` decides a raw string index probe is safe
-    /// from the *declaration alone*, one unchecked writer is enough to make a
-    /// seek under-select — return fewer rows than the equivalent scan.
-    ///
-    /// Only staged `Put`s are examined (deletes carry no values, and existing
-    /// records are the declare-time check's business), so the cost is
-    /// proportional to the write, not to the graph. The schema read is skipped
-    /// entirely when nothing was staged.
-    fn check_staged_node_types(
-        store: &GitStore,
-        params: ChunkParams,
-        schema: &MapRoot,
-        staged: &[BatchOp],
-        nulled: &[(NodeKey, NodeRecord)],
+    /// They are read by reference before they are used up, so a large batch
+    /// costs no second copy.
+    fn check_staged(
+        &self,
+        defs: &Definitions,
+        checker: &mut Checker<'_>,
     ) -> Result<(), GraphError> {
-        if staged.iter().all(|op| matches!(op, BatchOp::Delete(_))) {
-            return Ok(());
-        }
-        let mut labels: BTreeMap<String, LabelDef> = BTreeMap::new();
-        let schema_root = schema.to_root(params)?;
-        for item in acetone_prolly::scan(store, &schema_root, ..)? {
-            let (key, value) = item?;
-            if let SchemaEntry::Label { name, def } = SchemaEntry::decode(&key, &value)? {
-                labels.insert(name, def);
-            }
-        }
         // No label is declared: nothing to enforce, and no record decoding.
-        if labels.is_empty() {
-            return Ok(());
-        }
-        // A null removes a property, and a key property cannot be removed.
-        for (node, nulls) in nulled {
-            if let Some(def) = labels.get(node.label())
-                && let Some(why) = crate::constraints::key_contradiction(node, nulls, def)
-            {
-                return Err(GraphError::NodeContradictsKey(why));
+        if !defs.labels.is_empty() {
+            // A null removes a property, and a key property cannot be removed.
+            for (node, nulls) in &self.nulled {
+                if let Some(def) = defs.labels.get(node.label())
+                    && let Some(why) = crate::constraints::key_contradiction(node, nulls, def)
+                {
+                    return Err(GraphError::NodeContradictsKey(why));
+                }
+            }
+            let last = last_ops(&self.nodes);
+            for (at, op) in self.nodes.iter().enumerate() {
+                let BatchOp::Put(key, value) = op else {
+                    continue;
+                };
+                let node = NodeKey::decode(key)?;
+                let Some(def) = defs.labels.get(node.label()) else {
+                    continue;
+                };
+                let record = NodeRecord::decode(value)?;
+                if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                    return Err(GraphError::NodeContradictsKey(why));
+                }
+                if last[key.as_slice()] == at {
+                    checker.node(key, &node, &record, true);
+                }
             }
         }
-        for op in staged {
-            let BatchOp::Put(key, value) = op else {
-                continue;
-            };
-            let node = NodeKey::decode(key)?;
-            let Some(def) = labels.get(node.label()) else {
-                continue;
-            };
-            let record = NodeRecord::decode(value)?;
-            if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
-                return Err(GraphError::NodeContradictsKey(why));
-            }
-            // Shared with the declare-time and merge-time checks, so all
-            // three agree by construction — and so key properties, whose
-            // values live in the node key rather than the record, are covered
-            // here too.
-            if let Some((property, declared, actual)) =
-                crate::constraints::type_violations(&node, &record, def)
-                    .into_iter()
-                    .next()
-            {
-                return Err(GraphError::PropertyTypeViolation {
-                    node: acetone_model::display::format_node_key(&node),
-                    property,
-                    declared: declared.as_str(),
-                    actual: actual.as_str(),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// The edge counterpart of [`Transaction::check_staged_node_types`]
-    /// (acetone-7qw.12): enforce declared relationship property types over
-    /// the edge records staged in this transaction. Only the forward map
-    /// is examined — `edges_rev` is derived from it (Invariant #5) and
-    /// carries the same records.
-    fn check_staged_edge_types(
-        store: &GitStore,
-        params: ChunkParams,
-        schema: &MapRoot,
-        staged: &[BatchOp],
-    ) -> Result<(), GraphError> {
-        if staged.iter().all(|op| matches!(op, BatchOp::Delete(_))) {
-            return Ok(());
-        }
-        let mut typed_rel_types: BTreeMap<String, RelTypeDef> = BTreeMap::new();
-        let schema_root = schema.to_root(params)?;
-        for item in acetone_prolly::scan(store, &schema_root, ..)? {
-            let (key, value) = item?;
-            if let SchemaEntry::RelType { name, def } = SchemaEntry::decode(&key, &value)?
-                && !def.types().is_empty()
-            {
-                typed_rel_types.insert(name, def);
-            }
-        }
-        if typed_rel_types.is_empty() {
-            return Ok(());
-        }
-        for op in staged {
-            let BatchOp::Put(key, value) = op else {
-                continue;
-            };
-            let edge = EdgeKey::decode_fwd(key)?;
-            let Some(def) = typed_rel_types.get(edge.rtype()) else {
-                continue;
-            };
-            let record = EdgeRecord::decode(value)?;
-            if let Some((property, declared, actual)) =
-                crate::constraints::rel_type_violations(&edge, &record, def)
-                    .into_iter()
-                    .next()
-            {
-                return Err(GraphError::EdgePropertyTypeViolation {
-                    edge: acetone_model::display::format_edge_key(&edge),
-                    property,
-                    declared: declared.as_str(),
-                    actual: actual.as_str(),
-                });
+        let judged = |def: &RelTypeDef| !def.types().is_empty() || def.discriminator().is_some();
+        if defs.rel_types.values().any(judged) {
+            let stored = self
+                .manifest
+                .edges_fwd
+                .to_root(self.manifest.chunk_params)?;
+            let last = last_ops(&self.edges_fwd);
+            for (at, op) in self.edges_fwd.iter().enumerate() {
+                let BatchOp::Put(key, value) = op else {
+                    continue;
+                };
+                if last[key.as_slice()] != at {
+                    continue;
+                }
+                let edge = EdgeKey::decode_fwd(key)?;
+                if !defs.rel_types.get(edge.rtype()).is_some_and(judged) {
+                    continue;
+                }
+                // The discriminator is in the key, so one that was stored
+                // without it can only be changed by adding another. Changing
+                // its properties, or moving it, is not what left it out.
+                let added = matches!(edge.disc(), acetone_model::Value::Null)
+                    && !self.moved.contains(key)
+                    && acetone_prolly::get(&self.repo.store, &stored, key)?.is_none();
+                checker.edge(&edge, &EdgeRecord::decode(value)?, true, added);
             }
         }
         Ok(())
@@ -4191,9 +3965,35 @@ impl<'r> Transaction<'r> {
     /// update at all, and therefore succeeds even when a stale lock would
     /// block a real advance (acetone-3gy). See [`Transaction::save`]'s
     /// pinning tests in `tests/repository.rs`.
+    ///
+    /// A save is refused, with [`GraphError::Constraints`], if the state it
+    /// would leave breaches a constraint that the schema declares and this
+    /// transaction is what breaches it: it wrote the node or relationship, or
+    /// it newly declares the constraint (ADR-0129). A breach that was there
+    /// before does not stop an unrelated write.
     pub fn save(mut self) -> Result<Manifest, GraphError> {
         self.save_in_place()?;
         Ok(self.manifest)
+    }
+
+    /// As [`save`](Self::save), but without judging required properties,
+    /// `UNIQUE` and missing discriminators. It is for a caller that judges a
+    /// series of saves once, at its end, as import does (ADR-0110), and for
+    /// building or mending a graph that breaches them; `fsck` lists what is
+    /// left.
+    ///
+    /// Everything that a read relies on is enforced still: declared types,
+    /// declared keys, and that a relationship has both its nodes.
+    pub fn save_unchecked(mut self) -> Result<Manifest, GraphError> {
+        self.unchecked = true;
+        self.save_in_place()?;
+        Ok(self.manifest)
+    }
+
+    /// Give up a save, with [`GraphError::DeadlinePassed`], if `deadline`
+    /// passes while it compares the writes with the stored graph.
+    pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
+        self.deadline = deadline;
     }
 
     fn save_in_place(&mut self) -> Result<(), GraphError> {
@@ -4286,28 +4086,33 @@ impl<'r> Transaction<'r> {
                 BatchOp::Put(..) => None,
             })
             .collect();
-        // Declared property types are enforced HERE — at the one chokepoint
-        // every writer passes through — rather than only in the Cypher write
-        // path (ADR-0066). `cypher/persist.rs` checks them too, earlier and
-        // with a better message, but it is not the only way a node record is
-        // written: `acetone put-node`, `rekey`, import and any library caller
-        // stage records straight onto a `Transaction`. A single unchecked
-        // writer would be enough to falsify a declaration, and
-        // `cypher/exec/store_source.rs probe_value` RELIES on declarations
-        // being true to serve a raw string index probe — so a bypass here
-        // means a seek can silently return fewer rows than the equivalent
-        // scan.
+        // Constraints are enforced HERE, at the one point every writer and
+        // every declaration passes through, and under the writer lock
+        // (ADR-0129). Reads rely on it: `cypher/exec/store_source.rs`
+        // probe_value serves a raw string index probe because the declared
+        // type says it may, so one unchecked writer would be enough to make a
+        // seek return fewer rows than the equivalent scan (ADR-0066).
         //
-        // Staged ops are validated by reference before they are consumed, so
-        // this costs no extra allocation on a large batched import.
-        Self::check_staged_node_types(store, params, &new_schema, &self.nodes, &self.nulled)?;
-        // The edge counterpart (acetone-7qw.12): relationship property
-        // types were declarable-but-inert — stored, round-tripped, and
-        // enforced nowhere. Same chokepoint argument; the one difference
-        // is stakes, not rule: no seek trusts a relationship declaration
-        // (indexes are node-only), so this closes a false promise rather
-        // than a soundness hole.
-        Self::check_staged_edge_types(store, params, &new_schema, &self.edges_fwd)?;
+        // What the save writes is judged first, while it is at hand. What it
+        // must be compared with is read below, from the state it makes.
+        let writes = !(self.nodes.is_empty() && self.edges_fwd.is_empty());
+        let read_schema = |schema: &MapRoot| -> Result<Definitions, GraphError> {
+            let root = schema.to_root(params)?;
+            Ok(Definitions::of(crate::merge::schema_entries(store, &root)?))
+        };
+        let (before, defs) = if schema_changed || writes {
+            let defs = read_schema(&new_schema)?;
+            let before = if schema_changed {
+                read_schema(&self.manifest.schema)?
+            } else {
+                defs.clone()
+            };
+            (before, defs)
+        } else {
+            Default::default()
+        };
+        let mut checker = Checker::for_save(&defs, &before, self.takes_a_side || self.unchecked);
+        self.check_staged(&defs, &mut checker)?;
         let mut manifest = Manifest {
             chunk_params: params,
             schema: new_schema,
@@ -4358,30 +4163,6 @@ impl<'r> Transaction<'r> {
                 &manifest.edges_fwd,
                 &old_entries,
                 &new_entries,
-            )?;
-            // A declaration must be true of the data already present, not just
-            // of what this transaction writes — otherwise a seek that trusts
-            // the declaration under-selects (see the function's own comment).
-            check_retyped_labels(
-                store,
-                params,
-                &base_nodes,
-                &old_entries,
-                &new_entries,
-                &touched_nodes.iter().cloned().collect(),
-            )?;
-            // The edge counterpart (acetone-7qw.12): a relationship
-            // property (re)declaration must hold over the edges already
-            // present. Nothing at read time trusts it (indexes are
-            // node-only), so unlike the label check this guards the
-            // declaration's honesty, not seek soundness.
-            check_retyped_rel_types(
-                store,
-                params,
-                &base_edges,
-                &old_entries,
-                &new_entries,
-                &touched_edges.iter().cloned().collect(),
             )?;
         }
         // Maintain the derived `idx/<name>` maps (spec §3.3, Invariant #5).
@@ -4436,6 +4217,19 @@ impl<'r> Transaction<'r> {
                 &index_defs,
                 &label_keys,
             )?;
+        }
+        // The constraints again, for what the writes and the new declarations
+        // meet in the rest of the graph. After the indexes, which serve UNIQUE.
+        checker.check_stored(
+            store,
+            &manifest,
+            &touched_nodes.into_iter().collect(),
+            &touched_edges.into_iter().collect(),
+            self.deadline,
+        )?;
+        let violations = checker.finish()?;
+        if !violations.is_empty() {
+            return Err(GraphError::Constraints(ConstraintViolations(violations)));
         }
         // Referential integrity (ADR-0028): reject before the workspace CAS
         // advances if this transaction would leave any edge without an endpoint
@@ -5302,24 +5096,6 @@ impl<'s> Snapshot<'s> {
     > {
         let root = self.root(&self.manifest.nodes)?;
         Ok(acetone_prolly::scan(self.store, &root, ..)?.map(|item| item.map_err(GraphError::from)))
-    }
-
-    /// Stream the raw node-map entries from an inclusive lower bound, in
-    /// key order — [`Self::scan_nodes`] with a starting point, so a caller
-    /// after one label's prefix does not walk the map from its first key
-    /// (acetone-2ck.20).
-    pub(crate) fn scan_nodes_from<'a>(
-        &'a self,
-        from: &[u8],
-    ) -> Result<
-        impl Iterator<Item = Result<(acetone_prolly::Bytes, acetone_prolly::Bytes), GraphError>> + 'a,
-        GraphError,
-    > {
-        let root = self.root(&self.manifest.nodes)?;
-        Ok(
-            acetone_prolly::scan(self.store, &root, (Bound::Included(from), Bound::Unbounded))?
-                .map(|item| item.map_err(GraphError::from)),
-        )
     }
 
     /// All nodes, in key order.

@@ -7,6 +7,7 @@ mod common;
 mod authorship;
 mod autodeclare;
 mod coercion;
+mod constraints_at_save;
 mod empty_cells;
 mod exit_codes;
 mod export;

@@ -287,7 +287,7 @@ fn a_stale_merge_head_derives_no_conflicts() {
     // An uncommitted write that a validation against `old` would flag.
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(&node(3), &record(&[])).expect("put");
-    tx.save().expect("save");
+    tx.save_unchecked().expect("save");
 
     assert_eq!(
         repo.conflicts().expect("conflicts"),

@@ -190,6 +190,10 @@ fn a_save_error_points_at_what_wrote_the_element() {
             "is declared int",
         ),
         (
+            "MATCH (a:L {k: 1}), (m:M) CREATE (a)^-[:T {f: 9007199254740993}]->(m)",
+            "float",
+        ),
+        (
             "MATCH ()-[t:T]->() SET t.a = 1, ^t.n = 'x', t.b = 1",
             "is declared int",
         ),

@@ -223,6 +223,8 @@ fn completion_re_validation_catches_a_merge_that_drops_a_required_property() {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(&node(1), &record(&[("v", Value::Int(2))]))
         .expect("put");
+    tx.save_unchecked().expect("save");
+    let tx = repo.begin_write().expect("begin");
     tx.commit("theirs drops email", &[], None).expect("commit");
 
     repo.checkout_branch("main").expect("checkout");

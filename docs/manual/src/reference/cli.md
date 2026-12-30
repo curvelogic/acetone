@@ -293,7 +293,8 @@ uniqueness constraint on a non-key property. Null is no value: it does not
 satisfy `--require`, and never collides under `--unique`, where `1` and `1.0` are one value. All three may be
 repeated.
 
-Declared types and constraints are enforced at write time; a property that is
+Declared types and constraints are enforced at write time, by every command and
+by the library, for the nodes and relationships being written; a property that is
 absent or null satisfies any declared type (presence is `--require`'s
 concern). A declared type is also what lets an index seek serve an equality
 pin on a string — without it the query declines to a scan, because a `bytes`
@@ -302,7 +303,8 @@ would miss it (ADR-0066).
 
 Redeclaring a label replaces its whole constraint set, and a declaration that
 existing nodes of the label would violate is refused with the violating nodes
-named — backfill first, declare after.
+named — backfill first, declare after. A constraint that the label already had
+is not raised again.
 
 ### `acetone declare-rel-type <RTYPE> [--type PROPERTY:TYPE]...`
 

@@ -9,16 +9,14 @@ use std::collections::BTreeMap;
 
 use acetone_graph::GraphError;
 use acetone_graph::cell_merge::merge_properties;
-use acetone_graph::constraints::{
-    ConstraintViolation, NodeSet, check_label, check_nodes, check_upsert,
-};
+use acetone_graph::constraints::{ConstraintViolation, NodeSet, check_nodes};
 use acetone_graph::import::{
     self, EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,
     VecExtractor,
 };
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::projection::{edge_tables, node_table};
-use acetone_graph::repo::{InitOptions, RenamePolicy, Repository, ResolveSide};
+use acetone_graph::repo::{InitOptions, RenamePolicy, Repository, ResolveSide, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::Manifest;
@@ -253,6 +251,24 @@ fn a_null_field_is_no_second_discriminator() {
     run_import(&repo, given(Value::Null)).expect("said once");
 }
 
+/// What the save of `tx` is refused for.
+fn refusal(tx: Transaction<'_>) -> Vec<ConstraintViolation> {
+    match tx.save() {
+        Ok(_) => Vec::new(),
+        Err(GraphError::Constraints(found)) => found.0,
+        Err(other) => panic!("{other}"),
+    }
+}
+
+/// What a declaration of `N` as `def` is refused for.
+fn declaring(repo: &Repository, def: &LabelDef) -> Vec<ConstraintViolation> {
+    let mut tx = repo.begin_write().expect("begin");
+    let (name, def) = ("N".to_owned(), def.clone());
+    tx.put_schema(&SchemaEntry::Label { name, def })
+        .expect("schema");
+    refusal(tx)
+}
+
 #[test]
 fn two_nulls_do_not_collide_under_unique() {
     let (_dir, repo) = repo_with(label(&[], &["ip"]));
@@ -265,11 +281,9 @@ fn two_nulls_do_not_collide_under_unique() {
     let stored = [1, 2].map(|id| (node(id), record(std::slice::from_ref(&null))));
     store_as_0_7_0(&repo, &stored, &[]);
     run_import(&repo, vec![row(&[("id", Value::Int(3))])]).expect("import beside them");
-    let snapshot = repo.workspace_snapshot().expect("snapshot");
     let def = label(&[], &["ip"]);
-    assert_eq!(check_label(&snapshot, "N", &def).expect("check"), []);
-    let upsert = check_upsert(&snapshot, &node(4), &record(std::slice::from_ref(&null)));
-    assert_eq!(upsert.expect("check"), []);
+    assert_eq!(declaring(&repo, &def), []);
+    put(&repo, 4, std::slice::from_ref(&null));
     let all: NodeSet = stored
         .iter()
         .map(|(k, r)| (k.encode().expect("key"), (k.clone(), r.clone())))
@@ -292,11 +306,7 @@ fn requiring_a_property_lists_the_nodes_that_store_a_null_for_it() {
         property: "tier".to_owned(),
     };
     let def = label(&["tier"], &[]);
-    let snapshot = repo.workspace_snapshot().expect("snapshot");
-    let found = check_label(&snapshot, "N", &def).expect("check");
-    assert_eq!(found, [missing(1), missing(3)]);
-    let one = check_upsert(&snapshot, &node(1), &stored[0].1).expect("check");
-    assert_eq!(one, [], "the stored declaration does not require it");
+    assert_eq!(declaring(&repo, &def), [missing(1), missing(3)]);
 
     // `fsck` and a whole-graph check say the same of a graph that has it.
     let labels = BTreeMap::from([("N".to_owned(), def.clone())]);
@@ -310,16 +320,16 @@ fn requiring_a_property_lists_the_nodes_that_store_a_null_for_it() {
     // An ordinary write repairs it.
     put(&repo, 1, &[("tier", Value::Int(2))]);
     put(&repo, 3, &[("tier", Value::Int(2))]);
-    let snapshot = repo.workspace_snapshot().expect("snapshot");
-    assert_eq!(check_label(&snapshot, "N", &def).expect("check"), []);
+    assert_eq!(declaring(&repo, &def), []);
 }
 
 #[test]
 fn a_put_of_a_null_for_a_required_property_is_a_violation() {
     let (_dir, repo) = repo_with(label(&["tier"], &[]));
-    let snapshot = repo.workspace_snapshot().expect("snapshot");
-    let found = check_upsert(&snapshot, &node(1), &record(&[("tier", Value::Null)]));
-    assert_eq!(found.expect("check").len(), 1);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(1), &record(&[("tier", Value::Null)]))
+        .expect("put");
+    assert_eq!(refusal(tx).len(), 1);
 }
 
 /// `main` and `other`, from the state now committed, each changed as given.

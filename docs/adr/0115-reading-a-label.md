@@ -1,6 +1,6 @@
 # ADR-0115: What reading a label reads
 
-*Status: accepted (Phase 14, `acetone-yljb.2`, `acetone-7qw.15`) · Date: 2026-12-30 · Amends: ADR-0040*
+*Status: accepted (Phase 14, `acetone-yljb.2`, `acetone-7qw.15`) · Date: 2026-12-30 · Amends: ADR-0040 · Amended by: ADR-0129 (point 4 is now the save's)*
 
 ## Context
 

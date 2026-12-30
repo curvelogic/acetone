@@ -1,6 +1,6 @@
 # ADR-0061: A required property is satisfied only by a non-null value
 
-*Status: accepted — ruled by Greg at the Phase 9 grooming session (2026-07-24) · Date: 2026-07-24 · Bead: acetone-h7j3*
+*Status: accepted — ruled by Greg at the Phase 9 grooming session (2026-07-24) · Date: 2026-07-24 · Bead: acetone-h7j3 · Amended by: ADR-0129 (the save enforces it)*
 
 ## Context
 

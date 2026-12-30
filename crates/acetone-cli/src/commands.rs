@@ -1396,6 +1396,21 @@ fn parse_property_types(
     Ok(types)
 }
 
+/// Save the workspace. If the save finds constraints breached, the error opens
+/// with `refused`, which says what the command could not do. The violations
+/// escape every name and value they show, so the only control characters are
+/// their own line breaks.
+fn save_or_name(
+    txn: acetone_core::graph::repo::Transaction<'_>,
+    refused: impl FnOnce() -> String,
+) -> Result<()> {
+    match txn.save() {
+        Ok(_) => Ok(()),
+        Err(GraphError::Constraints(violations)) => bail!("{}: {violations}", refused()),
+        Err(e) => Err(e).context("saving workspace"),
+    }
+}
+
 /// What `declare-label` is told about the label, as given.
 pub(crate) struct LabelFlags<'a> {
     pub key: &'a [String],
@@ -1433,26 +1448,6 @@ pub(crate) fn declare_label(
     let def = LabelDef::new(key.to_vec(), types, require.to_vec(), unique.to_vec())
         .with_context(|| format!("declaring schema for label {label:?}"))?;
     let repo = open(repo_path, graph)?;
-    // Backfill check (acetone-9gw): a `--require`/`--unique` set declared
-    // over existing data the data already violates is refused with the
-    // violating nodes named — accepting it silently would leave violations
-    // that fail unrelated writes later and that neither commit nor fsck
-    // reported at declare time.
-    {
-        let snapshot = repo.workspace_snapshot()?;
-        let violations = acetone_core::graph::constraints::check_label(&snapshot, label, &def)?;
-        if !violations.is_empty() {
-            // The rendering escapes every repository-controlled string via
-            // the model display helpers (like render_conflict); the only
-            // control characters are its own line breaks.
-            bail!(
-                "cannot declare label {}: existing data violates the declared \
-                 constraints — {}",
-                format_label(label),
-                acetone_core::graph::constraints::ConstraintViolations(violations)
-            );
-        }
-    }
     // Rendered before `def` moves into the entry.
     let declared_types = if def.types().is_empty() {
         String::new()
@@ -1470,7 +1465,12 @@ pub(crate) fn declare_label(
     };
     let mut txn = repo.begin_write()?;
     txn.put_schema(&entry)?;
-    txn.save().context("saving workspace")?;
+    save_or_name(txn, || {
+        format!(
+            "cannot declare label {}: existing data violates the declared constraints",
+            format_label(label)
+        )
+    })?;
     if json {
         emit_json(&entry_to_json(&entry));
         return Ok(());
@@ -1515,7 +1515,12 @@ pub(crate) fn declare_rel_type(
     let repo = open(repo_path, graph)?;
     let mut txn = repo.begin_write()?;
     txn.put_schema(&entry)?;
-    txn.save().context("saving workspace")?;
+    save_or_name(txn, || {
+        format!(
+            "cannot declare relationship type {}: existing data violates the declared types",
+            format_label(rtype)
+        )
+    })?;
     if json {
         emit_json(&entry_to_json(&entry));
         return Ok(());
@@ -2025,34 +2030,21 @@ pub(crate) fn schema_apply_core(
         return Ok(SchemaApplyOutcome::NothingToApply);
     }
 
-    // Blocker 1 (PR #246 review): the require/unique backfill check
-    // (acetone-9gw) is CLI-side in declare_label, NOT at the save
-    // chokepoint — apply must run it too or it is a second declaration
-    // path with the guard missing (spec §2: a declaration existing data
-    // violates is refused, merge being the only exception). Chokepoint
-    // relocation is filed separately.
-    for entry in &to_stage {
-        if let SchemaEntry::Label { name, def } = entry {
-            let violations = acetone_core::graph::constraints::check_label(&snapshot, name, def)?;
-            if !violations.is_empty() {
-                bail!(
-                    "cannot apply label {}: existing data violates the declared \
-                     constraints (nothing was applied) — {}",
-                    format_label(name),
-                    acetone_core::graph::constraints::ConstraintViolations(violations)
-                );
-            }
-        }
-    }
-
     let mut txn = repo.begin_write()?;
     for entry in &to_stage {
         txn.put_schema(entry)?;
     }
-    // One save: a declare-time refusal (type backfill, key/discriminator
-    // stability) rejects the whole document.
-    txn.save()
-        .context("applying the schema document (nothing was applied)")?;
+    // One save: a refused declaration refuses the whole document.
+    match txn.save() {
+        Ok(_) => {}
+        Err(GraphError::Constraints(violations)) => bail!(
+            "cannot apply the schema document: existing data violates the declared \
+             constraints (nothing was applied) — {violations}"
+        ),
+        Err(e) => {
+            return Err(e).context("applying the schema document (nothing was applied)");
+        }
+    }
     Ok(SchemaApplyOutcome::Applied(to_stage.len()))
 }
 
@@ -2510,33 +2502,20 @@ fn put_node(
         properties.insert(name.to_owned(), value);
     }
     let record = NodeRecord::new(std::iter::empty::<String>(), properties);
-    // Constraint guard (acetone-9gw, PR #184 review): plumbing must not
-    // bypass what Cypher CREATE and import enforce. Judged against the
-    // post-put state with a one-key focus, so an upsert of the same node is
-    // never a self-collision. An undeclared label is refused, as Cypher
-    // refuses it: its nodes would have no key to be found by (ADR-0094).
-    {
-        let snapshot = repo.workspace_snapshot()?;
-        if def.is_none() {
-            bail!(
-                "unknown label {} (not declared in the schema): declare it and its key first, \
-                 with `acetone declare-label`",
-                format_label(label)
-            );
-        }
-        let violations =
-            acetone_core::graph::constraints::check_upsert(&snapshot, &node_key, &record)?;
-        if !violations.is_empty() {
-            bail!(
-                "cannot put node {}: {}",
-                format_node_key(&node_key),
-                acetone_core::graph::constraints::ConstraintViolations(violations)
-            );
-        }
+    // An undeclared label is refused, as Cypher refuses it: its nodes would
+    // have no key to be found by (ADR-0094).
+    if def.is_none() {
+        bail!(
+            "unknown label {} (not declared in the schema): declare it and its key first, \
+             with `acetone declare-label`",
+            format_label(label)
+        );
     }
     let mut txn = repo.begin_write()?;
     txn.put_node(&node_key, &record)?;
-    txn.save().context("saving workspace")?;
+    save_or_name(txn, || {
+        format!("cannot put node {}", format_node_key(&node_key))
+    })?;
     if json {
         emit_json(&node_to_json(&node_key, &record));
         return Ok(());
@@ -2787,7 +2766,9 @@ fn put_edge(
     let mut edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
     txn.put_edge(&edge_key, &record)?;
-    txn.save().context("saving workspace")?;
+    save_or_name(txn, || {
+        format!("cannot put edge {}", format_edge_key(&edge_key))
+    })?;
     if coined {
         errln!("autodeclared relationship type {}", format_label(rtype));
     }

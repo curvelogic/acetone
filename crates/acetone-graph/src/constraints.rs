@@ -1,50 +1,57 @@
-//! Declared-constraint validation shared by the bulk enforcement points
-//! (acetone-9gw): import, `declare-label` backfill, and fsck's advisory pass.
-//!
-//! The Cypher write path enforces existence and UNIQUE per upserted node
-//! (`acetone-cypher::persist`); merge re-validates changed keys
-//! (`merge::validate_merged`). This module carries the same semantics for
-//! whole-node-set callers:
+//! The one check of declared constraints, for every place that enforces or
+//! reports them: a save ([`Transaction::save`](crate::repo::Transaction::save),
+//! which every writer and every declaration goes through), a merge and fsck.
+//! Import keeps count of its own claims as the source streams by, and reports
+//! what is left at the end as the same violations (ADR-0110).
 //!
 //! - **existence**: a required property is present iff it is a key property
 //!   (always present, by identity) or the node record holds a value for it.
 //!   Null is no value, here and for UNIQUE (ADR-0061, ADR-0112);
-//! - **declared types**: a property's value matches the type its label
-//!   declares (ADR-0066), reading a key property's value from the key tuple
-//!   and everything else from the record;
+//! - **declared types**: a property's value matches the type its label or
+//!   relationship type declares (ADR-0066), reading a key property's value from
+//!   the key tuple and everything else from the record;
+//! - **discriminators**: a relationship of a type that declares one holds a
+//!   value for it in its key (ADR-0129);
 //! - **UNIQUE**: two distinct nodes of the same label holding equal values of
 //!   a UNIQUE property collide, where `1` equals `1.0` ([`equality_key`]). Node identity is the
 //!   encoded node key, so re-asserting the same node with the same value is
 //!   never a self-collision.
 //!
-//! Only node constraints are checked, matching the write path: relationship
-//! existence constraints have no declaring surface in v0.1 and are enforced
-//! nowhere.
+//! **Who answers for a breach.** One write is not refused for a breach that
+//! was there before it. A breach is charged to a change if the change wrote the
+//! node or relationship (for UNIQUE, one node of the group), or if it newly
+//! declares what is breached.
 //!
-//! Everything here is a pure read over its inputs — no encoding, record or
-//! commit bytes change for valid data — and the violation order is
-//! deterministic (existence in node-key order, then UNIQUE in
+//! The violation order is deterministic (nodes in key order, each with its
+//! existence breaches first, then relationships in key order, then UNIQUE in
 //! label/property/value order), so callers' error output is stable
 //! (Invariant #4 discipline applied to error reporting).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Bound;
+use std::time::Instant;
 
 use acetone_model::Value;
-use acetone_model::display::{format_label, format_node_key, format_value};
-use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::coerce::equal_number;
+use acetone_model::display::{format_edge_key, format_label, format_node_key, format_value};
+use acetone_model::graph_keys::{
+    EdgeKey, IndexEntry, NodeKey, index_value_prefix, node_label_prefix,
+};
 use acetone_model::keys::equality_key;
+use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_store::ChunkStore;
 
 use crate::error::GraphError;
-use crate::repo::Snapshot;
 
 /// How many violations a rendered report shows before summarising the rest.
 pub const REPORT_LIMIT: usize = 20;
 
 /// One breach of a declared schema constraint (spec §2).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ConstraintViolation {
     /// A node lacks a property its label declares with `--require`.
     MissingRequired {
@@ -64,6 +71,25 @@ pub enum ConstraintViolation {
         declared: PropertyType,
         /// The type the stored value actually has.
         actual: PropertyType,
+    },
+    /// A relationship holds a value contradicting the type its relationship
+    /// type declares for that property.
+    RelWrongType {
+        /// The violating relationship.
+        edge: EdgeKey,
+        /// The mistyped property.
+        property: String,
+        /// The type the relationship type declares.
+        declared: PropertyType,
+        /// The type the stored value actually has.
+        actual: PropertyType,
+    },
+    /// A relationship has no value for the discriminator its type declares.
+    MissingDiscriminator {
+        /// The violating relationship.
+        edge: EdgeKey,
+        /// The discriminator property.
+        property: String,
     },
     /// Two or more nodes of `label` share a value for a UNIQUE property.
     Unique {
@@ -99,6 +125,25 @@ impl fmt::Display for ConstraintViolation {
                 format_label(property),
                 declared.as_str(),
                 actual.as_str()
+            ),
+            ConstraintViolation::RelWrongType {
+                edge,
+                property,
+                declared,
+                actual,
+            } => write!(
+                f,
+                "relationship {} property {} is declared {} but holds a {} value",
+                format_edge_key(edge),
+                format_label(property),
+                declared.as_str(),
+                actual.as_str()
+            ),
+            ConstraintViolation::MissingDiscriminator { edge, property } => write!(
+                f,
+                "relationship {} has no value for {}, the discriminator its type declares",
+                format_edge_key(edge),
+                format_label(property)
             ),
             ConstraintViolation::Unique {
                 label,
@@ -224,7 +269,7 @@ pub(crate) fn key_contradiction(
 ///
 /// Absent and null values conform: presence is existence's business
 /// (ADR-0061), not the type system's.
-pub(crate) fn type_violations(
+fn type_violations(
     key: &NodeKey,
     record: &NodeRecord,
     def: &LabelDef,
@@ -263,7 +308,7 @@ pub(crate) fn type_violations(
 /// record. Unlike labels, nothing at read time TRUSTS a relationship's
 /// declared type (indexes are node-only, spec §3.3), so this closes a
 /// false-promise surface, not a seek-soundness hole.
-pub(crate) fn rel_type_violations(
+fn rel_type_violations(
     key: &EdgeKey,
     record: &EdgeRecord,
     def: &RelTypeDef,
@@ -299,85 +344,415 @@ pub(crate) fn rel_type_violations(
 }
 
 /// Check `nodes` (a final node state) against the label definitions in
-/// `labels`, returning every violation in deterministic order: existence
-/// breaches in node-key order first, then declared-type breaches, then
-/// UNIQUE collisions in (label, property, value) order.
+/// `labels`, returning every violation in the module's order.
 ///
 /// With `focus` set, only violations *involving* a focus key are reported: an
-/// existence breach on a focus node, or a UNIQUE group containing at least
-/// one focus node. This lets import blame only the data it touched, leaving
-/// pre-existing breaches to fsck's advisory.
+/// existence or type breach on a focus node, or a UNIQUE group containing at
+/// least one focus node.
 pub fn check_nodes(
     labels: &BTreeMap<String, LabelDef>,
     nodes: &NodeSet,
     focus: Option<&BTreeSet<Vec<u8>>>,
 ) -> Result<Vec<ConstraintViolation>, GraphError> {
-    let in_focus = |encoded: &Vec<u8>| focus.is_none_or(|f| f.contains(encoded));
-
-    let mut violations = Vec::new();
-
-    // Existence, in node-key order.
+    let defs = Definitions {
+        labels: labels.clone(),
+        ..Definitions::default()
+    };
+    let mut checker = Checker::new(&defs, focus.map(|_| &defs));
     for (encoded, (key, record)) in nodes {
-        if !in_focus(encoded) {
-            continue;
-        }
-        let Some(def) = labels.get(key.label()) else {
-            continue;
-        };
-        for property in def.exists() {
-            let present = def.key().iter().any(|k| k == property)
-                || held(record.properties(), property).is_some();
-            if !present {
-                violations.push(ConstraintViolation::MissingRequired {
-                    node: key.clone(),
-                    property: property.clone(),
-                });
+        let written = focus.is_none_or(|focus| focus.contains(encoded));
+        checker.node(encoded, key, record, written);
+    }
+    checker.finish()
+}
+
+/// What a schema declares, by name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Definitions {
+    pub(crate) labels: BTreeMap<String, LabelDef>,
+    pub(crate) rel_types: BTreeMap<String, RelTypeDef>,
+    indexes: Vec<(String, IndexDef)>,
+}
+
+impl Definitions {
+    pub(crate) fn of(entries: impl IntoIterator<Item = SchemaEntry>) -> Self {
+        let mut defs = Definitions::default();
+        for entry in entries {
+            match entry {
+                SchemaEntry::Label { name, def } => {
+                    defs.labels.insert(name, def);
+                }
+                SchemaEntry::RelType { name, def } => {
+                    defs.rel_types.insert(name, def);
+                }
+                SchemaEntry::Index { name, def } => defs.indexes.push((name, def)),
             }
         }
-        for (property, declared, actual) in type_violations(key, record, def) {
-            violations.push(ConstraintViolation::WrongType {
-                node: key.clone(),
-                property,
-                declared,
-                actual,
-            });
+        defs
+    }
+
+    /// The index on `property` of `label` alone, if there is one.
+    fn index_on(&self, label: &str, property: &str) -> Option<&str> {
+        self.indexes
+            .iter()
+            .find(|(_, def)| def.label() == label && def.properties() == [property])
+            .map(|(name, _)| name.as_str())
+    }
+}
+
+/// The nodes that hold one value of a UNIQUE property, each with the value as
+/// it holds it.
+#[derive(Default)]
+struct Group {
+    written: bool,
+    members: Vec<(Vec<u8>, NodeKey, Value)>,
+}
+
+/// The check itself. It is shown nodes and relationships one at a time, and
+/// keeps the violations and, for UNIQUE, the values it must compare.
+pub(crate) struct Checker<'a> {
+    defs: &'a Definitions,
+    /// What was declared before the change, or `None` to charge every breach,
+    /// whoever made it.
+    before: Option<&'a Definitions>,
+    /// Whether every written node is shown before any other. The others then
+    /// matter to UNIQUE only where they hold a value that is already there.
+    written_first: bool,
+    /// Whether to judge declared types alone.
+    types_only: bool,
+    nodes: Vec<(Vec<u8>, ConstraintViolation)>,
+    edges: Vec<(EdgeKey, ConstraintViolation)>,
+    /// By label, property and equality key.
+    groups: BTreeMap<String, BTreeMap<String, BTreeMap<Vec<u8>, Group>>>,
+}
+
+impl<'a> Checker<'a> {
+    pub(crate) fn new(defs: &'a Definitions, before: Option<&'a Definitions>) -> Self {
+        Checker {
+            defs,
+            before,
+            written_first: false,
+            types_only: false,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            groups: BTreeMap::new(),
         }
     }
 
-    // UNIQUE: group by (label, property, equality key) — the same equality
-    // the merge validator uses — over the whole final state.
-    #[allow(clippy::type_complexity)]
-    let mut groups: BTreeMap<(String, String, Vec<u8>), (Value, Vec<(Vec<u8>, NodeKey)>)> =
-        BTreeMap::new();
-    for (encoded, (key, record)) in nodes {
-        let Some(def) = labels.get(key.label()) else {
-            continue;
+    /// A checker for a save, which is shown what the save writes and then finds
+    /// the rest itself, by [`Self::check_stored`].
+    pub(crate) fn for_save(
+        defs: &'a Definitions,
+        before: &'a Definitions,
+        types_only: bool,
+    ) -> Self {
+        Checker {
+            written_first: true,
+            types_only,
+            ..Checker::new(defs, Some(before))
+        }
+    }
+
+    /// Whether the change declares something of `label` that `had` does not
+    /// find in the definition before it.
+    fn newly(&self, label: &str, had: impl Fn(&LabelDef) -> bool) -> bool {
+        self.before
+            .is_none_or(|before| !before.labels.get(label).is_some_and(had))
+    }
+
+    fn newly_unique(&self, label: &str, property: &String) -> bool {
+        self.newly(label, |def| def.unique().contains(property))
+    }
+
+    /// Take account of one node. `written` says whether the change wrote it.
+    pub(crate) fn node(
+        &mut self,
+        encoded: &[u8],
+        key: &NodeKey,
+        record: &NodeRecord,
+        written: bool,
+    ) {
+        let Some(def) = self.defs.labels.get(key.label()) else {
+            return;
         };
+        for violation in node_violations(key, record, def) {
+            let charged = match &violation {
+                ConstraintViolation::MissingRequired { property, .. } => {
+                    !self.types_only
+                        && (written || self.newly(key.label(), |d| d.exists().contains(property)))
+                }
+                ConstraintViolation::WrongType {
+                    property, declared, ..
+                } => {
+                    written
+                        || self.newly(key.label(), |d| d.types().get(property) == Some(declared))
+                }
+                _ => true,
+            };
+            if charged {
+                self.nodes.push((encoded.to_vec(), violation));
+            }
+        }
+        if self.types_only {
+            return;
+        }
         for property in def.unique() {
-            if let Some(value) = held(record.properties(), property)
-                && let Some(same) = equality_key(value)
-            {
-                groups
-                    .entry((key.label().to_owned(), property.clone(), same))
-                    .or_insert_with(|| (value.clone(), Vec::new()))
-                    .1
-                    .push((encoded.clone(), key.clone()));
+            let Some(value) = held(record.properties(), property) else {
+                continue;
+            };
+            let Some(same) = equality_key(value) else {
+                continue;
+            };
+            let compared =
+                written || !self.written_first || self.newly_unique(key.label(), property);
+            let known = self
+                .groups
+                .get_mut(key.label())
+                .and_then(|of_label| of_label.get_mut(property))
+                .and_then(|of_property| of_property.get_mut(&same));
+            let group = match known {
+                Some(group) => group,
+                None if compared => self
+                    .groups
+                    .entry(key.label().to_owned())
+                    .or_default()
+                    .entry(property.clone())
+                    .or_default()
+                    .entry(same)
+                    .or_default(),
+                None => continue,
+            };
+            group.written |= written;
+            group
+                .members
+                .push((encoded.to_vec(), key.clone(), value.clone()));
+        }
+    }
+
+    /// Take account of one relationship. `written` says whether the change
+    /// wrote it, and `added` whether the change gave it this key.
+    pub(crate) fn edge(&mut self, key: &EdgeKey, record: &EdgeRecord, written: bool, added: bool) {
+        let Some(def) = self.defs.rel_types.get(key.rtype()) else {
+            return;
+        };
+        for violation in edge_violations(key, record, def) {
+            let charged = match &violation {
+                ConstraintViolation::RelWrongType {
+                    property, declared, ..
+                } => {
+                    written
+                        || self.before.is_none_or(|before| {
+                            before
+                                .rel_types
+                                .get(key.rtype())
+                                .is_none_or(|d| d.types().get(property) != Some(declared))
+                        })
+                }
+                ConstraintViolation::MissingDiscriminator { .. } => added && !self.types_only,
+                _ => true,
+            };
+            if charged {
+                self.edges.push((key.clone(), violation));
             }
         }
     }
-    for ((label, property, _), (value, members)) in groups {
-        if members.len() < 2 || !members.iter().any(|(encoded, _)| in_focus(encoded)) {
-            continue;
+
+    /// Take account of what `after`, the state being saved, holds beside what
+    /// the save wrote (the `written` keys): every node and relationship that a
+    /// new declaration is about, and every node that may share a UNIQUE value
+    /// with a written one.
+    ///
+    /// Cost: nothing for a save that declares nothing and writes no UNIQUE
+    /// value. A new declaration scans its label's nodes, or for a relationship
+    /// type every relationship, since they are not stored by type. A UNIQUE
+    /// value is a lookup if the property has an index of its own; otherwise its
+    /// label is scanned once for them all (ADR-0115).
+    pub(crate) fn check_stored<S: ChunkStore>(
+        &mut self,
+        store: &S,
+        after: &Manifest,
+        written_nodes: &BTreeSet<Vec<u8>>,
+        written_edges: &BTreeSet<Vec<u8>>,
+        deadline: Option<Instant>,
+    ) -> Result<(), GraphError> {
+        let params = after.chunk_params;
+        let mut clock = Clock { deadline, reads: 0 };
+        let defs = self.defs;
+        for (label, def) in &defs.labels {
+            let declares = def
+                .types()
+                .iter()
+                .any(|(p, declared)| self.newly(label, |d| d.types().get(p) == Some(declared)))
+                || (!self.types_only
+                    && (def
+                        .exists()
+                        .iter()
+                        .any(|p| self.newly(label, |d| d.exists().contains(p)))
+                        || def.unique().iter().any(|p| self.newly_unique(label, p))));
+            if !declares && self.look_up(store, after, label, written_nodes, &mut clock)? {
+                continue;
+            }
+            let prefix = node_label_prefix(label);
+            let from = (Bound::Included(prefix.as_slice()), Bound::Unbounded);
+            for item in acetone_prolly::scan(store, &after.nodes.to_root(params)?, from)? {
+                let (key, value) = item?;
+                if !key.starts_with(&prefix) {
+                    break;
+                }
+                clock.poll()?;
+                if !written_nodes.contains(key.as_ref()) {
+                    let node = NodeKey::decode(&key)?;
+                    self.node(&key, &node, &NodeRecord::decode(&value)?, false);
+                }
+            }
         }
-        violations.push(ConstraintViolation::Unique {
-            label,
-            property,
-            value,
-            nodes: members.into_iter().map(|(_, key)| key).collect(),
-        });
+
+        let retyped: BTreeSet<&str> = defs
+            .rel_types
+            .iter()
+            .filter(|(name, def)| {
+                let before = self.before.and_then(|before| before.rel_types.get(*name));
+                def.types()
+                    .iter()
+                    .any(|(p, declared)| before.and_then(|d| d.types().get(p)) != Some(declared))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !retyped.is_empty() {
+            for item in acetone_prolly::scan(store, &after.edges_fwd.to_root(params)?, ..)? {
+                let (key, value) = item?;
+                clock.poll()?;
+                if written_edges.contains(key.as_ref()) {
+                    continue;
+                }
+                let edge = EdgeKey::decode_fwd(&key)?;
+                if retyped.contains(edge.rtype()) {
+                    self.edge(&edge, &EdgeRecord::decode(&value)?, false, false);
+                }
+            }
+        }
+        Ok(())
     }
 
-    Ok(violations)
+    /// Look up in the indexes the UNIQUE values of `label` that the written
+    /// nodes hold, and take account of the other nodes that hold them. `false`
+    /// if one cannot be looked up: its property has no index, or it is a list,
+    /// which equals more lists than can be tried.
+    fn look_up<S: ChunkStore>(
+        &mut self,
+        store: &S,
+        after: &Manifest,
+        label: &str,
+        written_nodes: &BTreeSet<Vec<u8>>,
+        clock: &mut Clock,
+    ) -> Result<bool, GraphError> {
+        let Some(properties) = self.groups.get_mut(label) else {
+            return Ok(true);
+        };
+        let mut indexes = Vec::with_capacity(properties.len());
+        for (property, groups) in properties.iter() {
+            let index = self
+                .defs
+                .index_on(label, property)
+                .and_then(|name| after.indexes.get(name));
+            let listed =
+                |group: &Group| matches!(group.members.first(), Some((_, _, Value::List(_))));
+            match index {
+                Some(map) if !groups.values().any(listed) => {
+                    indexes.push(map.to_root(after.chunk_params)?);
+                }
+                _ => return Ok(false),
+            }
+        }
+        for ((property, groups), index) in properties.iter_mut().zip(&indexes) {
+            for group in groups.values_mut() {
+                let Some((_, _, value)) = group.members.first() else {
+                    continue;
+                };
+                // Every match counts, however many there are: a walk that
+                // stopped early could miss the node that collides.
+                for value in [Some(value.clone()), equal_number(value)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let prefix = index_value_prefix(
+                        label,
+                        std::slice::from_ref(property),
+                        std::slice::from_ref(&value),
+                    )?;
+                    let from = (Bound::Included(prefix.as_slice()), Bound::Unbounded);
+                    for item in acetone_prolly::scan(store, index, from)? {
+                        let (entry, _) = item?;
+                        if !entry.starts_with(&prefix) {
+                            break;
+                        }
+                        clock.poll()?;
+                        let entry = IndexEntry::decode(&entry)?;
+                        // An index has the nodes that bear its label as a
+                        // secondary one too.
+                        if entry.node().label() != label {
+                            continue;
+                        }
+                        let encoded = entry.node().encode()?;
+                        // Those are in the group already.
+                        if !written_nodes.contains(&encoded) {
+                            let member = (encoded, entry.node().clone(), value.clone());
+                            group.members.push(member);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Every violation charged to the change.
+    pub(crate) fn finish(mut self) -> Result<Vec<ConstraintViolation>, GraphError> {
+        self.nodes.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut violations: Vec<_> = self.nodes.drain(..).map(|(_, found)| found).collect();
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for (key, found) in self.edges.drain(..) {
+            edges.push((key.encode_fwd()?, found));
+        }
+        edges.sort_by(|(a, _), (b, _)| a.cmp(b));
+        violations.extend(edges.into_iter().map(|(_, found)| found));
+        for (label, properties) in std::mem::take(&mut self.groups) {
+            for (property, groups) in properties {
+                let declared = self.newly_unique(&label, &property);
+                for mut group in groups.into_values() {
+                    if group.members.len() < 2 || !(group.written || declared) {
+                        continue;
+                    }
+                    group.members.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+                    violations.push(ConstraintViolation::Unique {
+                        label: label.clone(),
+                        property: property.clone(),
+                        value: group.members[0].2.clone(),
+                        nodes: group.members.into_iter().map(|(_, key, _)| key).collect(),
+                    });
+                }
+            }
+        }
+        Ok(violations)
+    }
+}
+
+/// Keeps a check of stored data to a deadline.
+struct Clock {
+    deadline: Option<Instant>,
+    reads: u32,
+}
+
+impl Clock {
+    fn poll(&mut self) -> Result<(), GraphError> {
+        self.reads = self.reads.wrapping_add(1);
+        match self.deadline {
+            Some(deadline) if self.reads % 256 == 1 && Instant::now() >= deadline => {
+                Err(GraphError::DeadlinePassed)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Refuse to declare relationship type `name` as `def` if it has a required
@@ -392,205 +767,59 @@ pub fn check_rel_type_def(name: &str, def: &RelTypeDef) -> Result<(), GraphError
     })
 }
 
-/// Check a single would-be node upsert against `snapshot`'s schema and
-/// nodes — the guard for plumbing writes (`acetone put-node`), mirroring the
-/// import path's final-state check with a one-key focus: the write is judged
-/// against the workspace as it would be *after* the put (so replacing a node
-/// with itself is never a self-collision), and only violations involving the
-/// written key are reported (a pre-existing breach elsewhere is fsck's
-/// business, not this write's).
-pub fn check_upsert(
-    snapshot: &Snapshot<'_>,
-    key: &NodeKey,
-    record: &NodeRecord,
-) -> Result<Vec<ConstraintViolation>, GraphError> {
-    // Only the written label's definition matters: existence and type
-    // breaches are judged on the focus node alone, and a UNIQUE group can
-    // only involve the focus through its own label.
-    let def = snapshot
-        .schema_entries()?
-        .into_iter()
-        .find_map(|entry| match entry {
-            acetone_model::schema::SchemaEntry::Label { name, def } if name == key.label() => {
-                Some(def)
-            }
-            _ => None,
-        });
-    // Fast path: an undeclared or unconstrained label has nothing to check.
-    // Whether an undeclared one may be written at all is the caller's
-    // decision (ADR-0094).
-    // `types` counts as a constraint (ADR-0066) — the third place this
-    // term was missed. Without it the error a caller sees for the same
-    // breach depended on whether the label happened to declare something
-    // unrelated: the save-time refusal when it did not, this richer
-    // violation list when it did.
-    let Some(def) = def else {
-        return Ok(Vec::new());
+/// The existence and then the declared-type breaches of one node.
+fn node_violations(key: &NodeKey, record: &NodeRecord, def: &LabelDef) -> Vec<ConstraintViolation> {
+    let present = |property: &String| {
+        def.key().contains(property) || held(record.properties(), property).is_some()
     };
-    if def.exists().is_empty() && def.unique().is_empty() && def.types().is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Existence and type breaches of the focus node, in `check_nodes`' order.
-    let mut violations = Vec::new();
-    node_violations(key, record, &def, &mut violations);
-
-    // UNIQUE, judged against the workspace as it would be *after* the put:
-    // the stored version of `key` (if any) is skipped in the scan — the
-    // write replaces it, so matching its old value is never a
-    // self-collision — and the written record's values stand in for it.
-    // Only groups seeded from the focus values can involve the focus, so
-    // the scan tracks nothing else; memory is O(collisions), not O(label).
-    let encoded = key.encode()?;
-    #[allow(clippy::type_complexity)]
-    let mut wanted: BTreeMap<(String, Vec<u8>), Vec<(Vec<u8>, NodeKey, Value)>> = BTreeMap::new();
-    for property in def.unique() {
-        if let Some(value) = held(record.properties(), property)
-            && let Some(same) = equality_key(value)
-        {
-            wanted.insert((property.clone(), same), Vec::new());
-        }
-    }
-    if !wanted.is_empty() {
-        let prefix = acetone_model::graph_keys::node_label_prefix(key.label());
-        for item in snapshot.scan_nodes_from(&prefix)? {
-            let (kbytes, vbytes) = item?;
-            if !kbytes.starts_with(&prefix) {
-                break;
-            }
-            if kbytes.as_ref() == encoded.as_slice() {
-                continue;
-            }
-            let other = NodeRecord::decode(&vbytes)?;
-            let mut other_key = None;
-            for ((property, same), members) in wanted.iter_mut() {
-                let Some(value) = other.properties().get(property) else {
-                    continue;
-                };
-                if equality_key(value).as_ref() != Some(same) {
-                    continue;
-                }
-                let decoded = match &other_key {
-                    Some(k) => k,
-                    None => other_key.insert(NodeKey::decode(&kbytes)?),
-                };
-                members.push((kbytes.to_vec(), decoded.clone(), value.clone()));
-            }
-        }
-    }
-    for ((property, _), mut members) in wanted {
-        if members.is_empty() {
-            continue;
-        }
-        // The focus node joins its group at its key position, so the member
-        // list comes out in node-key order like `check_nodes`' would; the
-        // displayed value is the first member's, same as `check_nodes`.
-        let value = record
-            .properties()
-            .get(&property)
-            .expect("wanted groups are seeded from present properties")
-            .clone();
-        let at = members.partition_point(|(e, _, _)| e.as_slice() < encoded.as_slice());
-        members.insert(at, (encoded.clone(), key.clone(), value));
-        violations.push(ConstraintViolation::Unique {
-            label: key.label().to_owned(),
-            property,
-            value: members[0].2.clone(),
-            nodes: members.into_iter().map(|(_, k, _)| k).collect(),
-        });
-    }
-    Ok(violations)
-}
-
-/// The existence and declared-type breaches of one node, pushed in the
-/// order [`check_nodes`] emits them for that node.
-fn node_violations(
-    key: &NodeKey,
-    record: &NodeRecord,
-    def: &LabelDef,
-    violations: &mut Vec<ConstraintViolation>,
-) {
-    for property in def.exists() {
-        let present = def.key().iter().any(|k| k == property)
-            || held(record.properties(), property).is_some();
-        if !present {
-            violations.push(ConstraintViolation::MissingRequired {
-                node: key.clone(),
-                property: property.clone(),
-            });
-        }
-    }
-    for (property, declared, actual) in type_violations(key, record, def) {
-        violations.push(ConstraintViolation::WrongType {
+    let missing = def
+        .exists()
+        .iter()
+        .filter(|property| !present(property))
+        .map(|property| ConstraintViolation::MissingRequired {
             node: key.clone(),
-            property,
-            declared,
-            actual,
+            property: property.clone(),
         });
-    }
+    let mistyped =
+        type_violations(key, record, def)
+            .into_iter()
+            .map(
+                |(property, declared, actual)| ConstraintViolation::WrongType {
+                    node: key.clone(),
+                    property,
+                    declared,
+                    actual,
+                },
+            );
+    missing.chain(mistyped).collect()
 }
 
-/// Check every existing node bearing `label` against `def` — the backfill
-/// check run when a label is (re)declared over existing data, closing the
-/// silent-retrofit gap: a `--require`/`--unique` set the data already
-/// violates is refused with the violating keys named, instead of accepted
-/// and left to fail unrelated writes later.
-pub fn check_label(
-    snapshot: &Snapshot<'_>,
-    label: &str,
-    def: &LabelDef,
-) -> Result<Vec<ConstraintViolation>, GraphError> {
-    // `types` counts here as much as `exists`/`unique` do (ADR-0066):
-    // without it, a declaration that only declares TYPES — the whole point of
-    // `declare-label --type` — would skip the scan and be accepted over data
-    // that already contradicts it.
-    if def.exists().is_empty() && def.unique().is_empty() && def.types().is_empty() {
-        return Ok(Vec::new());
-    }
-    // Stream the label's prefix rather than materialising the graph
-    // (acetone-2ck.20): this check runs over repositories of any size, on
-    // declare, and used to hold every decoded node in memory at once.
-    // What it keeps is O(violations) plus, for UNIQUE, one encoded value
-    // per node of the label — the same bound ADR-0062 accepts for import.
-    // Existence and type breaches stream out per node in key order; UNIQUE
-    // groups accumulate and are emitted after the scan, so the output is
-    // ordered exactly as `check_nodes` orders it.
-    let mut violations = Vec::new();
-    #[allow(clippy::type_complexity)]
-    let mut groups: BTreeMap<(String, Vec<u8>), (Value, Vec<NodeKey>)> = BTreeMap::new();
-    let prefix = acetone_model::graph_keys::node_label_prefix(label);
-    for item in snapshot.scan_nodes_from(&prefix)? {
-        let (kbytes, vbytes) = item?;
-        if !kbytes.starts_with(&prefix) {
-            break;
-        }
-        let key = NodeKey::decode(&kbytes)?;
-        let record = NodeRecord::decode(&vbytes)?;
-        node_violations(&key, &record, def, &mut violations);
-        for property in def.unique() {
-            if let Some(value) = held(record.properties(), property)
-                && let Some(same) = equality_key(value)
-            {
-                groups
-                    .entry((property.clone(), same))
-                    .or_insert_with(|| (value.clone(), Vec::new()))
-                    .1
-                    .push(key.clone());
-            }
-        }
-    }
-    for ((property, _), (value, members)) in groups {
-        if members.len() < 2 {
-            continue;
-        }
-        violations.push(ConstraintViolation::Unique {
-            label: label.to_owned(),
-            property,
-            value,
-            nodes: members,
+/// The breaches of one relationship: no value for its type's discriminator,
+/// then the declared types.
+pub(crate) fn edge_violations(
+    key: &EdgeKey,
+    record: &EdgeRecord,
+    def: &RelTypeDef,
+) -> Vec<ConstraintViolation> {
+    let missing = def
+        .discriminator()
+        .filter(|_| matches!(key.disc(), Value::Null))
+        .map(|name| ConstraintViolation::MissingDiscriminator {
+            edge: key.clone(),
+            property: name.to_owned(),
         });
-    }
-    Ok(violations)
+    let mistyped =
+        rel_type_violations(key, record, def)
+            .into_iter()
+            .map(
+                |(property, declared, actual)| ConstraintViolation::RelWrongType {
+                    edge: key.clone(),
+                    property,
+                    declared,
+                    actual,
+                },
+            );
+    missing.into_iter().chain(mistyped).collect()
 }
 
 #[cfg(test)]
@@ -677,9 +906,10 @@ mod tests {
             node("a", &[]),
             // Focus node with the same breach: reported.
             node("b", &[]),
-            // Pre-existing unique pair where only one member is in focus:
-            // reported (the focus node participates in the collision).
-            node("c", &[("ip", Value::String("x".into()))]),
+            // A pair that shares a unique value, neither in focus: not
+            // reported.
+            node("c", &[("ip", Value::Int(1)), ("tier", Value::Int(1))]),
+            node("d", &[("ip", Value::Int(1)), ("tier", Value::Int(1))]),
         ]
         .into_iter()
         .collect();

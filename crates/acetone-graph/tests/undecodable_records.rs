@@ -7,7 +7,6 @@ use std::path::Path;
 
 use acetone_graph::GraphError;
 use acetone_graph::conflicts::build_conflicts_map;
-use acetone_graph::constraints::check_upsert;
 use acetone_graph::fsck::{self, Finding, FindingKind, MapId};
 use acetone_graph::merge::{CellConflict, ConflictMap, MergeConflict};
 use acetone_graph::repo::{InitOptions, Repository, Snapshot, WORKTREE_WORKSPACE_REF};
@@ -380,7 +379,7 @@ fn unreadable_past_its_labels(labels: &[&str]) -> Vec<u8> {
 fn nodes_decoded(
     host: Option<LabelDef>,
     nodes: &[(NodeKey, Vec<&str>)],
-    read: impl Fn(&Snapshot<'_>) -> Result<(), GraphError>,
+    read: impl Fn(&Repository, &Snapshot<'_>) -> Result<(), GraphError>,
 ) -> usize {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded(dir.path());
@@ -399,7 +398,7 @@ fn nodes_decoded(
     }
     whole.nodes = with_entries(&repo, &manifest, Some(&manifest.nodes), entries.collect());
     save(&repo, &whole);
-    read(&repo.workspace_snapshot().expect("snapshot")).expect("every node is sound");
+    read(&repo, &repo.workspace_snapshot().expect("snapshot")).expect("every node is sound");
 
     nodes
         .iter()
@@ -411,7 +410,7 @@ fn nodes_decoded(
             let mut manifest = whole.clone();
             manifest.nodes = with_entries(&repo, &whole, Some(&whole.nodes), vec![spoiled]);
             save(&repo, &manifest);
-            read(&repo.workspace_snapshot().expect("snapshot")).is_err()
+            read(&repo, &repo.workspace_snapshot().expect("snapshot")).is_err()
         })
         .count()
 }
@@ -433,7 +432,7 @@ fn reading_a_label_decodes_only_the_nodes_that_bear_it() {
     ];
     let bearing = |labels: &[&str], most: usize| {
         let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
-        nodes_decoded(None, &nodes, move |snapshot| {
+        nodes_decoded(None, &nodes, move |_, snapshot| {
             for node in snapshot.nodes_bearing(&labels)?.take(most) {
                 node?;
             }
@@ -446,7 +445,7 @@ fn reading_a_label_decodes_only_the_nodes_that_bear_it() {
     // Those with the label as their primary one come first.
     assert_eq!(bearing(&["M"], 2), 2);
 
-    let of_label = nodes_decoded(None, &nodes, |snapshot| {
+    let of_label = nodes_decoded(None, &nodes, |_, snapshot| {
         snapshot.nodes_of_label("M")?.try_for_each(|n| n.map(drop))
     });
     assert_eq!(of_label, 2);
@@ -463,15 +462,19 @@ fn checking_one_write_reads_other_nodes_only_for_unique() {
             vec![],
         ),
     ];
-    for (unique, decoded) in [(vec![], 0), (vec!["region".to_owned()], 1)] {
+    // `region` has an index to look its values up in, and `zone` has none.
+    let named = |name: &str| vec![name.to_owned()];
+    for (unique, decoded) in [(vec![], 0), (named("region"), 0), (named("zone"), 1)] {
         let types = BTreeMap::from([("region".to_owned(), PropertyType::String)]);
         let required = vec!["region".to_owned()];
         let def = LabelDef::new(vec!["id".to_owned()], types, required, unique).expect("label");
-        let read = |snapshot: &Snapshot<'_>| {
-            let record = NodeRecord::new([], props("region", Value::String("us".into())));
-            let found = check_upsert(snapshot, &host(11), &record)?;
-            assert!(found.is_empty(), "{found:?}");
-            Ok(())
+        let read = |repo: &Repository, _: &Snapshot<'_>| {
+            let mut given = props("region", Value::String("us".into()));
+            given.extend(props("zone", Value::Int(1)));
+            let record = NodeRecord::new([], given);
+            let mut tx = repo.begin_write()?;
+            tx.put_node(&host(11), &record)?;
+            tx.save().map(drop)
         };
         assert_eq!(nodes_decoded(Some(def), &nodes, read), decoded);
     }
