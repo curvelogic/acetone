@@ -1529,7 +1529,7 @@ impl Repository {
         // the (possibly reconciled) entry under the new name.
         txn.delete_schema_entry(&SchemaEntry::rel_type_key(old));
         if let Some(entry) = merged_entry {
-            txn.put_schema(&entry)?;
+            txn.put_stored_schema(&entry);
         }
         txn.commit(message, &[], None)
     }
@@ -3770,11 +3770,21 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
-    /// Insert or replace a schema entry.
+    /// Insert or replace a schema entry. A relationship type with a required
+    /// property is refused, since nothing enforces one (ADR-0121).
     pub fn put_schema(&mut self, entry: &SchemaEntry) -> Result<(), GraphError> {
+        if let SchemaEntry::RelType { name, def } = entry {
+            crate::constraints::check_rel_type_def(name, def)?;
+        }
+        self.put_stored_schema(entry);
+        Ok(())
+    }
+
+    /// As [`put_schema`](Self::put_schema), for a definition made from stored
+    /// ones, which may have a required property on a relationship type.
+    fn put_stored_schema(&mut self, entry: &SchemaEntry) {
         self.schema
             .push(BatchOp::Put(entry.map_key(), entry.encode_value()));
-        Ok(())
     }
 
     /// Stage removal of the schema entry with map key `map_key` (e.g.

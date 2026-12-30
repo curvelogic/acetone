@@ -309,9 +309,14 @@ merge (acetone-7qw.12). Unlike node types, no seek relies on them — indexes
 are node-only — so they guard the declaration's honesty rather than query
 results, and declared types do not close the shape (ADR-0070).
 
-Redeclaring a relationship type **replaces its whole definition**, and the
-CLI cannot express a discriminator or existence constraint — so redeclaring a
-type that was given a discriminator through the library would drop it, and is
+A relationship type cannot have a required property: nothing enforces one, so
+`schema apply` refuses it (ADR-0121). Earlier versions took it; `acetone schema`
+shows one that is stored as `(not enforced)`, in a note on stderr under
+`--json`. To take it away, apply the definition again without `required`.
+
+Redeclaring a relationship type **replaces its whole definition**, and this
+command cannot express a discriminator — so redeclaring a
+type that was given one with `schema apply` would drop it, and is
 therefore **refused while relationships of that type exist**. To change it,
 [delete them, change the declaration with `schema apply`, and create them
 again](../working/parallel-relationships.md#changing-the-discriminator-later).

@@ -17,6 +17,7 @@ mod messages;
 mod parallel_edges;
 mod params;
 mod property_types;
+mod rel_type_required;
 mod repeats;
 mod scheduled_import;
 mod schema_apply;

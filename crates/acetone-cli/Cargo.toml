@@ -76,3 +76,8 @@ unicode-normalization = "0.1"
 # a workspace dependency.
 proptest.workspace = true
 insta.workspace = true
+# This workspace's own crates: the helper that stores a definition as an earlier
+# version did, shared with acetone-graph's tests, names them.
+acetone-graph.workspace = true
+acetone-model.workspace = true
+acetone-prolly.workspace = true

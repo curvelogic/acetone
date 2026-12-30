@@ -62,6 +62,16 @@ fine.)
   import of a source with nulls may make one commit that only drops them.
   Format impact: none.
 
+- **Breaking: a relationship type cannot be declared with a required property**
+  (acetone-7qw.23, ADR-0121). Nothing ever enforced one. `schema apply`, the
+  daemon's `schema-apply`, an import of a whole-graph export and the library's
+  `put_schema` now refuse it. A schema that already has one still reads, and
+  `acetone schema` marks it as not enforced. **What to do:** take `required`
+  out of the relationship types of your schema documents, and out of the
+  manifest of an export you want to import. Library: new
+  `GraphError::RequiredOnRelType` and `constraints::check_rel_type_def`.
+  Format impact: none.
+
 - **Breaking: a `float` property stores floats, and `1` equals `1.0` under
   `UNIQUE`** (acetone-3r0z.1, acetone-3r0z.2, ADR-0116). A query or a library
   call that wrote `1` to a property, key or discriminator declared `float`

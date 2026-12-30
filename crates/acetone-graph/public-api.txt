@@ -253,6 +253,7 @@ pub type acetone_graph::constraints::ConstraintViolations::Output = T
 pub const acetone_graph::constraints::REPORT_LIMIT: usize
 pub fn acetone_graph::constraints::check_label(&acetone_graph::repo::Snapshot<'_>, &str, &acetone_model::schema::LabelDef) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
 pub fn acetone_graph::constraints::check_nodes(&alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::LabelDef>, &acetone_graph::constraints::NodeSet, core::option::Option<&alloc::collections::btree::set::BTreeSet<alloc::vec::Vec<u8>>>) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
+pub fn acetone_graph::constraints::check_rel_type_def(&str, &acetone_model::schema::RelTypeDef) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::constraints::check_upsert(&acetone_graph::repo::Snapshot<'_>, &acetone_model::graph_keys::NodeKey, &acetone_model::records::NodeRecord) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
 pub type acetone_graph::constraints::NodeSet = alloc::collections::btree::map::BTreeMap<alloc::vec::Vec<u8>, (acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)>
 pub mod acetone_graph::diff
@@ -584,6 +585,9 @@ pub acetone_graph::error::GraphError::RelDiscriminatorChanged
 pub acetone_graph::error::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::error::GraphError::RelTypeRenameConflict
 pub acetone_graph::error::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::error::GraphError::RequiredOnRelType
+pub acetone_graph::error::GraphError::RequiredOnRelType::name: alloc::string::String
+pub acetone_graph::error::GraphError::RequiredOnRelType::properties: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::error::GraphError::ReservedName
 pub acetone_graph::error::GraphError::ReservedName::kind: &'static str
 pub acetone_graph::error::GraphError::ReservedName::name: alloc::string::String
@@ -2874,6 +2878,9 @@ pub acetone_graph::GraphError::RelDiscriminatorChanged
 pub acetone_graph::GraphError::RelDiscriminatorChanged::rtype: alloc::string::String
 pub acetone_graph::GraphError::RelTypeRenameConflict
 pub acetone_graph::GraphError::RelTypeRenameConflict::reason: alloc::string::String
+pub acetone_graph::GraphError::RequiredOnRelType
+pub acetone_graph::GraphError::RequiredOnRelType::name: alloc::string::String
+pub acetone_graph::GraphError::RequiredOnRelType::properties: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::GraphError::ReservedName
 pub acetone_graph::GraphError::ReservedName::kind: &'static str
 pub acetone_graph::GraphError::ReservedName::name: alloc::string::String
