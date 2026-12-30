@@ -101,7 +101,10 @@ fn fsck_shows_an_invisible_character_in_a_ref_name() {
         "-w",
         source.to_str().expect("path"),
     ]);
-    git(&["update-ref", "refs/tags/v\u{200b}1", &tag]);
+    // Not with `git update-ref`, which refuses such an object.
+    let tags = Path::new(&git(&["rev-parse", "--absolute-git-dir"])).join("refs/tags");
+    std::fs::create_dir_all(&tags).expect("directory");
+    std::fs::write(tags.join("v\u{200b}1"), format!("{tag}\n")).expect("ref");
     let out = stdout(&acetone(&repo, &["fsck"]));
     assert!(out.contains("refs/heads/to\\u{200b}pic"), "{out}");
     assert!(out.contains("-> \"refs/heads/go\\u{200b}ne\""), "{out}");
