@@ -331,6 +331,11 @@ fn resolve<'h>(
     row: &Row,
     ctx: &EvalCtx,
 ) -> Result<Option<Lookup<'h>>, ExecError> {
+    if let IndexHint::KeySeek { label, key, .. } = hint
+        && !ctx.graph.has_key(label, key)
+    {
+        return Ok(None);
+    }
     let pins = match hint {
         IndexHint::KeySeek { pins, .. } | IndexHint::IndexSeek { pins, .. } => pins,
         IndexHint::IndexRange { lower, upper, .. } => {
