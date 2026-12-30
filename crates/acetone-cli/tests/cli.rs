@@ -191,6 +191,34 @@ fn scripted_session_exercises_every_command() {
     assert!(!text.contains("Place"));
 }
 
+/// `list-nodes --label` goes by primary label (ADR-0115): a node that bears it
+/// as a secondary one, which only the library can write, is not listed.
+#[test]
+fn list_nodes_filters_by_primary_label() {
+    use acetone_core::graph::Repository;
+    use acetone_core::model::Value;
+    use acetone_core::model::graph_keys::NodeKey;
+    use acetone_core::model::records::NodeRecord;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("g.git");
+    init(&repo);
+    let graph = Repository::open(&repo).expect("open");
+    let mut tx = graph.begin_write().expect("begin");
+    for (label, other) in [("Person", "Place"), ("Place", "Person")] {
+        let key = NodeKey::new(label, vec![Value::Int(1)]).expect("key");
+        let record = NodeRecord::new([other.to_owned()], BTreeMap::new());
+        tx.put_node(&key, &record).expect("put");
+    }
+    tx.save().expect("save");
+
+    let out = acetone(&repo, &["list-nodes", "--label", "Person"]);
+    assert_eq!(stdout(&out).trim(), "\"Person\" [1]");
+    let out = acetone(&repo, &["list-nodes", "--label", "Person", "--json"]);
+    let listed: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("JSON");
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+}
+
 #[test]
 fn friendly_errors_not_debug_dumps() {
     let dir = tempfile::tempdir().expect("tempdir");

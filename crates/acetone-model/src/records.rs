@@ -158,35 +158,7 @@ impl NodeRecord {
     /// Decode, strictly: exactly the bytes [`Self::encode`] produces.
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordDecodeError> {
         let mut reader = Reader::new(bytes);
-        let arity = reader.read_head(MAJOR_ARRAY)?;
-        if arity != 2 {
-            return Err(RecordDecodeError::Shape(
-                "node record must be a two-element array",
-            ));
-        }
-        let count = reader.read_head(MAJOR_ARRAY)?;
-        if count > reader.remaining() as u64 {
-            return Err(RecordDecodeError::Cbor(ValueDecodeError::LengthOverrun {
-                declared: count,
-                remaining: reader.remaining(),
-            }));
-        }
-        // Bounded speculative reservation (acetone-8gp): trust the declared
-        // count only up to MAX_PREALLOC_ITEMS; beyond that the vector grows
-        // as labels actually decode.
-        let mut secondary_labels: Vec<String> =
-            Vec::with_capacity((count as usize).min(crate::cbor::MAX_PREALLOC_ITEMS));
-        for _ in 0..count {
-            let label = reader.read_text()?;
-            if let Some(prev) = secondary_labels.last()
-                && canonical_str_cmp(prev, &label) != Ordering::Less
-            {
-                return Err(RecordDecodeError::NotCanonical(
-                    "secondary labels must be strictly ascending",
-                ));
-            }
-            secondary_labels.push(label);
-        }
+        let secondary_labels = read_secondary_labels(&mut reader)?;
         let properties = read_properties(&mut reader)?;
         if reader.remaining() != 0 {
             return Err(RecordDecodeError::Cbor(ValueDecodeError::TrailingBytes));
@@ -196,6 +168,47 @@ impl NodeRecord {
             properties,
         })
     }
+
+    /// The secondary labels of an encoded record, without reading its
+    /// properties: the labels come first, so this costs the same however much
+    /// the record holds. The properties are not checked.
+    pub fn decode_secondary_labels(bytes: &[u8]) -> Result<Vec<String>, RecordDecodeError> {
+        read_secondary_labels(&mut Reader::new(bytes))
+    }
+}
+
+/// Read a node record as far as its properties.
+fn read_secondary_labels(reader: &mut Reader) -> Result<Vec<String>, RecordDecodeError> {
+    let arity = reader.read_head(MAJOR_ARRAY)?;
+    if arity != 2 {
+        return Err(RecordDecodeError::Shape(
+            "node record must be a two-element array",
+        ));
+    }
+    let count = reader.read_head(MAJOR_ARRAY)?;
+    if count > reader.remaining() as u64 {
+        return Err(RecordDecodeError::Cbor(ValueDecodeError::LengthOverrun {
+            declared: count,
+            remaining: reader.remaining(),
+        }));
+    }
+    // Bounded speculative reservation (acetone-8gp): trust the declared
+    // count only up to MAX_PREALLOC_ITEMS; beyond that the vector grows
+    // as labels actually decode.
+    let mut secondary_labels: Vec<String> =
+        Vec::with_capacity((count as usize).min(crate::cbor::MAX_PREALLOC_ITEMS));
+    for _ in 0..count {
+        let label = reader.read_text()?;
+        if let Some(prev) = secondary_labels.last()
+            && canonical_str_cmp(prev, &label) != Ordering::Less
+        {
+            return Err(RecordDecodeError::NotCanonical(
+                "secondary labels must be strictly ascending",
+            ));
+        }
+        secondary_labels.push(label);
+    }
+    Ok(secondary_labels)
 }
 
 /// A relationship's stored state: its properties (spec §3.3).

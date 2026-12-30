@@ -22,6 +22,7 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use acetone_graph::repo::{Repository, Snapshot};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
@@ -318,7 +319,7 @@ fn is_write(parsed: &Query) -> bool {
 /// changes the result.
 ///
 /// The label is checked against the graph with the executor's own
-/// [`GraphSource::nodes_by_labels`], so the note fires only for a genuinely
+/// [`GraphSource::visit_nodes`], so the note fires only for a genuinely
 /// absent label — never for a real, populated label whose `WHERE` filtered the
 /// result to empty (which would make "check for a typo" misleading). This check
 /// runs only on the narrow schema-free-and-empty-result path.
@@ -344,9 +345,12 @@ fn undeclared_label_advisories(
     // Keep only labels that match no node at all — a genuinely absent (typo'd or
     // never-populated) label, not a real label a `WHERE` filtered to empty.
     labels.retain(|label| {
-        graph
-            .nodes_by_labels(std::slice::from_ref(label))
-            .is_empty()
+        let mut absent = true;
+        graph.visit_nodes(std::slice::from_ref(label), &mut |_| {
+            absent = false;
+            ControlFlow::Break(())
+        });
+        absent
     });
     if labels.is_empty() {
         return Vec::new();
