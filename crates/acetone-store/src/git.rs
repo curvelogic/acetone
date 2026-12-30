@@ -64,6 +64,11 @@ pub const MAX_SYMREF_DEPTH: usize = 10;
 /// via [`GitStoreOptions::max_chunk_size`] if a deployment needs more.
 pub const DEFAULT_MAX_CHUNK_SIZE: u64 = 64 * 1024 * 1024;
 
+/// How many bytes of chunks a [`GitStore`] keeps in memory once read, unless
+/// [`GitStore::remembering_reads`] says otherwise: room for the upper levels of
+/// every map of a large graph, and for the leaves in use.
+const READ_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
 /// The object format (hash function) of a repository (spec §3.1: SHA-1
 /// default, SHA-256 supported).
 ///
@@ -87,9 +92,10 @@ pub enum ObjectFormat {
 #[non_exhaustive]
 pub struct GitStoreOptions {
     /// Hard cap in bytes on any single object read or written; see
-    /// [`DEFAULT_MAX_CHUNK_SIZE`]. Enforced by [`ChunkStore::put`] and, on
-    /// every read path, checked against the object header *before* the
-    /// object is materialised.
+    /// [`DEFAULT_MAX_CHUNK_SIZE`]. Enforced by [`ChunkStore::put`] and on
+    /// every read path: against the object header before a commit, tree or tag
+    /// is read, and on the bytes of a chunk. Reading a chunk never allocates
+    /// more than gix allows an untrusted repository (16 MiB), whatever this is.
     pub max_chunk_size: u64,
     /// Object format for newly created repositories (ignored on open).
     pub object_format: ObjectFormat,
@@ -155,6 +161,9 @@ pub struct GitStore {
     /// The handle `is_packed_now` asks, and the time the pack directory had
     /// changed last when it was opened.
     packs: std::cell::RefCell<Option<(Option<std::time::SystemTime>, gix::odb::Handle)>>,
+    /// When the pack directory had changed last, the last time a missed lookup
+    /// was repeated and missed again; see [`GitStore::look_up`].
+    settled: std::cell::Cell<Option<std::time::SystemTime>>,
 }
 
 impl std::fmt::Debug for GitStore {
@@ -265,8 +274,9 @@ impl GitStore {
             repo,
             max_chunk_size: options.max_chunk_size,
             verify_reads: false,
-            read_cache: None,
+            read_cache: Some(RefCell::new(ReadCache::new(READ_CACHE_BYTES))),
             packs: Default::default(),
+            settled: Default::default(),
         })
     }
 
@@ -286,14 +296,16 @@ impl GitStore {
             verify_reads: true,
             read_cache: None,
             packs: Default::default(),
+            settled: Default::default(),
         }
     }
 
     /// This handle, keeping up to `bytes` of the chunks it reads in memory, so
-    /// that one read again soon costs nothing. For a caller that reads whole
-    /// maps many times over, as `fsck` does. A chunk kept is one that passed
-    /// every check this handle makes. Its file is not looked at again, so this
-    /// is not for a caller that must notice later damage.
+    /// that one read again soon costs nothing. An ordinary handle keeps 32 MiB;
+    /// one from [`GitStore::verifying_reads`] keeps none unless told to here,
+    /// since its caller may need to notice damage done after the first read. A
+    /// chunk kept is one that passed every check this handle makes, and its
+    /// file is not looked at again.
     pub fn remembering_reads(mut self, bytes: usize) -> Self {
         self.read_cache = Some(RefCell::new(ReadCache::new(bytes)));
         self
@@ -1269,7 +1281,7 @@ impl GitStore {
         };
         // A new copy replaces one that could not be touched. Where that is
         // refused too, no `gc` run by this user can delete the old one.
-        match self.repo.objects.write_buf(kind, &data) {
+        match self.repo.objects.write_buf_with_known_id(kind, &data, oid) {
             Err(_) if refused && self.repo.objects.exists(&oid) => Ok(oid),
             written => written.map_err(|e| StoreError::backend(what, e)),
         }
@@ -1583,50 +1595,99 @@ impl GitStore {
         if hash.oid().kind() != self.repo.object_hash() {
             return Ok(None);
         }
-        let lookup = || {
+        self.look_up(|| {
             self.repo
                 .try_find_header(hash.oid())
                 .map_err(|e| StoreError::backend("reading object header", e))
-        };
+        })
+    }
+
+    /// Run `lookup`, repeating a miss before it is believed (see
+    /// [`LOOKUP_ATTEMPTS`]), unless the pack directory is as it was when a miss
+    /// was last repeated in vain. A lookup goes wrong when a pack is installed
+    /// that the handle has not loaded, and that changes the directory; a miss
+    /// loads every pack there is.
+    fn look_up<T>(
+        &self,
+        lookup: impl Fn() -> Result<Option<T>, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
         for _ in 1..LOOKUP_ATTEMPTS {
-            if let Some(header) = lookup()? {
-                return Ok(Some(header));
+            if let Some(found) = lookup()? {
+                return Ok(Some(found));
+            }
+            if self
+                .packs_settled_at()
+                .is_some_and(|at| self.settled.get() == Some(at))
+            {
+                return Ok(None);
             }
             std::thread::sleep(LOOKUP_RETRY_PAUSE);
         }
-        lookup()
+        // Asked before the lookup: a pack installed during it may be missed.
+        let at = self.packs_settled_at();
+        let found = lookup()?;
+        if found.is_none() {
+            self.settled.set(at);
+        }
+        Ok(found)
+    }
+
+    /// When the pack directory last changed, or `None` where that would not
+    /// show a later change: it changed so recently that another could bear the
+    /// same time, or there are packs in other directories too.
+    fn packs_settled_at(&self) -> Option<std::time::SystemTime> {
+        let objects = self.objects_dir();
+        if objects.join("info/alternates").exists() {
+            return None;
+        }
+        let at = std::fs::metadata(objects.join("pack"))
+            .and_then(|meta| meta.modified())
+            .ok()?;
+        // A time in the future is no elapsed time at all.
+        (at.elapsed().ok()? >= PACKS_SETTLE).then_some(at)
     }
 
     /// Read a whole object the caller has already found a header for,
     /// retrying a miss as [`find_header`](Self::find_header) does: between
     /// the header probe and this read, a concurrent `gc` may prune the
     /// loose copy into its freshly installed pack (acetone-d5is.2).
-    ///
-    /// Every object body this store returns comes through here, so `verify`
-    /// (compare the bytes with the address) covers all of them.
     fn find_object_settled(
         &self,
         hash: &Hash,
         context: &'static str,
         verify: bool,
     ) -> Result<gix::Object<'_>, StoreError> {
-        let mut found = None;
-        for _ in 1..LOOKUP_ATTEMPTS {
-            found = self
-                .repo
-                .try_find_object(hash.oid())
-                .map_err(|e| StoreError::backend(context, e))?;
-            if found.is_some() {
-                break;
-            }
-            std::thread::sleep(LOOKUP_RETRY_PAUSE);
-        }
-        let object = match found {
-            Some(object) => object,
+        match self.find_object(hash, context, verify)? {
+            Some(object) => Ok(object),
+            // Found a moment ago and gone now: gix words the error.
             None => self
                 .repo
                 .find_object(hash.oid())
-                .map_err(|e| StoreError::backend(context, e))?,
+                .map_err(|e| StoreError::backend(context, e)),
+        }
+    }
+
+    /// Read a whole object, or `None` if it is absent. A hash of the other
+    /// object format names nothing here.
+    ///
+    /// Every object body this store returns comes through here, so `verify`
+    /// (compare the bytes with the address) covers all of them.
+    fn find_object(
+        &self,
+        hash: &Hash,
+        context: &'static str,
+        verify: bool,
+    ) -> Result<Option<gix::Object<'_>>, StoreError> {
+        if hash.oid().kind() != self.repo.object_hash() {
+            return Ok(None);
+        }
+        let found = self.look_up(|| {
+            self.repo
+                .try_find_object(hash.oid())
+                .map_err(|e| StoreError::backend(context, e))
+        })?;
+        let Some(object) = found else {
+            return Ok(None);
         };
         if verify {
             let actual = gix::objs::compute_hash(hash.oid().kind(), object.kind, &object.data)
@@ -1638,7 +1699,7 @@ impl GitStore {
                 });
             }
         }
-        Ok(object)
+        Ok(Some(object))
     }
 
     /// Check an object header against the size cap and expected kind, then
@@ -1651,21 +1712,56 @@ impl GitStore {
         expected: gix::object::Kind,
         expected_name: &'static str,
     ) -> Result<Vec<u8>, StoreError> {
-        if header.kind() != expected {
+        self.check_kind_and_size(hash, header.kind(), header.size(), expected, expected_name)?;
+        let object = self.find_object_settled(hash, "reading object", self.verify_reads)?;
+        Ok(object.detach().data)
+    }
+
+    fn check_kind_and_size(
+        &self,
+        hash: &Hash,
+        kind: gix::object::Kind,
+        size: u64,
+        expected: gix::object::Kind,
+        expected_name: &'static str,
+    ) -> Result<(), StoreError> {
+        if kind != expected {
             return Err(StoreError::WrongObjectKind {
                 hash: *hash,
                 expected: expected_name,
-                actual: header.kind().to_string(),
+                actual: kind.to_string(),
             });
         }
-        if header.size() > self.max_chunk_size {
+        if size > self.max_chunk_size {
             return Err(StoreError::ObjectTooLarge {
-                size: header.size(),
+                size,
                 limit: self.max_chunk_size,
             });
         }
-        let object = self.find_object_settled(hash, "reading object", self.verify_reads)?;
-        Ok(object.detach().data)
+        Ok(())
+    }
+
+    /// Read a blob with one lookup: its kind and size are checked once it is in
+    /// memory. A blob of any size is safe to ask for, because gix refuses to
+    /// allocate more than 16 MiB for an object of a repository opened with
+    /// reduced trust. What it refused is then judged by its header.
+    fn read_blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, StoreError> {
+        let check = |kind, size| {
+            self.check_kind_and_size(hash, kind, size, gix::object::Kind::Blob, "blob")
+        };
+        match self.find_object(hash, "reading object", self.verify_reads) {
+            Ok(None) => Ok(None),
+            Ok(Some(object)) => {
+                check(object.kind, object.data.len() as u64)?;
+                Ok(Some(object.detach().data))
+            }
+            Err(error) => {
+                if let Ok(Some(header)) = self.find_header(hash) {
+                    check(header.kind(), header.size())?;
+                }
+                Err(error)
+            }
+        }
     }
 
     /// The chunk hashes a commit's `.acetone/chunks/` anchor tree lists —
@@ -2045,10 +2141,9 @@ impl ChunkStore for GitStore {
         {
             return Ok(Some(data));
         }
-        let Some(header) = self.find_header(hash)? else {
+        let Some(data) = self.read_blob(hash)? else {
             return Ok(None);
         };
-        let data = self.read_object_checked(hash, &header, gix::object::Kind::Blob, "blob")?;
         let data = Bytes::from(data);
         if let Some(cache) = &self.read_cache {
             cache.borrow_mut().insert(*hash, data.clone());
@@ -2433,6 +2528,10 @@ const LOOKUP_ATTEMPTS: usize = 3;
 /// the error paths that miss genuinely.
 const LOOKUP_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
+/// How long ago the pack directory must have changed for its time to tell a
+/// later change apart. The coarsest file times in use are 2 seconds apart.
+const PACKS_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// An anchor tree in the store: the `chunks/` entry that keeps every chunk of
 /// a version reachable for git. The same set of chunks always gives the same
 /// tree. From [`GitStore::version_anchors`], [`GitStore::change_anchor_tree`] or
@@ -2754,9 +2853,7 @@ fn identity_from_ref(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        assemble_message, message_has_signature_block, validate_trailer, validated_ref_name,
-    };
+    use super::*;
 
     #[test]
     fn signature_blocks_of_every_git_format_are_detected() {
@@ -2876,5 +2973,82 @@ mod tests {
         assert!(validated_ref_name("refs/acetone/workspaces/default").is_ok());
         assert!(validated_ref_name("HEAD").is_err());
         assert!(validated_ref_name("refs/acetone/../escape").is_err());
+    }
+
+    /// Set when the pack directory changed last.
+    fn packs_changed(store: &GitStore, ago: std::time::Duration) {
+        std::fs::File::open(store.objects_dir().join("pack"))
+            .and_then(|dir| dir.set_modified(std::time::SystemTime::now() - ago))
+            .expect("set the time");
+    }
+
+    /// How many times one lookup that always misses is made.
+    fn attempts(store: &GitStore) -> usize {
+        let made = std::cell::Cell::new(0);
+        let found = store.look_up(|| {
+            made.set(made.get() + 1);
+            Ok(None::<()>)
+        });
+        assert!(found.expect("look up").is_none());
+        made.get()
+    }
+
+    #[test]
+    fn a_miss_is_repeated_until_the_packs_are_known_not_to_have_changed() {
+        const LONG: std::time::Duration = std::time::Duration::from_secs(3600);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("r.git")).expect("create");
+        packs_changed(&store, LONG);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS, "nothing is known yet");
+        assert_eq!(attempts(&store), 1);
+        assert_eq!(attempts(&store), 1);
+
+        packs_changed(&store, LONG / 2);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS, "a pack came or went");
+        assert_eq!(attempts(&store), 1);
+
+        // Another change could bear the same time.
+        packs_changed(&store, std::time::Duration::ZERO);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+
+        // Packs elsewhere change without a sign here.
+        packs_changed(&store, LONG);
+        std::fs::create_dir_all(store.objects_dir().join("info")).expect("info");
+        std::fs::write(store.objects_dir().join("info/alternates"), "/nowhere\n").expect("write");
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+        assert_eq!(attempts(&store), LOOKUP_ATTEMPTS);
+    }
+
+    /// The race the repeats are for (acetone-d5is.2): the first lookup sees the
+    /// loose file and finds it gone, though a new pack holds the object.
+    #[test]
+    fn a_pack_installed_after_a_settled_miss_is_still_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("r.git")).expect("create");
+        packs_changed(&store, std::time::Duration::from_secs(3600));
+        attempts(&store);
+        assert_eq!(attempts(&store), 1, "settled");
+
+        let hash = store.put(b"moved into a pack").expect("put");
+        store.write_ref("refs/heads/x", None, &hash).expect("ref");
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(store.common_dir())
+            .args(["repack", "-adq"])
+            .status()
+            .expect("git");
+        assert!(git.success());
+        let raced = std::cell::Cell::new(false);
+        let found = store.look_up(|| {
+            if !raced.replace(true) {
+                return Ok(None);
+            }
+            store
+                .repo
+                .try_find_header(hash.oid())
+                .map_err(|e| StoreError::backend("test", e))
+        });
+        assert!(found.expect("look up").is_some());
     }
 }

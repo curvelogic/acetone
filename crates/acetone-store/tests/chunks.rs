@@ -84,7 +84,7 @@ fn put_rejects_oversized_and_accepts_exact_cap() {
 }
 
 #[test]
-fn get_rejects_oversized_object_before_materialising() {
+fn get_rejects_an_oversized_object() {
     // A hostile repository can contain arbitrarily large blobs regardless
     // of what our own put() would accept: write one with a permissive
     // store, then read the same repository through a capped store.
@@ -201,4 +201,53 @@ fn remembered_reads_are_the_checked_ones() {
         Some(&b"good"[..])
     );
     assert_eq!(store.get(&good).expect("get"), None);
+}
+
+/// gix refuses to allocate for an object this large, so it is the header that
+/// says what is wrong.
+#[test]
+fn get_says_why_an_object_too_large_to_read_is_refused() {
+    let (dir, writer) = new_store();
+    let hash = writer.put(&vec![0u8; 20 << 20]).expect("put");
+    let capped =
+        GitStore::open_with(&repo_path(&dir), common::capped_options(1 << 20)).expect("open");
+    let error = capped.get(&hash).expect_err("over the cap");
+    assert!(
+        matches!(error, StoreError::ObjectTooLarge { size, limit }
+            if (size, limit) == (20 << 20, 1 << 20)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_ordinary_handle_reads_a_chunk_once_and_a_verifying_one_every_time() {
+    let (dir, writer) = new_store();
+    let hash = writer.put(b"read again").expect("put");
+    let hex = hash.to_hex();
+    let file = repo_path(&dir)
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+
+    let ordinary = GitStore::open(&repo_path(&dir)).expect("open");
+    let verifying = ordinary.verifying_reads();
+    for store in [&ordinary, &verifying] {
+        assert_eq!(
+            store.get(&hash).expect("get").as_deref(),
+            Some(&b"read again"[..])
+        );
+    }
+    std::fs::remove_file(file).expect("remove");
+    assert_eq!(
+        ordinary.get(&hash).expect("get").as_deref(),
+        Some(&b"read again"[..])
+    );
+    assert_eq!(verifying.get(&hash).expect("get"), None);
+    // What is in memory is not taken for what is stored.
+    assert!(!ordinary.contains_object(&hash).expect("contains"));
+    ordinary.put(b"read again").expect("put");
+    assert_eq!(
+        verifying.get(&hash).expect("get").as_deref(),
+        Some(&b"read again"[..])
+    );
 }

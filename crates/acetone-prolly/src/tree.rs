@@ -29,7 +29,9 @@ use acetone_store::{Bytes, ChunkStore, Hash};
 
 use crate::chunker::{ChunkParams, Chunker};
 use crate::error::ProllyError;
-use crate::node::{Located, NODE_HEADER_LEN, Node, NodeRef, encode_inner_entry, encode_leaf_entry};
+use crate::node::{
+    Found, Located, NODE_HEADER_LEN, Node, NodeRef, encode_inner_entry, encode_leaf_entry,
+};
 use crate::{BatchOp, MAX_HEIGHT, Root};
 
 /// An entry in some level's serialised stream, in memory.
@@ -817,20 +819,10 @@ pub fn get<S: ChunkStore>(
 ) -> Result<Option<Bytes>, ProllyError> {
     let mut at = Located::root(root);
     loop {
-        match at.read(store)? {
-            Node::Inner(refs) => {
-                let idx = refs.partition_point(|r| r.last_key.as_ref() < key);
-                if idx == refs.len() {
-                    return Ok(None);
-                }
-                at = at.child(&refs, idx);
-            }
-            Node::Leaf(entries) => {
-                return Ok(entries
-                    .binary_search_by(|(k, _)| k.as_ref().cmp(key))
-                    .ok()
-                    .map(|i| entries[i].1.clone()));
-            }
+        match at.find(store, key)? {
+            Found::Child(child) => at = child,
+            Found::Value(value) => return Ok(Some(value)),
+            Found::Nothing => return Ok(None),
         }
     }
 }

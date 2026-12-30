@@ -71,6 +71,21 @@ pub fn merge<S: ChunkStore>(
     if base.params != ours.params || base.params != theirs.params {
         return Err(ProllyError::ParamsMismatch);
     }
+    // A side that did not change leaves the other as the answer, and two that
+    // agree are the answer: no tree is read.
+    let settled = if ours == base {
+        Some(theirs)
+    } else if theirs == base || theirs == ours {
+        Some(ours)
+    } else {
+        None
+    };
+    if let Some(root) = settled {
+        return Ok(MergeOutcome {
+            root: root.clone(),
+            conflicts: Vec::new(),
+        });
+    }
 
     let mut ours_diff = diff(store, base, ours)?;
     let mut theirs_diff = diff(store, base, theirs)?;

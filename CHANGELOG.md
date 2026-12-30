@@ -118,6 +118,13 @@ fine.)
   as a float such as `9007199254740992.0`, or it finds only the integer that is
   exactly that. Format impact: none.
 
+- **Following relationships, importing them and merging are faster**
+  (acetone-yljb.11, ADR-0125). An open repository now keeps up to 32 MiB of what
+  it has read in memory, so a lookup by key no longer reads the same data from
+  disk each time. On a graph of 200,000 nodes, following 300,000 relationships
+  took 54 s and takes 8 s, and importing 60,000 took 13 s and takes 1.8 s. A
+  merge no longer compares a map that only one side changed. Format impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that
