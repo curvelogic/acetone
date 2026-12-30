@@ -420,8 +420,8 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 `no-current-branch`, `no-commits` (a new branch or tag has no commit to
 start from), `ambiguous-ref` (a name that is both a tag and a
 branch, or a short hash of several commits; send the full ref path or hash),
-`branch-held` (another worktree has it checked out), `branch-moved` (the workspace started from an older commit of
-its branch; retrying does not help), `nothing-to-commit`,
+`branch-held` (another worktree has it checked out), `branch-moved` (the
+workspace started from an older commit of its branch; retrying does not help), `nothing-to-commit`,
 `merge-in-progress`, `concurrent-modification`, and `invalid-author` (a `params.author` git
 cannot store). A CLI command with `--json` gives the same kinds for an error of
 the graph library, and `other` for the rest. New kinds may be added; clients should treat

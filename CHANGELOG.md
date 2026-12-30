@@ -424,9 +424,10 @@ fine.)
   (ADR-0119, acetone-rrbj.7). With every conflict settled by `resolve
   --all-ours`, `checkout`, `merge` and `import` went ahead: another `merge`
   dropped the one in progress, an import's commit became its merge commit, and
-  after a `checkout` the next commit on that branch did. All three now refuse until the merge is committed or aborted.
-  During any merge they say so, where they said to commit first, and the daemon
-  answers `merge-in-progress` instead of `dirty-workspace`.
+  after a `checkout` the next commit on that branch did. All three now refuse
+  until the merge is committed or aborted. During any merge they say so, where
+  they said to commit first, and the daemon answers `merge-in-progress` instead
+  of `dirty-workspace`.
 
 - **A commit's hash can be shortened** (ADR-0119, acetone-rrbj.7) wherever a
   commit is asked for, to four or more digits that begin no other commit's. A

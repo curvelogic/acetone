@@ -52,7 +52,9 @@ others that write print:
 A `--json` command that fails prints `{"error": {"kind", "message"}}` instead.
 The message is the one on stderr. The kind is one of the daemon's
 [error kinds](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md#error-kinds),
-or `other` for an error that does not come from the graph library. Three
+or `other` for an error that does not come from the graph library.
+`branch --delete` has one of its own, `branch-not-merged`, because the daemon
+does not make that check. Three
 failures print their usual document and no error: a node that `get-node` or
 `blame` does not find (`null`), a merge that stops on conflicts, and an `fsck`
 that finds errors. After a usage error stdout is empty.

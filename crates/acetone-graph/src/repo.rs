@@ -5851,6 +5851,15 @@ mod tests {
             Err(GraphError::MergeInProgress)
         ));
         assert_eq!(repo.head_commit().expect("head"), Some(ours));
+        for refused in [
+            repo.checkout_branch("other"),
+            repo.merge("other", "m").map(|_| ()),
+        ] {
+            assert!(
+                matches!(refused, Err(GraphError::MergeInProgress)),
+                "{refused:?}"
+            );
+        }
 
         repo.abort_merge().expect("abort finishes");
         assert!(!repo.is_dirty().expect("dirty"));
