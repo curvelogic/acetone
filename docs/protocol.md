@@ -400,7 +400,8 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 ["Keeping up"](#keeping-up) is reached; retry on a new connection),
 `internal`, and the ref-verb refusals mapped from typed graph errors:
 `dirty-workspace`, `no-such-branch`, `branch-exists`,
-`no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
+`no-current-branch`, `no-commits` (a new branch or tag has no commit to
+start from), `ambiguous-ref` (a name that is both a tag and a
 branch; send the full ref path), `branch-held` (another worktree has it
 checked out), `branch-moved` (the workspace started from an older commit of
 its branch; retrying does not help), `nothing-to-commit`,

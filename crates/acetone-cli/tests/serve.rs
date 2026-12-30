@@ -210,6 +210,21 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
     );
 }
 
+/// acetone-6g5.8: nothing is wrong with the branch that is checked out.
+#[test]
+fn a_branch_in_a_repository_with_no_commit_is_refused_as_no_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let frame = verb(
+        &mut s,
+        serde_json::json!({"id": 1, "verb": "branch", "params": {"name": "side"}}),
+    );
+    assert_eq!(frame["error"]["kind"], "no-commits", "{frame}");
+}
+
 #[test]
 fn typed_errors_carry_kind_and_span() {
     let dir = tempfile::tempdir().expect("tempdir");

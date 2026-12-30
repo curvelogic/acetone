@@ -532,6 +532,7 @@ pub acetone_graph::error::GraphError::NameConflict::kind: &'static str
 pub acetone_graph::error::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::error::GraphError::NoAttachableGraph
 pub acetone_graph::error::GraphError::NoAttachableGraph::reason: alloc::string::String
+pub acetone_graph::error::GraphError::NoCommits
 pub acetone_graph::error::GraphError::NoCurrentBranch
 pub acetone_graph::error::GraphError::NoMergeBase
 pub acetone_graph::error::GraphError::NoMergeBase::ours: alloc::string::String
@@ -2816,6 +2817,7 @@ pub acetone_graph::GraphError::NameConflict::kind: &'static str
 pub acetone_graph::GraphError::NameConflict::name: alloc::string::String
 pub acetone_graph::GraphError::NoAttachableGraph
 pub acetone_graph::GraphError::NoAttachableGraph::reason: alloc::string::String
+pub acetone_graph::GraphError::NoCommits
 pub acetone_graph::GraphError::NoCurrentBranch
 pub acetone_graph::GraphError::NoMergeBase
 pub acetone_graph::GraphError::NoMergeBase::ours: alloc::string::String
