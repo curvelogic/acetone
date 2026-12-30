@@ -25,6 +25,13 @@ fine.)
   adds and removes included, by a fixed estimate, so a query meets it at the
   same point on every machine.
 
+- **`MERGE` takes a relationship with no direction** (acetone-ujss.5).
+  `MERGE (a)-[:R]-(b)` matches one either way round, and creates one from left
+  to right if there is none, as openCypher defines.
+
+- **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
+  `SET (n).name = 'x'`.
+
 ### Changed
 
 - **The markdown change report puts everything from the graph in code
@@ -66,6 +73,22 @@ fine.)
   `Severity::Error`, and an asymmetry is always reported against
   `edges_rev`. New: `acetone_prolly::build_sorted`, and
   `acetone_store::ChunkHasher` from `GitStore::chunk_hasher`.
+
+- **`acetone fsck` says what it did not check, names damaged pack files and
+  keeps its list short** (acetone-i0at.4). A check that cannot run used to be
+  passed over: now an advisory names each check that needs a damaged map, and
+  one that fails for another reason is an error. Every pack and pack index is
+  first compared with its checksum, so a truncated index is reported as that
+  file, not only as missing objects. The first 20 findings of a kind in a map
+  are listed and the rest counted, relationships without an end node included;
+  the totals, in the daemon's reply too, count them all. A long history is
+  quicker to check: 11 to 15% with small records, about half the time with
+  larger ones (5,000 nodes, 1,000 commits). Format impact: none.
+  **Breaking (library):** `Finding` gains `stands_for`; `FindingKind::PackFile`
+  and `Origin::File` are new; a finding of kind `Unverified` can be an error;
+  `GitStore::commit_anchors` takes an `AnchorCache` and returns an `AnchorSet`.
+  New: `FsckReport::error_count` and `advisory_count`, `GitStore::check_packs`
+  and `remembering_reads`, and `acetone_prolly::ChunkWalker`.
 
 - **The daemon serves others while a client is still sending a payload**
   (ADR-0090). Payloads arrive before `schema-apply` and `import` take a
@@ -234,6 +257,16 @@ fine.)
   right side written as a number, string, list or map is still an error, as
   in `false AND 1`.
 
+- **Errors name the Cypher that acetone does not support** (acetone-ujss.5).
+  `UNION`, `FOREACH`, `LOAD CSV`, `shortestPath()`, `exists()` and the `CALL`,
+  `EXISTS`, `COUNT` and `COLLECT` subqueries each say so where they stand, with
+  what to write instead. So does a misplaced `ORDER BY`, `SKIP`, `LIMIT` or
+  `WHERE`. A chain of too many operators is refused for its length, and an
+  error about a `CALL` points at the procedure or the yielded column.
+  Library: new `ParseError::Unsupported` and `ExpressionTooLong` (a long chain
+  used to give `RecursionLimit`) and `BindError::UnsupportedFunction`;
+  `CallClause` has a `name_span` and `YieldItem` a `span`.
+
 - **A merge can no longer land a discriminator change over the other
   branch's relationships unchecked** (acetone-7qw.26, ADR-0082).
   Changing a relationship type's discriminator was already refused while
@@ -400,6 +433,13 @@ fine.)
   property a second time with another value, or have a key of another length
   than its label declares, and `fsck` said clean. The manual says how to repair
   one. Format impact: none.
+
+- **`resolve --all-ours` or `--all-theirs` no longer stops at a relationship
+  whose node that side deleted** (ADR-0028, acetone-dxhx.15). It was refused
+  until the relationship was deleted. The resolution is now saved and names
+  the relationship, and `commit` refuses until it is repaired, as when the
+  merge itself leaves one. The library's `Repository::resolve_all` and the
+  daemon's `resolve` behave the same. Format impact: none.
 
 - **A relationship added and deleted in one transaction no longer needs its
   ends** (acetone-dxhx.14). Such a transaction, which only the library can

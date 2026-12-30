@@ -1662,6 +1662,37 @@ fn multi_graph_check_path_walks_the_union_not_the_users_branches() {
     );
 }
 
+/// The refs that graphs share are walked once for each graph. Their faults are
+/// counted once, and each graph's own are counted too, past the limit on how
+/// many are listed.
+#[test]
+fn faults_in_shared_refs_are_counted_once_beyond_the_limit() {
+    use acetone_graph::fsck::check_path;
+
+    let (project, _dir, _commit, _blob) = code_repo();
+    for graph in ["g", "h"] {
+        let repo = Repository::init_co_tenant(&project, graph, InitOptions::default())
+            .expect("init_co_tenant");
+        seed_graph(&repo, 3);
+    }
+    // A tree of the project's, which holds no manifest.
+    let tree = git(&project, &["rev-parse", "refs/heads/main^{tree}"]);
+    let point = |name: &str| git(&project, &["update-ref", name, tree.trim()]);
+    let before = check_path(&project).expect("fsck");
+    assert_eq!(before.error_count(), 0, "{:?}", before.findings);
+    for n in 0..25 {
+        point(&format!("refs/acetone/workspaces/w{n:02}"));
+    }
+    assert_eq!(check_path(&project).expect("fsck").error_count(), 25);
+    for (own, total) in [("h", 26), ("g", 27)] {
+        point(&format!("refs/worktree/acetone/{own}/workspace"));
+        let report = check_path(&project).expect("fsck");
+        assert_eq!(report.error_count(), total, "{:?}", report.findings);
+        // Twenty named, and one line for the rest.
+        assert_eq!(report.errors().count(), 21);
+    }
+}
+
 /// An invalid graph marker must not abort the union diagnostic (PR #288
 /// review F1 — the acetone-zhp discipline): the valid graphs are still
 /// checked and the unverifiable namespace is NAMED as a finding.

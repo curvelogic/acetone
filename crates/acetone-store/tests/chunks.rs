@@ -170,3 +170,35 @@ fn hash_hex_and_bytes_round_trip() {
         Err(StoreError::InvalidHash { .. })
     ));
 }
+
+/// A handle that remembers its reads serves a chunk whose file has gone, and
+/// never one that failed a check.
+#[test]
+fn remembered_reads_are_the_checked_ones() {
+    let (dir, store) = new_store();
+    let good = store.put(b"good").expect("put");
+    let bad = store.put(b"bad").expect("put");
+    let file = |hash: &Hash| {
+        let hex = hash.to_hex();
+        let objects = repo_path(&dir).join("objects");
+        objects.join(&hex[..2]).join(&hex[2..])
+    };
+    let good_bytes = std::fs::read(file(&good)).expect("read");
+    std::fs::remove_file(file(&bad)).expect("remove");
+    std::fs::write(file(&bad), &good_bytes).expect("write");
+
+    let reader = store.verifying_reads().remembering_reads(1 << 20);
+    for _ in 0..2 {
+        assert_eq!(
+            reader.get(&good).expect("get").as_deref(),
+            Some(&b"good"[..])
+        );
+        reader.get(&bad).expect_err("another object's contents");
+    }
+    std::fs::remove_file(file(&good)).expect("remove");
+    assert_eq!(
+        reader.get(&good).expect("get").as_deref(),
+        Some(&b"good"[..])
+    );
+    assert_eq!(store.get(&good).expect("get"), None);
+}

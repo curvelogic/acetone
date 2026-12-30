@@ -280,8 +280,8 @@ fn fsck(repo_path: &Path, graph: Option<&str>) -> Result<()> {
     } else {
         outln!(
             "fsck: {} error(s), {} advisory(ies)",
-            report.errors().count(),
-            report.advisories().count()
+            report.error_count(),
+            report.advisory_count()
         );
     }
     if report.has_errors() {

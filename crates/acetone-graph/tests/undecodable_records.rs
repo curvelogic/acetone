@@ -294,6 +294,43 @@ fn many_undecodable_entries_are_named_up_to_a_limit_and_counted() {
     let errors = errors(&repo);
     assert_eq!(errors.len(), 21, "{errors:?}");
     assert!(errors[20].detail.contains("5 more"), "{}", errors[20]);
+    assert_eq!(fsck::check(&repo).expect("fsck").error_count(), 25);
+}
+
+/// A check that needs a damaged map is named as not done, for each map.
+#[test]
+fn what_damage_keeps_from_being_checked_is_named() {
+    let nodes = "relationship end nodes, indexes, node constraints and keys";
+    let schema = "indexes, node constraints and keys, relationship types";
+    let edges = "reverse edges, relationship end nodes, relationship types";
+    let index = format!("index {INDEX:?}");
+    let cases = [
+        (MapId::Nodes, Some(nodes)),
+        (MapId::Schema, Some(schema)),
+        (MapId::EdgesFwd, Some(edges)),
+        (MapId::EdgesRev, Some("reverse edges")),
+        (MapId::Index(INDEX.into()), Some(&index)),
+        // Nothing else reads the conflicts.
+        (MapId::Conflicts, None),
+    ];
+    for (id, skipped) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = seeded(dir.path());
+        let manifest = repo.workspace_manifest().expect("manifest");
+        save(&repo, &damaged(&repo, manifest, &id, false));
+
+        let report = fsck::check(&repo).expect("fsck");
+        let named: Vec<&str> = report
+            .advisories()
+            .filter(|f| f.kind == FindingKind::Unverified)
+            .map(|f| f.detail.as_str())
+            .collect();
+        let expected: Vec<String> = skipped
+            .iter()
+            .map(|what| format!("not checked, because of damage to a map they need: {what}"))
+            .collect();
+        assert_eq!(named, expected, "{id}");
+    }
 }
 
 /// Two versions with the same schema and nodes but different relationships are

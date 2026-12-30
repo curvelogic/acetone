@@ -2127,6 +2127,7 @@ impl Repository {
             edges_fwd: Vec::new(),
             edges_rev: Vec::new(),
             named: Vec::new(),
+            takes_a_side: false,
         })
     }
 
@@ -3592,6 +3593,10 @@ pub struct Transaction<'r> {
     /// Properties named by [`Transaction::resolve_node`] and
     /// [`Transaction::resolve_edge`], by encoded key.
     named: Vec<(ConflictMap, Vec<u8>, NamedProperties)>,
+    /// Whether this transaction takes one side of every conflict, which may
+    /// leave a dangling edge for the merge's completion to refuse
+    /// (ADR-0028, amended).
+    takes_a_side: bool,
 }
 
 impl<'r> Transaction<'r> {
@@ -4091,8 +4096,10 @@ impl<'r> Transaction<'r> {
         // Referential integrity (ADR-0028): reject before the workspace CAS
         // advances if this transaction would leave any edge without an endpoint
         // node — an edge put whose endpoint is absent, or a node deleted while
-        // an edge still references it.
-        if !put_edge_keys.is_empty() || !deleted_node_keys.is_empty() {
+        // an edge still references it. Taking a side of every conflict is let
+        // through: the merge is still in progress, `Repository::conflicts` lists
+        // the edge, and completion refuses it.
+        if !self.takes_a_side && !(put_edge_keys.is_empty() && deleted_node_keys.is_empty()) {
             check_referential_integrity(
                 store,
                 params,
@@ -4470,6 +4477,7 @@ impl<'r> Transaction<'r> {
             "resolving conflicts must stage a write so `conflicts = None` persists"
         );
         self.manifest.conflicts = None;
+        self.takes_a_side = true;
         Ok(count)
     }
 
