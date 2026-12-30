@@ -834,8 +834,7 @@ fn check_key_value(
 /// declared) takes no discriminator: parallel relationships MUST declare
 /// one. The value is coerced to `P`'s declared property type, if any, and
 /// must not be of a deferred type. An empty string is a value like any
-/// other (as for a Cypher discriminator or a node key), so a blank CSV
-/// cell imports as `""`.
+/// other (as for a Cypher discriminator or a node key).
 fn edge_discriminator(
     rtype: &str,
     def: Option<&RelTypeDef>,

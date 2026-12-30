@@ -72,4 +72,7 @@ tempfile.workspace = true
 unicode-normalization = "0.1"
 
 [dev-dependencies]
+# proptest: the CSV cell splitter against the csv crate's own reading. Already
+# a workspace dependency.
+proptest.workspace = true
 insta.workspace = true

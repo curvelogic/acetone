@@ -129,20 +129,41 @@ fn line_after_breaks(mut file: &File, position: &csv::Position) -> std::io::Resu
 /// refusal naming the bound.
 const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 
-/// A `Read` wrapper enforcing `MAX_RECORD_BYTES` between checkpoints — the
-/// csv crate has no record-size limit of its own, but a record cannot span
-/// more input bytes than were read since the last yielded record, so the
-/// record loop checkpoints after each yield and this wrapper errors when a
-/// single record's span exceeds the cap. Bounds allocation without touching
-/// the csv crate's quoting logic.
-struct CappedRead<R> {
-    inner: R,
-    since_checkpoint: std::rc::Rc<std::cell::Cell<u64>>,
+/// The CSV text read since the last row was taken, shared by the reader that
+/// passes it on and the loop that takes rows.
+#[derive(Default)]
+struct RowText {
+    bytes: Vec<u8>,
+    /// Where `bytes` starts in the file.
+    start: u64,
 }
 
-impl<R: Read> Read for CappedRead<R> {
+impl RowText {
+    /// The text up to `end`, a place in the file. The next call starts there.
+    fn take(&mut self, end: u64) -> Vec<u8> {
+        let len = usize::try_from(end.saturating_sub(self.start))
+            .unwrap_or(usize::MAX)
+            .min(self.bytes.len());
+        self.start += len as u64;
+        self.bytes.drain(..len).collect()
+    }
+}
+
+/// A `Read` wrapper that keeps the text of the row being read, because the
+/// csv crate does not say whether an empty cell was quoted ([`cell_texts`]).
+///
+/// It enforces `MAX_RECORD_BYTES` too — the csv crate has no record-size
+/// limit of its own, but a record cannot span more input bytes than were read
+/// since the last one was taken.
+struct RowTap<R> {
+    inner: R,
+    text: std::rc::Rc<std::cell::RefCell<RowText>>,
+}
+
+impl<R: Read> Read for RowTap<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.since_checkpoint.get() > MAX_RECORD_BYTES {
+        let mut text = self.text.borrow_mut();
+        if text.bytes.len() as u64 > MAX_RECORD_BYTES {
             return Err(std::io::Error::other(format!(
                 "a single record exceeds the {} MiB bound — split the record \
                  or re-shape the source; the bound is not configurable",
@@ -150,10 +171,49 @@ impl<R: Read> Read for CappedRead<R> {
             )));
         }
         let n = self.inner.read(buf)?;
-        self.since_checkpoint
-            .set(self.since_checkpoint.get() + n as u64);
+        text.bytes.extend_from_slice(&buf[..n]);
         Ok(n)
     }
+}
+
+/// The cells of one CSV row as they are written, quotes included. `row` may
+/// start with the line ends that the csv crate skips before a row.
+///
+/// The rules are the csv crate's: a quote opens a quoted part only at the
+/// start of a cell, and a doubled one inside it is a quote.
+fn cell_texts(row: &[u8]) -> Vec<&[u8]> {
+    let line_end = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    let begin = row.iter().position(|b| !line_end(b)).unwrap_or(row.len());
+    let row = &row[begin..];
+    #[derive(Clone, Copy, PartialEq)]
+    enum In {
+        Start,
+        Bare,
+        Quotes,
+        /// After a quote that ends the quoted part, unless it is doubled.
+        Closed,
+    }
+    let mut state = In::Start;
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for (at, byte) in row.iter().enumerate() {
+        state = match (state, byte) {
+            (In::Quotes, b'"') => In::Closed,
+            (In::Quotes, _) | (In::Start | In::Closed, b'"') => In::Quotes,
+            (_, b',') => {
+                cells.push(&row[start..at]);
+                start = at + 1;
+                In::Start
+            }
+            (_, byte) if line_end(byte) => {
+                cells.push(&row[start..at]);
+                return cells;
+            }
+            _ => In::Bare,
+        };
+    }
+    cells.push(&row[start..]);
+    cells
 }
 
 /// Read one newline-terminated line, refusing past `MAX_RECORD_BYTES` —
@@ -187,8 +247,8 @@ fn bounded_line(reader: &mut BufReader<File>) -> std::io::Result<Option<String>>
 enum ExtractorState {
     Csv {
         headers: csv::StringRecord,
-        records: csv::StringRecordsIntoIter<BufReader<CappedRead<File>>>,
-        record_span: std::rc::Rc<std::cell::Cell<u64>>,
+        records: csv::StringRecordsIntoIter<BufReader<RowTap<File>>>,
+        text: std::rc::Rc<std::cell::RefCell<RowText>>,
         file: std::rc::Rc<File>,
     },
     Ndjson {
@@ -216,23 +276,23 @@ impl FileExtractor {
                 let again = file
                     .try_clone()
                     .with_context(|| format!("opening import source {}", source.display()))?;
-                let record_span = std::rc::Rc::new(std::cell::Cell::new(0u64));
-                let capped = CappedRead {
+                let text = std::rc::Rc::new(std::cell::RefCell::new(RowText::default()));
+                let tap = RowTap {
                     inner: file,
-                    since_checkpoint: std::rc::Rc::clone(&record_span),
+                    text: std::rc::Rc::clone(&text),
                 };
                 let mut reader = csv::ReaderBuilder::new()
                     .has_headers(true)
-                    .from_reader(BufReader::new(capped));
+                    .from_reader(BufReader::new(tap));
                 let headers = reader
                     .headers()
                     .map_err(|e| anyhow::anyhow!("reading CSV header: {e}"))?
                     .clone();
-                record_span.set(0);
+                text.borrow_mut().take(reader.position().byte());
                 ExtractorState::Csv {
                     headers,
                     records: reader.into_records(),
-                    record_span,
+                    text,
                     file: std::rc::Rc::new(again),
                 }
             }
@@ -298,20 +358,25 @@ impl SourceExtractor for FileExtractor {
             ExtractorState::Csv {
                 headers,
                 records,
-                record_span,
+                text,
                 file,
             } => match records.next() {
                 None => return Ok(None),
                 Some(record) => {
-                    // Checkpoint the byte-span guard: one record consumed.
                     let record = record
                         .map_err(|e| ImportError::Extract(format!("reading CSV row: {e}")))?;
-                    record_span.set(0);
+                    let text = text.borrow_mut().take(records.reader().position().byte());
+                    let cells = cell_texts(&text);
                     self.start = record
                         .position()
                         .map(|at| RowStart::Csv(at.clone(), std::rc::Rc::clone(file)));
                     let mut row = Row::new();
-                    for (name, value) in headers.iter().zip(record.iter()) {
+                    for (i, (name, value)) in headers.iter().zip(record.iter()).enumerate() {
+                        // Nothing between two commas is no value; `""` is the
+                        // empty string.
+                        if value.is_empty() && cells.get(i).is_none_or(|cell| cell.is_empty()) {
+                            continue;
+                        }
                         row.insert(name.to_owned(), Value::String(value.to_owned()));
                     }
                     row
@@ -694,6 +759,68 @@ mod tests {
             if float.is_finite() {
                 let text = serde_json::to_string(&float).expect("json");
                 assert_eq!(from_json(&text), Ok(Value::Float(float)), "{text}");
+            }
+        }
+    }
+
+    /// The rows as the csv crate reads them, each with the text of its cells.
+    fn rows_and_texts(text: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        let shared = std::rc::Rc::new(std::cell::RefCell::new(RowText::default()));
+        let tap = RowTap {
+            inner: text.as_bytes(),
+            text: std::rc::Rc::clone(&shared),
+        };
+        let mut records = csv::ReaderBuilder::new()
+            .has_headers(false)
+            .flexible(true)
+            // So small that a row is read in many parts.
+            .buffer_capacity(3)
+            .from_reader(tap)
+            .into_records();
+        let mut rows = Vec::new();
+        while let Some(record) = records.next() {
+            let record = record.expect("a row");
+            let end = records.reader().position().byte();
+            let text = shared.borrow_mut().take(end);
+            let texts = cell_texts(&text)
+                .into_iter()
+                .map(|cell| String::from_utf8(cell.to_vec()).expect("utf-8"))
+                .collect();
+            rows.push((record.iter().map(str::to_owned).collect(), texts));
+        }
+        rows
+    }
+
+    #[test]
+    fn a_cell_is_split_from_its_row_with_its_quotes() {
+        let texts = |text| rows_and_texts(text).into_iter().map(|(_, texts)| texts);
+        assert_eq!(
+            texts("a,,\"\"\r\n\r\n\n\"x,\n\"\"y\",\n,\"\"").collect::<Vec<_>>(),
+            [
+                vec!["a", "", "\"\""],
+                vec!["\"x,\n\"\"y\"", ""],
+                vec!["", "\"\""],
+            ]
+        );
+    }
+
+    proptest::proptest! {
+        /// Read alone, the text of a cell is the cell, whatever the row.
+        #[test]
+        fn the_text_of_a_cell_reads_as_the_cell(text in "[a, \"\r\n]{0,24}") {
+            for (cells, texts) in rows_and_texts(&text) {
+                proptest::prop_assert_eq!(cells.len(), texts.len(), "{:?}", text);
+                for (cell, own) in cells.iter().zip(&texts) {
+                    // A second cell, so that an empty first one is not a
+                    // blank line.
+                    let alone = &rows_and_texts(&format!("{own},b"))[0].0;
+                    if own.matches('"').count() % 2 == 0 || !own.starts_with('"') {
+                        proptest::prop_assert_eq!(&alone[0], cell, "{:?}", text);
+                    }
+                    if cell.is_empty() {
+                        proptest::prop_assert!(own.is_empty() || own.starts_with('"'));
+                    }
+                }
             }
         }
     }

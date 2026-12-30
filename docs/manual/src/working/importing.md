@@ -79,6 +79,17 @@ Supported formats: `csv` (header row; every cell is **text**), `json`
 JSON object is rejected, unless it is one of the
 [values JSON has no form for](#values-json-has-no-form-for).
 
+### An empty CSV cell
+
+A cell with nothing in it means that the row has no such property. A cell that
+holds `""` is the empty string. `export` writes them that way, so a sparse
+table reads back as it was. A row whose key cell is empty is refused, and so is
+one that leaves a required property empty. A property that a JSON import set to
+`null` is an empty cell too, and comes back from a CSV as absent.
+
+Many programs write `""` and nothing alike, as nothing. If your source means
+the empty string by that, put it in the file before the import.
+
 ### How a value gets its type
 
 A CSV cell is text. A JSON value has the type it is written with: a number
