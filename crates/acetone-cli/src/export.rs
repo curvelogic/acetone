@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use acetone_core::model::Value;
 use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
+use acetone_core::model::json::to_json;
 use acetone_core::model::records::NodeRecord;
 use acetone_core::model::schema::SchemaEntry;
 use anyhow::{Context, Result, bail};
@@ -532,8 +533,8 @@ pub(crate) fn render_table(table: &Table, format: Format) -> String {
     match format {
         Format::Csv => to_csv(table, false),
         Format::SpreadsheetCsv => to_csv(table, true),
-        Format::Json => to_json(table, false),
-        Format::Ndjson => to_json(table, true),
+        Format::Json => json_text(table, false),
+        Format::Ndjson => json_text(table, true),
     }
 }
 
@@ -604,7 +605,7 @@ fn to_csv(table: &Table, spreadsheet: bool) -> String {
 
 /// JSON text. Characters that would change how a terminal shows the text are
 /// written as `\uXXXX`, which a parser reads back as the same character.
-fn to_json(table: &Table, ndjson: bool) -> String {
+fn json_text(table: &Table, ndjson: bool) -> String {
     let objects: Vec<serde_json::Value> = table
         .rows
         .iter()
@@ -612,7 +613,7 @@ fn to_json(table: &Table, ndjson: bool) -> String {
             let map: serde_json::Map<String, serde_json::Value> = table
                 .columns
                 .iter()
-                .filter_map(|col| row.get(col).map(|v| (col.clone(), json_of(v))))
+                .filter_map(|col| row.get(col).map(|v| (col.clone(), to_json(v))))
                 .collect();
             serde_json::Value::Object(map)
         })
@@ -629,36 +630,15 @@ fn to_json(table: &Table, ndjson: bool) -> String {
     crate::json::escape_residual_controls(&text)
 }
 
-/// A CSV cell rendering of a scalar/list value (lists as JSON text). Bytes and
-/// temporal values render as strings, matching the query representation.
+/// A value as the text of a CSV cell. What has no text of its own is written
+/// as its JSON form, which a column of that declared type reads back.
 fn csv_cell(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(n) => n.to_string(),
         // With its fraction or exponent, so it never reads as an integer.
         Value::Float(f) => format!("{f:?}"),
         Value::String(s) => s.clone(),
-        Value::Bytes(b) => hex(b),
-        Value::List(_) => serde_json::to_string(&json_of(value)).unwrap_or_default(),
-        other => format!("{other:?}"),
-    }
-}
-
-/// A JSON rendering of a value (Bytes/temporal as strings; NaN as null).
-fn json_of(value: &Value) -> serde_json::Value {
-    use serde_json::Value as J;
-    match value {
-        Value::Null => J::Null,
-        Value::Bool(b) => J::Bool(*b),
-        Value::Int(n) => J::Number((*n).into()),
-        Value::Float(f) => serde_json::Number::from_f64(*f)
-            .map(J::Number)
-            .unwrap_or(J::Null),
-        Value::String(s) => J::String(s.clone()),
-        Value::Bytes(b) => J::String(hex(b)),
-        Value::List(items) => J::Array(items.iter().map(json_of).collect()),
-        other => J::String(format!("{other:?}")),
+        other => to_json(other).to_string(),
     }
 }
 
@@ -685,14 +665,6 @@ pub(crate) fn csv_field(text: &str) -> String {
     } else {
         text.to_owned()
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -857,7 +829,7 @@ mod tests {
             &[("cores", Value::Int(8)), ("up", Value::Bool(true))],
         )];
         let table = node_table(&nodes, &key_names(&schema()), "Host");
-        let nd = to_json(&table, true);
+        let nd = json_text(&table, true);
         let value: serde_json::Value = serde_json::from_str(nd.lines().next().unwrap()).unwrap();
         assert_eq!(value["cores"], serde_json::json!(8));
         assert_eq!(value["up"], serde_json::json!(true));

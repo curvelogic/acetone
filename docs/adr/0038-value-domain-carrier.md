@@ -4,6 +4,7 @@
 - Date: 2026-07-15
 - Deciders: Greg (chose the opaque-carrier option over native variants at the 0.2 design fork); agent under the Phase 7 mandate
 - Related: spec §4 (value domain); ADR-0029 (`acetone-2vr`/U2 — preserve deferred property types on write-back, which this supersedes); beads `acetone-vdc` (this work), `acetone-vf6` (library query entry point, which freezes the runtime `Value` API at 0.2)
+- Amended by: ADR-0105 (a query result written as JSON gives the value, not its string)
 
 ## Context
 

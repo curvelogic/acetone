@@ -14,8 +14,7 @@ use acetone_core::graph::import::{
     SourceExtractor, SourceField,
 };
 use acetone_core::model::Value;
-use acetone_core::model::coerce::parse_integer;
-use acetone_core::model::schema::PropertyType;
+use acetone_core::model::json::from_json;
 use anyhow::{Context, Result, bail};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -370,7 +369,7 @@ impl SourceExtractor for FileExtractor {
 
 /// Parse a JSON array of objects.
 ///
-/// Values are kept as text until [`json_value`] reads them, because a parsed
+/// Values are kept as text until [`from_json`] reads them, because a parsed
 /// `serde_json` number no longer says whether it was written as an integer.
 fn parse_json(bytes: &[u8]) -> Result<Vec<Row>, ImportError> {
     let rows: Vec<&RawValue> = serde_json::from_slice(bytes)
@@ -389,54 +388,11 @@ fn json_row(text: &str) -> Result<Row, String> {
         .map_err(|e| format!("expected a JSON object of plain values: {e}"))?;
     fields
         .into_iter()
-        .map(|(name, value)| match json_value(value.get()) {
+        .map(|(name, value)| match from_json(value.get()) {
             Ok(value) => Ok((name, value)),
             Err(e) => Err(format!("column {name:?}: {e}")),
         })
         .collect()
-}
-
-/// A JSON scalar, or a list of scalars, as an acetone [`Value`]. Nested
-/// objects are excluded from the v0.1 data model (spec §2). `text` is one
-/// whole JSON value.
-///
-/// A number written as an integer is an integer or an error; one written
-/// with a fraction or an exponent is a float (ADR-0101).
-fn json_value(text: &str) -> Result<Value, String> {
-    if text.starts_with('{') {
-        return Err("nested objects are not supported (spec §2)".into());
-    }
-    if text.starts_with('[') {
-        let items: Vec<&RawValue> = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        return items
-            .iter()
-            .map(|item| match item.get() {
-                nested if nested.starts_with(['[', '{']) => {
-                    Err("nested lists and objects are not supported (spec §2)".into())
-                }
-                scalar => json_value(scalar),
-            })
-            .collect::<Result<_, _>>()
-            .map(Value::List);
-    }
-    if let Some(integer) = parse_integer(text) {
-        return integer.map(Value::Int).map_err(|e| {
-            format!("{e} (quote it to import text, or write an exponent to import a float)")
-        });
-    }
-    // The parser has checked that this is a JSON number, and it never spells
-    // an infinity, so the float rule for text is the rule for this too.
-    if text.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
-        return PropertyType::Float
-            .coerce(Value::String(text.to_owned()))
-            .map_err(|e| e.to_string());
-    }
-    match serde_json::from_str(text).map_err(|e| e.to_string())? {
-        serde_json::Value::Null => Ok(Value::Null),
-        serde_json::Value::Bool(b) => Ok(Value::Bool(b)),
-        serde_json::Value::String(s) => Ok(Value::String(s)),
-        _ => Err("expected a plain value".into()),
-    }
 }
 
 /// Apply the mapping to one row.
@@ -737,7 +693,7 @@ mod tests {
             let float = f64::from_bits(bits);
             if float.is_finite() {
                 let text = serde_json::to_string(&float).expect("json");
-                assert_eq!(json_value(&text), Ok(Value::Float(float)), "{text}");
+                assert_eq!(from_json(&text), Ok(Value::Float(float)), "{text}");
             }
         }
     }

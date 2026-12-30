@@ -515,6 +515,9 @@ pub fn format_float(x: f64) -> String {
         }
     } else if x == x.trunc() && x.abs() < 1e15 {
         format!("{x:.1}")
+    } else if x == x.trunc() {
+        // With an exponent where that is shorter, never as an integer.
+        format!("{x:?}")
     } else {
         format!("{x}")
     }

@@ -1004,7 +1004,8 @@ $ acetone query 'CALL acetone.conflicts()'
 ## Output for scripts: JSON and CSV
 
 `--format json` emits one object per row — lists stay lists, which makes
-`jq` pipelines pleasant:
+`jq` pipelines pleasant. Dates, bytes and the like come as
+[objects with a `$type`](importing.md#values-json-has-no-form-for):
 
 ```console
 $ acetone query --format json 'MATCH (t:Team)-[:OWNS]->(s:Service) RETURN t.name, collect(s.name) AS services ORDER BY t.name'

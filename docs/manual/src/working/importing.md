@@ -75,9 +75,9 @@ A few rules shape everything below:
 
 Supported formats: `csv` (header row; every cell is **text**), `json`
 (an array of flat objects, values keeping their JSON types) and `ndjson`
-(one flat object per line). Nested JSON objects and nested lists are
-rejected — the v0.1 data model is flat property bags of scalars and lists
-of scalars.
+(one flat object per line). A property is a plain value or a list; a nested
+JSON object is rejected, unless it is one of the
+[values JSON has no form for](#values-json-has-no-form-for).
 
 ### How a value gets its type
 
@@ -93,7 +93,7 @@ integer. If the schema declares a type for the property (`declare-label
 | `int` | an integer, or text of one |
 | `float` | a float, an integer that a float holds exactly, or text of either |
 | `bool` | a boolean, or the text `true` or `false` |
-| any other | a value of that type |
+| any other | a value of that type, or the text of its JSON form |
 
 Nothing is rounded to make an integer fit. An integer outside the 64-bit
 range is refused, and so is one that a `float` property would round, because
@@ -103,6 +103,26 @@ exponent becomes the nearest float, as in any program, so
 `9007199254740993.0` and `9007199254740992.0` are one value: write a large key
 as an integer or as text. To import such a number as text, quote
 it in the JSON, or declare the property a string for a CSV.
+
+### Values JSON has no form for
+
+Everything acetone writes as JSON (`export`, `query --format json`, `--json`,
+`report` and the daemon) gives a value one form, and import reads it back as the
+same value. Most are plain JSON. A float always has a fraction or an exponent,
+so `8.0` is a float and `8` an integer. The rest are objects with a `$type`:
+
+| value | JSON |
+|---|---|
+| bytes | `{"$type": "bytes", "hex": "00ff"}` |
+| date | `{"$type": "date", "days": 20000}` (since 1970-01-01) |
+| time | `{"$type": "time", "nanos": 1}` (since midnight) |
+| datetime | `{"$type": "datetime", "epoch_nanos": 1, "offset_minutes": 60}` |
+| duration | `{"$type": "duration", "months": 1, "days": 2, "nanos": 3}` |
+| a float that is no number | `{"$type": "float", "value": "NaN"}`, or `"Infinity"` or `"-Infinity"` |
+
+`export --format csv` writes the bytes, date, time, datetime, duration and list
+values as the text of the same JSON. Declare the property's type to read them
+back; without one the cell is text.
 
 ## Nodes from CSV
 

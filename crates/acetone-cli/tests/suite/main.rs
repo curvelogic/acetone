@@ -10,6 +10,7 @@ mod coercion;
 mod export;
 mod import;
 mod index;
+mod json_values;
 mod parallel_edges;
 mod params;
 mod property_types;

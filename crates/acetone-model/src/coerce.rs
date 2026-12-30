@@ -10,11 +10,11 @@
 //! | `int` | an integer; text of an integer |
 //! | `float` | a float; an integer a float holds exactly; text of either |
 //! | `bool` | a boolean; the text `true` or `false` |
-//! | any other | a value of that type |
+//! | any other | a value of that type; the text of its JSON form ([`crate::json`]) |
 //!
 //! Null passes for every type: whether a value must be there is the key's
-//! and `REQUIRE`'s business. Spaces round the text of an `int`, `float` or
-//! `bool` are ignored. An integer that its type cannot hold exactly is
+//! and `REQUIRE`'s business. Spaces round text are ignored, except
+//! for a `string`. An integer that its type cannot hold exactly is
 //! refused, because rounding would give two different keys the same value. A
 //! number written with a fraction or an exponent asks for a float, and is the
 //! float nearest to it.
@@ -58,7 +58,7 @@ pub enum CoercionError {
 const SHOWN: usize = 60;
 
 /// `text`, cut to a length that suits a message.
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     match text.char_indices().nth(SHOWN) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_owned(),
@@ -134,6 +134,10 @@ impl PropertyType {
                 _ => return Err(bad_text(&s)),
             },
             (_, value) if self.matches(&value) => value,
+            (_, Value::String(s)) => match crate::json::from_json(&s) {
+                Ok(value) if value != Value::Null && self.matches(&value) => value,
+                _ => return Err(bad_text(&s)),
+            },
             (_, value) => {
                 return Err(CoercionError::Kind {
                     from: PropertyType::of(&value).map_or("null", PropertyType::as_str),
@@ -294,8 +298,11 @@ mod tests {
         coerce_err(Value::String("maybe".into()), PropertyType::Bool);
         // A number where a string is declared is a mismatch, not a stringify.
         coerce_err(Value::Int(3), PropertyType::String);
-        // Temporal/bytes targets accept only an already-correct value in v0.1.
+        // The other types take their JSON form, not another spelling.
         coerce_err(Value::String("2020-01-01".into()), PropertyType::Date);
+        for text in ["null", "[1]", r#"{"$type":"time","nanos":1}"#] {
+            coerce_err(Value::String(text.into()), PropertyType::Date);
+        }
     }
 
     #[test]
