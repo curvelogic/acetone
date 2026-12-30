@@ -1,6 +1,6 @@
 # ADR-0114: Plumbing arguments are literals
 
-*Status: accepted (Phase 14, `acetone-rrbj.6`) · Date: 2026-12-30 · Amends: ADR-0101*
+*Status: accepted (Phase 14, `acetone-rrbj.6`) · Date: 2026-12-30 · Amends: ADR-0101 · See also: ADR-0116*
 
 ## Context
 
@@ -26,16 +26,21 @@ bare word.
    is how every command already shows a key. A wrong number of values is an
    error that names the key's properties.
 4. **A key names the node that has it exactly as written**, if the workspace
-   has one, and otherwise the node its declared types make of it. `blame`, if
-   the workspace has neither, asks history in the same order. So where a query
-   stored the integer 8 under a `float` key beside 8.0, each can be named;
-   before, `8` reached only 8.0.
+   has one, and otherwise the node its declared types make of it. In a `float`
+   property either number then finds the other, in a key of several properties
+   too (ADR-0116, whose limit on whole numbers in float columns holds here).
+   `blame`, if the workspace has none of these, asks history in the same order.
+   So where an earlier version left the integer 8 beside 8.0, each can be
+   named; before, `8` reached only 8.0. This is the order in which ADR-0116's
+   writes look for a stored node. A new node, and the new key of a `rekey`, has
+   the key its declared types make.
 5. **A null `--prop` is left out**, as in Cypher and as an empty CSV cell is
    (ADR-0109).
 6. **`acetone.blame` uses the type of the value it is given**, and takes a list
-   for a key of several properties. It does not look at declared types, because
-   a query's value has one: `acetone.blame('P', 8)` is the node whose key is
-   the integer.
+   for a key of several properties. A query's value has a type, so a declared
+   one does not convert it, except that either number names a node under a
+   `float` property, as in point 4. A node that is there but has no commit yet
+   has no history, even if one with the other number had.
 
 ## Consequences
 

@@ -1,6 +1,6 @@
 # ADR-0101: One coercion table for values from outside
 
-*Status: accepted (Phase 14, `acetone-rrbj.1`) · Date: 2026-12-29 · Amends: ADR-0021, ADR-0066 · Amended by: ADR-0105 (text for the other types), ADR-0114 (plumbing arguments are literals)*
+*Status: accepted (Phase 14, `acetone-rrbj.1`) · Date: 2026-12-29 · Amends: ADR-0021, ADR-0066 · Amended by: ADR-0105 (text for the other types), ADR-0114 (plumbing arguments are literals), ADR-0116 (queries store the float too)*
 
 ## Context
 
@@ -48,8 +48,8 @@ All three rounded, or could: an integer above 2^53 in a `float` column, and
    `SourceExtractor` gains `position` and `column` for this, both with
    defaults, so an extractor written before still compiles.
 
-A `float` property admits a stored integer (ADR-0066), and a query stores one
-as it is. A plumbing key for such a label therefore names the node with the
+A `float` property admits a stored integer (ADR-0066), and before ADR-0116 a
+query stored one as it was. A plumbing key for such a label therefore names the node with the
 integer key where that is the one that exists, or for `blame` existed. That
 holds too for an integer that no float holds, which a query or an earlier
 version's `put-node` can have stored there; `put-node` now refuses to add a

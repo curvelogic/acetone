@@ -30,6 +30,7 @@ pub mod conflicts;
 pub mod constraints;
 pub mod diff;
 pub mod error;
+mod floats;
 pub mod fsck;
 pub mod import;
 pub mod index;
@@ -42,7 +43,7 @@ pub mod projection;
 pub mod refns;
 pub mod repo;
 
-pub use error::GraphError;
+pub use error::{DirectoryContents, GraphError};
 pub use fsck::{Finding, FindingKind, FsckReport, MapId, Origin, Severity, check as fsck};
 pub use import::{
     EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,

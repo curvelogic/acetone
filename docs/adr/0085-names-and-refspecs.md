@@ -1,7 +1,9 @@
 # ADR-0085: What a refspec means, and which names a ref may take
 
 *Status: accepted — agent decision within Phase 14 (ADR-0084) ·
-Date: 2026-12-29*
+Date: 2026-12-29 · Amended by
+[ADR-0119](0119-short-hashes-and-unmerged-branches.md): hex digits that name no
+tag or branch may be a short hash*
 
 ## Context
 

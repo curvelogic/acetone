@@ -46,7 +46,7 @@ fn build_rich_schema(dir: &Path, repo: &Path) {
     let doc = r#"{
         "labels": [{"name": "Note", "surrogate": true, "types": {"text": "string"}}],
         "relationship_types": [
-            {"name": "CALLED", "discriminator": "at", "types": {"at": "int"}, "required": ["at"]}
+            {"name": "CALLED", "discriminator": "at", "types": {"at": "int"}}
         ]
     }"#;
     let doc_path = dir.join("surrogate.json");

@@ -10,6 +10,53 @@ use acetone_store::{Hash, StoreError};
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// What [`Repository::init`](crate::repo::Repository::init) found in a
+/// directory it was to put a new repository in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DirectoryContents {
+    /// A repository that holds an acetone graph.
+    AcetoneRepository,
+    /// A git repository with no acetone graph.
+    GitRepository,
+    /// Anything else.
+    Files,
+}
+
+impl std::fmt::Display for DirectoryContents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DirectoryContents::AcetoneRepository => "it already holds an acetone graph",
+            DirectoryContents::GitRepository => {
+                "it already holds a git repository — `acetone init --co-tenant <name>` adds a \
+                 graph to that one"
+            }
+            DirectoryContents::Files => {
+                "the directory is not empty — `acetone init <directory>` takes a new or empty one"
+            }
+        })
+    }
+}
+
+/// The most commits [`GraphError::AmbiguousHash`] lists.
+const MAX_LISTED_COMMITS: usize = 5;
+
+fn ambiguous_hash_message(prefix: &str, commits: &[Hash]) -> String {
+    let mut listed: Vec<String> = commits
+        .iter()
+        .take(MAX_LISTED_COMMITS)
+        .map(Hash::to_hex)
+        .collect();
+    if let Some(more @ 1..) = commits.len().checked_sub(MAX_LISTED_COMMITS) {
+        listed.push(format!("{more} more"));
+    }
+    format!(
+        "{prefix:?} begins the hash of {} commits — give more of it: {}",
+        commits.len(),
+        listed.join(", ")
+    )
+}
+
 /// Errors from repository operations.
 ///
 /// **Non-exhaustive.** New variants are added as the repository layer grows
@@ -162,6 +209,21 @@ pub enum GraphError {
         /// The branch's full ref path.
         branch: String,
     },
+    /// A short hash begins more than one commit's.
+    #[error("{}", ambiguous_hash_message(prefix, commits))]
+    AmbiguousHash {
+        /// The digits given.
+        prefix: String,
+        /// The commits they begin, in hash order.
+        commits: Vec<Hash>,
+    },
+    /// [`Repository::init`](crate::repo::Repository::init) was given a
+    /// directory that already holds something.
+    #[error("{found}")]
+    DirectoryNotEmpty {
+        /// What it holds.
+        found: DirectoryContents,
+    },
     /// A new branch or tag was given a name that a refspec already reads as
     /// something else (ADR-0085).
     #[error("a {kind} cannot be named {name:?}: {reason}")]
@@ -213,10 +275,11 @@ pub enum GraphError {
          to record one deliberately"
     )]
     NothingToCommit,
-    /// The workspace is mid-merge (`conflicts` map present); this
-    /// operation is not available until the merge completes (Phase 4
-    /// delivers merge completion).
-    #[error("workspace is in a merge; resolve and complete it first")]
+    /// A merge is in progress, and this operation is not available until it
+    /// is completed or aborted.
+    #[error(
+        "a merge is in progress; resolve and `commit` it, or drop it with `merge --abort`, first"
+    )]
     MergeInProgress,
     /// A workspace discard was asked for while a merge is in progress
     /// (acetone-omk). Discarding would drop the partial merge but leave
@@ -261,6 +324,19 @@ pub enum GraphError {
     BranchCheckedOut {
         /// Branch name.
         name: String,
+    },
+    /// The branch has commits that no other branch or tag of the graph
+    /// reaches, so deleting it would leave them to be collected
+    /// ([`Repository::delete_merged_branch`](crate::repo::Repository::delete_merged_branch)).
+    #[error(
+        "branch {name:?} has commits that no other branch or tag reaches, the last of them \
+         {tip} — merge or tag them first, or delete it anyway with `--force`"
+    )]
+    BranchNotMerged {
+        /// Branch name.
+        name: String,
+        /// The commit the branch points at.
+        tip: Hash,
     },
     /// Another worktree has the branch checked out, so this one may neither
     /// check it out nor delete it (ADR-0089).
@@ -548,6 +624,33 @@ pub enum GraphError {
         declared: &'static str,
         /// The written value's type name.
         actual: &'static str,
+    },
+    /// A declaration gives a relationship type a required property, which
+    /// nothing enforces (ADR-0121).
+    #[error(
+        "cannot declare relationship type {name:?} with required properties {properties:?}: \
+         acetone does not enforce them on relationships. Leave them out (in a schema \
+         document, leave out \"required\")"
+    )]
+    RequiredOnRelType {
+        /// The relationship type.
+        name: String,
+        /// The properties it was to require.
+        properties: Vec<String>,
+    },
+    /// An integer was written to a property declared `float`, and no float
+    /// equals it (ADR-0116).
+    #[error(
+        "cannot write {place}: property {property:?} is declared float, and {reason}. Write a \
+         float, or declare the property int"
+    )]
+    InexactFloat {
+        /// The node or relationship, rendered and escaped for display.
+        place: String,
+        /// The property declared `float`.
+        property: String,
+        /// Which integer, and why it is refused.
+        reason: acetone_model::coerce::CoercionError,
     },
     /// A history rewrite (`acetone migrate`) hit an internal inconsistency
     /// (a cycle in the commit graph, or a reachable commit that vanished), or

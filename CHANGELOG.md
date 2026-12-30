@@ -62,6 +62,33 @@ fine.)
   import of a source with nulls may make one commit that only drops them.
   Format impact: none.
 
+- **Breaking: a relationship type cannot be declared with a required property**
+  (acetone-7qw.23, ADR-0121). Nothing ever enforced one. `schema apply`, the
+  daemon's `schema-apply`, an import of a whole-graph export and the library's
+  `put_schema` now refuse it. A schema that already has one still reads, and
+  `acetone schema` marks it as not enforced. **What to do:** take `required`
+  out of the relationship types of your schema documents, and out of the
+  manifest of an export you want to import. Library: new
+  `GraphError::RequiredOnRelType` and `constraints::check_rel_type_def`.
+  Format impact: none.
+
+- **Breaking: a `float` property stores floats, and `1` equals `1.0` under
+  `UNIQUE`** (acetone-3r0z.1, acetone-3r0z.2, ADR-0116). A query or a library
+  call that wrote `1` to a property, key or discriminator declared `float`
+  stored the integer, so `CREATE (:N {id: 1})` and `CREATE (:N {id: 1.0})` made
+  two nodes. They now name one, and an integer that no float equals is refused. If one is
+  already in such a property, its node or relationship cannot be changed until
+  the property has another value or is declared `int`.
+  `UNIQUE` takes `1` and `1.0` for one value, whatever type is declared, as
+  `DISTINCT` does. `acetone.blame` finds a float key by either number, and takes
+  a float. **What to do:** run `fsck`. It lists integers stored in float
+  properties, which are still found by either number, and values that now
+  collide. The manual gives the
+  [repair](docs/manual/src/working/schema-and-indexes.md#integers-in-a-float-property).
+  Library: new `PropertyType::stored_form`, `coerce::equal_number`,
+  `keys::equality_key`, `Snapshot::stored_node_keys` and
+  `GraphError::InexactFloat`. Format impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that
@@ -145,6 +172,29 @@ fine.)
   `busy` can now answer a request too. **What to do:** collect a slow
   source before importing it over the socket, and retry on `busy`.
 
+- **An error from a `query` on the daemon means that nothing was saved**
+  (ADR-0117). A write that returned a row too large for one frame was saved and
+  then answered with an error; it is now refused before it is saved. For the
+  same reason a request's `id` may take at most 1 KiB, and a merge that stops on
+  more conflicts than one frame can list is answered with a `report` error,
+  where the connection just closed. An advisory over 1 MiB is cut short: one
+  too long for a frame closed the connection too, even after a write was saved.
+  **What to do:** return less from a write,
+  such as the key alone. Library: `Session::run_checked` lets a caller refuse a
+  write's result before it is saved. **Breaking (library):** `QueryError` gains
+  `Refused`.
+
+- **A daemon with idle clients stops at once on SIGTERM.** It waited for each
+  one, up to 30 seconds. A request in progress is still finished. A connection
+  with none in progress is no longer served a last one after the signal.
+
+- **`acetone --graph <NAME> serve` serves the graph it names**, and fails if
+  there is none. The flag was ignored, so a repository with several graphs could
+  not be served at all.
+
+- **The example Python client covers every verb** and sends a document in pieces
+  of 64 KiB, so one larger than a frame works.
+
 - **`serve --socket` refuses a path that holds anything but a socket**, and
   leaves it as it is.
 
@@ -211,13 +261,15 @@ fine.)
   strings. Keys and `--prop` values are now Cypher literals, as `--param`'s
   are, in `put-node`, `get-node`, `put-edge` (`--disc` too), `rekey` and
   `blame`. A list names a node with a key of several properties, which these
-  commands could not reach: `get-node Port '["web1", 8080]'`. `CALL acetone.blame` also takes a
-  list, and a key of any type, and uses the key's own type: `'7'` used to find
-  the node 7 and never the node '7'. **What to do:** put text in quotes,
+  commands could not reach: `get-node Port '["web1", 8080]'`. `CALL
+  acetone.blame` also takes a list, and a key of any type, and uses the key's
+  own type: `'7'` used to find the node 7 and never the node '7'. Where an
+  earlier version left both 8 and 8.0 under a `float` key, each is found as it
+  is written. **What to do:** put text in quotes,
   `get-node Host '"web1"'` and not `get-node Host web1`, which is refused; pass
   `acetone.blame` a number, not text, for a number key; and to store `true`,
   `null` or a decimal number as text, quote it, since these now have their own
-  type.
+  type. Library: new `Snapshot::node_key_spellings`.
 
 - **A match starts from its cheapest node, and lookups take values from
   earlier rows** (ADR-0100). `(a)-[:R]->(b:N {id: 5})` now costs the same as
@@ -280,6 +332,17 @@ fine.)
   3 ms. Without an `ORDER BY`, a node that bears the label as a secondary one
   now comes after the others. Library: new `Snapshot::nodes_bearing`,
   `Snapshot::nodes_of_label` and `NodeRecord::decode_secondary_labels`.
+
+- **Looking up a key that no node has no longer scans the label** (ADR-0120,
+  acetone-yljb.7). On 200,000 nodes one such lookup took 0.52 s and now takes
+  0.15 s, and 20 in one query took 2.1 s and now take the same 0.15 s; 200
+  passed the scan limit. A `MERGE` of a new key gains too. Library:
+  `GraphSource::nodes_by_key` may give an empty `Some`, for a key that no node
+  has; new `GraphSource::has_key`, with a default.
+
+- **`AT` no longer misses rows where a label's key has since changed**
+  (ADR-0120). It looked up values of today's key property among the older
+  version's keys.
 
 - **A statement that writes to a label with an unindexed `UNIQUE` property
   scans that label once**, not the whole graph for each node it writes
@@ -400,6 +463,32 @@ fine.)
   shell that reads a script from a pipe or a file still runs all of it, but now
   exits 1 at the end if a statement failed. **What to do:** test for not 0, or
   for the new code, where a script tests for 1.
+
+- **Breaking: `branch --delete` keeps commits that nothing else reaches**
+  (ADR-0119, acetone-rrbj.7). It refuses a branch if no other branch or tag
+  reaches its last commit. **What to do:** add `--force` to delete it anyway.
+  The daemon's `branch` verb and the library's `delete_branch` have not changed;
+  the library's new `delete_merged_branch` makes the check.
+
+- **A merge in progress is no longer mistaken for a clean workspace**
+  (ADR-0119, acetone-rrbj.7). With every conflict settled by `resolve
+  --all-ours`, `checkout`, `merge` and `import` went ahead: another `merge`
+  dropped the one in progress, an import's commit became its merge commit, and
+  after a `checkout` the next commit on that branch did. All three now refuse
+  until the merge is committed or aborted. During any merge they say so, where
+  they said to commit first, and the daemon answers `merge-in-progress` instead
+  of `dirty-workspace`.
+
+- **A commit's hash can be shortened** (ADR-0119, acetone-rrbj.7) wherever a
+  commit is asked for, to four or more digits that begin no other commit's. A
+  branch or tag of that name comes first, so scripts should keep full hashes.
+
+- **Clearer refusals** (acetone-rrbj.7). An empty commit message is called
+  empty, not corrupt. `init` in a directory that is not empty says what is
+  there, and names `--co-tenant` for a git repository. `fsck` with a `--graph`
+  that a standalone repository does not have is refused; it used to check the
+  repository and say "clean". Library: `GraphError::DirectoryNotEmpty` and
+  `StoreError::EmptyMessage`.
 
 - **The commands that write take `--json`** (ADR-0118, acetone-rrbj.7):
   `commit`, `checkout`, `discard`, `merge`, `resolve`, `reindex`, `fsck`, `gc`,

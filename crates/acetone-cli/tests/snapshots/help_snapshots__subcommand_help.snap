@@ -82,7 +82,7 @@ Options:
           Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
       --oneline
-          One line per commit: the full hash and the subject, without trailers or (under `--all`) merge parents. The full hash is kept so each line's first field works as a refspec
+          One line per commit: the full hash and the subject, without trailers or (under `--all`) merge parents. The hash is in full because a shorter one can come to begin a second commit's too
 
       --json
           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
@@ -100,8 +100,9 @@ Arguments:
   [REFSPEC]  Where the new branch starts: a branch or tag short name, full ref name or commit hash, optionally with git ancestry suffixes (`main~1`, `HEAD^`) (default: the current head commit). The new branch is not checked out
 
 Options:
-  -d, --delete <NAME>  Delete branch NAME instead. Only the ref goes at once: commits that nothing else reaches can still be read by hash until `acetone gc` deletes them, 14 days or more after a gc first finds them unreachable. Refuses a branch that this or another worktree has checked out
+  -d, --delete <NAME>  Delete branch NAME instead. Only the ref goes at once: commits that nothing else reaches can still be read by hash until `acetone gc` deletes them, 14 days or more after a gc first finds them unreachable. Refuses a branch with such commits unless `--force` is given, and one that this or another worktree has checked out
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --force          With `--delete`, delete the branch even if that leaves commits that no other branch or tag reaches
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
       --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
   -h, --help           Print help

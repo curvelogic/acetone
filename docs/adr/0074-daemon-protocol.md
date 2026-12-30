@@ -5,7 +5,8 @@ security-model principles were discussed with Greg in-session 2026-08-06
 and are recorded on `acetone-pz0k`; flagged for Phase 11 boundary review)
 · Date: 2026-08-06 · Bead: acetone-pz0k ·
 Amended by: ADR-0105 (the JSON form of values in rows), ADR-0108 (memory
-per query), ADR-0113 (what a request may say)*
+per query), ADR-0113 (what a request may say), ADR-0117 (a write that cannot
+be answered; the drain)*
 
 ## Context
 

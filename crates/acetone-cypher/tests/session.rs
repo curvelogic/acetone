@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use acetone_cypher::exec::QueryLimits;
 use acetone_cypher::exec::value::Value as RtValue;
+use acetone_cypher::exec::{QueryLimits, QueryResult};
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
@@ -552,16 +552,18 @@ fn stored_unique_collision_parity_with_and_without_index() {
             err.to_string().contains("ip"),
             "with_index={with_index}: {err}"
         );
-        // Type-exact uniqueness: Int(1) and Float(1.0) do not collide
-        // (mirrors the ModelValue equality the scan used).
-        session
-            .run("CREATE (:Service {name: 'c', ip: 1})")
-            .expect("int");
-        session
-            .run("CREATE (:Service {name: 'd', ip: 1.0})")
-            .unwrap_or_else(|e| {
-                panic!("cross-type is not a UNIQUE collision (with_index={with_index}): {e}")
-            });
+        // 1 and 1.0 are one value, in a list too (ADR-0116).
+        for (stored, given) in [("1", "1.0"), ("2.0", "2"), ("[3, 4]", "[3.0, 4]")] {
+            let create = |name: &str, ip| {
+                session.run(&format!("CREATE (:Service {{name: '{name}', ip: {ip}}})"))
+            };
+            create(&format!("has {given}"), stored).expect("the first");
+            let err = create("d", given).expect_err("the same value");
+            assert!(
+                err.to_string().contains("UNIQUE"),
+                "with_index={with_index}: {err}"
+            );
+        }
     }
 }
 
@@ -873,4 +875,39 @@ fn undeclared_shape_property_carries_an_advisory() {
         Outcome::Read(_) => panic!("SET is a write"),
     };
     assert!(result.advisories.is_empty(), "{:?}", result.advisories);
+}
+
+/// The caller's check sees a write's whole result before it is saved, and can
+/// stop it. A read is not checked.
+#[test]
+fn a_write_whose_result_is_refused_is_not_saved() {
+    let (_dir, repo) = repo();
+    seed(&repo);
+    let session = Session::new(&repo).autodeclare(true);
+    let run = |cypher: &str, check: &dyn Fn(&QueryResult) -> Result<(), String>| {
+        session.run_checked(cypher, &BTreeMap::new(), &QueryLimits::default(), check)
+    };
+    let write = "MATCH (h:Host {id: 1}) CREATE (h)-[:NEAR]->(o:Host {id: 2}) RETURN o.id";
+    let manifest = || repo.workspace_manifest().expect("manifest");
+    let before = manifest();
+    let seen = std::cell::RefCell::new(None);
+    let err = run(write, &|result| {
+        *seen.borrow_mut() = Some(result.clone());
+        Err("cannot be sent".into())
+    })
+    .expect_err("refused");
+    assert!(matches!(err, QueryError::Refused(_)), "{err:?}");
+    assert_eq!(err.render(write), "cannot be sent");
+    assert_eq!(manifest(), before);
+
+    let saved = run(write, &|_| Ok(())).expect("saved");
+    assert!(saved.is_write());
+    let seen = seen.into_inner().expect("a result");
+    assert_eq!(seen.rows.len(), saved.result().rows.len());
+    assert_eq!(seen.advisories, saved.result().advisories);
+    assert_eq!(seen.advisories.len(), 1, "{:?}", seen.advisories);
+    assert_eq!(seen.stats.nodes_created, 1);
+
+    let read = run("MATCH (h:Host) RETURN h.id", &|_| Err("a read".into()));
+    assert_eq!(read.expect("a read").result().rows.len(), 2);
 }

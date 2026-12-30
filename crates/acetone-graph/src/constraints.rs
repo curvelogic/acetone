@@ -12,8 +12,8 @@
 //! - **declared types**: a property's value matches the type its label
 //!   declares (ADR-0066), reading a key property's value from the key tuple
 //!   and everything else from the record;
-//! - **UNIQUE**: two distinct nodes of the same label sharing a canonical
-//!   value encoding for a UNIQUE property collide. Node identity is the
+//! - **UNIQUE**: two distinct nodes of the same label holding equal values of
+//!   a UNIQUE property collide, where `1` equals `1.0` ([`equality_key`]). Node identity is the
 //!   encoded node key, so re-asserting the same node with the same value is
 //!   never a self-collision.
 //!
@@ -33,9 +33,9 @@ use std::fmt;
 use acetone_model::Value;
 use acetone_model::display::{format_label, format_node_key, format_value};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::records::{EdgeRecord, NodeRecord, RecordEncodeError};
+use acetone_model::keys::equality_key;
+use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef};
-use acetone_model::values::encode_value;
 
 use crate::error::GraphError;
 use crate::repo::Snapshot;
@@ -344,8 +344,8 @@ pub fn check_nodes(
         }
     }
 
-    // UNIQUE: group by (label, property, canonical value encoding) — the
-    // same equality the merge validator uses — over the whole final state.
+    // UNIQUE: group by (label, property, equality key) — the same equality
+    // the merge validator uses — over the whole final state.
     #[allow(clippy::type_complexity)]
     let mut groups: BTreeMap<(String, String, Vec<u8>), (Value, Vec<(Vec<u8>, NodeKey)>)> =
         BTreeMap::new();
@@ -354,10 +354,11 @@ pub fn check_nodes(
             continue;
         };
         for property in def.unique() {
-            if let Some(value) = held(record.properties(), property) {
-                let value_enc = encode_value(value).map_err(RecordEncodeError::from)?;
+            if let Some(value) = held(record.properties(), property)
+                && let Some(same) = equality_key(value)
+            {
                 groups
-                    .entry((key.label().to_owned(), property.clone(), value_enc))
+                    .entry((key.label().to_owned(), property.clone(), same))
                     .or_insert_with(|| (value.clone(), Vec::new()))
                     .1
                     .push((encoded.clone(), key.clone()));
@@ -377,6 +378,18 @@ pub fn check_nodes(
     }
 
     Ok(violations)
+}
+
+/// Refuse to declare relationship type `name` as `def` if it has a required
+/// property: nothing enforces one on a relationship (ADR-0121).
+pub fn check_rel_type_def(name: &str, def: &RelTypeDef) -> Result<(), GraphError> {
+    if def.exists().is_empty() {
+        return Ok(());
+    }
+    Err(GraphError::RequiredOnRelType {
+        name: name.to_owned(),
+        properties: def.exists().to_vec(),
+    })
 }
 
 /// Check a single would-be node upsert against `snapshot`'s schema and
@@ -432,9 +445,10 @@ pub fn check_upsert(
     #[allow(clippy::type_complexity)]
     let mut wanted: BTreeMap<(String, Vec<u8>), Vec<(Vec<u8>, NodeKey, Value)>> = BTreeMap::new();
     for property in def.unique() {
-        if let Some(value) = held(record.properties(), property) {
-            let enc = encode_value(value).map_err(RecordEncodeError::from)?;
-            wanted.insert((property.clone(), enc), Vec::new());
+        if let Some(value) = held(record.properties(), property)
+            && let Some(same) = equality_key(value)
+        {
+            wanted.insert((property.clone(), same), Vec::new());
         }
     }
     if !wanted.is_empty() {
@@ -449,11 +463,11 @@ pub fn check_upsert(
             }
             let other = NodeRecord::decode(&vbytes)?;
             let mut other_key = None;
-            for ((property, enc), members) in wanted.iter_mut() {
+            for ((property, same), members) in wanted.iter_mut() {
                 let Some(value) = other.properties().get(property) else {
                     continue;
                 };
-                if encode_value(value).map_err(RecordEncodeError::from)? != *enc {
+                if equality_key(value).as_ref() != Some(same) {
                     continue;
                 }
                 let decoded = match &other_key {
@@ -554,10 +568,11 @@ pub fn check_label(
         let record = NodeRecord::decode(&vbytes)?;
         node_violations(&key, &record, def, &mut violations);
         for property in def.unique() {
-            if let Some(value) = held(record.properties(), property) {
-                let enc = encode_value(value).map_err(RecordEncodeError::from)?;
+            if let Some(value) = held(record.properties(), property)
+                && let Some(same) = equality_key(value)
+            {
                 groups
-                    .entry((property.clone(), enc))
+                    .entry((property.clone(), same))
                     .or_insert_with(|| (value.clone(), Vec::new()))
                     .1
                     .push(key.clone());

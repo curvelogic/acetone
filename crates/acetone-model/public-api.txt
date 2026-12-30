@@ -59,6 +59,7 @@ pub fn acetone_model::coerce::CoercionError::from(T) -> T
 impl<T> gix_error::exn::ext::ErrorExt for acetone_model::coerce::CoercionError where T: core::error::Error + core::marker::Send + core::marker::Sync + 'static
 impl<T> typenum::type_operators::Same for acetone_model::coerce::CoercionError
 pub type acetone_model::coerce::CoercionError::Output = T
+pub fn acetone_model::coerce::equal_number(&acetone_model::Value) -> core::option::Option<acetone_model::Value>
 pub fn acetone_model::coerce::parse_integer(&str) -> core::option::Option<core::result::Result<i64, acetone_model::coerce::CoercionError>>
 pub mod acetone_model::display
 pub fn acetone_model::display::format_edge_key(&acetone_model::graph_keys::EdgeKey) -> alloc::string::String
@@ -463,6 +464,7 @@ pub const acetone_model::keys::MAX_DEPTH: usize
 pub fn acetone_model::keys::decode_key(&[u8]) -> core::result::Result<alloc::vec::Vec<acetone_model::Value>, acetone_model::keys::KeyDecodeError>
 pub fn acetone_model::keys::encode_key(&[acetone_model::Value]) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::keys::KeyEncodeError>
 pub fn acetone_model::keys::encode_key_into(&mut alloc::vec::Vec<u8>, &[acetone_model::Value]) -> core::result::Result<(), acetone_model::keys::KeyEncodeError>
+pub fn acetone_model::keys::equality_key(&acetone_model::Value) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn acetone_model::keys::key_cmp(&[acetone_model::Value], &[acetone_model::Value]) -> core::cmp::Ordering
 pub mod acetone_model::manifest
 pub enum acetone_model::manifest::ManifestDecodeError
@@ -854,6 +856,8 @@ pub fn acetone_model::schema::PropertyType::of(&acetone_model::Value) -> core::o
 pub fn acetone_model::schema::PropertyType::parse(&str) -> core::result::Result<Self, acetone_model::schema::SchemaError>
 impl acetone_model::schema::PropertyType
 pub fn acetone_model::schema::PropertyType::coerce(self, acetone_model::Value) -> core::result::Result<acetone_model::Value, acetone_model::coerce::CoercionError>
+impl acetone_model::schema::PropertyType
+pub fn acetone_model::schema::PropertyType::stored_form(self, acetone_model::Value) -> core::result::Result<acetone_model::Value, acetone_model::coerce::CoercionError>
 impl core::clone::Clone for acetone_model::schema::PropertyType
 pub fn acetone_model::schema::PropertyType::clone(&self) -> acetone_model::schema::PropertyType
 impl core::cmp::Eq for acetone_model::schema::PropertyType

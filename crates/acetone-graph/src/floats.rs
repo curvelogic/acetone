@@ -1,0 +1,416 @@
+//! Integers where the schema declares a float (ADR-0116).
+//!
+//! A write stores the float. Versions before that ADR stored the integer as it
+//! came, so a graph may hold one still, in a property or in a key. A write that
+//! names such a node or relationship by either number reaches the one stored,
+//! and does not make a second beside it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use acetone_model::Value;
+use acetone_model::coerce::{CoercionError, equal_number};
+use acetone_model::display::{format_edge_key, format_node_key};
+use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::records::{EdgeRecord, NodeRecord};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_prolly::BatchOp;
+
+use crate::error::GraphError;
+
+type Types = BTreeMap<String, PropertyType>;
+
+/// How many of a key's columns are tried as either number at once. A key with
+/// more whole numbers in float columns is looked for as it is written, as all
+/// floats, and as all integers.
+const MIXED_COLUMNS: usize = 4;
+
+/// `value` as `property` stores it.
+fn stored_form(types: &Types, property: &str, value: Value) -> Result<Value, CoercionError> {
+    match types.get(property) {
+        Some(declared) => declared.stored_form(value),
+        None => Ok(value),
+    }
+}
+
+fn is_float(types: &Types, property: &str) -> bool {
+    types.get(property) == Some(&PropertyType::Float)
+}
+
+/// The key values that name what `key` names, `key` itself first. They differ
+/// from it only in being the integer or the float equal to it, in columns
+/// declared `float`.
+pub(crate) fn spellings(names: &[String], types: &Types, key: &[Value]) -> Vec<Vec<Value>> {
+    let others: Vec<(usize, Value)> = names
+        .iter()
+        .zip(key)
+        .enumerate()
+        .filter(|(_, (name, _))| is_float(types, name))
+        .filter_map(|(at, (_, value))| Some((at, equal_number(value)?)))
+        .collect();
+    let mut all = vec![key.to_vec()];
+    if others.len() <= MIXED_COLUMNS {
+        for (at, other) in others {
+            for i in 0..all.len() {
+                let mut next = all[i].clone();
+                next[at] = other.clone();
+                all.push(next);
+            }
+        }
+    } else {
+        for integers in [false, true] {
+            let mut next = key.to_vec();
+            for (at, other) in &others {
+                if matches!(other, Value::Int(_)) == integers {
+                    next[*at] = other.clone();
+                }
+            }
+            all.push(next);
+        }
+    }
+    all
+}
+
+/// The encoded keys of the nodes that `key` may name, its own first.
+pub(crate) fn node_spellings(key: &NodeKey, def: &LabelDef) -> Result<Vec<NodeKey>, GraphError> {
+    spellings(def.key(), def.types(), key.key())
+        .into_iter()
+        .map(|values| Ok(NodeKey::new(key.label(), values)?))
+        .collect()
+}
+
+/// `key` as a new node has it: with floats in its float columns.
+pub(crate) fn new_node_key(key: &NodeKey, def: &LabelDef) -> Result<NodeKey, GraphError> {
+    let mut values = key.key().to_vec();
+    for (name, value) in def.key().iter().zip(&mut values) {
+        *value = stored_form(def.types(), name, value.clone())
+            .map_err(|reason| refusal(format!("node {}", format_node_key(key)), name, reason))?;
+    }
+    Ok(NodeKey::new(key.label(), values)?)
+}
+
+fn refusal(place: String, property: &str, reason: CoercionError) -> GraphError {
+    GraphError::InexactFloat {
+        place,
+        property: property.to_owned(),
+        reason,
+    }
+}
+
+/// Put `properties` in the form they are stored in.
+fn settle_properties(
+    types: &Types,
+    properties: &mut BTreeMap<String, Value>,
+    place: impl Fn() -> String,
+) -> Result<(), GraphError> {
+    for (name, value) in properties {
+        if matches!(value, Value::Int(_)) {
+            *value = stored_form(types, name, value.clone())
+                .map_err(|reason| refusal(place(), name, reason))?;
+        }
+    }
+    Ok(())
+}
+
+/// The definitions that declare a float.
+pub(crate) struct Declared {
+    labels: BTreeMap<String, LabelDef>,
+    rel_types: BTreeMap<String, RelTypeDef>,
+}
+
+impl Declared {
+    /// `None` if `schema` declares no float.
+    pub(crate) fn of(schema: impl IntoIterator<Item = SchemaEntry>) -> Option<Declared> {
+        let has = |types: &Types| types.values().any(|ty| *ty == PropertyType::Float);
+        let mut declared = Declared {
+            labels: BTreeMap::new(),
+            rel_types: BTreeMap::new(),
+        };
+        for entry in schema {
+            match entry {
+                SchemaEntry::Label { name, def } if has(def.types()) => {
+                    declared.labels.insert(name, def);
+                }
+                SchemaEntry::RelType { name, def } if has(def.types()) => {
+                    declared.rel_types.insert(name, def);
+                }
+                _ => {}
+            }
+        }
+        (!declared.labels.is_empty() || !declared.rel_types.is_empty()).then_some(declared)
+    }
+}
+
+/// One map as the operations staged on it leave it.
+struct Staged<'a> {
+    stored: &'a dyn Fn(&[u8]) -> Result<bool, GraphError>,
+    /// The keys written so far: whether each is there now.
+    written: HashMap<Vec<u8>, bool>,
+    /// Every key a caller deletes by its own spelling, now or later.
+    deleted: HashSet<Vec<u8>>,
+}
+
+impl<'a> Staged<'a> {
+    fn new(stored: &'a dyn Fn(&[u8]) -> Result<bool, GraphError>, ops: &[BatchOp]) -> Self {
+        let deleted = ops
+            .iter()
+            .filter_map(|op| match op {
+                BatchOp::Delete(key) => Some(key.clone()),
+                BatchOp::Put(..) => None,
+            })
+            .collect();
+        Staged {
+            stored,
+            written: HashMap::new(),
+            deleted,
+        }
+    }
+
+    fn has(&self, key: &[u8]) -> Result<bool, GraphError> {
+        match self.written.get(key) {
+            Some(there) => Ok(*there),
+            None => (self.stored)(key),
+        }
+    }
+
+    /// Whether `key` is there and is another spelling to write to. One that the
+    /// caller deletes is not: the delete and the write are a repair.
+    fn takes_over(&self, key: &[u8]) -> Result<bool, GraphError> {
+        Ok(!self.deleted.contains(key) && self.has(key)?)
+    }
+
+    fn wrote(&mut self, op: &BatchOp) {
+        match op {
+            BatchOp::Put(key, _) => self.written.insert(key.clone(), true),
+            BatchOp::Delete(key) => self.written.insert(key.clone(), false),
+        };
+    }
+}
+
+/// Keys that were changed, from the bytes staged to the bytes to write.
+pub(crate) type Renamed = HashMap<Vec<u8>, Vec<u8>>;
+
+/// Put the staged node operations in the form they are stored in.
+pub(crate) fn settle_nodes(
+    declared: &Declared,
+    stored: &dyn Fn(&[u8]) -> Result<bool, GraphError>,
+    ops: &mut [BatchOp],
+) -> Result<Renamed, GraphError> {
+    let mut renamed = Renamed::new();
+    if declared.labels.is_empty() {
+        return Ok(renamed);
+    }
+    let mut staged = Staged::new(stored, ops);
+    for op in ops {
+        let bytes = match op {
+            BatchOp::Put(key, _) | BatchOp::Delete(key) => key,
+        };
+        let given = NodeKey::decode(bytes)?;
+        if let Some(def) = declared.labels.get(given.label()) {
+            let deletes = matches!(op, BatchOp::Delete(_));
+            let key = settle_node_key(&staged, def, &given, deletes)?;
+            if let BatchOp::Put(_, record) = op {
+                let decoded = NodeRecord::decode(record)?;
+                let mut properties = decoded.properties().clone();
+                // A record may repeat a key property (ADR-0094): it follows
+                // the key.
+                for (name, value) in def.key().iter().zip(key.key()) {
+                    if is_float(def.types(), name)
+                        && let Some(held) = properties.get_mut(name)
+                        && equal_number(held).as_ref() == Some(value)
+                    {
+                        *held = value.clone();
+                    }
+                }
+                let of_key: Vec<(String, Value)> = def
+                    .key()
+                    .iter()
+                    .filter_map(|name| properties.remove_entry(name))
+                    .collect();
+                settle_properties(def.types(), &mut properties, || {
+                    format!("node {}", format_node_key(&key))
+                })?;
+                properties.extend(of_key);
+                if properties != *decoded.properties() {
+                    let labels = decoded.secondary_labels().iter().cloned();
+                    *record = NodeRecord::new(labels, properties).encode()?;
+                }
+            }
+            let (BatchOp::Put(bytes, _) | BatchOp::Delete(bytes)) = op;
+            let encoded = key.encode()?;
+            if encoded != *bytes {
+                renamed.insert(std::mem::replace(bytes, encoded.clone()), encoded);
+            }
+        }
+        staged.wrote(op);
+    }
+    Ok(renamed)
+}
+
+fn settle_node_key(
+    staged: &Staged<'_>,
+    def: &LabelDef,
+    given: &NodeKey,
+    deletes: bool,
+) -> Result<NodeKey, GraphError> {
+    let mut spellings = node_spellings(given, def)?.into_iter();
+    let given = spellings.next().expect("a key's own spelling");
+    if staged.has(&given.encode()?)? {
+        return Ok(given);
+    }
+    for other in spellings {
+        if staged.takes_over(&other.encode()?)? {
+            return Ok(other);
+        }
+    }
+    if deletes {
+        return Ok(given);
+    }
+    new_node_key(&given, def)
+}
+
+/// Whether a node is there: after the save, and before it or at some point in it.
+pub(crate) struct NodeThere<'a> {
+    pub(crate) after: &'a dyn Fn(&[u8]) -> Result<bool, GraphError>,
+    pub(crate) before: &'a dyn Fn(&[u8]) -> Result<bool, GraphError>,
+}
+
+/// Put the staged relationship operations in the form they are stored in, with
+/// the ends that `nodes` finds. Those in `moved` keep their discriminator: a
+/// move that changed it could bring two relationships together.
+pub(crate) fn settle_edges(
+    declared: &Declared,
+    stored: &dyn Fn(&[u8]) -> Result<bool, GraphError>,
+    nodes: &NodeThere<'_>,
+    moved: &HashSet<Vec<u8>>,
+    ops: &mut [BatchOp],
+) -> Result<Renamed, GraphError> {
+    let mut renamed = Renamed::new();
+    let mut staged = Staged::new(stored, ops);
+    for op in ops {
+        let deletes = matches!(op, BatchOp::Delete(_));
+        let bytes = match op {
+            BatchOp::Put(key, _) | BatchOp::Delete(key) => &*key,
+        };
+        let given = EdgeKey::decode_fwd(bytes)?;
+        let def = declared.rel_types.get(given.rtype());
+        let keeps = moved.contains(bytes) || (deletes && staged.has(bytes)?);
+        let key = if keeps {
+            given
+        } else {
+            let end = |key: &NodeKey| settle_end(declared, nodes, key);
+            let (src, dst) = (end(given.src())?, end(given.dst())?);
+            settle_disc(&staged, def, &given, (src, dst), deletes)?
+        };
+        if let (BatchOp::Put(_, record), Some(def)) = (&mut *op, def) {
+            let decoded = EdgeRecord::decode(record)?;
+            let mut properties = decoded.properties().clone();
+            settle_properties(def.types(), &mut properties, || {
+                format!("relationship {}", format_edge_key(&key))
+            })?;
+            if properties != *decoded.properties() {
+                *record = EdgeRecord::new(properties).encode()?;
+            }
+        }
+        let (BatchOp::Put(bytes, _) | BatchOp::Delete(bytes)) = op;
+        let encoded = key.encode_fwd()?;
+        if encoded != *bytes {
+            renamed.insert(std::mem::replace(bytes, encoded.clone()), encoded);
+        }
+        staged.wrote(op);
+    }
+    Ok(renamed)
+}
+
+/// The key of the node at one end: the one there under any spelling, or the one
+/// that this save deletes, with this relationship. Failing both, `key` as it is,
+/// for the save to find missing.
+fn settle_end(
+    declared: &Declared,
+    nodes: &NodeThere<'_>,
+    key: &NodeKey,
+) -> Result<NodeKey, GraphError> {
+    if let Some(def) = declared.labels.get(key.label()) {
+        let spellings = node_spellings(key, def)?;
+        for there in [nodes.after, nodes.before] {
+            for spelling in &spellings {
+                if there(&spelling.encode()?)? {
+                    return Ok(spelling.clone());
+                }
+            }
+        }
+    }
+    Ok(key.clone())
+}
+
+fn settle_disc(
+    staged: &Staged<'_>,
+    def: Option<&RelTypeDef>,
+    given: &EdgeKey,
+    (src, dst): (NodeKey, NodeKey),
+    deletes: bool,
+) -> Result<EdgeKey, GraphError> {
+    let with = |disc: Value| EdgeKey::new(src.clone(), given.rtype(), dst.clone(), disc);
+    let own = with(given.disc().clone())?;
+    let Some((def, name)) = def.and_then(|def| Some((def, def.discriminator()?))) else {
+        return Ok(own);
+    };
+    if !is_float(def.types(), name) || staged.has(&own.encode_fwd()?)? {
+        return Ok(own);
+    }
+    if let Some(other) = equal_number(given.disc()) {
+        let other = with(other)?;
+        if staged.takes_over(&other.encode_fwd()?)? {
+            return Ok(other);
+        }
+    }
+    if deletes {
+        return Ok(own);
+    }
+    let disc = stored_form(def.types(), name, given.disc().clone())
+        .map_err(|e| refusal(format!("relationship {}", format_edge_key(&own)), name, e))?;
+    Ok(with(disc)?)
+}
+
+/// The integers a node holds where its label declares a float: each property
+/// with its value, and whether it is of the key.
+pub(crate) fn integers_in_node(
+    key: &NodeKey,
+    record: &NodeRecord,
+    def: &LabelDef,
+) -> Vec<(String, i64, bool)> {
+    let of_key = def.key().iter().zip(key.key()).map(|(n, v)| (n, v, true));
+    let of_record = record
+        .properties()
+        .iter()
+        .filter(|(name, _)| !def.key().contains(name))
+        .map(|(n, v)| (n, v, false));
+    integers(def.types(), of_key.chain(of_record))
+}
+
+/// As [`integers_in_node`], for a relationship and its discriminator.
+pub(crate) fn integers_in_edge(
+    key: &EdgeKey,
+    record: &EdgeRecord,
+    def: &RelTypeDef,
+) -> Vec<(String, i64, bool)> {
+    let name = def.discriminator().map(str::to_owned);
+    let of_key = name.iter().map(|name| (name, key.disc(), true));
+    let of_record = record
+        .properties()
+        .iter()
+        .filter(|(other, _)| name.as_ref() != Some(other))
+        .map(|(n, v)| (n, v, false));
+    integers(def.types(), of_key.chain(of_record))
+}
+
+fn integers<'a>(
+    types: &Types,
+    held: impl Iterator<Item = (&'a String, &'a Value, bool)>,
+) -> Vec<(String, i64, bool)> {
+    held.filter(|(name, ..)| is_float(types, name))
+        .filter_map(|(name, value, of_key)| match value {
+            Value::Int(i) => Some((name.clone(), *i, of_key)),
+            _ => None,
+        })
+        .collect()
+}

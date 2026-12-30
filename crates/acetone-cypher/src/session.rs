@@ -75,6 +75,10 @@ pub enum QueryError {
     Graph(#[from] acetone_graph::GraphError),
     #[error("cannot write with a version pin: writes target the workspace, not a past version")]
     WriteAtVersion,
+    /// The caller's own check refused a write's result, so nothing was saved
+    /// ([`Session::run_checked`]). The text is the check's.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// A limit met while saving is the same error as one met while running.
@@ -155,11 +159,27 @@ impl<'r> Session<'r> {
         parameters: &BTreeMap<String, Value>,
         limits: &QueryLimits,
     ) -> Result<Outcome, QueryError> {
+        self.run_checked(cypher, parameters, limits, &|_| Ok(()))
+    }
+
+    /// As [`Session::run_with`], but a write is saved only if `check` accepts
+    /// its result (ADR-0117). For a caller that may be unable to hand the
+    /// result on: once a write is saved it is too late to refuse it. The
+    /// result is whole, advisories and counts included. A refusal is
+    /// [`QueryError::Refused`] and leaves the workspace as it was. A read
+    /// changes nothing, so `check` does not see it.
+    pub fn run_checked(
+        &self,
+        cypher: &str,
+        parameters: &BTreeMap<String, Value>,
+        limits: &QueryLimits,
+        check: &dyn Fn(&QueryResult) -> Result<(), String>,
+    ) -> Result<Outcome, QueryError> {
         // Made first, so the time limit covers the whole statement.
         let governor = Governor::new(*limits);
         let parsed = crate::parse(cypher)?;
         if is_write(&parsed) {
-            self.run_write(&parsed, cypher, parameters, &governor)
+            self.run_write(&parsed, cypher, parameters, &governor, check)
                 .map(Outcome::Write)
         } else {
             let snapshot = self.repo.workspace_snapshot()?;
@@ -218,7 +238,7 @@ impl<'r> Session<'r> {
             BindMode::Strict
         };
         let bound = bind(cypher, parsed, &catalogue, mode)?;
-        let base = StoreBackedSource::new(snapshot, &schema);
+        let base = StoreBackedSource::new(snapshot, &schema).with_deadline(governor.deadline());
         let resolver = StoreResolver {
             repo: self.repo,
             base: &base,
@@ -248,6 +268,7 @@ impl<'r> Session<'r> {
         cypher: &str,
         parameters: &BTreeMap<String, Value>,
         governor: &Governor,
+        check: &dyn Fn(&QueryResult) -> Result<(), String>,
     ) -> Result<QueryResult, QueryError> {
         let mut txn = self.repo.begin_write()?;
         // Read the workspace the transaction locked, and run the query over it.
@@ -284,9 +305,6 @@ impl<'r> Session<'r> {
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
         drop(changes);
-        // The last check: saving is one step that either happens or does not.
-        governor.poll_clock()?;
-        txn.save()?;
         // A typo'd label guard on a write silently no-ops (or, negated,
         // hits everything) — the advisory matters at least as much here
         // as on reads.
@@ -300,6 +318,10 @@ impl<'r> Session<'r> {
                 acetone_model::display::format_label(name)
             ));
         }
+        check(&result).map_err(QueryError::Refused)?;
+        // The last check: saving is one step that either happens or does not.
+        governor.poll_clock()?;
+        txn.save()?;
         Ok(result)
     }
 }
@@ -596,29 +618,48 @@ impl ProcedureProvider for RepoProcedures<'_> {
                 let label = as_string(&args[0], "acetone.blame", "label")?;
                 // The key is of the type it is given as, so '7' and 7 name two
                 // nodes. A list gives one value for each key property.
-                let convert = |value| crate::persist::convert_value(value);
-                let (key, key_display) = match &args[1] {
-                    Value::List(items) => {
-                        let key: Vec<_> = items
-                            .iter()
-                            .map(convert)
-                            .collect::<Result<_, _>>()
-                            .map_err(|e| e.to_string())?;
-                        let shown = acetone_model::Value::List(key.clone());
-                        (key, acetone_model::display::format_value(&shown))
-                    }
-                    value => {
-                        let key = convert(value).map_err(|e| e.to_string())?;
-                        let shown = match &key {
-                            acetone_model::Value::String(s) => s.clone(),
-                            other => acetone_model::display::format_value(other),
-                        };
-                        (vec![key], shown)
-                    }
+                let given = match &args[1] {
+                    Value::List(items) => items.as_slice(),
+                    value => std::slice::from_ref(value),
                 };
-                let node_key = NodeKey::new(label.as_str(), key)
+                let given = given
+                    .iter()
+                    .map(crate::persist::convert_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                let mut node_key = NodeKey::new(label.as_str(), given)
                     .map_err(|e| format!("acetone.blame argument key: {e}"))?;
-                let commits = self.repo.blame(&node_key).map_err(|e| e.to_string())?;
+                // A float key holds the float, or the integer if an earlier
+                // version wrote it (ADR-0116). The node that is there now
+                // comes first: a rekey leaves the other number a history.
+                let snapshot = self.repo.workspace_snapshot().map_err(|e| e.to_string())?;
+                let names = snapshot
+                    .node_key_spellings(&node_key)
+                    .map_err(|e| e.to_string())?;
+                let mut there = None;
+                for key in &names {
+                    if there.is_none()
+                        && snapshot.get_node(key).map_err(|e| e.to_string())?.is_some()
+                    {
+                        there = Some(key.clone());
+                    }
+                }
+                let mut commits = Vec::new();
+                for key in there.map_or(names, |key| vec![key]) {
+                    commits = self.repo.blame(&key).map_err(|e| e.to_string())?;
+                    if !commits.is_empty() {
+                        node_key = key;
+                        break;
+                    }
+                }
+                // Echo the key that was looked up, not the raw argument.
+                let key_display = match (&args[1], node_key.key()) {
+                    (Value::List(_), values) => acetone_model::display::format_value(
+                        &acetone_model::Value::List(values.to_vec()),
+                    ),
+                    (_, [acetone_model::Value::String(s)]) => s.clone(),
+                    (_, values) => acetone_model::display::format_value(&values[0]),
+                };
                 // Subjects come from the same first-parent walk blame
                 // performed (both are newest-first over the identical
                 // chain), so "why is this fact here" is one call

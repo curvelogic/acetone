@@ -66,6 +66,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use acetone_model::Value;
+use acetone_model::coerce::equal_number;
 use acetone_model::display;
 use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey};
 use acetone_model::keys::decode_key;
@@ -931,7 +932,8 @@ pub fn check_path_graph(
 
 /// Whether anything of the graph called `name` is here: its marker, its
 /// `HEAD`, a workspace, a branch or a tag. A graph that has lost some of them
-/// is still checked.
+/// is still checked. The workspace ref that every graph once shared does not
+/// count: it names no graph, and a standalone repository has it too.
 fn holds_graph_named(
     store: &GitStore,
     name: &str,
@@ -942,7 +944,6 @@ fn holds_graph_named(
     // One that cannot be read, or is symbolic, is there: the check reports it.
     if refs
         .into_iter()
-        .chain(ns.legacy_workspace_ref())
         .any(|reference| !matches!(store.read_ref(reference), Ok(None)))
     {
         return Ok(true);
@@ -959,7 +960,7 @@ fn holds_graph_named(
 /// acetone's own refs, and no graph at `HEAD` or at any branch or tag.
 /// Anything unreadable counts as a graph, so that the check runs and reports
 /// it.
-fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
+pub(crate) fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
     for prefix in ["refs/acetone/", "refs/worktree/acetone/"] {
         if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
             return Ok(false);
@@ -1829,6 +1830,7 @@ fn check_manifest(
     {
         check_declared_keys(origin, &schema, &nodes, report);
         check_constraint_violations(origin, &schema, &nodes, report);
+        check_declared_floats(origin, &schema, &nodes, &[], report);
     }
     // The same for the declared property types of relationships.
     if schema_decodes
@@ -1840,6 +1842,7 @@ fn check_manifest(
         && let Some(edges) = verified.edges.entries(&edges_map, decode_edge, report)
     {
         check_relationship_types(origin, &schema, &edges, report);
+        check_declared_floats(origin, &schema, &[], &edges, report);
     }
 
     // History-independence spot-checks (spec §7, Invariant #1): the primary
@@ -2033,6 +2036,74 @@ fn check_declared_keys(
             None,
             || format!("node contradicts its label's key: {why}; {remedy}"),
         );
+    }
+}
+
+/// Advisory check that no integer is stored where the schema declares a float
+/// (ADR-0116). Writes stored them before that; reads find them still, but an
+/// integer in a key prints and exports as another key than the float.
+fn check_declared_floats(
+    origin: &Origin,
+    schema: &[SchemaEntry],
+    node_list: &[(NodeKey, NodeRecord)],
+    edge_list: &[(EdgeKey, EdgeRecord)],
+    report: &mut Findings,
+) {
+    let mut labels = std::collections::BTreeMap::new();
+    let mut rel_types = std::collections::BTreeMap::new();
+    for entry in schema {
+        match entry {
+            SchemaEntry::Label { name, def } if !def.types().is_empty() => {
+                labels.insert(name.as_str(), def);
+            }
+            SchemaEntry::RelType { name, def } if !def.types().is_empty() => {
+                rel_types.insert(name.as_str(), def);
+            }
+            _ => {}
+        }
+    }
+    let mut found = |map: MapId, what: String, held: Vec<(String, i64, bool)>, of_key: &str| {
+        for (property, integer, in_key) in held {
+            report.add(
+                Severity::Advisory,
+                FindingKind::ConstraintViolation,
+                origin,
+                Some(map.clone()),
+                None,
+                || {
+                    let remedy = match (origin, in_key) {
+                        (Origin::Commit { .. }, _) => {
+                            "a commit cannot be corrected, only a later one"
+                        }
+                        _ if equal_number(&Value::Int(integer)).is_none() => {
+                            "no float equals it, so give it another value or declare the type int"
+                        }
+                        (_, true) => of_key,
+                        (_, false) => "set it again",
+                    };
+                    format!(
+                        "{what} property {} is declared float but holds the integer {integer}; \
+                         {remedy}",
+                        display::format_label(&property),
+                    )
+                },
+            );
+        }
+    };
+    for (key, record) in node_list {
+        if let Some(def) = labels.get(key.label()) {
+            let held = crate::floats::integers_in_node(key, record, def);
+            let what = format!("node {}", display::format_node_key(key));
+            found(MapId::Nodes, what, held, "rekey it to the float");
+        }
+    }
+    for (key, record) in edge_list {
+        if let Some(def) = rel_types.get(key.rtype()) {
+            let held = crate::floats::integers_in_edge(key, record, def);
+            let what = format!("relationship {}", display::format_edge_key(key));
+            let remedy = "delete it and create it again";
+            found(MapId::EdgesFwd, what, held, remedy);
+        }
     }
 }
 

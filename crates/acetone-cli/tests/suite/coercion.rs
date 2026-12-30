@@ -266,29 +266,36 @@ fn put_node_refuses_what_import_refuses() {
 }
 
 #[test]
-fn a_float_key_finds_a_node_a_query_stored_under_an_integer() {
+fn a_float_key_finds_a_node_stored_under_an_integer() {
     let (_dir, repo) = repo();
+    // Integers written before the key was declared a float.
+    ok(&repo, &["declare-label", "F", "--key", "k"]);
+    ok(&repo, &["query", "CREATE (:F {k: 8}), (:F {k: 9})"]);
+    let large = "9007199254740993";
+    let absent = "9007199254740995";
+    ok(&repo, &["query", &format!("CREATE (:F {{k: {large}}})")]);
     ok(
         &repo,
         &["declare-label", "F", "--key", "k", "--type", "k:float"],
     );
-    ok(&repo, &["query", "CREATE (:F {k: 8})"]);
     ok(&repo, &["get-node", "F", "8"]);
+    ok(&repo, &["get-node", "F", "8.0"]);
     // The same node, not a second one beside it.
     ok(&repo, &["put-node", "F", "8", "--prop", "x=1"]);
-    assert!(ok(&repo, &["status"]).contains("nodes: 1"));
     // An integer that no float holds is found, but not added.
-    let large = "9007199254740993";
-    let absent = "9007199254740995";
-    ok(&repo, &["query", &format!("CREATE (:F {{k: {large}}})")]);
     assert!(ok(&repo, &["get-node", "F", large]).contains(large));
     ok(&repo, &["put-node", "F", large, "--prop", "x=1"]);
-    assert!(ok(&repo, &["status"]).contains("nodes: 2"));
+    assert!(ok(&repo, &["status"]).contains("nodes: 3"));
     ok(&repo, &["declare-rel-type", "R"]);
     ok(&repo, &["put-edge", "F", large, "R", "F", "8"]);
     let message = refused(&repo, &["put-node", "F", absent]);
     assert!(message.contains("cannot be held exactly"), "{message}");
     ok(&repo, &["commit", "-m", "floats"]);
+    // The repair that `fsck` advises.
+    assert!(ok(&repo, &["fsck"]).contains("rekey it to the float"));
+    assert!(ok(&repo, &["rekey", "F", "9", "9", "-m", "float"]).contains("[9] -> \"F\" [9.0]"));
+    let error = refused(&repo, &["rekey", "F", "9", "9", "-m", "again"]);
+    assert!(error.contains("the same"), "{error}");
     ok(&repo, &["rekey", "F", large, "3.5", "-m", "rekey"]);
     ok(&repo, &["get-node", "F", "3.5"]);
     ok(&repo, &["query", "MATCH (n:F {k: 8}) DETACH DELETE n"]);
@@ -301,6 +308,36 @@ fn a_float_key_finds_a_node_a_query_stored_under_an_integer() {
     assert!(ok(&repo, &["blame", "F", "8"]).contains("no committed history"));
     ok(&repo, &["put-node", "F", "2.5"]);
     ok(&repo, &["get-node", "F", "2.5"]);
+}
+
+/// Two nodes of one number, which an earlier version or a merge can leave: each
+/// is named by its key as written, and one that goes leaves the other.
+#[test]
+fn an_integer_and_a_float_key_are_told_apart() {
+    let (_dir, repo) = repo();
+    ok(&repo, &["declare-label", "F", "--key", "k"]);
+    ok(&repo, &["put-node", "F", "8", "--prop", "x='integer'"]);
+    ok(&repo, &["put-node", "F", "8.0", "--prop", "x='float'"]);
+    ok(
+        &repo,
+        &["declare-label", "F", "--key", "k", "--type", "k:float"],
+    );
+    ok(&repo, &["commit", "-m", "both"]);
+    for (given, shown) in [("8", "integer"), ("8.0", "float"), ("'8'", "float")] {
+        let node = ok(&repo, &["get-node", "F", given]);
+        assert!(node.contains(shown), "{given}: {node}");
+        ok(&repo, &["blame", "F", given]);
+    }
+    // The integer cannot take the key of the float beside it.
+    let message = refused(&repo, &["rekey", "F", "8", "8", "-m", "r"]);
+    assert!(message.contains("already exists"), "{message}");
+    ok(&repo, &["put-node", "F", "8", "--prop", "x='written'"]);
+    assert!(ok(&repo, &["get-node", "F", "8.0"]).contains("float"));
+    ok(
+        &repo,
+        &["query", "MATCH (n:F) WHERE n.x = 'float' DELETE n"],
+    );
+    assert!(ok(&repo, &["get-node", "F", "8.0"]).contains("written"));
 }
 
 /// ADR-0114: an argument is a literal, as `--param` reads one, so a value's
@@ -391,19 +428,16 @@ fn a_plumbing_argument_is_a_literal() {
 #[test]
 fn a_key_of_several_properties_is_a_list() {
     let (_dir, repo) = repo();
-    ok(
-        &repo,
-        &[
-            "declare-label",
-            "Port",
-            "--key",
-            "host",
-            "--key",
-            "no",
-            "--type",
-            "no:float",
-        ],
-    );
+    let declare = |types: &[&str]| {
+        let key = ["declare-label", "Port", "--key", "host", "--key", "no"];
+        ok(&repo, &[&key[..], types].concat());
+    };
+    // A graph that an earlier version wrote: integers under a float key.
+    declare(&[]);
+    ok(&repo, &["put-node", "Port", "['b', 3]"]);
+    ok(&repo, &["put-node", "Port", "['d', 4]"]);
+    ok(&repo, &["commit", "-m", "integer"]);
+    declare(&["--type", "no:float"]);
     ok(&repo, &["declare-rel-type", "R"]);
     ok(
         &repo,
@@ -415,20 +449,58 @@ fn a_key_of_several_properties_is_a_list() {
         &["put-edge", "Port", "['a', 1]", "R", "Port", "['a', 2.0]"],
     );
     ok(&repo, &["commit", "-m", "ports"]);
-    // The declared type reads each value; an integer a query stored is found
-    // as it is written, though a float beside it is equal to it.
-    ok(&repo, &["query", "CREATE (:Port {host: 'b', no: 3})"]);
-    ok(&repo, &["commit", "-m", "integer"]);
-    assert!(ok(&repo, &["get-node", "Port", "['a', 1]"]).contains("node: \"Port\" [\"a\", 1.0]"));
-    assert!(ok(&repo, &["get-node", "Port", "['b', 3]"]).contains("node: \"Port\" [\"b\", 3]"));
-    refused(&repo, &["get-node", "Port", "['b', 3.0]"]);
-    // Beside a float equal to it, each is found.
-    ok(&repo, &["put-node", "Port", "['b', 3.0]"]);
-    assert!(ok(&repo, &["get-node", "Port", "['b', 3]"]).contains("[\"b\", 3]"));
-    assert!(ok(&repo, &["get-node", "Port", "['b', 3.0]"]).contains("[\"b\", 3.0]"));
-    ok(&repo, &["commit", "-m", "float"]);
-    assert!(ok(&repo, &["blame", "Port", "['b', 3]"]).contains("integer"));
-    assert!(ok(&repo, &["blame", "Port", "['b', 3.0]"]).contains("float"));
+    // The declared type reads each value, and either number finds what is there.
+    let blame = |key: &str| {
+        let call =
+            format!("CALL acetone.blame('Port', {key}) YIELD key, subject RETURN key, subject");
+        let rows = ok(&repo, &["query", "-f", "json", &call]);
+        let rows: serde_json::Value = serde_json::from_str(&rows).expect("json");
+        let field = |name: &str| rows[0][name].as_str().unwrap_or("").to_owned();
+        (field("key"), field("subject"))
+    };
+    let pair = |key: &str, subject: &str| (key.to_owned(), subject.to_owned());
+    for (given, stored, subject) in [
+        ("['a', 1]", "[\"a\", 1.0]", "ports"),
+        ("['a', 1.0]", "[\"a\", 1.0]", "ports"),
+        ("['b', 3]", "[\"b\", 3]", "integer"),
+        ("['b', 3.0]", "[\"b\", 3]", "integer"),
+    ] {
+        let node = ok(&repo, &["get-node", "Port", given]);
+        assert!(
+            node.contains(&format!("node: \"Port\" {stored}\n")),
+            "{node}"
+        );
+        let commits = ok(&repo, &["blame", "Port", given, "--oneline"]);
+        assert!(commits.ends_with(&format!("{subject}\n")), "{commits}");
+        assert_eq!(blame(given), pair(stored, subject));
+    }
+    // `put-node` reaches it too, and makes no second node.
+    ok(
+        &repo,
+        &["put-node", "Port", "['b', 3.0]", "--prop", "up=true"],
+    );
+    assert!(ok(&repo, &["get-node", "Port", "['b', 3]"]).contains("\"up\": true"));
+    assert!(ok(&repo, &["status"]).contains("nodes: 4"));
+    ok(&repo, &["commit", "-m", "up"]);
+    // The repair that `fsck` advises; then history has both.
+    let repair = &["rekey", "Port", "['b', 3]", "['b', 3]", "-m", "repaired"];
+    assert!(ok(&repo, repair).contains("[\"b\", 3] -> \"Port\" [\"b\", 3.0]"));
+    // What is gone is found in history, by either number.
+    ok(
+        &repo,
+        &["query", "MATCH (n:Port {host: 'd'}) DETACH DELETE n"],
+    );
+    ok(&repo, &["commit", "-m", "gone"]);
+    for (given, stored, subject) in [
+        ("['b', 3]", "[\"b\", 3.0]", "repaired"),
+        ("['b', 3.0]", "[\"b\", 3.0]", "repaired"),
+        ("['d', 4]", "[\"d\", 4]", "gone"),
+        ("['d', 4.0]", "[\"d\", 4]", "gone"),
+    ] {
+        assert_eq!(blame(given), pair(stored, subject));
+        let commits = ok(&repo, &["blame", "Port", given]);
+        assert!(commits.contains(subject), "{given}: {commits}");
+    }
 
     ok(
         &repo,
@@ -436,11 +508,8 @@ fn a_key_of_several_properties_is_a_list() {
     );
     assert!(ok(&repo, &["get-node", "Port", "['c', 1]"]).contains("\"up\": true"));
     assert!(ok(&repo, &["blame", "Port", "['a', 1]"]).contains("moved"));
-    let call = "CALL acetone.blame('Port', ['c', 1.0]) YIELD key, subject RETURN key, subject";
-    let rows = ok(&repo, &["query", "-f", "json", call]);
-    let rows: serde_json::Value = serde_json::from_str(&rows).expect("json");
-    assert_eq!(rows[0]["subject"], "moved", "{rows}");
-    assert_eq!(rows[0]["key"], "[\"c\", 1.0]", "{rows}");
+    assert_eq!(blame("['c', 1]"), pair("[\"c\", 1.0]", "moved"));
+    assert_eq!(blame("['a', 1]"), pair("[\"a\", 1.0]", "moved"));
     ok(&repo, &["fsck"]);
 
     for args in [
@@ -455,4 +524,30 @@ fn a_key_of_several_properties_is_a_list() {
             "{args:?}: {message}"
         );
     }
+}
+
+#[test]
+fn put_edge_names_the_relationship_it_wrote() {
+    let (_dir, repo) = repo();
+    let doc = repo.with_file_name("schema.json");
+    let by = |types: &str| {
+        let text = format!(
+            r#"{{"relationship_types": [{{"name": "BY", "discriminator": "by"{types}}}]}}"#
+        );
+        std::fs::write(&doc, text).expect("write");
+        ok(&repo, &["schema", "apply", doc.to_str().expect("path")]);
+    };
+    let put = |by: &str| {
+        let ends = ["put-edge", "Plain", "'a'", "BY", "Plain", "'a'"];
+        ok(&repo, &[&ends[..], &["--disc", by]].concat())
+    };
+    ok(&repo, &["put-node", "Plain", "'a'"]);
+    by("");
+    assert!(put("7").contains("[7]"));
+    // Declared over the integer there, which stays; a new one is a float.
+    by(r#", "types": {"by": "float"}"#);
+    for given in ["7", "7.0"] {
+        assert!(put(given).contains("[7]"), "{given}");
+    }
+    assert!(put("8").contains("[8.0]"));
 }

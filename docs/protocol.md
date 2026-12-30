@@ -40,6 +40,11 @@ only by ADR. History of note within major 1:
   An unknown name, a wrong type or parameters that contradict each other are
   `bad-request`, where they used to be ignored; see "What a request may say".
   A frame that cannot be read is answered before the connection closes.
+- **0.8**: a write is saved only if its rows can be sent, and an `id` takes at
+  most 1 KiB (ADR-0117; see "Budgets and bounds" and "Framing").
+- **0.8**: on SIGTERM a connection with no request in progress closes at once,
+  where it used to be served one more request (see "Transports and
+  lifecycle").
 
 ## Transports and lifecycle
 
@@ -51,11 +56,15 @@ line to stdout — `{"ready": true, "pid": <n>, "protocol": 1}` — then
 serves. A socket path that is already served by a live daemon is
 refused, and so is a path that holds anything but a socket; a dead
 daemon's leftover socket is reclaimed. On SIGTERM the
-daemon drains: stops accepting, unlinks the socket, completes each
-connection's in-flight request, then exits 0 — waiting up to a grace
-period (default 30 s, `ACETONE_SERVE_DRAIN_GRACE_SECS`) for handlers,
-after which stragglers are abandoned and the exit is still 0. A second
-SIGTERM forces an immediate nonzero exit. On clean exit the socket is unlinked.
+daemon drains: it stops accepting, unlinks the socket and closes each
+connection that has no request in progress, all within a second. A request is
+in progress from its first byte. It is served to its end, payload included, and
+its connection then closes. The daemon exits 0 when none is left, or when the
+grace period is over (30 s, `ACETONE_SERVE_DRAIN_GRACE_SECS`), which abandons
+what is still running. A second SIGTERM forces an immediate nonzero exit. On
+clean exit the socket is unlinked. A connection that closes before a request is
+answered does not say whether the request ran: connect again, and before you
+repeat a write, look whether it was made.
 
 **Stdio** — `acetone serve --stdio`, the LSP child-process pattern: the
 host spawns the daemon and owns the pipe. Stdout carries **nothing but
@@ -67,6 +76,10 @@ closing stdin: the in-flight request completes and the process exits 0.
 kernel lock (released on process death); a second `serve` on the same
 worktree — either transport — fails fast naming the running holder.
 
+**One graph per daemon.** In a repository that holds several graphs,
+`acetone --graph <NAME> serve` says which one is served, to every verb. As the
+lock is the worktree's, two of its graphs cannot be served at one time.
+
 ## Framing
 
 Every frame is a 4-byte **big-endian length** followed by that many
@@ -74,7 +87,8 @@ bytes of **UTF-8 JSON** (one object). Frames above **16 MiB** are
 refused at the framing layer. An inbound frame that is too large, or is not
 JSON, is answered with a `bad-request` without an `id`, and the connection
 closes. Requests and responses are JSON objects; responses echo the
-request's `id` verbatim. Four error frames can arrive **without** an
+request's `id` verbatim, so an `id` may take at most 1 KiB as JSON: a longer
+one is a `bad-request`, answered with `"id": null`. Four error frames can arrive **without** an
 `id`: `bad-request` for a frame that cannot be read, `busy` (sent in place of the hello by a daemon at its connection
 cap, or in answer to a large frame it has no room for),
 `protocol-mismatch`, and a connection-setup `internal` error — a
@@ -286,7 +300,9 @@ nested past 128 levels arrived as `null`.
   `ok {"created": <name>, "at": <hex>}`); with `delete` removes (→
   `ok {"deleted": <name>, "was": <hex>}`); with neither, lists (→
   `ok {"branches": [{"name", "head"}]}`). `refspec` is where to create
-  `name`, and is refused without it.
+  `name`, and is refused without it. `delete` does not ask whether another
+  branch or tag reaches the branch's commits, as `acetone branch --delete`
+  does without `--force`.
 - **`checkout`** `{branch}` → `ok {"checked_out"}`.
 - **`merge`** `{refspec, message?, author?}` or `{abort: true}` → `ok
   {"outcome": "merged"|"fast-forward"|"up-to-date"|"conflicts"}` plus,
@@ -299,7 +315,8 @@ nested past 128 levels arrived as `null`.
   `commit`'s rule). `author` applies to the commit a clean merge
   writes; a fast-forward writes none, and a conflicted merge is
   completed by `commit`, which takes its own `author`.
-  If listing the conflicts fails after the merge has stopped on them,
+  If the conflicts cannot be listed after the merge has stopped on them, or
+  the list is over the frame cap,
   the reply is a `report` error, yet the merge **is** in progress on the
   shared workspace: read `status`, and list the conflicts with `report`
   or `CALL acetone.conflicts()`.
@@ -402,9 +419,9 @@ retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
 `dirty-workspace`, `no-such-branch`, `branch-exists`,
 `no-current-branch`, `no-commits` (a new branch or tag has no commit to
 start from), `ambiguous-ref` (a name that is both a tag and a
-branch; send the full ref path), `branch-held` (another worktree has it
-checked out), `branch-moved` (the workspace started from an older commit of
-its branch; retrying does not help), `nothing-to-commit`,
+branch, or a short hash of several commits; send the full ref path or hash),
+`branch-held` (another worktree has it checked out), `branch-moved` (the
+workspace started from an older commit of its branch; retrying does not help), `nothing-to-commit`,
 `merge-in-progress`, `concurrent-modification`, and `invalid-author` (a `params.author` git
 cannot store). A CLI command with `--json` gives the same kinds for an error of
 the graph library, and `other` for the rest. New kinds may be added; clients should treat
@@ -427,9 +444,11 @@ changes nothing. The daemon additionally caps the rows a
 query returns at 100,000 (it materialises results before streaming, and the peak sums
 across `--max-concurrent`, default 4), and answers `result-too-large` past that. Rows
 that a query only passes from clause to clause do not count. A write that
-returns too many rows is refused before anything is written. `result-too-large`
-also answers a single row that is over the frame cap, and by then a write has
-been applied; its message says `a result row exceeds the wire frame cap`. A separate cap bounds open
+returns too many rows is refused before anything is written, and so is one
+that returns a single row over the frame cap: an error in answer to a `query`
+always means that nothing was saved. An `advisory` over 1 MiB is cut short, and
+says so. A read finds an over-long row only when it
+comes to it, so rows can come before that `result-too-large`. A separate cap bounds open
 connections (256, socket transport); on the socket transport,
 a peer that does not [keep up](#keeping-up) is disconnected — the
 stdio transport sets no such limit (the pipe peer is the parent by

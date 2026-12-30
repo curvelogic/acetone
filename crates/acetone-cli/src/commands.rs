@@ -62,13 +62,14 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             name,
             refspec,
             delete,
+            force,
             json,
         } => branch(
             repo_path,
             graph,
             name.as_deref(),
             refspec.as_deref(),
-            delete.as_deref(),
+            delete.as_deref().map(|name| (name, force)),
             json,
         ),
         Command::Tag {
@@ -239,15 +240,21 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             stdio,
             max_concurrent,
             timeout,
-        } => match (socket, stdio) {
-            (Some(socket), false) => {
-                crate::serve::serve(repo_path, &socket, max_concurrent, timeout)
+        } => {
+            let target = crate::serve::Target {
+                repo_path: repo_path.to_path_buf(),
+                graph: graph.map(str::to_owned),
+            };
+            match (socket, stdio) {
+                (Some(socket), false) => {
+                    crate::serve::serve(target, &socket, max_concurrent, timeout)
+                }
+                (None, true) => crate::serve::serve_stdio(&target, max_concurrent, timeout),
+                // `--socket` + `--stdio` is refused by clap (conflicts_with).
+                (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
+                (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
             }
-            (None, true) => crate::serve::serve_stdio(repo_path, max_concurrent, timeout),
-            // `--socket` + `--stdio` is refused by clap (conflicts_with).
-            (None, false) => bail!("serve needs a transport: --socket <path> or --stdio"),
-            (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
-        },
+        }
         Command::Shell { timeout } => crate::query::shell(repo_path, graph, timeout),
         Command::Fsck { json } => fsck(repo_path, graph, json),
         Command::Gc {
@@ -788,25 +795,24 @@ fn blame(
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let snapshot = repo.workspace_snapshot()?;
-    let KeyReadings { written, declared } = key_readings(&snapshot, label, key)?;
-    let candidates: Vec<&NodeKey> = written.iter().chain(&declared).collect();
+    let KeyReadings { names, new } = key_readings(&snapshot, label, key)?;
     // The node in the workspace, or else the one that history has.
     let mut found = None;
-    for &key in &candidates {
+    for key in &names {
         if found.is_none() && snapshot.get_node(key)?.is_some() {
             found = Some((key, repo.blame(key)?));
         }
     }
-    for &key in &candidates {
+    for key in &names {
         if found.is_none() {
             let commits = repo.blame(key)?;
             found = (!commits.is_empty()).then_some((key, commits));
         }
     }
-    let (node_key, commits) = match (found, &declared) {
+    let (node_key, commits) = match (found, &new) {
         (Some(found), _) => found,
         (None, Ok(key)) => (key, Vec::new()),
-        (None, Err(_)) => return declared.map(|_| ()),
+        (None, Err(_)) => return new.map(|_| ()),
     };
     if commits.is_empty() {
         // Distinguish "never existed" (the get-node precedent: not found,
@@ -903,17 +909,20 @@ fn branch(
     graph: Option<&str>,
     name: Option<&str>,
     refspec: Option<&str>,
-    delete: Option<&str>,
+    delete: Option<(&str, bool)>,
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    if let Some(name) = delete {
+    if let Some((name, force)) = delete {
         // Ref removal only: the commits stay in the store, reachable by
         // hash, until `gc`'s grace period is over. The library refuses to
-        // delete the checked-out branch.
-        let was = repo
-            .delete_branch(name)
-            .with_context(|| format!("deleting branch {name:?}"))?;
+        // delete the checked-out branch, and an unmerged one without `force`.
+        let deleted = if force {
+            repo.delete_branch(name)
+        } else {
+            repo.delete_merged_branch(name)
+        };
+        let was = deleted.with_context(|| format!("deleting branch {name:?}"))?;
         if json {
             emit_json(&json!({ "deleted": name, "hash": was.to_hex() }));
             return Ok(());
@@ -1253,24 +1262,26 @@ fn label_def(
 
 /// What a key argument can name.
 struct KeyReadings {
-    /// The key exactly as it is written, if `declared` is not the same.
-    written: Option<NodeKey>,
-    /// The key as the types that the label declares read it, or why they
-    /// cannot.
-    declared: Result<NodeKey>,
+    /// The keys of the nodes it may name, the likeliest first.
+    names: Vec<NodeKey>,
+    /// The key that a new node has: the one the label's types make of it, or
+    /// why they cannot.
+    new: Result<NodeKey>,
 }
 
 /// Read `text` as a key of `label`: a literal, or a list of literals with one
 /// for each property of the key (ADR-0114).
 ///
-/// The two readings differ where a property's type converts what is written. A
-/// `float` property also admits an integer, and a query stores one as it is,
-/// so `8` can name a node whose key is `8.0` or one whose key is `8`.
+/// It names first the node with the key exactly as it is written, then the one
+/// that the declared types make of it. An earlier version can have stored an
+/// integer in a `float` property, so there each number also stands for the one
+/// equal to it (ADR-0116).
 fn key_readings(
     snapshot: &acetone_core::Snapshot<'_>,
     label: &str,
     text: &str,
 ) -> Result<KeyReadings> {
+    use acetone_core::model::schema::PropertyType;
     let reading = || format!("reading the key of label {label:?}");
     let values = match read_literal(text, None).with_context(reading)? {
         Value::List(values) => values,
@@ -1279,8 +1290,8 @@ fn key_readings(
     let written = NodeKey::new(label, values.clone()).with_context(reading)?;
     let Some(def) = label_def(snapshot, label)? else {
         return Ok(KeyReadings {
-            written: None,
-            declared: Ok(written),
+            names: vec![written.clone()],
+            new: Ok(written),
         });
     };
     if values.len() != def.key().len() {
@@ -1298,33 +1309,47 @@ fn key_readings(
             }
         );
     }
-    let coerce = |(value, name): (Value, &String)| {
-        crate::value::typed(value, def.types().get(name).copied())
-            .with_context(|| format!("key property {}", format_label(name)))
+    let typed = |keep_integers: bool| {
+        values
+            .iter()
+            .zip(def.key())
+            .map(|(value, name)| {
+                let declared = def.types().get(name).copied();
+                let kept = keep_integers
+                    && declared == Some(PropertyType::Float)
+                    && matches!(value, Value::Int(_));
+                crate::value::typed(value.clone(), declared.filter(|_| !kept))
+                    .with_context(|| format!("key property {}", format_label(name)))
+            })
+            .collect::<Result<Vec<_>>>()
+            .and_then(|values| Ok(NodeKey::new(label, values)?))
+            .with_context(reading)
     };
-    let declared = values
-        .into_iter()
-        .zip(def.key())
-        .map(coerce)
-        .collect::<Result<Vec<_>>>()
-        .and_then(|values| Ok(NodeKey::new(label, values)?))
-        .with_context(reading);
-    let same = declared.as_ref().is_ok_and(|key| *key == written);
+    let mut names = vec![written];
+    if let Ok(key) = typed(true) {
+        for key in snapshot.node_key_spellings(&key)? {
+            if !names.contains(&key) {
+                names.push(key);
+            }
+        }
+    }
     Ok(KeyReadings {
-        written: (!same).then_some(written),
-        declared,
+        names,
+        new: typed(false),
     })
 }
 
-/// The node that `text` names for `label`: the one in the workspace with the
-/// key as it is written, or else the key as the declared types read it.
+/// The node that `text` names for `label`: the first in the workspace, or else
+/// the key that a new node would have.
 fn read_key(repo: &Repository, label: &str, text: &str) -> Result<NodeKey> {
     let snapshot = repo.workspace_snapshot()?;
-    let KeyReadings { written, declared } = key_readings(&snapshot, label, text)?;
-    match written {
-        Some(written) if snapshot.get_node(&written)?.is_some() => Ok(written),
-        _ => declared,
+    let KeyReadings { names, new } = key_readings(&snapshot, label, text)?;
+    for key in names {
+        if snapshot.get_node(&key)?.is_some() {
+            return Ok(key);
+        }
     }
+    new
 }
 
 /// Parse the repeatable `--type <property>:<type>` flag.
@@ -1946,6 +1971,11 @@ pub(crate) fn schema_apply_core(
         let existing = current
             .iter()
             .find(|c| describe(c) == (kind.clone(), name.clone()));
+        if let SchemaEntry::RelType { name, def } = entry
+            && existing != Some(entry)
+        {
+            acetone_core::graph::constraints::check_rel_type_def(name, def)?;
+        }
         match existing {
             None => {
                 on_plan(format!("{kind} {}: add", format_label(&name)));
@@ -2133,6 +2163,15 @@ pub(crate) fn schema(
 
     if json {
         emit_json(&schema_document(&entries));
+        // The document is what `schema apply` reads, so the mark is not in it.
+        for (name, def) in &rel_types {
+            if !def.exists().is_empty() {
+                errln!(
+                    "note: the required properties of relationship type {} are not enforced",
+                    format_label(name)
+                );
+            }
+        }
         return Ok(());
     }
 
@@ -2210,7 +2249,10 @@ pub(crate) fn schema(
                 clauses.push(format!("types ({})", pairs.join(", ")));
             }
             if !def.exists().is_empty() {
-                clauses.push(format!("required {}", name_list(def.exists())));
+                clauses.push(format!(
+                    "required {} (not enforced)",
+                    name_list(def.exists())
+                ));
             }
             if clauses.is_empty() {
                 outln!("  {}", format_label(name));
@@ -2381,7 +2423,9 @@ fn rekey(
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let old = read_key(&repo, label, old_key)?;
-    let new = read_key(&repo, label, new_key)?;
+    // The key the node will have, whatever is stored: rekeying `1` to `1`
+    // replaces an integer in a float key.
+    let new = key_readings(&repo.workspace_snapshot()?, label, new_key)?.new?;
     let commit = repo
         .rekey(&old, &new, message)
         .with_context(|| format!("rekeying {}", format_node_key(&old)))?;
@@ -2704,10 +2748,21 @@ fn put_edge(
     let src = read_key(&repo, src_label, src_key)?;
     let dst = read_key(&repo, dst_label, dst_key)?;
     let disc = edge_discriminator(&repo, rtype, disc)?;
-    let edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
+    let integer = match acetone_core::model::coerce::equal_number(&disc) {
+        Some(integer @ Value::Int(_)) => Some(integer),
+        _ => None,
+    };
+    let mut edge_key = EdgeKey::new(src, rtype, dst, disc).context("building edge key")?;
     let record = EdgeRecord::new(BTreeMap::new());
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
+    // One stored under an integer discriminator keeps it (ADR-0116).
+    if let Some(integer) = integer
+        && repo.workspace_snapshot()?.get_edge(&edge_key)?.is_none()
+    {
+        let (src, dst) = (edge_key.src().clone(), edge_key.dst().clone());
+        edge_key = EdgeKey::new(src, rtype, dst, integer).context("building edge key")?;
+    }
     if json {
         emit_json(&Json::Object(edge_key_to_json(&edge_key)));
         return Ok(());

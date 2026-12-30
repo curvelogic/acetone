@@ -52,10 +52,11 @@ others that write print:
 A `--json` command that fails prints `{"error": {"kind", "message"}}` instead.
 The message is the one on stderr. The kind is one of the daemon's
 [error kinds](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md#error-kinds),
-or `other` for an error that does not come from the graph library. Three
-failures print their usual document and no error: a node that `get-node` or
-`blame` does not find (`null`), a merge that stops on conflicts, and an `fsck`
-that finds errors. After a usage error stdout is empty.
+or `other` for an error that does not come from the graph library.
+`branch --delete` has one of its own, `branch-not-merged`, because the daemon
+does not make that check. Three failures print their usual document and no
+error: a node that `get-node` or `blame` does not find (`null`), a merge that
+stops on conflicts, and an `fsck` that finds errors. After a usage error stdout is empty.
 
 > **Stability:** the JSON *shape* is **unstable pre-1.0** and may change at any
 > minor release, with the change noted in the CHANGELOG. The CLI is its own
@@ -189,19 +190,22 @@ deterministic topological order, with a `merge: <parent> <parent>` line on
 merge commits. Takes `--json` (each entry always carries its `parents`, and
 its `author` and `committer` as `{name, email}`).
 `--oneline` prints one `<hash> <subject>` line per commit, with no
-trailers or `merge:` lines. The hash stays in full because refspecs do not
-resolve abbreviated hashes, so each line's first field can be passed to
-`--at`, `diff` or `report`. It cannot be combined with `--json`. `blame`
-takes `--oneline` too.
+trailers or `merge:` lines. The hash stays in full, so that each line's first
+field can be passed to `--at`, `diff` or `report` and go on meaning the same
+commit: a shorter one can come to begin a second commit's hash too. It cannot be
+combined with `--json`. `blame` takes `--oneline` too.
 
-### `acetone branch [NAME [REFSPEC]] [--delete NAME]`
+### `acetone branch [NAME [REFSPEC]] [--delete NAME [--force]]`
 
 With no argument, list branches. With `NAME`, create that branch — at the
 current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
 `--delete NAME` (`-d`) deletes a branch instead. Only the ref goes at once:
 commits that nothing else reaches can still be read by hash until `acetone gc`
-deletes them, 14 days or more after a gc first finds them unreachable. A branch that this or another worktree has checked out is refused.
+deletes them, 14 days or more after a gc first finds them unreachable. A branch
+with such commits, that is, one whose last commit no other branch or tag of the
+graph reaches, is refused unless `--force` is given. So is, always, a branch
+that this or another worktree has checked out.
 Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
@@ -230,7 +234,8 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 ### `acetone checkout <BRANCH>`
 
 Switch the checked-out branch. Refused while the workspace has uncommitted
-changes, and for a branch another worktree has checked out.
+changes or a merge is in progress, and for a branch another worktree has checked
+out.
 
 ### `acetone discard`
 
@@ -285,7 +290,7 @@ one of `bool`, `int`, `float`, `string`, `bytes`, `date`, `time`, `datetime`,
 `duration`, `list`. Naming the same property twice is an error rather than
 last-wins. `--require` adds an existence constraint; `--unique` adds a
 uniqueness constraint on a non-key property. Null is no value: it does not
-satisfy `--require`, and never collides under `--unique`. All three may be
+satisfy `--require`, and never collides under `--unique`, where `1` and `1.0` are one value. All three may be
 repeated.
 
 Declared types and constraints are enforced at write time; a property that is
@@ -309,9 +314,14 @@ merge (acetone-7qw.12). Unlike node types, no seek relies on them — indexes
 are node-only — so they guard the declaration's honesty rather than query
 results, and declared types do not close the shape (ADR-0070).
 
-Redeclaring a relationship type **replaces its whole definition**, and the
-CLI cannot express a discriminator or existence constraint — so redeclaring a
-type that was given a discriminator through the library would drop it, and is
+A relationship type cannot have a required property: nothing enforces one, so
+`schema apply` refuses it (ADR-0121). Earlier versions took it; `acetone schema`
+shows one that is stored as `(not enforced)`, in a note on stderr under
+`--json`. To take it away, apply the definition again without `required`.
+
+Redeclaring a relationship type **replaces its whole definition**, and this
+command cannot express a discriminator — so redeclaring a
+type that was given one with `schema apply` would drop it, and is
 therefore **refused while relationships of that type exist**. To change it,
 [delete them, change the declaration with `schema apply`, and create them
 again](../working/parallel-relationships.md#changing-the-discriminator-later).
@@ -540,18 +550,20 @@ and stdout carries nothing but frames. The protocol is length-prefixed
 JSON frames (4-byte big-endian length, 16 MiB cap): a versioned hello
 both ways, then requests (`{"id", "verb", "params"}`) answered by
 streamed `row`/`chunk`/`advisory` frames and one terminal `ok`/`error`
-frame. Verbs: `query` (read and write), `status`, `schema-apply`,
-`import`, `commit`, `branch`, `checkout`, `merge`, `resolve`, `export`,
-`fsck` and `report`. `--max-concurrent` (default 4) bounds
+frame. Verbs: `query` (read and write), `status`, `schema`, `schema-apply`,
+`import`, `commit`, `branch`, `checkout`, `merge`, `resolve`, `discard`,
+`export`, `fsck` and `report`. `--max-concurrent` (default 4) bounds
 simultaneously executing queries — each already carries the CLI's
 per-query budgets, with 1 GiB of memory where the CLI allows 4; this bounds
 their sum. **One daemon per worktree**,
 enforced by a kernel lock released on process death (ADR-0077): a
 second `serve` on the same worktree is refused at startup, naming the
-running holder. A socket daemon replaces a dead daemon's leftover socket
+running holder. In a repository that holds several graphs, the global
+`--graph` says which one is served. A socket daemon replaces a dead daemon's leftover socket
 and refuses a path that holds anything else, prints one readiness line to stdout,
 unlinks its socket on clean exit, and drains gracefully on SIGTERM
-(stop accepting, finish in-flight requests, exit 0; a second SIGTERM
+(stop accepting, close idle connections, finish requests in progress, exit
+0; a second SIGTERM
 forces an immediate exit). A stdio daemon's shutdown is the parent
 closing stdin.
 
@@ -600,7 +612,8 @@ imply; and that the node, edge, reverse edge and index maps are stored in
 canonical form. All of those are errors. Declared-constraint breaches, nodes that
 contradict their label's key, and relationships
 [without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
-their type declares are advisories. A check that damage elsewhere
+their type declares are advisories, and so are
+[integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1
@@ -660,7 +673,7 @@ Keys and `--prop` values are Cypher literals, the same as `--param`'s
   so a date is the text of its JSON form.
 - **A key names the node that has it exactly as written**, if there is one, and
   otherwise the one that the declared types make of it. Under a `float` key,
-  `8` finds the node with the integer 8 that a query stored, or else 8.0.
+  `8` and `8.0` find the same node, unless an earlier version left both.
 - **A negative number** looks like an option, so put `--` before the arguments
   or the number in a list: `acetone get-node Reading '[-7]'`.
 
@@ -693,5 +706,7 @@ List nodes in key order, optionally restricted to one primary label. Takes
 
 Change a node's key. A key change is modelled as delete-plus-create in one
 commit (Invariant #3: `SET` can never change a key); incident edges are
-rewritten onto the new key. The commit holds the rekey alone, so it is refused
+rewritten onto the new key. The new key is read as the declared type, so
+`rekey Sensor 1 1` makes the key of a node that an earlier version stored under
+an integer the float `1.0`. The commit holds the rekey alone, so it is refused
 while the workspace has uncommitted changes or a merge is in progress.

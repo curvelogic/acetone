@@ -309,6 +309,40 @@ not declare a property type at all until the same release that added
 enforcement, so a graph you built with `acetone` commands has never been able
 to reach this state. Neither can any graph written since, whatever built it.
 
+### Integers in a float property
+
+A `float` property stores floats: write `1` to it, by a query, a command, an
+import or the library, and it holds `1.0`. This matters most in a key, where `1`
+and `1.0` then name one node. An integer that no float equals, such as
+9007199254740993, is refused; if you have such keys, declare them `int`.
+
+Up to 0.7.0 a query stored the integer, and you can still declare `float` for a
+property that has integers. Reads and writes find them by either number, but
+they print and export as integers. `fsck` lists them:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / nodes: node "Sensor" [1] property "id" is declared float but holds the integer 1; rekey it to the float
+[advisory] workspace refs/worktree/acetone/workspace / nodes: node "Sensor" [1] property "x" is declared float but holds the integer 5; set it again
+fsck: 0 error(s), 2 advisory(ies)
+```
+
+- **A property**: set it to itself, `MATCH (n:Sensor) SET n.x = n.x`.
+- **A key**: commit, then `acetone rekey Sensor 1 1 -m "a float key"` for each
+  node. A key of several properties is a list,
+  `acetone rekey Reading '["web1", 1]' '["web1", 1]' -m "a float key"`.
+- **A discriminator**: delete the relationship and create it again with the
+  same properties.
+
+- **An integer that no float equals**: give the property another value, or
+  declare it `int`. Until then acetone refuses to change that node or
+  relationship in any other way. In a key it does not stand in the way.
+
+If `rekey` says that a node with that key already exists, there are two nodes, `1`
+and `1.0`. A match on `{id: 1}` finds both; `get-node Sensor 1` and
+`get-node Sensor 1.0` show each. Copy what you need from one to the other, then
+delete it: `MATCH (n:Sensor) WHERE toString(n.id) = '1' DETACH DELETE n`.
+
 ### A node that contradicts its key
 
 A node's key values live in its key, and its other properties beside it. Up to
