@@ -346,7 +346,10 @@ fine.)
   a property on all 200,000 nodes takes about three fifths longer than before,
   and no statement should take over twice as long. A write that finds a node by
   its key no longer sees a second node that bears the label only as a secondary
-  one, just as a read does not; `import --labels` can write such a node.
+  one, just as a read does not; `import --labels` can write such a node. A write
+  that finds nodes by a range with a list as its bound, over an indexed
+  property, no longer misses lists whose numbers are of another type:
+  `n.v >= [1.0, 2]` missed `[1, 2]`.
   Library: new `GraphSource::key_names`, with a default,
   `Snapshot::estimate_edges` and `Snapshot::stored_edge_keys`.
 
