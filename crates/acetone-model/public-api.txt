@@ -1,4 +1,65 @@
 pub mod acetone_model
+pub mod acetone_model::coerce
+#[non_exhaustive] pub enum acetone_model::coerce::CoercionError
+pub acetone_model::coerce::CoercionError::FloatRange(alloc::string::String)
+pub acetone_model::coerce::CoercionError::Inexact(alloc::string::String)
+pub acetone_model::coerce::CoercionError::IntegerRange(alloc::string::String)
+pub acetone_model::coerce::CoercionError::Kind
+pub acetone_model::coerce::CoercionError::Kind::from: &'static str
+pub acetone_model::coerce::CoercionError::Kind::to: acetone_model::schema::PropertyType
+pub acetone_model::coerce::CoercionError::Text
+pub acetone_model::coerce::CoercionError::Text::text: alloc::string::String
+pub acetone_model::coerce::CoercionError::Text::to: acetone_model::schema::PropertyType
+impl core::clone::Clone for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::clone(&self) -> acetone_model::coerce::CoercionError
+impl core::cmp::Eq for acetone_model::coerce::CoercionError
+impl core::cmp::PartialEq for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::eq(&self, &acetone_model::coerce::CoercionError) -> bool
+impl core::error::Error for acetone_model::coerce::CoercionError
+impl core::fmt::Debug for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_model::coerce::CoercionError
+impl core::marker::Freeze for acetone_model::coerce::CoercionError
+impl core::marker::Send for acetone_model::coerce::CoercionError
+impl core::marker::Sync for acetone_model::coerce::CoercionError
+impl core::marker::Unpin for acetone_model::coerce::CoercionError
+impl core::marker::UnsafeUnpin for acetone_model::coerce::CoercionError
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_model::coerce::CoercionError
+impl core::panic::unwind_safe::UnwindSafe for acetone_model::coerce::CoercionError
+impl<Q, K> equivalent::Equivalent<K> for acetone_model::coerce::CoercionError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_model::coerce::CoercionError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_model::coerce::CoercionError where U: core::convert::From<T>
+pub fn acetone_model::coerce::CoercionError::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_model::coerce::CoercionError where U: core::convert::Into<T>
+pub type acetone_model::coerce::CoercionError::Error = core::convert::Infallible
+pub fn acetone_model::coerce::CoercionError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_model::coerce::CoercionError where U: core::convert::TryFrom<T>
+pub type acetone_model::coerce::CoercionError::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_model::coerce::CoercionError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_model::coerce::CoercionError where T: core::clone::Clone
+pub type acetone_model::coerce::CoercionError::Owned = T
+pub fn acetone_model::coerce::CoercionError::clone_into(&self, &mut T)
+pub fn acetone_model::coerce::CoercionError::to_owned(&self) -> T
+impl<T> alloc::string::ToString for acetone_model::coerce::CoercionError where T: core::fmt::Display + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for acetone_model::coerce::CoercionError where T: 'static + ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_model::coerce::CoercionError where T: ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_model::coerce::CoercionError where T: ?core::marker::Sized
+pub fn acetone_model::coerce::CoercionError::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_model::coerce::CoercionError where T: core::clone::Clone
+pub unsafe fn acetone_model::coerce::CoercionError::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_model::coerce::CoercionError
+pub fn acetone_model::coerce::CoercionError::from(T) -> T
+impl<T> gix_error::exn::ext::ErrorExt for acetone_model::coerce::CoercionError where T: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+impl<T> typenum::type_operators::Same for acetone_model::coerce::CoercionError
+pub type acetone_model::coerce::CoercionError::Output = T
+pub fn acetone_model::coerce::parse_integer(&str) -> core::option::Option<core::result::Result<i64, acetone_model::coerce::CoercionError>>
 pub mod acetone_model::display
 pub fn acetone_model::display::format_edge_key(&acetone_model::graph_keys::EdgeKey) -> alloc::string::String
 pub fn acetone_model::display::format_key_tuple(&[acetone_model::Value]) -> alloc::string::String
@@ -724,6 +785,8 @@ pub fn acetone_model::schema::PropertyType::matches(self, &acetone_model::Value)
 pub fn acetone_model::schema::PropertyType::names() -> &'static [&'static str]
 pub fn acetone_model::schema::PropertyType::of(&acetone_model::Value) -> core::option::Option<Self>
 pub fn acetone_model::schema::PropertyType::parse(&str) -> core::result::Result<Self, acetone_model::schema::SchemaError>
+impl acetone_model::schema::PropertyType
+pub fn acetone_model::schema::PropertyType::coerce(self, acetone_model::Value) -> core::result::Result<acetone_model::Value, acetone_model::coerce::CoercionError>
 impl core::clone::Clone for acetone_model::schema::PropertyType
 pub fn acetone_model::schema::PropertyType::clone(&self) -> acetone_model::schema::PropertyType
 impl core::cmp::Eq for acetone_model::schema::PropertyType

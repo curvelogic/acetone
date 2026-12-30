@@ -4765,3 +4765,70 @@ fn put_node_and_key_declarations_keep_records_and_keys_in_step() {
     );
     assert_eq!(stdout(&out).trim(), "n.id\n3", "{}", stderr(&out));
 }
+
+/// `status` tells an interrupted checkout from uncommitted work, and its advice
+/// works (acetone-dxhx.8).
+#[test]
+fn status_names_an_interrupted_checkout_and_the_way_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("g");
+    assert!(init(&repo).status.success());
+    let run = |args: &[&str]| {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let head = |branch: &str| {
+        std::fs::write(repo.join("HEAD"), format!("ref: refs/heads/{branch}\n")).expect("HEAD");
+    };
+    let at = || -> serde_json::Value {
+        serde_json::from_str(&run(&["status", "--json"])).expect("JSON")
+    };
+    run(&["declare-label", "H", "--key", "n"]);
+    run(&["commit", "-m", "schema"]);
+    run(&["branch", "other"]);
+    run(&["checkout", "other"]);
+    run(&["query", "CREATE (:H {n: 1})"]);
+    assert_eq!(at()["workspace_commit"], serde_json::Value::Null);
+    assert!(!run(&["status"]).contains("no changes of its own"));
+    run(&["commit", "-m", "one"]);
+    let tip = at()["head"].as_str().expect("a head").to_owned();
+    assert_eq!(at()["workspace_commit"], serde_json::Value::Null);
+
+    // The workspace has moved to `other` and HEAD has not.
+    head("main");
+    let status = run(&["status"]);
+    assert!(status.contains("On branch main"), "{status}");
+    assert!(status.contains(&format!("at commit {tip}")), "{status}");
+    assert!(status.contains("run it again"), "{status}");
+    assert_eq!(at()["workspace_commit"], tip.as_str());
+    run(&["checkout", "other"]);
+    assert_eq!(at()["workspace"], "clean");
+    head("main");
+    run(&["discard"]);
+    assert_eq!(at()["workspace"], "clean");
+    assert_eq!(at()["nodes"], 0);
+
+    // On a branch with no commits `discard` would empty the workspace, so it
+    // is not the advice.
+    head("mian");
+    let status = run(&["status"]);
+    assert!(
+        status.contains("check out the branch you meant"),
+        "{status}"
+    );
+    assert!(!status.contains("discard"), "{status}");
+    assert!(status.contains("merge into it was interrupted"), "{status}");
+    run(&["checkout", "main"]);
+    assert_eq!(at()["workspace"], "clean");
+
+    // A detached HEAD names no branch, and has a commit to go back to.
+    std::fs::write(repo.join("HEAD"), format!("{tip}\n")).expect("detach");
+    let status = run(&["status"]);
+    assert!(status.contains("Not on any branch"), "{status}");
+    assert!(status.contains("no changes of its own"), "{status}");
+    assert!(!status.contains("HEAD names a branch"), "{status}");
+    run(&["discard"]);
+    assert_eq!(at()["workspace"], "clean");
+    assert_eq!(at()["nodes"], 1);
+}

@@ -37,6 +37,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::ControlFlow;
 
 use acetone_graph::GraphError;
 use acetone_graph::repo::Snapshot;
@@ -385,6 +386,23 @@ impl GraphSource for StoreBackedSource<'_> {
                 .map(|(key, record)| node_value(key, record, &self.key_names))
                 .collect(),
             Err(e) => self.fail(e, Vec::new()),
+        }
+    }
+
+    fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
+        let nodes = match self.snapshot.nodes_in_order() {
+            Ok(nodes) => nodes,
+            Err(e) => return self.fail(e, ()),
+        };
+        for item in nodes {
+            let (key, record) = match item {
+                Ok(node) => node,
+                Err(e) => return self.fail(e, ()),
+            };
+            let node = node_value(&key, &record, &self.key_names);
+            if labels.iter().all(|l| node.labels.contains(l)) && f(node).is_break() {
+                return;
+            }
         }
     }
 

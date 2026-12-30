@@ -372,7 +372,8 @@ fn put_node_cannot_bypass_a_declared_type() {
     // is enough to make a seek under-select.
     //
     // Enforcement therefore lives at `save`, the chokepoint every writer
-    // passes through (ADR-0066).
+    // passes through (ADR-0066). `put-node` itself now reads the argument as
+    // the declared type first (ADR-0101), and refuses it there.
     let dir = tempfile::tempdir().expect("tmp");
     let repo = repo_with_host(&dir, &["cores:int"]);
 

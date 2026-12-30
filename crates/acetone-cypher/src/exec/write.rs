@@ -16,6 +16,7 @@
 //! roots regardless of order) is provided by the prolly-tree layer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use acetone_graph::conflicts::NamedProperties;
 
@@ -600,6 +601,37 @@ impl GraphSource for MutableGraph<'_> {
                 .map(|n| self.overlay_node(n.clone())),
         );
         nodes
+    }
+
+    fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
+        let has_labels = |node: &NodeValue| labels.iter().all(|l| node.labels.contains(l));
+        // A changed node may have gained or lost a label.
+        let in_base: &[String] = if self.node_overrides.is_empty() {
+            labels
+        } else {
+            &[]
+        };
+        let mut flow = ControlFlow::Continue(());
+        self.base.visit_nodes(in_base, &mut |node| {
+            if !self.deleted_nodes.contains(&node.id) {
+                let node = self.overlay_node(node);
+                if has_labels(&node) {
+                    flow = f(node);
+                }
+            }
+            flow
+        });
+        for node in &self.created_nodes {
+            if flow.is_break() {
+                return;
+            }
+            if !self.deleted_nodes.contains(&node.id) {
+                let node = self.overlay_node(node.clone());
+                if has_labels(&node) {
+                    flow = f(node);
+                }
+            }
+        }
     }
 
     fn expand(

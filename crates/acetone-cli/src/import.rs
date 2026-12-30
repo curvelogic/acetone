@@ -11,10 +11,13 @@ use std::path::Path;
 
 use acetone_core::graph::import::{
     EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,
-    SourceExtractor,
+    SourceExtractor, SourceField,
 };
 use acetone_core::model::Value;
+use acetone_core::model::coerce::parse_integer;
+use acetone_core::model::schema::PropertyType;
 use anyhow::{Context, Result, bail};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use crate::output::outln;
@@ -78,6 +81,46 @@ struct FileExtractor {
     format: Format,
     mapping: Mapping,
     state: ExtractorState,
+    /// Rows pulled so far, so the number of the current one, from 1.
+    row_no: u64,
+    /// Where the current row starts, where the format has lines.
+    start: Option<RowStart>,
+}
+
+/// Where a row starts in its file.
+enum RowStart {
+    Line(u64),
+    /// Where the CSV reader began to look for the row, in a handle on the
+    /// file. Line ends that it had yet to pass come first.
+    Csv(csv::Position, std::rc::Rc<File>),
+}
+
+impl RowStart {
+    /// The line the row is on, counted from 1.
+    fn line(&self) -> Option<u64> {
+        match self {
+            RowStart::Line(line) => Some(*line),
+            RowStart::Csv(position, file) => line_after_breaks(file, position).ok(),
+        }
+    }
+}
+
+/// The line of the first character from `position` on that ends no line.
+///
+/// The CSV reader takes the `\n` of a `\r\n`, and blank lines, as part of the
+/// row that follows, so its own line number can be too small. This reads the
+/// file again at that place, for an error message only, and puts it back.
+fn line_after_breaks(mut file: &File, position: &csv::Position) -> std::io::Result<u64> {
+    let resume = file.stream_position()?;
+    file.seek(std::io::SeekFrom::Start(position.byte()))?;
+    let mut line = position.line();
+    let breaks = BufReader::new(file)
+        .bytes()
+        .map_while(Result::ok)
+        .take_while(|byte| matches!(byte, b'\n' | b'\r'));
+    line += breaks.filter(|byte| *byte == b'\n').count() as u64;
+    file.seek(std::io::SeekFrom::Start(resume))?;
+    Ok(line)
 }
 
 /// The per-record/per-line resident-memory bound (acetone-7qw.4): ADR-0062
@@ -147,10 +190,11 @@ enum ExtractorState {
         headers: csv::StringRecord,
         records: csv::StringRecordsIntoIter<BufReader<CappedRead<File>>>,
         record_span: std::rc::Rc<std::cell::Cell<u64>>,
+        file: std::rc::Rc<File>,
     },
     Ndjson {
         reader: BufReader<File>,
-        line_no: usize,
+        line_no: u64,
     },
     Json {
         rows: std::vec::IntoIter<Row>,
@@ -170,6 +214,9 @@ impl FileExtractor {
     ) -> Result<FileExtractor> {
         let state = match format {
             Format::Csv => {
+                let again = file
+                    .try_clone()
+                    .with_context(|| format!("opening import source {}", source.display()))?;
                 let record_span = std::rc::Rc::new(std::cell::Cell::new(0u64));
                 let capped = CappedRead {
                     inner: file,
@@ -187,6 +234,7 @@ impl FileExtractor {
                     headers,
                     records: reader.into_records(),
                     record_span,
+                    file: std::rc::Rc::new(again),
                 }
             }
             Format::Ndjson => ExtractorState::Ndjson {
@@ -210,6 +258,8 @@ impl FileExtractor {
             format,
             mapping,
             state,
+            row_no: 0,
+            start: None,
         })
     }
 }
@@ -250,6 +300,7 @@ impl SourceExtractor for FileExtractor {
                 headers,
                 records,
                 record_span,
+                file,
             } => match records.next() {
                 None => return Ok(None),
                 Some(record) => {
@@ -257,6 +308,9 @@ impl SourceExtractor for FileExtractor {
                     let record = record
                         .map_err(|e| ImportError::Extract(format!("reading CSV row: {e}")))?;
                     record_span.set(0);
+                    self.start = record
+                        .position()
+                        .map(|at| RowStart::Csv(at.clone(), std::rc::Rc::clone(file)));
                     let mut row = Row::new();
                     for (name, value) in headers.iter().zip(record.iter()) {
                         row.insert(name.to_owned(), Value::String(value.to_owned()));
@@ -275,78 +329,114 @@ impl SourceExtractor for FileExtractor {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let value: serde_json::Value = serde_json::from_str(&line).map_err(|e| {
-                    ImportError::Extract(format!("parsing NDJSON line {line_no}: {e}"))
+                self.start = Some(RowStart::Line(*line_no));
+                break json_row(&line).map_err(|e| {
+                    let row = self.row_no + 1;
+                    ImportError::Extract(format!("row {row} (line {line_no}): {e}"))
                 })?;
-                break json_object_to_row(&value)?;
             },
             ExtractorState::Json { rows } => match rows.next() {
                 None => return Ok(None),
                 Some(row) => row,
             },
         };
-        map_row(row, &self.mapping).map(Some)
+        self.row_no += 1;
+        map_row(row, &self.mapping).map(Some).map_err(|e| match e {
+            ImportError::Mapping(message) => ImportError::Mapping(match self.position() {
+                Some(position) => format!("{position}: {message}"),
+                None => message,
+            }),
+            other => other,
+        })
+    }
+
+    fn position(&self) -> Option<String> {
+        Some(match self.start.as_ref().and_then(RowStart::line) {
+            Some(line) => format!("row {} (line {line})", self.row_no),
+            None => format!("row {}", self.row_no),
+        })
+    }
+
+    fn column(&self, field: SourceField<'_>) -> Option<String> {
+        match (&self.mapping, field) {
+            (_, SourceField::Property(name)) => Some(name.to_owned()),
+            (Mapping::Edge { from, .. }, SourceField::SourceKey(i)) => from.fields.get(i).cloned(),
+            (Mapping::Edge { to, .. }, SourceField::TargetKey(i)) => to.fields.get(i).cloned(),
+            (Mapping::Edge { disc, .. }, SourceField::Discriminator) => disc.clone(),
+            _ => None,
+        }
     }
 }
 
 /// Parse a JSON array of objects.
+///
+/// Values are kept as text until [`json_value`] reads them, because a parsed
+/// `serde_json` number no longer says whether it was written as an integer.
 fn parse_json(bytes: &[u8]) -> Result<Vec<Row>, ImportError> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| ImportError::Extract(format!("parsing JSON: {e}")))?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| ImportError::Extract("JSON import expects an array of objects".into()))?;
-    array.iter().map(json_object_to_row).collect()
+    let rows: Vec<&RawValue> = serde_json::from_slice(bytes)
+        .map_err(|e| ImportError::Extract(format!("parsing JSON (an array of objects): {e}")))?;
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            json_row(row.get()).map_err(|e| ImportError::Extract(format!("row {}: {e}", i + 1)))
+        })
+        .collect()
 }
 
-/// Convert a JSON object to a row, rejecting non-objects and nested objects.
-fn json_object_to_row(value: &serde_json::Value) -> Result<Row, ImportError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| ImportError::Extract("expected a JSON object".into()))?;
-    let mut row = Row::new();
-    for (name, value) in object {
-        row.insert(name.clone(), json_to_value(value)?);
+/// One JSON object as a row. The error is a message without its place.
+fn json_row(text: &str) -> Result<Row, String> {
+    let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text)
+        .map_err(|e| format!("expected a JSON object of plain values: {e}"))?;
+    fields
+        .into_iter()
+        .map(|(name, value)| match json_value(value.get()) {
+            Ok(value) => Ok((name, value)),
+            Err(e) => Err(format!("column {name:?}: {e}")),
+        })
+        .collect()
+}
+
+/// A JSON scalar, or a list of scalars, as an acetone [`Value`]. Nested
+/// objects are excluded from the v0.1 data model (spec §2). `text` is one
+/// whole JSON value.
+///
+/// A number written as an integer is an integer or an error; one written
+/// with a fraction or an exponent is a float (ADR-0101).
+fn json_value(text: &str) -> Result<Value, String> {
+    if text.starts_with('{') {
+        return Err("nested objects are not supported (spec §2)".into());
     }
-    Ok(row)
-}
-
-/// Convert a JSON scalar (or list of scalars) to an acetone [`Value`]. Nested
-/// objects are excluded from the v0.1 data model (spec §2).
-fn json_to_value(value: &serde_json::Value) -> Result<Value, ImportError> {
-    Ok(match value {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(b) => Value::Bool(*b),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Value::Int(i)
-            } else if let Some(f) = n.as_f64() {
-                Value::Float(f)
-            } else {
-                return Err(ImportError::Extract(format!(
-                    "number {n} is out of the supported i64/f64 range"
-                )));
-            }
-        }
-        serde_json::Value::String(s) => Value::String(s.clone()),
-        serde_json::Value::Array(items) => {
-            let mut list = Vec::with_capacity(items.len());
-            for item in items {
-                if item.is_array() || item.is_object() {
-                    return Err(ImportError::Extract(
-                        "nested lists and objects are not supported (spec §2)".into(),
-                    ));
+    if text.starts_with('[') {
+        let items: Vec<&RawValue> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        return items
+            .iter()
+            .map(|item| match item.get() {
+                nested if nested.starts_with(['[', '{']) => {
+                    Err("nested lists and objects are not supported (spec §2)".into())
                 }
-                list.push(json_to_value(item)?);
-            }
-            Value::List(list)
-        }
-        serde_json::Value::Object(_) => {
-            return Err(ImportError::Extract(
-                "nested objects are not supported (spec §2)".into(),
-            ));
-        }
-    })
+                scalar => json_value(scalar),
+            })
+            .collect::<Result<_, _>>()
+            .map(Value::List);
+    }
+    if let Some(integer) = parse_integer(text) {
+        return integer.map(Value::Int).map_err(|e| {
+            format!("{e} (quote it to import text, or write an exponent to import a float)")
+        });
+    }
+    // The parser has checked that this is a JSON number, and it never spells
+    // an infinity, so the float rule for text is the rule for this too.
+    if text.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
+        return PropertyType::Float
+            .coerce(Value::String(text.to_owned()))
+            .map_err(|e| e.to_string());
+    }
+    match serde_json::from_str(text).map_err(|e| e.to_string())? {
+        serde_json::Value::Null => Ok(Value::Null),
+        serde_json::Value::Bool(b) => Ok(Value::Bool(b)),
+        serde_json::Value::String(s) => Ok(Value::String(s)),
+        _ => Err("expected a plain value".into()),
+    }
 }
 
 /// Apply the mapping to one row.
@@ -636,6 +726,20 @@ mod tests {
         );
         assert_eq!(nd.len(), 2);
         assert_eq!(nd[1].get("name"), Some(&Value::String("db1".into())));
+    }
+
+    #[test]
+    fn a_float_written_as_json_reads_back_as_the_same_float() {
+        let mut bits = 0x3ff0_0000_0000_0001u64;
+        for _ in 0..50_000 {
+            // A step that visits exponents and mantissas alike.
+            bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let float = f64::from_bits(bits);
+            if float.is_finite() {
+                let text = serde_json::to_string(&float).expect("json");
+                assert_eq!(json_value(&text), Ok(Value::Float(float)), "{text}");
+            }
+        }
     }
 
     #[test]

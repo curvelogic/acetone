@@ -29,6 +29,7 @@ only by ADR. History of note within major 1:
   with the `invalid-author` error kind.
 - **0.8**: `busy` can also answer a request, and a peer that stays too
   slow is disconnected (ADR-0090; see "Keeping up").
+- **0.8**: `status` gains `workspace_commit` (additive).
 
 ## Transports and lifecycle
 
@@ -170,9 +171,12 @@ Streamed frame vocabulary (each carries the request's `id`):
   parameter 'name'`). Parameters compose with `at` and `autodeclare`,
   and count toward the request frame's cap.
 - **`status`** `{}` — terminal `ok` body is exactly the
-  `acetone status --json` document: `{branch, head, workspace, nodes,
-  edges, schema_entries, merge}` (`merge` is
-  `{in_progress, conflicts_remaining}` or null).
+  `acetone status --json` document: `{branch, head, workspace,
+  workspace_commit, nodes, edges, schema_entries, merge}` (`merge` is
+  `{in_progress, conflicts_remaining}` or null). `workspace_commit` is
+  null, or the commit whose graph the workspace holds unchanged when that
+  is not `head`: a checkout or merge was interrupted, or something moved
+  the branch (see "Concurrency and isolation").
 - **`schema`** `{at?}` — terminal `ok` body is exactly the
   `acetone schema --json` document (`labels`, `relationship_types`,
   `indexes`). With `schema-apply` this closes the read-modify-apply
@@ -245,9 +249,11 @@ Streamed frame vocabulary (each carries the request's `id`):
   neither `label` nor `edge`, every table streams, each announced by a
   `table` frame (terminal `ok {"tables": n}`). The text is rendered by
   the same code as `acetone export`; the peer names its own files. In
-  the whole-graph mode, a label the CLI would refuse a filename for is
-  refused on the wire too (an explicitly named single-table export is
-  the escape hatch, as in the CLI).
+  the whole-graph mode, a name the CLI would refuse a file for is refused
+  on the wire too, as are two labels, or two types, that differ only in
+  case or in how an accent is encoded (an explicitly named single-table export is the escape hatch, as
+  in the CLI). A label and a type can have the same name: `kind` tells
+  their tables apart.
 - **`fsck`** `{}` — findings stream as `finding` frames (raw strings —
   sanitising for a terminal is the displaying side's job); terminal
   `ok {"clean", "errors", "advisories"}`. Integrity errors are data.
@@ -340,9 +346,13 @@ typed refusal leaves the connection usable.
 ## Budgets and bounds
 
 Per-query budgets are the CLI's (wall-clock via `--timeout`, the
-governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps result rows at
-100,000 (it materialises results before streaming, and the peak sums
-across `--max-concurrent`, default 4). A separate cap bounds open
+governed scan and memory budgets, 1 MiB of query text); the daemon additionally caps the rows a
+query returns at 100,000 (it materialises results before streaming, and the peak sums
+across `--max-concurrent`, default 4), and answers `result-too-large` past that. Rows
+that a query only passes from clause to clause do not count. A write that
+returns too many rows is refused before anything is written. `result-too-large`
+also answers a single row that is over the frame cap, and by then a write has
+been applied; its message says `a result row exceeds the wire frame cap`. A separate cap bounds open
 connections (256, socket transport); on the socket transport,
 a peer that does not [keep up](#keeping-up) is disconnected — the
 stdio transport sets no such limit (the pipe peer is the parent by
@@ -417,14 +427,22 @@ keeps the order that is safe if the writer dies between the steps:
   them, reads and `head` show the completed merge, but `status` still
   shows a `merge` block with no conflicts remaining.
 
-Separately, every commit — an ordinary one, a merge completion, and a
-clean `merge` — saves the workspace before it advances the branch, so a
-reader between the two sees the new content as uncommitted work
-(`workspace: "dirty"`) on the old head. Each intermediate state lasts
-only until the writer's next step, and a writer that dies between the
-steps leaves a state the next operation repairs: `merge --abort`
-finishes an interrupted merge or abort, and the next `commit` clears a
-merge head left by an interrupted completion.
+Separately, every commit, an ordinary one or a merge completion, saves
+the workspace before it advances the branch, so a reader between the two
+sees the new content as uncommitted work (`workspace: "dirty"`) on the
+old head. `checkout`, a fast-forward and a clean `merge` also move the
+workspace first. Between their steps `status` shows `workspace: "dirty"`
+with `workspace_commit` naming the commit they are moving to.
+
+Each intermediate state lasts only until the writer's next step, and a
+writer that dies between the steps leaves a state that `commit` refuses
+or records correctly, and that has a way out:
+
+- a conflicted merge or an abort: `merge --abort` finishes it;
+- a checkout, a fast-forward or a clean merge: `commit` is refused as
+  `branch-moved`. Run the same `checkout` or `merge` again to finish it,
+  or `discard` to give it up;
+- a completion: the next `commit` clears the merge head it left.
 
 ## Measured: wire vs process-per-command
 
