@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::constraints::without_nulls;
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
@@ -188,6 +189,13 @@ fn free_column(base: String, taken: &mut BTreeSet<String>) -> String {
     name
 }
 
+/// The properties that hold a value: a stored null reads as absent (ADR-0112).
+fn values_of(properties: &BTreeMap<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
+    properties
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Null))
+}
+
 fn nodes_of(
     defs: &BTreeMap<&str, &LabelDef>,
     label: &str,
@@ -197,7 +205,8 @@ fn nodes_of(
     let key_columns: BTreeSet<String> = columns.iter().cloned().collect();
     let properties: BTreeSet<String> = nodes
         .iter()
-        .flat_map(|(_, record)| record.properties().keys())
+        .flat_map(|(_, record)| values_of(record.properties()))
+        .map(|(name, _)| name)
         .filter(|name| !key_columns.contains(*name))
         .cloned()
         .collect();
@@ -213,7 +222,7 @@ fn nodes_of(
 
     let mut rows = Vec::with_capacity(nodes.len());
     for (key, record) in nodes {
-        let mut row = record.properties().clone();
+        let mut row = without_nulls(record.properties().clone());
         for (name, value) in key_names(defs, key)?.iter().zip(key.key()) {
             row.insert(name.clone(), value.clone());
         }
@@ -267,7 +276,8 @@ fn edges_between(
 ) -> Result<EdgeTable, ProjectionError> {
     let properties: BTreeSet<String> = edges
         .iter()
-        .flat_map(|(_, record)| record.properties().keys())
+        .flat_map(|(_, record)| values_of(record.properties()))
+        .map(|(name, _)| name)
         .cloned()
         .collect();
     let mut taken = properties.clone();
@@ -293,7 +303,7 @@ fn edges_between(
 
     let mut rows = Vec::with_capacity(edges.len());
     for (key, record) in edges {
-        let mut row = record.properties().clone();
+        let mut row = without_nulls(record.properties().clone());
         for (end, node) in [(&src, key.src()), (&dst, key.dst())] {
             key_names(defs, node)?;
             for (column, value) in end.columns.iter().zip(node.key()) {

@@ -170,7 +170,7 @@ fn null_and_missing_values_are_not_indexed() {
             &record(&[("region", Value::String("eu".into()))]),
         )
         .expect("n");
-        // null value → null-blind
+        // null value → left out by the write (stored nulls: tests/nulls.rs)
         tx.put_node(&node("Host", "b"), &record(&[("region", Value::Null)]))
             .expect("n");
         // property absent → no entry

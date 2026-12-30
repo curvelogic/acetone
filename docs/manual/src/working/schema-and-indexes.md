@@ -136,6 +136,13 @@ $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mac: "02:42:0a:0
 error: node "Interface" ["db1", "eth1"] is missing required property "mtu"
 ```
 
+Null is no value, so `mtu: null` is refused with the same words. Setting a
+property to null leaves it out, in `CREATE`, `MERGE` and `SET` and in an
+import, and nodes without a unique property never collide on it. Versions up to
+0.7.0 could store a null, and counted it as a value here. Such a null reads as
+absent; `declare-label --require` names the nodes that have one, and `fsck` those
+that lack what their label requires. Write a value to repair them.
+
 A duplicated unique property:
 
 ```console
@@ -210,7 +217,7 @@ $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mtu: "9000", mac
 error: property "mtu" of "Interface" ["db1", "eth1"] is declared int but the value written is of type string. A declared type is enforced (ADR-0066) because index seeks rely on it: a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type int, or redeclare the property's type.
 ```
 
-A property that is absent, or explicitly null, satisfies any declared type —
+A property that is absent, which null means too, satisfies any declared type —
 presence is `--require`'s business, not the type's. And as with the other
 constraints, declaring a type over data that already contradicts it is
 refused with the offending nodes named, so backfill comes first.
@@ -316,8 +323,8 @@ $ acetone fsck
 fsck: 0 error(s), 1 advisory(ies)
 ```
 
-A null counts as another value, since it hides the key. So does a key with more
-or fewer values than the label declares.
+A null counts as another value, though a query reads it as absent and shows the
+key's. A key with more or fewer values than the label declares is named too.
 
 If the label's key is one property, and the node's key one value, `put-node`
 replaces the node and keeps its relationships. Give it every property the node

@@ -18,8 +18,8 @@ fn node(id: u8) -> NodeKey {
     NodeKey::new("N", vec![Value::Int(i64::from(id))]).expect("valid key")
 }
 
-/// A record with an indexed `region` property, or absent/null variants, so the
-/// null-blind rule and the delete path are both exercised.
+/// A record with an indexed `region` property, or none: absent, or given as
+/// null, which the write leaves out. (Stored nulls: tests/nulls.rs.)
 fn record(region: Option<Option<u8>>) -> NodeRecord {
     let mut props = BTreeMap::new();
     match region {

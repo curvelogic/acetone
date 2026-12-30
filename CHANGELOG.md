@@ -46,6 +46,16 @@ fine.)
   `GitStore::commit_summary`, and `AnchorTree` with the `GitStore` methods that
   make one.
 
+- **Breaking: null is no value** (acetone-h7j3, ADR-0061, ADR-0112). `CREATE`,
+  `MERGE`, import and the library's `put_node` and `put_edge` now leave out a
+  property given as null, as `SET` did; they used to store the null. `REQUIRE`
+  takes only a value, and two nulls no longer collide under `UNIQUE`. A null
+  already stored reads as absent, in queries and exports too, and goes when its
+  node or relationship is next written. **What to do:** run `fsck`: it names
+  the nodes that have null for a required property. Give each a value. The first
+  import of a source with nulls may make one commit that only drops them.
+  Format impact: none.
+
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
   invisible characters in names escaped. **What to do:** a script that

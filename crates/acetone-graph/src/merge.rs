@@ -907,7 +907,8 @@ pub(crate) fn validate_merged<S: ChunkStore>(
     }
 
     // Existence: a required property is present iff it is a key property
-    // (always present, by identity) or in the node record. Report a breach
+    // (always present, by identity) or the node record holds a value for it,
+    // which null is not. Report a breach
     // when the node changed, or the constraint is newly required by the
     // merged schema (a tightening that pre-existing nodes may not satisfy).
     for (key, record) in &all_nodes {
@@ -918,7 +919,7 @@ pub(crate) fn validate_merged<S: ChunkStore>(
         let changed = changed_nodes.contains(&key_enc);
         for property in def.exists() {
             let present = def.key().iter().any(|k| k == property)
-                || record.properties().contains_key(property);
+                || crate::constraints::held(record.properties(), property).is_some();
             if present {
                 continue;
             }
@@ -1030,7 +1031,7 @@ pub(crate) fn validate_merged<S: ChunkStore>(
             continue;
         };
         for property in def.unique() {
-            if let Some(value) = record.properties().get(property) {
+            if let Some(value) = crate::constraints::held(record.properties(), property) {
                 let value_enc = encode_value(value).map_err(RecordEncodeError::from)?;
                 groups
                     .entry((key.label().to_owned(), property.clone(), value_enc))
