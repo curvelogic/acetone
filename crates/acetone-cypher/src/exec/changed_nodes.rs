@@ -124,5 +124,5 @@ fn values_of(node: &NodeValue, properties: &[String]) -> Option<Vec<u8>> {
 fn entry_bytes(value: &[u8], id: &EntityId) -> u64 {
     ENTRY_BYTES
         .saturating_add(value.len() as u64)
-        .saturating_add(id.0.len() as u64)
+        .saturating_add(id.bytes().len() as u64)
 }

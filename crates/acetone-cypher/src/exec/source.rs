@@ -228,6 +228,98 @@ pub trait VersionResolver {
     fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String>;
 }
 
+/// The graph a `MATCH … AT` reads. Each node and relationship it gives is
+/// marked as an older version's ([`EntityId::older`]).
+pub(crate) struct OlderVersion(pub(crate) Box<dyn GraphSource>);
+
+fn older_node(node: NodeValue) -> NodeValue {
+    NodeValue {
+        id: node.id.older(),
+        ..node
+    }
+}
+
+fn older_nodes(nodes: Vec<NodeValue>) -> Vec<NodeValue> {
+    nodes.into_iter().map(older_node).collect()
+}
+
+impl GraphSource for OlderVersion {
+    fn all_nodes(&self) -> Vec<NodeValue> {
+        older_nodes(self.0.all_nodes())
+    }
+
+    fn nodes_by_labels(&self, labels: &[String]) -> Vec<NodeValue> {
+        older_nodes(self.0.nodes_by_labels(labels))
+    }
+
+    fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
+        self.0.visit_nodes(labels, &mut |node| f(older_node(node)));
+    }
+
+    fn nodes_by_index(
+        &self,
+        index_name: &str,
+        properties: &[String],
+        values: &[&Value],
+    ) -> Option<Vec<NodeValue>> {
+        let nodes = self.0.nodes_by_index(index_name, properties, values);
+        nodes.map(older_nodes)
+    }
+
+    fn nodes_by_index_range(
+        &self,
+        index_name: &str,
+        property: &str,
+        lower: Option<(&Value, bool)>,
+        upper: Option<(&Value, bool)>,
+    ) -> Option<Vec<NodeValue>> {
+        let nodes = self
+            .0
+            .nodes_by_index_range(index_name, property, lower, upper);
+        nodes.map(older_nodes)
+    }
+
+    fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {
+        self.0.nodes_by_key(label, key_values).map(older_nodes)
+    }
+
+    fn has_key(&self, label: &str, key: &[String]) -> bool {
+        self.0.has_key(label, key)
+    }
+
+    fn key_names(&self, label: &str) -> Option<&[String]> {
+        self.0.key_names(label)
+    }
+
+    fn expand(
+        &self,
+        node: &EntityId,
+        direction: Direction,
+        types: &[String],
+    ) -> Vec<(RelValue, NodeValue)> {
+        self.0
+            .expand(node, direction, types)
+            .into_iter()
+            .map(|(rel, neighbour)| {
+                let id = rel.id.older();
+                (RelValue { id, ..rel }, older_node(neighbour))
+            })
+            .collect()
+    }
+
+    fn node(&self, id: &EntityId) -> Option<NodeValue> {
+        self.0.node(id).map(older_node)
+    }
+
+    fn seek_count(&self, probe: &SeekProbe) -> Option<usize> {
+        self.0.seek_count(probe)
+    }
+
+    fn seek_budget(&self) -> usize {
+        self.0.seek_budget()
+    }
+}
+
 /// Wraps a single graph as a resolver: `AT` is unsupported (no repository
 /// behind it). Keeps pure-executor callers (tests, TCK backend) working
 /// without ref-resolution plumbing.
@@ -411,7 +503,7 @@ impl GraphSource for MemoryGraph {
 /// carrying the `0xFF` tag byte reserved from the memcomparable key space
 /// (acetone-j5m). Base-graph ids never start with it.
 fn is_overlay(id: &EntityId) -> bool {
-    id.0.first() == Some(&0xFF)
+    id.bytes().first() == Some(&0xFF)
 }
 
 /// The empty graph — the TCK's most common fixture.
@@ -428,5 +520,88 @@ impl GraphSource for EmptyGraph {
 
     fn node(&self, _: &EntityId) -> Option<NodeValue> {
         None
+    }
+}
+
+#[cfg(test)]
+mod older_version_tests {
+    use super::*;
+
+    /// Answers every lookup with all its nodes.
+    struct Seeks(MemoryGraph);
+
+    impl GraphSource for Seeks {
+        fn all_nodes(&self) -> Vec<NodeValue> {
+            self.0.all_nodes()
+        }
+
+        fn nodes_by_index(&self, _: &str, _: &[String], _: &[&Value]) -> Option<Vec<NodeValue>> {
+            Some(self.all_nodes())
+        }
+
+        fn nodes_by_index_range(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<(&Value, bool)>,
+            _: Option<(&Value, bool)>,
+        ) -> Option<Vec<NodeValue>> {
+            Some(self.all_nodes())
+        }
+
+        fn nodes_by_key(&self, _: &str, _: &[Value]) -> Option<Vec<NodeValue>> {
+            Some(self.all_nodes())
+        }
+
+        fn expand(
+            &self,
+            node: &EntityId,
+            direction: Direction,
+            types: &[String],
+        ) -> Vec<(RelValue, NodeValue)> {
+            self.0.expand(node, direction, types)
+        }
+
+        fn node(&self, id: &EntityId) -> Option<NodeValue> {
+            self.0.node(id)
+        }
+    }
+
+    #[test]
+    fn every_read_of_an_older_version_is_marked() {
+        let mut graph = MemoryGraph::new();
+        let a = graph.add_node(["A"], BTreeMap::new());
+        let b = graph.add_node(["A"], BTreeMap::new());
+        graph.add_rel(&a, "R", &b, BTreeMap::new());
+        let older = OlderVersion(Box::new(Seeks(graph)));
+
+        let mut visited = Vec::new();
+        older.visit_nodes(&[], &mut |node| {
+            visited.push(node);
+            ControlFlow::Continue(())
+        });
+        for (read, nodes) in [
+            ("all_nodes", older.all_nodes()),
+            ("nodes_by_labels", older.nodes_by_labels(&["A".into()])),
+            ("visit_nodes", visited),
+            (
+                "nodes_by_index",
+                older.nodes_by_index("i", &[], &[]).unwrap(),
+            ),
+            (
+                "nodes_by_index_range",
+                older.nodes_by_index_range("i", "k", None, None).unwrap(),
+            ),
+            ("nodes_by_key", older.nodes_by_key("A", &[]).unwrap()),
+            ("node", [&a, &b].map(|id| older.node(id).unwrap()).into()),
+        ] {
+            assert_eq!(nodes.len(), 2, "{read}");
+            assert!(nodes.iter().all(|node| node.id.is_older()), "{read}");
+            // It is the same node all the same.
+            assert_eq!(nodes[0].id, a, "{read}");
+        }
+        let expanded = older.expand(&a, Direction::Out, &[]);
+        assert_eq!(expanded.len(), 1);
+        assert!(expanded[0].0.id.is_older() && expanded[0].1.id.is_older());
     }
 }

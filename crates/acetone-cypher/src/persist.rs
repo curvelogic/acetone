@@ -202,12 +202,12 @@ pub(crate) fn persist_changes_within(
     // rejected. A base node's id is exactly its encoded key.
     for id in &changes.deleted_nodes {
         // Kept in `deleted_keys` and the staged delete.
-        governor.hold(key_bytes(&id.0).saturating_mul(2))?;
+        governor.hold(key_bytes(id.bytes()).saturating_mul(2))?;
     }
     let deleted_keys: HashSet<Vec<u8>> = changes
         .deleted_nodes
         .iter()
-        .map(|id| id.0.to_vec())
+        .map(|id| id.bytes().to_vec())
         .collect();
 
     let mut index_entries = IndexEntries::new(catalogue);
@@ -219,7 +219,7 @@ pub(crate) fn persist_changes_within(
         // original, immutable key). Unchanged deferred-typed properties survive
         // write-back because the read adapter carries them as `Value::Stored`
         // (ADR-0038), so no base-record re-read is needed.
-        let decoded_id = NodeKey::decode(node.id.0.as_ref());
+        let decoded_id = NodeKey::decode(node.id.bytes());
         check_key_kept(node, decoded_id.as_ref().ok(), changes, catalogue)?;
         // The record, and then its encoding, which replaces it.
         governor.hold(node.held_bytes())?;
@@ -292,7 +292,7 @@ pub(crate) fn persist_changes_within(
     for id in &changes.deleted_nodes {
         governor.poll_clock()?;
         // A deleted base node's id is the memcomparable node-key encoding.
-        let key = NodeKey::decode(id.0.as_ref())?;
+        let key = NodeKey::decode(id.bytes())?;
         index_entries.add(base, &key, None)?;
         txn.delete_node(&key)?;
     }
@@ -669,7 +669,9 @@ fn node_key_and_record(
     let mut key_values = Vec::with_capacity(key_names.len());
     for (at, name) in key_names.iter().enumerate() {
         let value = node.properties.get(name).ok_or_else(|| {
-            PersistError::Identity(format!("node {primary:?} is missing key property {name:?}"))
+            PersistError::Identity(format!(
+                "node {primary:?} is missing key property {name:?} (null counts as absent)"
+            ))
         })?;
         let converted = convert_value(value)?;
         // Defensive guard (acetone-7vw): the deferred types (Bytes and the
@@ -953,8 +955,8 @@ fn bound_edge_key(
     rel: &RelValue,
     entity_to_key: &HashMap<EntityId, NodeKey>,
 ) -> Result<EdgeKey, PersistError> {
-    if rel.id.0.first() != Some(&crate::exec::write::OVERLAY_ID_TAG)
-        && let Ok(key) = EdgeKey::decode_fwd(rel.id.0.as_ref())
+    if rel.id.bytes().first() != Some(&crate::exec::write::OVERLAY_ID_TAG)
+        && let Ok(key) = EdgeKey::decode_fwd(rel.id.bytes())
     {
         return Ok(key);
     }
@@ -975,7 +977,7 @@ fn edge_key(
         if let Some(key) = entity_to_key.get(id) {
             return Ok(key.clone());
         }
-        Ok(NodeKey::decode(id.0.as_ref())?)
+        Ok(NodeKey::decode(id.bytes())?)
     };
     let src = resolve(&rel.start)?;
     let dst = resolve(&rel.end)?;

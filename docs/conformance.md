@@ -9,17 +9,17 @@ from a run of the whole corpus, and CI fails when they are out of date.
 
 <!-- generated:figure -->
 
-**2,359 of 3,897 scenarios pass (60.53%), 214 fail and 1,324 are unsupported.**
+**2,366 of 3,897 scenarios pass (60.71%), 207 fail and 1,324 are unsupported.**
 
 TCK commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`.
 
 | Outcome | Scenarios | Share | Meaning |
 |---|---|---|---|
-| passed, by running the query | 2,048 | 52.55% | the rows, the side effects and any control query matched, or acetone gave the class of error the TCK demands |
-| passed, by refusing the query | 311 | 7.98% | the TCK demands a compile-time error, and acetone gave it |
-| **failed**, accepted | 205 | 5.26% | the TCK demands a compile-time error, and acetone accepted the query |
+| passed, by running the query | 2,052 | 52.66% | the rows, the side effects and any control query matched, or acetone gave the class of error the TCK demands |
+| passed, by refusing the query | 314 | 8.06% | the TCK demands a compile-time error, and acetone gave it |
+| **failed**, accepted | 202 | 5.18% | the TCK demands a compile-time error, and acetone accepted the query |
 | **failed**, refused | 2 | 0.05% | the query is valid, and acetone refused it |
-| **failed**, wrong result | 7 | 0.18% | wrong rows, wrong side effects, an error when run, or no error where the TCK demands one |
+| **failed**, wrong result | 3 | 0.08% | wrong rows, wrong side effects, an error when run, or no error where the TCK demands one |
 | unsupported, deferred syntax | 1,169 | 30.00% | acetone refused syntax or a function it does not claim to support |
 | unsupported, different error | 72 | 1.85% | the TCK demands an error, and acetone gave a different one |
 | unsupported, declined when run | 15 | 0.38% | acetone said, when it ran the query, that it does not implement part of it |
@@ -34,8 +34,8 @@ By area of the corpus:
 
 | Area | Scenarios | Passed | Failed | Unsupported | Pass rate |
 |---|---|---|---|---|---|
-| clauses | 1,251 | 998 | 45 | 208 | 79.78% |
-| expressions | 2,616 | 1,350 | 169 | 1,097 | 51.61% |
+| clauses | 1,251 | 1,004 | 39 | 208 | 80.26% |
+| expressions | 2,616 | 1,351 | 168 | 1,097 | 51.64% |
 | useCases | 30 | 11 | 0 | 19 | 36.67% |
 
 <!-- /generated:areas -->
@@ -87,13 +87,12 @@ result on others.
 
 | Error the TCK demands, for a query acetone accepts | Scenarios |
 |---|---|
-| `SyntaxError: InvalidArgumentType` | 149 |
+| `SyntaxError: InvalidArgumentType` | 148 |
 | `SyntaxError: VariableTypeConflict` | 17 |
 | `TypeError: InvalidArgumentType` | 12 |
 | `SyntaxError: UnexpectedSyntax` | 11 |
 | `SyntaxError: InvalidParameterUse` | 4 |
 | `SyntaxError: NegativeIntegerArgument` | 4 |
-| `SyntaxError: InvalidDelete` | 2 |
 | `SyntaxError: UndefinedVariable` | 2 |
 | `SyntaxError: VariableAlreadyBound` | 2 |
 | `SyntaxError: FloatingPointOverflow` | 1 |
@@ -105,11 +104,7 @@ result on others.
 | refused | `clauses/create/Create3` [3] MATCH-CREATE-WITH-CREATE |
 | wrong result | `clauses/merge/Merge1` [17] Fail on merging node with null property |
 | wrong result | `clauses/merge/Merge5` [29] Fail on merging relationship with null property |
-| wrong result | `clauses/return/Return2` [15] Fail when returning properties of deleted nodes |
-| wrong result | `clauses/return/Return2` [16] Fail when returning labels of deleted nodes |
-| wrong result | `clauses/return/Return2` [17] Fail when returning properties of deleted relationships |
 | wrong result | `clauses/set/Set1` [10] Failing when setting a list of maps as a property |
-| wrong result | `expressions/graph/Graph8` [8] Using `keys()` and `IN` to check property existence |
 
 <!-- /generated:failures -->
 

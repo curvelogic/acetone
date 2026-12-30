@@ -90,6 +90,24 @@ fn every_clause_leaves_a_null_property_out() {
     }
 }
 
+/// The rest of the statement sees what will be stored, and a later one the same.
+#[test]
+fn a_null_is_absent_within_the_statement_that_writes_it() {
+    let look = "RETURN keys(n) AS n, properties(r) = {b: 2} AS r, 'a' IN keys(n) AS a";
+    let expected = [["[\"id\"]", "true", "false"]];
+    for write in [
+        "CREATE (n:P {id: 1, a: null})-[r:R {a: null, b: 2}]->(:P {id: 2})",
+        "MERGE (n:P {id: 1, a: null}) MERGE (m:P {id: 2}) MERGE (n)-[r:R {a: null, b: 2}]->(m)",
+    ] {
+        let (_dir, repo) = repo();
+        let rows =
+            run(&repo, &format!("{write} {look}")).unwrap_or_else(|e| panic!("{write}: {e}"));
+        assert_eq!(rows, expected, "{write}");
+        let rows = run(&repo, &format!("MATCH (n:P {{id: 1}})-[r]->() {look}")).expect("read");
+        assert_eq!(rows, expected, "{write}");
+    }
+}
+
 #[test]
 fn a_null_does_not_satisfy_require_and_two_do_not_collide() {
     let (_dir, repo) = repo();
@@ -115,7 +133,14 @@ fn a_key_or_discriminator_cannot_be_null() {
     let (_dir, repo) = repo();
     run(&repo, "CREATE (:P {id: 1}), (:P {id: 2})").expect("create");
     for (query, says) in [
-        ("CREATE (:P {id: null})", "null is not permitted"),
+        (
+            "CREATE (:P {id: null})",
+            "node \"P\" is missing key property \"id\" (null counts as absent)",
+        ),
+        (
+            "MERGE (:P {id: null})",
+            "node \"P\" is missing key property \"id\" (null counts as absent)",
+        ),
         (
             "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:BY {by: null}]->(b)",
             "must supply a non-null value",

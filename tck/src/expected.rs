@@ -530,10 +530,10 @@ fn paths_match(expected: &PathValue, actual: &PathValue, any_order: bool) -> boo
             // Both endpoints must link, not just the start, so a
             // malformed actual path cannot slip through on one match.
             let forward = |path: &PathValue, rel: &RelValue| {
-                path.nodes[i].id.0 == rel.start.0 && path.nodes[i + 1].id.0 == rel.end.0
+                path.nodes[i].id == rel.start && path.nodes[i + 1].id == rel.end
             };
             let backward = |path: &PathValue, rel: &RelValue| {
-                path.nodes[i + 1].id.0 == rel.start.0 && path.nodes[i].id.0 == rel.end.0
+                path.nodes[i + 1].id == rel.start && path.nodes[i].id == rel.end
             };
             (forward(expected, want) && forward(actual, got))
                 || (backward(expected, want) && backward(actual, got))
@@ -637,8 +637,8 @@ mod tests {
         assert_eq!(path.nodes.len(), 3);
         assert_eq!(path.rels.len(), 2);
         // First step forward, second step backward.
-        assert_eq!(path.rels[0].start.0, path.nodes[0].id.0);
-        assert_eq!(path.rels[1].start.0, path.nodes[2].id.0);
+        assert_eq!(path.rels[0].start, path.nodes[0].id);
+        assert_eq!(path.rels[1].start, path.nodes[2].id);
 
         // A single-node path and a node inside a list both parse.
         assert!(matches!(parse_value("<()>"), Ok(Value::Path(p)) if p.rels.is_empty()));
