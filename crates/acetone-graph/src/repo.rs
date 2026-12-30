@@ -1511,7 +1511,8 @@ impl Repository {
     /// [`Transaction::commit`], which takes its own author. The library never
     /// reads an ambient identity (acetone-gid); an identity git cannot store
     /// faithfully is refused with [`StoreError::InvalidSignature`] before the
-    /// merge starts.
+    /// merge starts, and so is a message a commit cannot carry (empty, or
+    /// setting an `Acetone-…` trailer).
     pub fn merge_with_author(
         &self,
         theirs: &str,
@@ -1520,6 +1521,7 @@ impl Repository {
     ) -> Result<MergeOutcome, GraphError> {
         let author = author.unwrap_or_default();
         author.validate()?;
+        acetone_store::validate_message(message, &[])?;
         let _lock = WriteLock::acquire(self.store.git_dir())?;
         // On-a-branch first: merge advances the current branch, so a detached
         // HEAD is unmergeable regardless of workspace state. Reporting
@@ -2125,6 +2127,7 @@ impl Repository {
             edges_fwd: Vec::new(),
             edges_rev: Vec::new(),
             named: Vec::new(),
+            takes_a_side: false,
         })
     }
 
@@ -3590,6 +3593,10 @@ pub struct Transaction<'r> {
     /// Properties named by [`Transaction::resolve_node`] and
     /// [`Transaction::resolve_edge`], by encoded key.
     named: Vec<(ConflictMap, Vec<u8>, NamedProperties)>,
+    /// Whether this transaction takes one side of every conflict, which may
+    /// leave a dangling edge for the merge's completion to refuse
+    /// (ADR-0028, amended).
+    takes_a_side: bool,
 }
 
 impl<'r> Transaction<'r> {
@@ -4089,8 +4096,10 @@ impl<'r> Transaction<'r> {
         // Referential integrity (ADR-0028): reject before the workspace CAS
         // advances if this transaction would leave any edge without an endpoint
         // node — an edge put whose endpoint is absent, or a node deleted while
-        // an edge still references it.
-        if !put_edge_keys.is_empty() || !deleted_node_keys.is_empty() {
+        // an edge still references it. Taking a side of every conflict is let
+        // through: the merge is still in progress, `Repository::conflicts` lists
+        // the edge, and completion refuses it.
+        if !self.takes_a_side && !(put_edge_keys.is_empty() && deleted_node_keys.is_empty()) {
             check_referential_integrity(
                 store,
                 params,
@@ -4173,7 +4182,8 @@ impl<'r> Transaction<'r> {
     /// An identity git cannot store faithfully (empty name, angle brackets,
     /// control characters) fails with `StoreError::InvalidSignature`
     /// (wrapped in [`GraphError::Store`]) **before** any staged write is
-    /// applied, so a refused commit leaves the workspace as it was.
+    /// applied, so a refused commit leaves the workspace as it was. So does
+    /// a message that is empty or sets an `Acetone-…` trailer.
     pub fn commit(
         self,
         message: &str,
@@ -4213,6 +4223,8 @@ impl<'r> Transaction<'r> {
         if let Some(author) = &author {
             author.validate()?;
         }
+        // So is a message or trailer the commit cannot carry.
+        acetone_store::validate_message(message, trailers)?;
         // Committing advances a branch, so a detached-HEAD worktree cannot
         // commit. Resolve the branch *before* applying staged writes, so a
         // detached commit fails cleanly (`NoCurrentBranch`) without partially
@@ -4465,6 +4477,7 @@ impl<'r> Transaction<'r> {
             "resolving conflicts must stage a write so `conflicts = None` persists"
         );
         self.manifest.conflicts = None;
+        self.takes_a_side = true;
         Ok(count)
     }
 

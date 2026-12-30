@@ -127,7 +127,7 @@ known parser gap:
 
 ```console
 $ acetone query 'MATCH (n) WHERE n:Service RETURN n.name'
-error: line 1, column 18: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, SET, REMOVE, DELETE or DETACH DELETE), found ':'
+error: line 1, column 18: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, MERGE, SET, REMOVE, DELETE or DETACH DELETE), found ':'
 ```
 
 The alternative is simply to put the label in the pattern —
@@ -429,7 +429,7 @@ $ acetone query 'MATCH p = (:Service {name: "storefront"})-[:DEPENDS_ON*]->(:Ser
 
 ```console
 $ acetone query 'MATCH p = shortestPath((:Service {name: "storefront"})-[:DEPENDS_ON*]->(:Service {name: "postgres"})) RETURN length(p)'
-error: line 1, column 11: expected '(' to open a node pattern, found 'shortestPath'
+error: line 1, column 11: shortestPath() is not supported: match a variable-length path, then `ORDER BY length(p) LIMIT 1`
 ```
 
 The working alternative — enumerate, sort by length, keep one — is fine at
@@ -491,16 +491,23 @@ $ acetone query 'MATCH (h:Host) WHERE NOT ()-[:RUNS_ON]->(h) RETURN h.name'
 1 row
 ```
 
-Pattern **comprehensions** — collecting from a pattern inside an expression —
-are not supported:
+A pattern **comprehension** collects from a pattern inside an expression —
+here, what each team owns:
 
 ```console
-$ acetone query 'MATCH (t:Team) RETURN t.name, [(t)-[:OWNS]->(s) | s.name] AS services'
-error: line 1, column 49: expected ']' to close the list, found '|'
+$ acetone query 'MATCH (t:Team) RETURN t.name, [(t)-[:OWNS]->(s) | s.name] AS services ORDER BY t.name'
+┌──────────┬──────────────────────┐
+│ t.name   │ services             │
+├──────────┼──────────────────────┤
+│ payments │ [billing]            │
+│ platform │ [identity, postgres] │
+│ web      │ [storefront]         │
+└──────────┴──────────────────────┘
+3 rows
 ```
 
-The alternative is what the [aggregation section](#counting-and-grouping-aggregation)
-already showed: `MATCH` the pattern and `collect` the values.
+Subqueries (`EXISTS { … }`, `COUNT { … }`, `CALL { … }`) are not supported;
+the error names the form and what to write instead.
 
 ## Strings, lists and expressions
 
@@ -756,6 +763,10 @@ would create *everything* when any part fails to match):
 $ acetone query 'MERGE (s:Service {name: "search"}) MERGE (h:Host {name: "app2"}) MERGE (s)-[:RUNS_ON]->(h)'
 1 relationship created
 ```
+
+Leave the arrow out, as in `MERGE (a)-[:PEERS_WITH]-(b)`, and it matches a
+relationship either way round; if there is none, it creates one from left to
+right.
 
 Run it again and it is a no-op — which is the point of `MERGE`: statements
 you can safely repeat:
@@ -1017,6 +1028,11 @@ postgres,db1
 postgres,db2
 storefront,edge1
 ```
+
+Text that a spreadsheet would run as a formula, because it starts with `=`,
+`+`, `-` or `@`, gets a leading apostrophe, which marks it as text. Open
+the file with the comma as the only separator. For the exact values, use
+`--format json`.
 
 ## Where next
 

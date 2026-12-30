@@ -27,6 +27,8 @@ only by ADR. History of note within major 1:
   (breaking; see "The change report").
 - **0.8**: `commit`, `import` and `merge` accept `author` (additive),
   with the `invalid-author` error kind.
+- **0.8**: `busy` can also answer a request, and a peer that stays too
+  slow is disconnected (ADR-0090; see "Keeping up").
 
 ## Transports and lifecycle
 
@@ -36,7 +38,8 @@ holds no auth code and trusts every connected peer, treating only their
 *data* as untrusted. On start the daemon prints exactly one readiness
 line to stdout — `{"ready": true, "pid": <n>, "protocol": 1}` — then
 serves. A socket path that is already served by a live daemon is
-refused; a dead daemon's leftover socket is reclaimed. On SIGTERM the
+refused, and so is a path that holds anything but a socket; a dead
+daemon's leftover socket is reclaimed. On SIGTERM the
 daemon drains: stops accepting, unlinks the socket, completes each
 connection's in-flight request, then exits 0 — waiting up to a grace
 period (default 30 s, `ACETONE_SERVE_DRAIN_GRACE_SECS`) for handlers,
@@ -61,8 +64,39 @@ refused at the framing layer; an oversized inbound frame closes the
 connection. Requests and responses are JSON objects; responses echo the
 request's `id` verbatim. Three error frames can arrive **without** an
 `id`: `busy` (sent in place of the hello by a daemon at its connection
-cap), `protocol-mismatch`, and a connection-setup `internal` error — a
+cap, or in answer to a large frame it has no room for),
+`protocol-mismatch`, and a connection-setup `internal` error — a
 client must tolerate an id-less error as its first frame.
+
+## Keeping up
+
+On the socket transport a peer must keep up. While the daemon waits for
+one message, it waits at most 30 seconds in all
+(`ACETONE_SERVE_IO_TIMEOUT_SECS`), and a second more for each 64 KiB that
+has arrived or been taken; past that, or after 30 seconds in which nothing
+moves, it closes the connection. For a reply that stops being read, those 30
+seconds can be up to twice as long. A message is one frame, one whole chunk
+stream, or one whole reply. A reply is held to this inside a large frame too.
+The time the daemon spends working does not count.
+
+What connections share is bounded, each thing apart from the others
+(ADR-0090):
+
+| What | How many at one time |
+|---|---|
+| Open connections | 256 |
+| Requests executing | `--max-concurrent` (4) |
+| `status` and `schema` requests | 4 |
+| Payloads being received or applied (`schema-apply`, `import`) | 8 |
+| Frames over 128 KiB, as text | 64 MiB of them in all |
+| Frames that need over 1 MiB once parsed | 256 MiB of memory in all, by estimate |
+
+A payload takes its execution permit once it has arrived. A payload or a
+large frame that finds no place within the same 30 seconds is answered with
+`busy`, and the connection closes: connect again and retry. Send a payload
+as chunks of about 64 KiB, which count as small frames. The frames of a
+payload may take at most sixteen times its cap, and 1 MiB, on the wire, so
+chunks of a few bytes are refused in a very long payload.
 
 ## Hello
 
@@ -160,7 +194,8 @@ Streamed frame vocabulary (each carries the request's `id`):
   sync.
 - **`commit`** `{message, trailer?, allow_empty?, author?}` → `ok {"commit":
   <hex>}`. `trailer` is an array of `"Key=value"` strings recorded as
-  commit trailers.
+  commit trailers. A `message` that is empty, or whose last paragraph
+  reads as an `Acetone-…` trailer, is refused and changes nothing.
 - **`author`** (on `commit`, `import` and `merge`) is `{"name":
   <string>, "email": <string>}`, the commit's git author. Absent or
   `null`, the commit is authored by the neutral `acetone
@@ -186,14 +221,18 @@ Streamed frame vocabulary (each carries the request's `id`):
   "The change report" below), and `count` is their number; an
   abort answers `ok {"aborted": true}`. Conflicts are **data**, not
   errors, resolved via `resolve`/writes then `commit` (`message`
-  defaults to `"merge"`). `author` applies to the commit a clean merge
+  defaults to `"merge"`, and is checked before the merge starts, by
+  `commit`'s rule). `author` applies to the commit a clean merge
   writes; a fast-forward writes none, and a conflicted merge is
   completed by `commit`, which takes its own `author`.
   If listing the conflicts fails after the merge has stopped on them,
   the reply is a `report` error, yet the merge **is** in progress on the
   shared workspace: read `status`, and list the conflicts with `report`
   or `CALL acetone.conflicts()`.
-- **`resolve`** `{all_ours|all_theirs}` → `ok {"resolved": n}`.
+- **`resolve`** `{all_ours|all_theirs}` → `ok {"resolved": n}`. The resolved
+  graph may still have graph-level violations, such as a relationship to a
+  node that side deleted: `status` counts them and `commit` refuses until they
+  are repaired.
 - **`discard`** `{}` → `ok {"discarded": bool}`. Resets the shared
   workspace to the checked-out commit (the empty graph on an unborn
   branch), throwing away **every** connection's staged changes, not
@@ -216,7 +255,8 @@ Streamed frame vocabulary (each carries the request's `id`):
   before/after, endpoint metadata, merge conflicts) streamed as
   outbound `chunk` frames: the structured JSON document with
   `json: true` (byte-identical to `acetone report --json` stdout), the
-  markdown artefact otherwise. Terminal `ok {"nodes", "edges",
+  markdown artefact otherwise, with everything that comes from the graph
+  in code spans. Terminal `ok {"nodes", "edges",
   "conflicts"}` counts.
 
 An unknown verb is a typed `unknown-verb` error naming the served set;
@@ -279,9 +319,10 @@ guide covers the feature end to end.
 `bad-request`, `unknown-verb`, `protocol-mismatch`, `parse`, `bind`,
 `exec`, `persist`, `graph`, `locked` (the single-writer conflict —
 retriable), `write-at-version`, `result-too-large`, `payload-too-large`,
-`schema-apply`, `import`, `export`, `report`, `busy` (the connection
-cap), `internal`, and the ref-verb refusals mapped from typed graph
-errors: `dirty-workspace`, `no-such-branch`, `branch-exists`,
+`schema-apply`, `import`, `export`, `report`, `busy` (a bound under
+["Keeping up"](#keeping-up) is reached; retry on a new connection),
+`internal`, and the ref-verb refusals mapped from typed graph errors:
+`dirty-workspace`, `no-such-branch`, `branch-exists`,
 `no-current-branch`, `ambiguous-ref` (a name that is both a tag and a
 branch; send the full ref path), `branch-held` (another worktree has it
 checked out), `branch-moved` (the workspace started from an older commit of
@@ -293,8 +334,8 @@ unknown kinds as terminal errors.
 A **payload-protocol violation** — an over-cap stream, a non-chunk
 frame inside a payload, or EOF before `chunk_end` — answers its typed
 error and then **closes the connection**: the chunk stream is
-desynchronised and cannot be resumed. Every other typed refusal leaves
-the connection usable.
+desynchronised and cannot be resumed. `busy` closes it too. Every other
+typed refusal leaves the connection usable.
 
 ## Budgets and bounds
 
@@ -303,8 +344,8 @@ governed scan and memory budgets, 1 MiB of query text); the daemon additionally 
 100,000 (it materialises results before streaming, and the peak sums
 across `--max-concurrent`, default 4). A separate cap bounds open
 connections (256, socket transport); on the socket transport,
-read/write idle timeouts (default 30 s) close stalled peers — the
-stdio transport sets none (the pipe peer is the parent by
+a peer that does not [keep up](#keeping-up) is disconnected — the
+stdio transport sets no such limit (the pipe peer is the parent by
 construction). Payload verbs cap inbound streams
 (schema-apply 16 MiB, import 1 GiB). Writes serialise on the
 single-writer lock: a concurrent write returns `locked` to retry,

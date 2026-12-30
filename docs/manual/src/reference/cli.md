@@ -132,6 +132,11 @@ completes the merge. Refused when the branch has moved off the commit the
 workspace started from, because the commit would overwrite what others changed (see
 [Several worktrees](../working/history-branch-merge.md#several-worktrees)).
 
+A message must not be empty, and its text may not set an `Acetone-…` trailer:
+acetone records where imported data came from under those names. Use
+`--trailer` to set one. The rule holds for every command that takes `-m` for
+a commit, and a refused message changes nothing.
+
 `--author 'Name <email>'` sets the commit's git author. Without it, acetone
 uses `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` when both are set (one alone is
 refused), and otherwise the neutral `acetone <acetone@acetone.invalid>`. Git
@@ -231,7 +236,8 @@ merge that stops on conflicts is completed by `commit`, with its own
 Resolve the cell conflicts of a merge in progress by taking every conflicted
 value from one side, then `commit` to complete the merge. Cell conflicts
 only — graph-level violations are repaired by editing the graph, and `commit`
-re-validates before completing.
+re-validates before completing. Taking a side can itself leave one, such as a
+relationship to a node that side deleted: `resolve` then names it.
 
 ## Schema commands
 
@@ -388,13 +394,19 @@ atomically, with the violations listed.
 - `--author 'Name <email>'` authors the import commit (the same rule as
   `commit`'s).
 
-### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>]`
+### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>] [--spreadsheet]`
 
 Export node tables per label and edge tables per type — the inverse of
 `import`: exporting then importing into a fresh repository with the same
 schema reproduces identical map roots. With `--label` or `--edge`, export a
 single table (to stdout, or to `-o <file>`); with neither, `-o` names the
 directory to write one table per label and type into.
+
+CSV cells hold the exact text by default. `--spreadsheet` makes a CSV for a
+spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or
+`@`) gets a leading apostrophe, so such a file does not import back exactly.
+Open it with the comma as the only separator: a spreadsheet that splits at
+another, such as `;`, can still make a formula out of part of a text.
 
 ### `acetone query <CYPHER> [--at <REF>] [-f table|json|csv] [--param KEY=VALUE]... [--timeout <SECONDS>] [--autodeclare]`
 
@@ -458,8 +470,8 @@ simultaneously executing queries — each already carries the CLI's
 per-query budgets; this bounds their sum. **One daemon per worktree**,
 enforced by a kernel lock released on process death (ADR-0077): a
 second `serve` on the same worktree is refused at startup, naming the
-running holder. A socket daemon refuses a socket path that already
-exists (no silent takeover), prints one readiness line to stdout,
+running holder. A socket daemon replaces a dead daemon's leftover socket
+and refuses a path that holds anything else, prints one readiness line to stdout,
 unlinks its socket on clean exit, and drains gracefully on SIGTERM
 (stop accepting, finish in-flight requests, exit 0; a second SIGTERM
 forces an immediate exit). A stdio daemon's shutdown is the parent

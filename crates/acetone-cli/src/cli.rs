@@ -510,6 +510,13 @@ pub enum Command {
         /// table with no `--out` goes to stdout.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
+        /// With `--format csv`, write a file for a spreadsheet: text that
+        /// would run as a formula (it starts with `=`, `+`, `-` or `@`) gets a
+        /// leading apostrophe. Open it with the comma as the only separator:
+        /// at another, such as `;`, text can still split into a formula. Such
+        /// a file does not import back exactly.
+        #[arg(long)]
+        spreadsheet: bool,
     },
     /// Run an openCypher read query against the graph.
     #[command(visible_alias = "cypher")]
@@ -549,7 +556,8 @@ pub enum Command {
     /// merge, resolve, report, export and fsck. The socket is created mode 0600 and the kernel's
     /// ACL is the authentication; SIGTERM drains gracefully.
     Serve {
-        /// Socket path to create (refused if it already exists).
+        /// Socket path to create. A dead daemon's leftover socket there is
+        /// replaced; anything else is refused.
         #[arg(long, conflicts_with = "stdio")]
         socket: Option<PathBuf>,
         /// Speak the frame protocol over stdin/stdout instead of a socket

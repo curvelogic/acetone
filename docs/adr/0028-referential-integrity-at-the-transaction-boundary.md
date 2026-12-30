@@ -90,3 +90,18 @@ enforcement.
   merge abort / graph-violation resolution, acetone-jmp) builds on this backstop.
 - **Pre-existing** dangling edges (from before this enforcement) are surfaced by
   `fsck` and repairable by ordinary edits; they are not auto-repaired.
+
+## Amendment (Phase 14, `acetone-dxhx.15`, 2026-12-29)
+
+`Repository::resolve_all` is no longer subject to the check. Taking the side
+that deleted a node, while the merge has an edge to it, was refused with
+`DanglingEdge`, and the way on was to delete the edge first. ADR-0058 had since
+promised that a violation a resolution introduces is listed by `conflicts()`
+and refused at completion, which is what happens when the merge composes the
+same edge itself. The resolution is now saved, and those two apply.
+
+Nothing invalid can be committed: `Transaction::commit` re-validates the merged
+graph while the merge is in progress (ADR-0041). Every other write is checked as
+before, during a merge too. The workspace of an unfinished merge could already
+hold a dangling edge (*The merge-record path*, above), so readers meet nothing
+new.
