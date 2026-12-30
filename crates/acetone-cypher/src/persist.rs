@@ -329,6 +329,11 @@ pub(crate) fn persist_changes_within(
             if !created_edge_keys.insert(encoded) {
                 return Err(duplicate_edge(&edge));
             }
+            for stored in stored_edge_keys(&edge, base, catalogue)? {
+                if !deleted_edge_keys.contains(&stored.encode_fwd()?) {
+                    return Err(duplicate_edge(&stored));
+                }
+            }
             let record = EdgeRecord::new(record_without_disc(
                 convert_map(&rel.properties)?,
                 edge.rtype(),
@@ -336,22 +341,6 @@ pub(crate) fn persist_changes_within(
             ));
             check_rel_types(catalogue, &edge, &record)?;
             txn.put_edge(&edge, &record)?;
-        }
-        // Looked up among the created keys, so that the base's are not copied.
-        for (key, _) in base.edges()? {
-            governor.poll_clock()?;
-            let encoded = key.encode_fwd()?;
-            if deleted_edge_keys.contains(&encoded) {
-                continue;
-            }
-            // One stored under the equal integer is the same relationship.
-            let same = match with_stored_disc(&key, catalogue) {
-                Some(key) => key.encode_fwd()?,
-                None => encoded,
-            };
-            if created_edge_keys.contains(&same) {
-                return Err(duplicate_edge(&key));
-            }
         }
     }
     for rel in &changes.modified_rels {
@@ -608,15 +597,21 @@ fn stored_form(
     })
 }
 
-/// `edge` with its discriminator as a new relationship has it, if that differs.
-fn with_stored_disc(edge: &EdgeKey, catalogue: &Catalogue) -> Option<EdgeKey> {
-    let def = catalogue.rel_type(edge.rtype())?;
-    let declared = def.types().get(def.discriminator()?)?;
-    let disc = declared.stored_form(edge.disc().clone()).ok()?;
-    if disc == *edge.disc() {
-        return None;
+/// The relationships stored under the identity of `edge`: one whose
+/// discriminator is the equal integer is the same relationship (ADR-0116).
+fn stored_edge_keys(
+    edge: &EdgeKey,
+    base: &Snapshot<'_>,
+    catalogue: &Catalogue,
+) -> Result<Vec<EdgeKey>, GraphError> {
+    match catalogue.rel_type(edge.rtype()) {
+        Some(def) => base.stored_edge_keys(edge, def),
+        None => Ok(base
+            .get_edge(edge)?
+            .map(|_| edge.clone())
+            .into_iter()
+            .collect()),
     }
-    EdgeKey::new(edge.src().clone(), edge.rtype(), edge.dst().clone(), disc).ok()
 }
 
 /// Derive `(NodeKey, NodeRecord)` from a runtime node, using the schema to

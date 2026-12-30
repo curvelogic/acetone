@@ -93,6 +93,13 @@ pub trait GraphSource {
         true
     }
 
+    /// The key properties of `label`, in order, if this source knows them.
+    /// A write statement needs them to look a key up among the nodes it has
+    /// changed; without them it scans once it has changed something.
+    fn key_names(&self, _label: &str) -> Option<&[String]> {
+        None
+    }
+
     /// Relationships incident to `node` in `direction`, filtered to
     /// `types` when non-empty. Each result is (relationship, neighbour).
     fn expand(

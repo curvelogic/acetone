@@ -4,6 +4,7 @@
 
 pub mod adapter;
 mod anchor;
+mod changed_nodes;
 pub mod eval;
 mod filter;
 pub mod functions;
@@ -13,6 +14,7 @@ pub mod source;
 pub mod store_source;
 pub mod value;
 pub mod write;
+pub(crate) mod write_source;
 
 pub use adapter::{GraphSnapshot, catalogue_from_schema, key_names_from_schema, virtual_diff_node};
 pub use eval::{ExecError, ResourceLimit, Row};
