@@ -35,7 +35,7 @@ A quick index:
 
 Three rules before touching a repository you suspect is damaged:
 
-1. **Stop the writers.** acetone is single-writer per repository; most of the
+1. **Stop the writers**, in every worktree; most of the
    states below are made worse only by more writes. Reads are almost never
    dangerous — diagnose freely.
 2. **Copy the repository first.** An acetone repository is one directory.
@@ -98,32 +98,31 @@ error: repository is locked by another writer (pid=15145 unix-time=1798600556 st
 **What happened.** A command that writes holds a lock file,
 `acetone-writer.lock`, in its worktree's git directory until it finishes
 ([The writer lock](../working/maintenance-and-migration.md#the-writer-lock)).
-If it is killed first (SIGKILL, power loss, a container evicted mid-write), the
-file stays. Here an `import` was killed.
+If it is stopped first (Ctrl-C, a kill, power loss, a container evicted
+mid-write), the file stays. Here an `import` was killed.
 
 **Diagnosis.** The error names the holder. `pid` is its process id, and
-`unix-time` is when it took the lock, in seconds since 1970. Look for that
-process:
+`unix-time` is when it took the lock, in seconds since 1970. See when the lock
+was taken, and whether that process exists and when it started:
 
 ```console
-$ ps -p 15145
-  PID TTY          TIME CMD
 $ date -u -d @1798600556
 Wed Dec 30 03:15:56 UTC 2026
+$ TZ=UTC ps -o pid,lstart,args -p 15145
+  PID                  STARTED COMMAND
 ```
 
-(On macOS, `date -u -r 1798600556`.)
+(On macOS, the first is `date -u -r 1798600556`.)
 
-- **No such process**: the lock is stale, if you looked in the right place. A
-  process id means something only on the machine, and inside the container,
-  that gave it out. If the repository is shared with another container or
-  another machine, look there too: a writer that is alive in one container is
-  invisible from the next.
-- **The process is an acetone command, or a program that uses acetone**: it is
-  a live writer. Wait for it and try again. A large `import`, a `gc` or a
-  `migrate` can take minutes.
-- **The process is something else, started later than `unix-time`**: the writer
-  died and its id was given out again. The lock is stale.
+- **No such process**, as here: the lock is stale, if you looked in the right
+  place. A process id means something only on the machine, and inside the
+  container, that gave it out. If the repository is shared with another
+  container or another machine, look there too: a writer that is alive in one
+  container is invisible from the next.
+- **A process that started after the lock was taken**: the writer died and its
+  id was given out again, whatever the new process is. The lock is stale.
+- **A process that started before**: it is a live writer. Wait for it and try
+  again. A large `import`, a `gc` or a `migrate` can take minutes.
 
 `status`, `fsck` and queries take no lock, so you can look at the graph
 meanwhile.
@@ -140,18 +139,29 @@ beside it, and the workspace would keep the changes of only one of them.
 
 The file protects the graph but holds none of it, and every step a writer takes
 is a single update that either happened or did not, so nothing is left half
-written. What the killed command had finished before it died is still there.
-Look at `status`, then:
+written. What the stopped command had finished is still there. Look at
+`status`, then:
 
-- **An `import`** stores its rows in batches and commits at the end, so
-  `status` may say `workspace: dirty`, with part of the rows. `acetone discard`
-  removes them; then run the import again. The workspace was clean when the
-  import started, so there is nothing else to lose, unless somebody has written
-  since.
-- **A `checkout` or a `merge`** may have stopped halfway:
-  see [an interrupted checkout or merge](#an-interrupted-checkout-or-merge).
-- **A `migrate`** is finished by running it again, in the same worktree.
+- **`import`** stores its rows in batches and commits at the end, so `status`
+  may say `workspace: dirty`, with part of the rows. `acetone discard` removes
+  them. After `import --branch X`, look at the branch too, even if the workspace
+  is clean: the import works with X checked out, so you may still be on it. Once
+  the workspace is clean, `acetone checkout` the branch you were on. Then run the
+  import again.
+- **`rekey` and `rename-rel-type`** also change the workspace before they commit.
+  If it is dirty, `acetone discard`, and run the command again.
+- **`checkout` and `merge`** may have stopped halfway: see
+  [an interrupted checkout or merge](#an-interrupted-checkout-or-merge). A merge
+  that met conflicts can stop between storing them and recording the merge. Then
+  `status` says only `workspace: dirty`, and `acetone discard` refuses because a
+  merge is in progress. `acetone merge --abort` goes back to where the merge
+  started, and you can merge again.
+- **`migrate`** is finished by running it again, in the same worktree.
 - **Anything else**: run the command again if its change is not there.
+
+`import`, `rekey`, `rename-rel-type` and `merge` start only from a clean
+workspace, so what `discard` or `merge --abort` throws away is their own work,
+unless somebody has written since.
 
 **In a linked worktree** the file is in that worktree's own git directory, and
 stops writers there only. The error gives the full path; so does
@@ -174,9 +184,11 @@ That file is empty, so it cannot say who made it. Check that **no** acetone
 process is running against the repository, in any worktree or container, and
 delete it.
 
-**Prevention.** Neither lock goes stale unless a process is killed or the
-machine stops. If a supervisor regularly kills acetone during a write, give it
-a longer grace period.
+**Prevention.** Let a write finish: a command stops at once on Ctrl-C or
+SIGTERM, and leaves its lock. `acetone serve` finishes the requests it is
+serving when it gets SIGTERM, for up to 30 seconds by default
+(`ACETONE_SERVE_DRAIN_GRACE_SECS`), so its supervisor should wait at least as
+long before it kills it.
 
 ## A corrupt object
 
