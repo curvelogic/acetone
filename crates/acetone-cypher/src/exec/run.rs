@@ -16,7 +16,9 @@ use crate::ast::{AtRef, Direction};
 use crate::bind::bound::*;
 use crate::exec::anchor::{Found, Step, Walk, choose, node_at};
 use crate::exec::eval::ResourceLimit;
-use crate::exec::eval::{EvalCtx, ExecError, ExpandEntry, Row, deleted, eval, eval_held, truth};
+use crate::exec::eval::{
+    EvalCtx, ExecError, ExpandEntry, Row, absent, deleted, eval, eval_held, truth,
+};
 use crate::exec::filter::{Filter, Settled, When};
 use crate::exec::governor::{Governor, QueryLimits};
 use crate::exec::source::{
@@ -543,7 +545,7 @@ fn create_clause(
         let mark = governor.held();
         governor.hold(row.held_bytes())?;
         for pattern in patterns {
-            create_path(pattern, &mut row, graph, parameters, governor)?;
+            create_path(pattern, &mut row, graph, false, parameters, governor)?;
             governor.settle(mark, row.held_bytes())?;
         }
         governor.row()?;
@@ -552,33 +554,38 @@ fn create_clause(
     Ok(out)
 }
 
+/// Create a pattern. `merging` says that it is a `MERGE` that matched nothing.
 fn create_path(
     pattern: &BoundPathPattern,
     row: &mut Row,
     graph: &mut MutableGraph,
+    merging: bool,
     parameters: &BTreeMap<String, Value>,
     governor: &Governor,
 ) -> Result<(), ExecError> {
-    let start = resolve_or_create_node(&pattern.start, row, graph, parameters, governor)?;
+    let start = resolve_or_create_node(&pattern.start, row, graph, merging, parameters, governor)?;
     governor.hold(start.held_bytes())?;
     let mut path_nodes = vec![start.clone()];
     let mut path_rels = Vec::new();
     let mut prev = start;
 
     for (rel_pattern, node_pattern) in &pattern.steps {
-        let target = resolve_or_create_node(node_pattern, row, graph, parameters, governor)?;
+        let target =
+            resolve_or_create_node(node_pattern, row, graph, merging, parameters, governor)?;
         // The binder guarantees exactly one type.
         let rel_type = rel_pattern.types[0].clone();
         let props = {
             let ctx = EvalCtx::over(graph, parameters, governor);
             eval_property_map(rel_pattern.properties.as_ref(), row, &ctx, rel_pattern.span)?
         };
+        check_created(&props, merging, rel_pattern.span)?;
         let (start_id, end_id) = match rel_pattern.direction {
             // Undirected only from MERGE, which matched neither way:
             // openCypher then creates it left to right.
             Direction::Out | Direction::Undirected => (prev.id.clone(), target.id.clone()),
             Direction::In => (target.id.clone(), prev.id.clone()),
         };
+        graph.writing(rel_pattern.span);
         let rel = graph.create_rel(start_id, rel_type, end_id, props);
         governor.set_pending(graph.held_bytes())?;
         if let Some(var) = rel_pattern.var {
@@ -609,6 +616,7 @@ fn resolve_or_create_node(
     node: &BoundNodePattern,
     row: &mut Row,
     graph: &mut MutableGraph,
+    merging: bool,
     parameters: &BTreeMap<String, Value>,
     governor: &Governor,
 ) -> Result<NodeValue, ExecError> {
@@ -619,6 +627,9 @@ fn resolve_or_create_node(
             // A relationship may not lead to or from a node that is gone.
             Value::Node(existing) if graph.is_deleted_node(&existing.id) => {
                 Err(deleted(&Value::Node(existing), node.span))
+            }
+            Value::Node(existing) if !graph.has_node(&existing.id) => {
+                Err(absent(&Value::Node(existing), node.span))
             }
             Value::Node(existing) => Ok(existing),
             other => Err(ExecError::Type {
@@ -634,6 +645,7 @@ fn resolve_or_create_node(
         let ctx = EvalCtx::over(graph, parameters, governor);
         eval_property_map(node.properties.as_ref(), row, &ctx, node.span)?
     };
+    check_created(&props, merging, node.span)?;
     // Surrogate identity (spec §2, acetone-yx1o.4): mint the ULID key at
     // creation — here, not at persist, so the created row (and RETURN)
     // carries the key the node will persist under. An explicit `_id` in
@@ -644,6 +656,7 @@ fn resolve_or_create_node(
             .entry(SURROGATE_KEY_PROPERTY.to_owned())
             .or_insert_with(|| Value::String(acetone_model::schema::mint_surrogate_id()));
     }
+    graph.writing(node.span);
     let created = graph.create_node(node.labels.clone(), props);
     governor.set_pending(graph.held_bytes())?;
     if let Some(var) = node.var {
@@ -651,6 +664,40 @@ fn resolve_or_create_node(
         row.set(var, Value::Node(created.clone()));
     }
     Ok(created)
+}
+
+/// Refuse to create a node or relationship with a property that nothing can
+/// store, or, for a `MERGE`, with one that is null: a null equals nothing, so
+/// the same `MERGE` could never find what it made.
+fn check_created(
+    properties: &BTreeMap<String, Value>,
+    merging: bool,
+    span: crate::span::Span,
+) -> Result<(), ExecError> {
+    for (name, value) in properties {
+        if merging && value.is_null() {
+            let property = name.clone();
+            return Err(ExecError::MergeOnNull { property, span });
+        }
+        check_storable(name, value, span)?;
+    }
+    Ok(())
+}
+
+/// Refuse a value that no property can hold.
+fn check_storable(name: &str, value: &Value, span: crate::span::Span) -> Result<(), ExecError> {
+    let Some(kind) = value.unstorable() else {
+        return Ok(());
+    };
+    let holds = if matches!(value, Value::List(_)) {
+        "a list that holds "
+    } else {
+        ""
+    };
+    Err(ExecError::Type {
+        message: format!("property {name:?} cannot hold {holds}a {kind}"),
+        span,
+    })
 }
 
 // --- MERGE ------------------------------------------------------------------
@@ -695,7 +742,7 @@ fn merge_clause(
         if matched.is_empty() {
             // Create the pattern whole, then apply ON CREATE SET.
             let mut created = row;
-            create_path(pattern, &mut created, graph, parameters, governor)?;
+            create_path(pattern, &mut created, graph, true, parameters, governor)?;
             for item in on_create {
                 apply_set_item(item, &mut created, graph, parameters, governor)?;
             }
@@ -776,17 +823,22 @@ fn apply_set_item(
             let value = if new_value.is_null() {
                 None
             } else {
+                check_storable(key, &new_value, *span)?;
                 Some(new_value)
             };
+            graph.writing(*span);
             match live_target(row, *target, graph, *span)? {
                 Value::Null => {} // SET on a null entity is a no-op
                 Value::Node(node) => {
-                    if let Some(updated) = graph.set_node_property(&node.id, key.clone(), value) {
-                        row.rebind(*target, &Value::Node(updated));
-                    }
+                    let updated = graph
+                        .set_node_property(&node.id, key.clone(), value)
+                        .ok_or_else(|| absent(row.get_ref(*target), *span))?;
+                    row.rebind(*target, &Value::Node(updated));
                 }
                 Value::Relationship(rel) => {
-                    let updated = graph.set_rel_property(rel, key.clone(), value);
+                    let updated = graph
+                        .set_rel_property(rel, key.clone(), value)
+                        .ok_or_else(|| absent(row.get_ref(*target), *span))?;
                     row.rebind(*target, &Value::Relationship(updated));
                 }
                 other => return Err(not_an_entity(other, *span)),
@@ -814,10 +866,11 @@ fn apply_set_item(
             Value::Null => {}
             Value::Node(node) => {
                 let mut current = node.clone();
+                graph.writing(*span);
                 for label in labels {
-                    if let Some(updated) = graph.add_node_label(&current.id, label.clone()) {
-                        current = updated;
-                    }
+                    current = graph
+                        .add_node_label(&current.id, label.clone())
+                        .ok_or_else(|| absent(row.get_ref(*target), *span))?;
                 }
                 row.rebind(*target, &Value::Node(current));
             }
@@ -893,15 +946,22 @@ fn apply_set_map(
             }
         }
     };
+    for (name, value) in &map {
+        check_storable(name, value, span)?;
+    }
+    graph.writing(span);
     match live_target(row, target, graph, span)? {
         Value::Null => {}
         Value::Node(node) => {
-            if let Some(updated) = graph.set_node_properties(&node.id, map, merge) {
-                row.rebind(target, &Value::Node(updated));
-            }
+            let updated = graph
+                .set_node_properties(&node.id, map, merge)
+                .ok_or_else(|| absent(row.get_ref(target), span))?;
+            row.rebind(target, &Value::Node(updated));
         }
         Value::Relationship(rel) => {
-            let updated = graph.set_rel_properties(rel, map, merge);
+            let updated = graph
+                .set_rel_properties(rel, map, merge)
+                .ok_or_else(|| absent(row.get_ref(target), span))?;
             row.rebind(target, &Value::Relationship(updated));
         }
         other => return Err(not_an_entity(other, span)),
@@ -923,17 +983,19 @@ fn remove_clause(
             copies_an_entity(&row, governor)?;
             match item {
                 BoundRemoveItem::Property { target, key, span } => {
+                    graph.writing(*span);
                     match live_target(&row, *target, graph, *span)? {
                         Value::Null => {}
                         Value::Node(node) => {
-                            if let Some(updated) =
-                                graph.set_node_property(&node.id, key.clone(), None)
-                            {
-                                row.set(*target, Value::Node(updated));
-                            }
+                            let updated = graph
+                                .set_node_property(&node.id, key.clone(), None)
+                                .ok_or_else(|| absent(row.get_ref(*target), *span))?;
+                            row.set(*target, Value::Node(updated));
                         }
                         Value::Relationship(rel) => {
-                            let updated = graph.set_rel_property(rel, key.clone(), None);
+                            let updated = graph
+                                .set_rel_property(rel, key.clone(), None)
+                                .ok_or_else(|| absent(row.get_ref(*target), *span))?;
                             row.set(*target, Value::Relationship(updated));
                         }
                         other => return Err(not_an_entity(other, *span)),
@@ -947,10 +1009,11 @@ fn remove_clause(
                     Value::Null => {}
                     Value::Node(node) => {
                         let mut current = node.clone();
+                        graph.writing(*span);
                         for label in labels {
-                            if let Some(updated) = graph.remove_node_label(&current.id, label) {
-                                current = updated;
-                            }
+                            current = graph
+                                .remove_node_label(&current.id, label)
+                                .ok_or_else(|| absent(row.get_ref(*target), *span))?;
                         }
                         row.set(*target, Value::Node(current));
                     }

@@ -42,7 +42,9 @@ use acetone_model::schema::{IndexDef, PropertyType};
 
 use crate::bind::Catalogue;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
+use crate::exec::written_at::About;
 use crate::exec::{ExecError, Governor, QueryLimits, WriteChanges};
+use crate::span::Span;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PersistError {
@@ -163,6 +165,87 @@ pub enum PersistError {
     Limit(#[from] ExecError),
 }
 
+/// Why a query's changes were not saved, and where the query wrote what was
+/// refused (ADR-0127).
+#[derive(Debug)]
+pub struct SaveError {
+    pub error: Box<PersistError>,
+    /// The clause or item at fault, if one written node or relationship is.
+    pub span: Option<Span>,
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for SaveError {
+    /// The error's own cause: this one shows as the error itself.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.error.source()
+    }
+}
+
+impl<E: Into<PersistError>> From<E> for SaveError {
+    fn from(error: E) -> Self {
+        SaveError {
+            error: Box::new(error.into()),
+            span: None,
+        }
+    }
+}
+
+/// An error about one node or relationship, and which part of it.
+#[derive(Debug)]
+struct Refusal {
+    error: Box<PersistError>,
+    about: About,
+}
+
+impl Refusal {
+    /// The error, with the place that `find` gives for what it is about.
+    fn placed(self, find: impl FnOnce(&About) -> Option<Span>) -> SaveError {
+        let span = find(&self.about);
+        SaveError {
+            error: self.error,
+            span,
+        }
+    }
+}
+
+impl<E: Into<PersistError>> From<E> for Refusal {
+    fn from(error: E) -> Self {
+        let error = error.into();
+        let about = match &error {
+            PersistError::AmbiguousIdentity { .. } => About::Labels,
+            PersistError::KeyDropped { property, .. }
+            | PersistError::MissingRequired { property, .. }
+            | PersistError::UniqueViolation { property, .. }
+            | PersistError::WrongType { property, .. }
+            | PersistError::RelWrongType { property, .. }
+            | PersistError::KeyValueType { property, .. }
+            | PersistError::Graph(GraphError::InexactFloat { property, .. }) => {
+                About::Property(property.clone())
+            }
+            _ => About::Entity,
+        };
+        Refusal {
+            error: Box::new(error),
+            about,
+        }
+    }
+}
+
+/// An error about the property `name`.
+fn about_property(name: &str) -> impl FnOnce(PersistError) -> Refusal {
+    let about = About::Property(name.to_owned());
+    move |error| Refusal {
+        error: Box::new(error),
+        about,
+    }
+}
+
 /// Replay `changes` into `txn`, deriving storage identities against
 /// `catalogue` (the workspace schema) and enforcing the constraints of
 /// spec §2 against `base` (the workspace before this transaction):
@@ -175,7 +258,7 @@ pub fn persist_changes(
     base: &Snapshot<'_>,
 ) -> Result<(), PersistError> {
     let governor = Governor::new(QueryLimits::unbounded());
-    persist_changes_within(changes, txn, catalogue, base, &governor)
+    persist_changes_within(changes, txn, catalogue, base, &governor).map_err(|e| *e.error)
 }
 
 /// As [`persist_changes`], stopping at `governor`'s limits on time and memory. Nothing
@@ -186,7 +269,7 @@ pub(crate) fn persist_changes_within(
     catalogue: &Catalogue,
     base: &Snapshot<'_>,
     governor: &Governor,
-) -> Result<(), PersistError> {
+) -> Result<(), SaveError> {
     // Derive every upserted node's key first (so relationship endpoints
     // that reference a freshly-created node resolve), checking identity
     // constraints as we go.
@@ -212,7 +295,8 @@ pub(crate) fn persist_changes_within(
 
     let mut index_entries = IndexEntries::new(catalogue);
     let mut records_held = 0u64;
-    for node in &changes.upserted_nodes {
+    let places = &changes.written_at;
+    let mut prepare = |node: &NodeValue| -> Result<(), Refusal> {
         governor.poll_clock()?;
         // A created node carries an overlay id (its key does not decode); a
         // modified base node carries its storage id (which decodes back to its
@@ -239,7 +323,8 @@ pub(crate) fn persist_changes_within(
                         return Err(PersistError::DuplicateKey {
                             label: key.label().to_string(),
                             key: format_key_tuple(stored.key()),
-                        });
+                        }
+                        .into());
                     }
                 }
             }
@@ -248,8 +333,12 @@ pub(crate) fn persist_changes_within(
                 // (Invariant #3). Catches the cases the bind-time gate
                 // cannot (unlabelled node, parameter map, unknown label).
                 if original.encode()? != key.encode()? {
-                    return Err(PersistError::KeyImmutable {
-                        label: key.label().to_string(),
+                    return Err(Refusal {
+                        error: Box::new(PersistError::KeyImmutable {
+                            label: key.label().to_string(),
+                        }),
+                        // Its key properties are as they were (above).
+                        about: About::Labels,
                     });
                 }
             }
@@ -262,10 +351,15 @@ pub(crate) fn persist_changes_within(
             return Err(PersistError::DuplicateKeyInStatement {
                 label: key.label().to_string(),
                 key: format_key_tuple(key.key()),
-            });
+            }
+            .into());
         }
         entity_to_key.insert(node.id.clone(), key.clone());
         node_records.push((key, record));
+        Ok(())
+    };
+    for node in &changes.upserted_nodes {
+        prepare(node).map_err(|e| e.placed(|about| places.node(&node.id, about)))?;
     }
 
     // Constraint checks run once every upserted key is known, so the
@@ -275,9 +369,13 @@ pub(crate) fn persist_changes_within(
     // (acetone-ryg).
     let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys, governor);
     for (node, (key, record)) in changes.upserted_nodes.iter().zip(&node_records) {
-        checker.check(node, key, record)?;
+        checker
+            .check(node, key, record)
+            .map_err(|e| Refusal::from(e).placed(|about| places.node(&node.id, about)))?;
     }
-    checker.check_unindexed()?;
+    checker
+        .check_unindexed()
+        .map_err(|(node, e)| Refusal::from(e).placed(|about| places.node(node.as_ref()?, about)))?;
 
     // Stage deletions BEFORE upserts, so a delete-plus-create of the same
     // key (the rekey path) nets to the create rather than the delete
@@ -296,7 +394,7 @@ pub(crate) fn persist_changes_within(
         index_entries.add(base, &key, None)?;
         txn.delete_node(&key)?;
     }
-    for (node, (key, record)) in changes.upserted_nodes.iter().zip(node_records) {
+    let mut stage = |node: &NodeValue, key: NodeKey, record: NodeRecord| -> Result<(), Refusal> {
         governor.poll_clock()?;
         index_entries.add(base, &key, Some(&record))?;
         txn.put_node(&key, &record)?;
@@ -305,6 +403,10 @@ pub(crate) fn persist_changes_within(
             governor.hold(key_bytes(&key.encode()?).saturating_mul(2))?;
             txn.resolve_node(&key, named.clone())?;
         }
+        Ok(())
+    };
+    for (node, (key, record)) in changes.upserted_nodes.iter().zip(node_records) {
+        stage(node, key, record).map_err(|e| e.placed(|about| places.node(&node.id, about)))?;
     }
     // A CREATE cannot make a duplicate/parallel edge: acetone v0.1 has no
     // query-reachable discriminator, so two edges with the same (src, type, dst)
@@ -318,7 +420,7 @@ pub(crate) fn persist_changes_within(
             deleted_edge_keys.insert(bound_edge_key(rel, &entity_to_key)?.encode_fwd()?);
         }
         let mut created_edge_keys: HashSet<Vec<u8>> = HashSet::new();
-        for rel in &changes.created_rels {
+        let mut create = |rel: &RelValue| -> Result<(), Refusal> {
             governor.poll_clock()?;
             governor.hold(rel.held_bytes())?;
             let edge = created_edge_key(rel, &entity_to_key, catalogue)?;
@@ -327,11 +429,11 @@ pub(crate) fn persist_changes_within(
             // save.
             governor.hold(key_bytes(&encoded).saturating_mul(3 + SAVED_KEY_COPIES))?;
             if !created_edge_keys.insert(encoded) {
-                return Err(duplicate_edge(&edge));
+                return Err(duplicate_edge(&edge).into());
             }
             for stored in stored_edge_keys(&edge, base, catalogue)? {
                 if !deleted_edge_keys.contains(&stored.encode_fwd()?) {
-                    return Err(duplicate_edge(&stored));
+                    return Err(duplicate_edge(&stored).into());
                 }
             }
             let record = EdgeRecord::new(record_without_disc(
@@ -341,9 +443,13 @@ pub(crate) fn persist_changes_within(
             ));
             check_rel_types(catalogue, &edge, &record)?;
             txn.put_edge(&edge, &record)?;
+            Ok(())
+        };
+        for rel in &changes.created_rels {
+            create(rel).map_err(|e| e.placed(|about| places.rel(&rel.id, about)))?;
         }
     }
-    for rel in &changes.modified_rels {
+    let mut modify = |rel: &RelValue| -> Result<(), Refusal> {
         governor.poll_clock()?;
         governor.hold(rel.held_bytes())?;
         let edge = bound_edge_key(rel, &entity_to_key)?;
@@ -367,13 +473,13 @@ pub(crate) fn persist_changes_within(
             match properties.remove(name) {
                 Some(value) if same_key_value(def.types().get(name), &value, edge.disc()) => {}
                 Some(_) | None => {
-                    return Err(PersistError::Identity(format!(
+                    return Err(about_property(name)(PersistError::Identity(format!(
                         "cannot modify or remove discriminator property \
                          {name:?} of a {rtype:?} relationship \
                          (relationship identity is immutable — delete and \
                          re-create it instead)",
                         rtype = edge.rtype(),
-                    )));
+                    ))));
                 }
             }
         }
@@ -384,6 +490,10 @@ pub(crate) fn persist_changes_within(
             governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2))?;
             txn.resolve_edge(&edge, named.clone())?;
         }
+        Ok(())
+    };
+    for rel in &changes.modified_rels {
+        modify(rel).map_err(|e| e.placed(|about| places.rel(&rel.id, about)))?;
     }
     // The save makes index entries last, once the staged node records are gone.
     if let Some(entries) = index_entries.held_bytes() {
@@ -499,6 +609,11 @@ fn check_rel_types(
         }
         for value in candidates.into_iter().flatten() {
             if declared.matches(value) {
+                // The key of a new relationship was checked as it was made, and
+                // a stored one stays as it is.
+                if def.discriminator() != Some(property.as_str()) {
+                    check_exact(def.types(), property, value, ("relationship", edge.rtype()))?;
+                }
                 continue;
             }
             // `None` is Null, which conforms to every declaration.
@@ -525,24 +640,25 @@ fn check_key_kept(
     stored: Option<&NodeKey>,
     changes: &WriteChanges,
     catalogue: &Catalogue,
-) -> Result<(), PersistError> {
+) -> Result<(), Refusal> {
     let check = |label: &str, name: &String, before: &ModelValue| {
         let declared = catalogue.label(label).and_then(|def| def.types().get(name));
         let Some(now) = node.properties.get(name) else {
             return Err(PersistError::KeyDropped {
                 label: label.to_string(),
                 property: name.clone(),
-            });
+            }
+            .into());
         };
-        let now = convert_value(now)?;
+        let now = convert_value(now).map_err(about_property(name))?;
         // NaN differs from itself. It is no key either, and the key says so.
         let nan = |value: &ModelValue| matches!(value, ModelValue::Float(f) if f.is_nan());
         if same_key_value(declared, &now, before) || (nan(&now) && nan(before)) {
             Ok(())
         } else {
-            Err(PersistError::KeyImmutable {
+            Err(about_property(name)(PersistError::KeyImmutable {
                 label: label.to_string(),
-            })
+            }))
         }
     };
     if let Some(key) = stored {
@@ -597,6 +713,20 @@ fn stored_form(
     })
 }
 
+/// Refuse an integer that the declared `float` cannot hold. The save would
+/// too, but could not say where the query wrote it.
+fn check_exact(
+    types: &BTreeMap<String, PropertyType>,
+    property: &str,
+    value: &ModelValue,
+    what: (&str, &str),
+) -> Result<(), PersistError> {
+    if matches!(value, ModelValue::Int(_)) {
+        stored_form(types, property, value.clone(), what)?;
+    }
+    Ok(())
+}
+
 /// The relationships stored under the identity of `edge`: one whose
 /// discriminator is the equal integer is the same relationship (ADR-0116).
 fn stored_edge_keys(
@@ -623,15 +753,16 @@ fn node_key_and_record(
     node: &NodeValue,
     stored: Option<&NodeKey>,
     catalogue: &Catalogue,
-) -> Result<(NodeKey, NodeRecord), PersistError> {
+) -> Result<(NodeKey, NodeRecord), Refusal> {
     // Primary label: the one that declares a (non-empty) key.
     let mut keyed = node.labels.iter().filter(|label| {
         catalogue
             .label(label)
             .is_some_and(|def| !def.key().is_empty())
     });
-    let primary = keyed.next().ok_or_else(|| {
-        if node.labels.is_empty() {
+    let primary = keyed.next().ok_or_else(|| Refusal {
+        about: About::Labels,
+        error: Box::new(if node.labels.is_empty() {
             // A bare `(Topic {…})` parses `Topic` as a variable, not a label,
             // so the node reaches here with zero labels — almost always the
             // missing-colon mistake.
@@ -651,14 +782,15 @@ fn node_key_and_record(
                 format_labels(&node.labels),
                 format_label(&node.labels[0]),
             ))
-        }
+        }),
     })?;
     if let Some(second) = keyed.next() {
         return Err(PersistError::AmbiguousIdentity {
             labels: node.labels.clone(),
             first: primary.clone(),
             second: second.clone(),
-        });
+        }
+        .into());
     }
     let def = catalogue
         .label(primary)
@@ -669,11 +801,11 @@ fn node_key_and_record(
     let mut key_values = Vec::with_capacity(key_names.len());
     for (at, name) in key_names.iter().enumerate() {
         let value = node.properties.get(name).ok_or_else(|| {
-            PersistError::Identity(format!(
+            about_property(name)(PersistError::Identity(format!(
                 "node {primary:?} is missing key property {name:?} (null counts as absent)"
-            ))
+            )))
         })?;
-        let converted = convert_value(value)?;
+        let converted = convert_value(value).map_err(about_property(name))?;
         // Defensive guard (acetone-7vw): the deferred types (Bytes and the
         // temporals) must not form node identity. They have no native runtime
         // representation — they travel as `Value::Stored` carriers whose
@@ -688,7 +820,8 @@ fn node_key_and_record(
                 label: primary.clone(),
                 property: name.clone(),
                 type_name,
-            });
+            }
+            .into());
         }
         let before = stored.and_then(|key| key.key().get(at));
         key_values.push(match before {
@@ -717,7 +850,8 @@ fn node_key_and_record(
         if key_names.iter().any(|k| k == name) {
             continue;
         }
-        properties.insert(name.clone(), convert_value(value)?);
+        let value = convert_value(value).map_err(about_property(name))?;
+        properties.insert(name.clone(), value);
     }
     Ok((node_key, NodeRecord::new(secondary, properties)))
 }
@@ -746,8 +880,8 @@ struct UniqueChecker<'a> {
 /// The values one statement gives to one UNIQUE property.
 #[derive(Default)]
 struct Claims {
-    /// The equality key of each.
-    values: HashSet<Vec<u8>>,
+    /// The equality key of each, and the node given it.
+    values: HashMap<Vec<u8>, EntityId>,
     /// Whether they are still to be compared with the stored nodes, there
     /// being no index to look them up in.
     unindexed: bool,
@@ -808,6 +942,10 @@ impl<'a> UniqueChecker<'a> {
             };
             let stored = convert_value(value)?;
             if declared.matches(&stored) {
+                // As in `check_rel_types`, for the key.
+                if !def.key().contains(property) {
+                    check_exact(def.types(), property, &stored, ("node", key.label()))?;
+                }
                 continue;
             }
             // `None` is Null, which conforms to every declaration.
@@ -848,7 +986,7 @@ impl<'a> UniqueChecker<'a> {
                 .entry((*property).to_owned())
                 .or_default();
             claims.unindexed |= colliding.is_none();
-            if !claims.values.insert(encoded) {
+            if claims.values.insert(encoded, node.id.clone()).is_some() {
                 return Err(PersistError::UniqueViolation {
                     label: key.label().to_string(),
                     property: (*property).to_string(),
@@ -907,10 +1045,14 @@ impl<'a> UniqueChecker<'a> {
     }
 
     /// Compare the values claimed without an index with those stored: one
-    /// scan of each label's nodes, however many the statement writes.
-    fn check_unindexed(&self) -> Result<(), PersistError> {
+    /// scan of each label's nodes, however many the statement writes. An error
+    /// comes with the node that took a value, if one did.
+    fn check_unindexed(&self) -> Result<(), (Option<EntityId>, PersistError)> {
+        fn unplaced(error: impl Into<PersistError>) -> (Option<EntityId>, PersistError) {
+            (None, error.into())
+        }
         for (label, properties) in &self.claims {
-            let wanted: Vec<(&String, &HashSet<Vec<u8>>)> = properties
+            let wanted: Vec<(&String, &HashMap<Vec<u8>, EntityId>)> = properties
                 .iter()
                 .filter(|(_, claims)| claims.unindexed)
                 .map(|(property, claims)| (property, &claims.values))
@@ -918,23 +1060,23 @@ impl<'a> UniqueChecker<'a> {
             if wanted.is_empty() {
                 continue;
             }
-            for item in self.base.nodes_of_label(label)? {
-                self.governor.poll_clock()?;
-                let (other, record) = item?;
+            for item in self.base.nodes_of_label(label).map_err(unplaced)? {
+                self.governor.poll_clock().map_err(unplaced)?;
+                let (other, record) = item.map_err(unplaced)?;
                 for (property, values) in &wanted {
                     let Some(value) = record.properties().get(*property) else {
                         continue;
                     };
-                    let claimed = equality_key(value).is_some_and(|same| values.contains(&same));
-                    if !claimed {
+                    let Some(taker) = equality_key(value).and_then(|same| values.get(&same)) else {
                         continue;
-                    }
-                    let other = other.encode()?;
+                    };
+                    let other = other.encode().map_err(unplaced)?;
                     if !self.deleted_keys.contains(&other) && !self.written_keys.contains(&other) {
-                        return Err(PersistError::UniqueViolation {
+                        let error = PersistError::UniqueViolation {
                             label: label.clone(),
                             property: (*property).clone(),
-                        });
+                        };
+                        return Err((Some(taker.clone()), error));
                     }
                 }
             }
@@ -999,7 +1141,7 @@ fn created_edge_key(
     rel: &RelValue,
     entity_to_key: &HashMap<EntityId, NodeKey>,
     catalogue: &Catalogue,
-) -> Result<EdgeKey, PersistError> {
+) -> Result<EdgeKey, Refusal> {
     let base = edge_key(rel, entity_to_key)?;
     let Some(name) = catalogue
         .rel_type(base.rtype())
@@ -1012,12 +1154,12 @@ fn created_edge_key(
     // ambiguous Null-keyed edge (PR #252 review major 3; NodeKey::new refuses
     // Null likewise).
     let Some(value) = rel.properties.get(name).filter(|value| !value.is_null()) else {
-        return Err(PersistError::Identity(format!(
+        return Err(about_property(name)(PersistError::Identity(format!(
             "relationship type {rtype:?} declares discriminator property \
              {name:?}: a created relationship must supply it (null counts as absent: \
              it must supply a non-null value)",
             rtype = base.rtype(),
-        )));
+        ))));
     };
     let types = catalogue
         .rel_type(base.rtype())
@@ -1026,7 +1168,7 @@ fn created_edge_key(
     let disc = stored_form(
         types,
         name,
-        convert_value(value)?,
+        convert_value(value).map_err(about_property(name))?,
         ("relationship", base.rtype()),
     )?;
     // The deferred types must not form identity, exactly as for node keys
@@ -1035,13 +1177,13 @@ fn created_edge_key(
     // Relationship-flavoured wording — KeyValueType renders node text
     // (PR #252 re-review N1).
     if let Some(type_name) = deferred_type_name(&disc) {
-        return Err(PersistError::Identity(format!(
+        return Err(about_property(name)(PersistError::Identity(format!(
             "discriminator property {name:?} of relationship type {rtype:?} \
              has a {type_name} value, which cannot form relationship \
              identity: discriminators must be boolean, integer, float or \
              string",
             rtype = base.rtype(),
-        )));
+        ))));
     }
     Ok(EdgeKey::new(
         base.src().clone(),
@@ -1070,10 +1212,11 @@ fn record_without_disc(
 
 fn convert_map(
     properties: &BTreeMap<String, Value>,
-) -> Result<BTreeMap<String, ModelValue>, PersistError> {
+) -> Result<BTreeMap<String, ModelValue>, Refusal> {
     let mut out = BTreeMap::new();
     for (name, value) in properties {
-        out.insert(name.clone(), convert_value(value)?);
+        let value = convert_value(value).map_err(about_property(name))?;
+        out.insert(name.clone(), value);
     }
     Ok(out)
 }
@@ -1176,6 +1319,14 @@ mod tests {
     use acetone_model::DateTime;
     use acetone_model::schema::{LabelDef, SchemaEntry};
     use std::collections::BTreeMap;
+
+    fn node_key_and_record(
+        node: &NodeValue,
+        stored: Option<&NodeKey>,
+        catalogue: &Catalogue,
+    ) -> Result<(NodeKey, NodeRecord), PersistError> {
+        super::node_key_and_record(node, stored, catalogue).map_err(|refusal| *refusal.error)
+    }
 
     /// A catalogue with a single label `L` keyed on `id`.
     fn catalogue() -> Catalogue {
@@ -1506,6 +1657,7 @@ mod time_limit_tests {
             named_node_properties: HashMap::new(),
             named_rel_properties: HashMap::new(),
             created_as: HashMap::new(),
+            written_at: Default::default(),
         };
         let catalogue = catalogue_from_schema(schema.to_vec());
         let snapshot = repo.workspace_snapshot().expect("snapshot");
@@ -1518,7 +1670,8 @@ mod time_limit_tests {
             let result =
                 persist_changes_within(&changes, &mut txn, &catalogue, &snapshot, &governor);
             assert_eq!(result.is_ok(), in_time, "{result:?}");
-            assert!(in_time || matches!(result, Err(PersistError::Limit(_))));
+            let refused = result.err().map(|refused| *refused.error);
+            assert!(in_time || matches!(refused, Some(PersistError::Limit(_))));
         }
     }
 }
@@ -1593,6 +1746,7 @@ mod held_bytes_tests {
             named_node_properties: HashMap::new(),
             named_rel_properties: HashMap::new(),
             created_as: HashMap::new(),
+            written_at: Default::default(),
         };
         change(&mut changes);
         let catalogue = catalogue_from_schema(schema);

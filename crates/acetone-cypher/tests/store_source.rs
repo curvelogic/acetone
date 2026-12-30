@@ -238,6 +238,57 @@ fn a_write_whose_read_failed_saves_nothing() {
     }
 }
 
+/// The same for a read of another version, which reads only what it needs too
+/// (ADR-0128).
+#[test]
+fn a_failed_read_of_another_version_is_an_error() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    let good = repo.workspace_manifest().expect("manifest").encode();
+    add_unreadable_nodes(&repo);
+    let bad = repo
+        .begin_write()
+        .expect("begin")
+        .commit("unreadable", &[], None)
+        .expect("commit")
+        .to_string();
+    let session = Session::new(&repo);
+    let before = repo.workspace_manifest().expect("manifest").encode();
+    assert_ne!(good, before);
+    for read in [
+        format!("MATCH (n) AT '{bad}' RETURN count(n)"),
+        format!("MATCH (n) AT '{bad}' CREATE (:Host {{id: 'zz'}})"),
+        format!("MATCH (a:Host {{id: 'a'}}) AT 'HEAD' MATCH (n) AT '{bad}' SET a.note = 'x'"),
+    ] {
+        match session.run(&read) {
+            Err(acetone_cypher::session::QueryError::Graph(_)) => {}
+            other => panic!("{read}: {other:?}"),
+        }
+        let after = repo.workspace_manifest().expect("manifest").encode();
+        assert_eq!(after, before, "{read}");
+    }
+    let by_key = format!("MATCH (n:Host {{id: 'a'}}) AT '{bad}' RETURN n.region");
+    session.run(&by_key).expect("leaves the others unread");
+}
+
+/// A node that cannot be read is not reported as one that is gone.
+#[test]
+fn a_write_to_an_older_node_that_cannot_be_read_now_says_so() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    let mut txn = repo.begin_write().expect("begin");
+    let key = NodeKey::new("A", vec![MV::Int(1)]).expect("key");
+    txn.put_node(&key, &NodeRecord::new([], BTreeMap::new()))
+        .expect("node");
+    txn.commit("readable", &[], None).expect("commit");
+    add_unreadable_nodes(&repo);
+    let write = "MATCH (n) AT 'HEAD' WHERE labels(n) = ['A'] SET n.note = 'x'";
+    match Session::new(&repo).run(write) {
+        Err(acetone_cypher::session::QueryError::Graph(_)) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
 /// `[1, 2]` equals `[1.0, 2]`, though its encoding sorts below: whether the
 /// graph has been loaded or not, and in a node the statement has changed or
 /// not, a range over lists scans.

@@ -124,16 +124,7 @@ impl EntityId {
 
     /// The same identity, naming a value read from an older version.
     pub(crate) fn older(&self) -> Self {
-        self.marked(OLDER)
-    }
-
-    /// The same identity, naming a value as it is now.
-    pub(crate) fn now(&self) -> Self {
-        self.marked(NOW)
-    }
-
-    fn marked(&self, mark: u8) -> Self {
-        EntityId(self.bytes().iter().copied().chain([mark]).collect())
+        EntityId(self.bytes().iter().copied().chain([OLDER]).collect())
     }
 
     pub(crate) fn is_older(&self) -> bool {
@@ -593,6 +584,27 @@ impl Value {
             }
         }
         false
+    }
+
+    /// What keeps this value from being a property's: it is a map, a node, a
+    /// relationship or a path, or a list that holds one. `None` if nothing
+    /// does.
+    pub(crate) fn unstorable(&self) -> Option<&'static str> {
+        let mut stack = vec![std::slice::from_ref(self).iter()];
+        while let Some(items) = stack.last_mut() {
+            match items.next() {
+                None => {
+                    stack.pop();
+                }
+                Some(Value::List(inner)) => stack.push(inner.iter()),
+                Some(Value::Map(_)) => return Some("map"),
+                Some(Value::Node(_)) => return Some("node"),
+                Some(Value::Relationship(_)) => return Some("relationship"),
+                Some(Value::Path(_)) => return Some("path"),
+                Some(_) => {}
+            }
+        }
+        None
     }
 
     fn push_distinct_key(&self, out: &mut Vec<u8>) {

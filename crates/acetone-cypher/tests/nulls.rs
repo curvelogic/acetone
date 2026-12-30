@@ -79,7 +79,6 @@ fn every_clause_leaves_a_null_property_out() {
         "CREATE (n:P {id: 1, a: 5, b: 2})-[r:R {a: 5, b: 2}]->(:P {id: 2}) SET n.a = null, r.a = null",
         "CREATE (n:P {id: 1})-[r:R]->(:P {id: 2}) SET n = {id: 1, a: null, b: 2}, r = {a: null, b: 2}",
         "CREATE (n:P {id: 1})-[r:R]->(:P {id: 2}) SET n += {a: null, b: 2}, r += {a: null, b: 2}",
-        "MERGE (n:P {id: 1, a: null, b: 2}) MERGE (m:P {id: 2}) MERGE (n)-[:R {a: null, b: 2}]->(m)",
         "MERGE (n:P {id: 1}) ON CREATE SET n.a = null, n.b = 2 MERGE (m:P {id: 2}) \
          MERGE (n)-[r:R]->(m) ON CREATE SET r.a = null, r.b = 2",
     ] {
@@ -97,7 +96,8 @@ fn a_null_is_absent_within_the_statement_that_writes_it() {
     let expected = [["[\"id\"]", "true", "false"]];
     for write in [
         "CREATE (n:P {id: 1, a: null})-[r:R {a: null, b: 2}]->(:P {id: 2})",
-        "MERGE (n:P {id: 1, a: null}) MERGE (m:P {id: 2}) MERGE (n)-[r:R {a: null, b: 2}]->(m)",
+        "MERGE (n:P {id: 1}) ON CREATE SET n.a = null MERGE (m:P {id: 2}) \
+         MERGE (n)-[r:R {b: 2}]->(m) ON CREATE SET r.a = null",
     ] {
         let (_dir, repo) = repo();
         let rows =
@@ -113,7 +113,6 @@ fn a_null_does_not_satisfy_require_and_two_do_not_collide() {
     let (_dir, repo) = repo();
     for query in [
         "CREATE (:Strict {id: 1, tier: null})",
-        "MERGE (:Strict {id: 1, tier: null})",
         "MERGE (n:Strict {id: 1}) ON CREATE SET n.tier = null",
         "CREATE (n:Strict {id: 1, tier: 1}) SET n.tier = null",
     ] {
@@ -139,7 +138,7 @@ fn a_key_or_discriminator_cannot_be_null() {
         ),
         (
             "MERGE (:P {id: null})",
-            "node \"P\" is missing key property \"id\" (null counts as absent)",
+            "MERGE cannot look for a null, and property \"id\" is null",
         ),
         (
             "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:BY {by: null}]->(b)",
@@ -148,5 +147,63 @@ fn a_key_or_discriminator_cannot_be_null() {
     ] {
         let error = run(&repo, query).expect_err(query);
         assert!(error.contains(says), "{query}: {error}");
+    }
+}
+
+/// What no property can hold is refused as the query runs, by every clause that
+/// writes one (ADR-0127).
+#[test]
+fn every_clause_refuses_a_value_no_property_holds() {
+    use acetone_cypher::exec::ExecError;
+    use acetone_cypher::session::QueryError;
+    let (_dir, repo) = repo();
+    run(&repo, "CREATE (:P {id: 1})-[:R]->(:P {id: 2})").expect("create");
+    let before = stored(&repo);
+    for (value, kind) in [
+        ("{a: 1}", "a map"),
+        ("[[1], [{a: 1}]]", "a list that holds a map"),
+        ("n", "a node"),
+        ("[r]", "a list that holds a relationship"),
+        ("p", "a path"),
+    ] {
+        for write in [
+            "CREATE (:P {id: 3, bad: VALUE})",
+            "CREATE (n)-[:BY {by: 1, bad: VALUE}]->(n)",
+            "MERGE (:P {id: 3, bad: VALUE})",
+            "MERGE (n)-[:BY {by: 1, bad: VALUE}]->(n)",
+            "MERGE (m:P {id: 1}) ON MATCH SET m.bad = VALUE",
+            "SET n.bad = VALUE",
+            "SET n += {bad: VALUE}",
+            "SET r = {bad: VALUE}",
+        ] {
+            let write = write.replace("VALUE", value);
+            let query = format!("MATCH p = (n:P {{id: 1}})-[r:R]->() {write}");
+            let says = format!("property \"bad\" cannot hold {kind}");
+            match Session::new(&repo).run(&query) {
+                Err(QueryError::Exec(ExecError::Type { message, .. })) if message == says => {}
+                other => panic!("{query}: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(stored(&repo), before);
+}
+
+/// A `MERGE` looks for what its pattern says, and nothing equals a null
+/// (ADR-0127).
+#[test]
+fn merge_refuses_to_look_for_a_null() {
+    let (_dir, repo) = repo();
+    run(&repo, "CREATE (:P {id: 1}), (:P {id: 2})").expect("create");
+    let before = stored(&repo);
+    for query in [
+        "MERGE (:P {id: 1, a: null})",
+        "MERGE (:P {id: 3, a: null})",
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) MERGE (a)-[:R {a: null}]->(b)",
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) MERGE (a)-[:R {a: a.absent}]->(b)",
+    ] {
+        let error = run(&repo, query).expect_err(query);
+        let says = "MERGE cannot look for a null, and property \"a\" is null";
+        assert!(error.contains(says), "{query}: {error}");
+        assert_eq!(stored(&repo), before, "{query}");
     }
 }

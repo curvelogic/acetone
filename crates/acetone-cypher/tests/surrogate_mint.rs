@@ -201,15 +201,17 @@ fn surrogate_plus_natural_label_is_refused() {
 #[test]
 fn a_null_id_is_refused() {
     let (_d, repo) = repo_with_note();
-    for clause in ["CREATE", "MERGE"] {
+    for (clause, says) in [
+        (
+            "CREATE",
+            "missing key property \"_id\" (null counts as absent)",
+        ),
+        ("MERGE", "property \"_id\" is null"),
+    ] {
         let err = Session::new(&repo)
             .run(&format!("{clause} (n:Note {{_id: null, text: 'x'}})"))
             .expect_err(clause);
-        assert_eq!(
-            err.to_string(),
-            "cannot persist: node \"Note\" is missing key property \"_id\" (null counts as absent)",
-            "{clause}"
-        );
+        assert!(err.to_string().contains(says), "{clause}: {err}");
     }
 }
 

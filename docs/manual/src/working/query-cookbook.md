@@ -725,7 +725,7 @@ the upsert idiom to use instead:
 
 ```console
 $ acetone query 'CREATE (:Service {name: "search", tier: "edge"})'
-error: CREATE of "Service" ["search"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
+error: line 1, column 8: CREATE of "Service" ["search"] conflicts with an existing node; CREATE always makes a new node, so identity collides (a MERGE on a multi-element pattern also CREATEs its nodes when the whole pattern doesn't match). To match-or-create, MERGE each node on its own before MERGEing a relationship between them: `MERGE (a:Label {…}) MERGE (b:…) MERGE (a)-[:…]->(b)`
 ```
 
 Constraints are enforced at write time — a `Service` without its required
@@ -734,7 +734,7 @@ be *present*; it does not check its type):
 
 ```console
 $ acetone query 'CREATE (:Service {name: "vault"})'
-error: node "Service" ["vault"] is missing required property "tier"
+error: line 1, column 8: node "Service" ["vault"] is missing required property "tier"
 ```
 
 **Upsert with MERGE.** `MERGE` on a full key pattern is the canonical
@@ -753,6 +753,10 @@ instead — same statement shape, different outcome:
 $ acetone query 'MERGE (s:Service {name: "cache", tier: "core"}) ON CREATE SET s.version = "0.1.0" ON MATCH SET s.reviewed = true'
 1 node created, 1 property set
 ```
+
+A null in the pattern is refused, because no node would ever match it. If a
+value may be null, leave it out of the pattern and set it:
+`MERGE (s:Service {name: $name}) ON CREATE SET s.version = $version`.
 
 **Connect-if-absent.** For relationships, `MERGE` each endpoint on its own
 first, then `MERGE` the relationship between the bound variables (the idiom

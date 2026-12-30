@@ -25,6 +25,8 @@ use crate::ast::Direction;
 use crate::exec::changed_nodes::ChangedNodes;
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
+use crate::exec::written_at::WrittenAt;
+use crate::span::Span;
 
 /// Reserved first byte for synthesised overlay identities. Chosen to sit
 /// above the memcomparable key encoder's whole type-tag space (0x00..=0x0c),
@@ -115,6 +117,8 @@ pub struct WriteChanges {
     /// Each created node that a later clause changed, as it was created. Its
     /// key is fixed from then on, as a stored node's is.
     pub(crate) created_as: HashMap<EntityId, NodeValue>,
+    /// Where the query wrote each of these.
+    pub(crate) written_at: WrittenAt,
 }
 
 /// Record that a statement named `properties` on `id`, or every property when
@@ -167,6 +171,8 @@ pub struct MutableGraph<'a> {
     created_rels: Vec<RelValue>,
     /// Where each created entity sits in its vector above.
     created_index: HashMap<EntityId, usize>,
+    /// Where in the query each entity was written.
+    written_at: WrittenAt,
     /// The created relationships at each node, by place in `created_rels`.
     created_incident: HashMap<EntityId, Vec<usize>>,
     /// The nodes of `created_nodes` and `node_overrides` that are not deleted,
@@ -205,6 +211,7 @@ impl<'a> MutableGraph<'a> {
             created_nodes: Vec::new(),
             created_rels: Vec::new(),
             created_index: HashMap::new(),
+            written_at: WrittenAt::default(),
             created_incident: HashMap::new(),
             changed: RefCell::default(),
             node_overrides: HashMap::new(),
@@ -218,6 +225,11 @@ impl<'a> MutableGraph<'a> {
             summary: WriteSummary::default(),
             next_id: 0,
         }
+    }
+
+    /// Say which part of the query the changes that follow come from.
+    pub(crate) fn writing(&mut self, span: Span) {
+        self.written_at.now = Some(span);
     }
 
     fn fresh_id(&mut self) -> EntityId {
@@ -256,6 +268,7 @@ impl<'a> MutableGraph<'a> {
         self.created_index
             .insert(node.id.clone(), self.created_nodes.len());
         self.changed.get_mut().add(&node);
+        self.written_at.node_created();
         self.created_nodes.push(node.clone());
         self.summary.nodes_created += 1;
         node
@@ -294,6 +307,7 @@ impl<'a> MutableGraph<'a> {
                 .push(at);
         }
         self.created_index.insert(rel.id.clone(), at);
+        self.written_at.rel_created();
         self.created_rels.push(rel.clone());
         self.summary.relationships_created += 1;
         rel
@@ -317,19 +331,31 @@ impl<'a> MutableGraph<'a> {
     /// The current value of a relationship the caller already holds
     /// (relationships have no by-id base lookup; the executor carries the
     /// row's `RelValue`), overlay-aware. One from an older version is looked
-    /// up in the base, so that a write through it keeps what changed since.
-    pub fn current_rel(&self, rel: &RelValue) -> RelValue {
-        self.rel_overrides.get(&rel.id).cloned().unwrap_or_else(|| {
-            self.created_index
-                .get(&rel.id)
-                .and_then(|at| self.created_rels.get(*at))
-                .cloned()
-                .or_else(|| rel.id.is_older().then(|| self.base_rel(rel))?)
-                .unwrap_or_else(|| RelValue {
-                    id: rel.id.now(),
-                    ..rel.clone()
-                })
-        })
+    /// up in the base, so that a write through it keeps what changed since;
+    /// `None` if the base no longer has it.
+    pub fn current_rel(&self, rel: &RelValue) -> Option<RelValue> {
+        if let Some(changed) = self.rel_overrides.get(&rel.id) {
+            return Some(changed.clone());
+        }
+        let created = self.created_index.get(&rel.id);
+        if let Some(created) = created.and_then(|at| self.created_rels.get(*at)) {
+            return Some(created.clone());
+        }
+        if rel.id.is_older() {
+            return self.base_rel(rel);
+        }
+        Some(rel.clone())
+    }
+
+    /// Whether the graph being written to has the node `id` names, if the
+    /// query has not deleted it. One that was not read from another version
+    /// was read from this graph.
+    pub(crate) fn has_node(&self, id: &EntityId) -> bool {
+        !id.is_older() || self.base.node(id).is_some()
+    }
+
+    fn has_rel(&self, rel: &RelValue) -> bool {
+        !rel.id.is_older() || self.base_rel(rel).is_some()
     }
 
     /// The base's present value of a relationship read from an older version.
@@ -423,6 +449,9 @@ impl<'a> MutableGraph<'a> {
         self.bytes =
             self.bytes
                 .saturating_add(name_properties(&mut self.named_nodes, id, [&key], false));
+        self.bytes = self
+            .bytes
+            .saturating_add(self.written_at.node_properties(id, [&key], false));
         self.store_node(node.clone());
         Some(node)
     }
@@ -445,6 +474,11 @@ impl<'a> MutableGraph<'a> {
             properties.keys(),
             !merge,
         ));
+        self.bytes = self.bytes.saturating_add(self.written_at.node_properties(
+            id,
+            properties.keys(),
+            !merge,
+        ));
         self.store_node(node.clone());
         Some(node)
     }
@@ -455,6 +489,7 @@ impl<'a> MutableGraph<'a> {
         if !node.labels.contains(&label) {
             node.labels.push(label.clone());
             self.summary.labels_added += 1;
+            self.bytes = self.bytes.saturating_add(self.written_at.node_label(id));
             self.store_node(node.clone());
         }
         Some(node)
@@ -466,6 +501,7 @@ impl<'a> MutableGraph<'a> {
         if let Some(pos) = node.labels.iter().position(|l| l == label) {
             node.labels.remove(pos);
             self.summary.labels_removed += 1;
+            self.bytes = self.bytes.saturating_add(self.written_at.node_label(id));
             self.store_node(node.clone());
         }
         Some(node)
@@ -479,14 +515,15 @@ impl<'a> MutableGraph<'a> {
     }
 
     /// Set (or remove) a relationship property. `current` is the caller's
-    /// held value; the graph reconciles it with any prior override.
+    /// held value; the graph reconciles it with any prior override. `None`
+    /// if the graph does not have the relationship.
     pub fn set_rel_property(
         &mut self,
         current: &RelValue,
         key: String,
         value: Option<Value>,
-    ) -> RelValue {
-        let mut rel = self.current_rel(current);
+    ) -> Option<RelValue> {
+        let mut rel = self.current_rel(current)?;
         match &value {
             Some(v) => {
                 rel.properties.insert(key.clone(), v.clone());
@@ -504,8 +541,11 @@ impl<'a> MutableGraph<'a> {
             [&key],
             false,
         ));
+        self.bytes =
+            self.bytes
+                .saturating_add(self.written_at.rel_properties(&rel.id, [&key], false));
         self.store_rel(rel.clone());
-        rel
+        Some(rel)
     }
 
     /// Replace or merge a relationship's whole property map.
@@ -514,8 +554,8 @@ impl<'a> MutableGraph<'a> {
         current: &RelValue,
         properties: BTreeMap<String, Value>,
         merge: bool,
-    ) -> RelValue {
-        let mut rel = self.current_rel(current);
+    ) -> Option<RelValue> {
+        let mut rel = self.current_rel(current)?;
         self.summary
             .write_properties(&mut rel.properties, &properties, merge);
         self.bytes = self.bytes.saturating_add(name_properties(
@@ -524,8 +564,13 @@ impl<'a> MutableGraph<'a> {
             properties.keys(),
             !merge,
         ));
+        self.bytes = self.bytes.saturating_add(self.written_at.rel_properties(
+            &rel.id,
+            properties.keys(),
+            !merge,
+        ));
         self.store_rel(rel.clone());
-        rel
+        Some(rel)
     }
 
     /// A node's overriding value *only if it was mutated this query* — no
@@ -552,9 +597,10 @@ impl<'a> MutableGraph<'a> {
     }
 
     /// Delete a relationship (idempotent). Excluded from all later reads;
-    /// its value is retained so persistence can rebuild the edge key.
+    /// its value is retained so persistence can rebuild the edge key. One that
+    /// only another version has is not deleted, nor counted.
     pub fn delete_rel(&mut self, rel: &RelValue) {
-        if !self.deleted_rels.contains_key(&rel.id) {
+        if !self.deleted_rels.contains_key(&rel.id) && self.has_rel(rel) {
             self.bytes = self.bytes.saturating_add(rel.held_bytes());
             self.deleted_rels.insert(rel.id.clone(), rel.clone());
             self.summary.relationships_deleted += 1;
@@ -562,9 +608,10 @@ impl<'a> MutableGraph<'a> {
     }
 
     /// Delete a node (idempotent). The caller guarantees it has no incident
-    /// relationships (plain DELETE) or has already detached them.
+    /// relationships (plain DELETE) or has already detached them. One that only
+    /// another version has is not deleted, nor counted.
     pub fn delete_node(&mut self, id: &EntityId) {
-        if self.deleted_nodes.insert(id.clone()) {
+        if self.has_node(id) && self.deleted_nodes.insert(id.clone()) {
             self.unfile(id);
             self.bytes = self.bytes.saturating_add(ENTRY_BYTES);
             self.summary.nodes_deleted += 1;
@@ -603,6 +650,7 @@ impl<'a> MutableGraph<'a> {
             mut rel_overrides,
             deleted_nodes,
             deleted_rels,
+            mut written_at,
             ..
         } = self;
 
@@ -649,6 +697,7 @@ impl<'a> MutableGraph<'a> {
             .filter(|rel| !created_index.contains_key(&rel.id))
             .collect();
         deleted_rels.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        written_at.created_index = created_index;
 
         WriteChanges {
             upserted_nodes,
@@ -659,6 +708,7 @@ impl<'a> MutableGraph<'a> {
             named_node_properties: self.named_nodes.clone(),
             named_rel_properties: self.named_rels.clone(),
             created_as,
+            written_at,
         }
     }
 }
@@ -979,10 +1029,8 @@ mod tests {
         let mut graph = MutableGraph::new(&base);
         let before = graph.held_bytes();
         for rel in &older {
-            assert!(matches!(
-                graph.current_rel(rel).properties["v"],
-                Value::Int(2)
-            ));
+            let now = graph.current_rel(rel).expect("the hub still has it");
+            assert!(matches!(now.properties["v"], Value::Int(2)));
         }
         assert_eq!(base.1.get(), 1);
         // What is kept counts against the memory limit.

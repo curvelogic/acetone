@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use crate::ast::Direction;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -217,20 +218,20 @@ impl ProcedureProvider for NoProcedures {
 /// Resolves the graph a clause queries: the base (checked-out) version,
 /// or the version at a refspec for a clause-group `AT` (spec §5.2).
 /// Distinct `MATCH ... AT <ref>` clauses in one query may address distinct
-/// versions, so `at` yields an owned source the caller holds for the
-/// clause's duration.
+/// versions. A clause holds its version while it runs, and the resolver may
+/// keep it for the next.
 pub trait VersionResolver {
     /// The base version — the graph a `MATCH` with no `AT` queries.
     fn base(&self) -> &dyn GraphSource;
 
     /// The graph at `refspec`. Errs (message only) if the ref cannot be
     /// resolved or this resolver has no repository behind it.
-    fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String>;
+    fn at(&self, refspec: &str) -> Result<Rc<dyn GraphSource + '_>, String>;
 }
 
 /// The graph a `MATCH … AT` reads. Each node and relationship it gives is
 /// marked as an older version's ([`EntityId::older`]).
-pub(crate) struct OlderVersion(pub(crate) Box<dyn GraphSource>);
+pub(crate) struct OlderVersion<'v>(pub(crate) Rc<dyn GraphSource + 'v>);
 
 fn older_node(node: NodeValue) -> NodeValue {
     NodeValue {
@@ -243,7 +244,7 @@ fn older_nodes(nodes: Vec<NodeValue>) -> Vec<NodeValue> {
     nodes.into_iter().map(older_node).collect()
 }
 
-impl GraphSource for OlderVersion {
+impl GraphSource for OlderVersion<'_> {
     fn all_nodes(&self) -> Vec<NodeValue> {
         older_nodes(self.0.all_nodes())
     }
@@ -338,7 +339,7 @@ impl VersionResolver for SingleVersion<'_> {
         self.graph
     }
 
-    fn at(&self, refspec: &str) -> Result<Box<dyn GraphSource>, String> {
+    fn at(&self, refspec: &str) -> Result<Rc<dyn GraphSource + '_>, String> {
         Err(format!(
             "AT '{refspec}' needs a repository-backed resolver; this query has a single fixed graph"
         ))
@@ -573,7 +574,7 @@ mod older_version_tests {
         let a = graph.add_node(["A"], BTreeMap::new());
         let b = graph.add_node(["A"], BTreeMap::new());
         graph.add_rel(&a, "R", &b, BTreeMap::new());
-        let older = OlderVersion(Box::new(Seeks(graph)));
+        let older = OlderVersion(Rc::new(Seeks(graph)));
 
         let mut visited = Vec::new();
         older.visit_nodes(&[], &mut |node| {

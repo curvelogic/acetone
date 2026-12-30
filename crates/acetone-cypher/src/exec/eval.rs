@@ -16,6 +16,8 @@ use crate::exec::value::{self, EntityId, MAX_VALUE_DEPTH, NodeValue, Ternary, Va
 use crate::exec::write::MutableGraph;
 use crate::span::Span;
 
+use acetone_model::display::{format_edge_key, format_node_key};
+use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -45,6 +47,22 @@ pub enum ExecError {
          before the DELETE"
     )]
     DeletedEntity { entity: &'static str, span: Span },
+
+    /// A `MERGE` would create an element with a null property, which it could
+    /// never find again: a null equals nothing.
+    #[error(
+        "MERGE cannot look for a null, and property {property:?} is null: leave it out of the \
+         pattern, and give it a value with ON CREATE SET if it may have one"
+    )]
+    MergeOnNull { property: String, span: Span },
+
+    /// A write to a node or relationship that the query read from another
+    /// version, and that the graph being written to does not have.
+    #[error(
+        "{entity} is not in the graph being written to: the query read it from another version. \
+         To bring it back, CREATE it again"
+    )]
+    AbsentEntity { entity: String, span: Span },
 
     #[error("query exceeded the {limit} resource limit")]
     ResourceExceeded { limit: ResourceLimit, span: Span },
@@ -113,6 +131,8 @@ impl ExecError {
             | ExecError::Unsupported { span, .. }
             | ExecError::InvalidArgument { span, .. }
             | ExecError::DeletedEntity { span, .. }
+            | ExecError::MergeOnNull { span, .. }
+            | ExecError::AbsentEntity { span, .. }
             | ExecError::ResourceExceeded { span, .. } => *span,
         }
     }
@@ -576,6 +596,23 @@ pub(crate) fn deleted(value: &Value, span: Span) -> ExecError {
         },
         span,
     }
+}
+
+/// The error for writing to `value`, which the graph being written to does not
+/// have.
+pub(crate) fn absent(value: &Value, span: Span) -> ExecError {
+    let entity = match value {
+        Value::Node(node) => NodeKey::decode(node.id.bytes()).map_or_else(
+            |_| "this node".to_owned(),
+            |key| format!("node {}", format_node_key(&key)),
+        ),
+        Value::Relationship(rel) => EdgeKey::decode_fwd(rel.id.bytes()).map_or_else(
+            |_| "this relationship".to_owned(),
+            |key| format!("relationship {}", format_edge_key(&key)),
+        ),
+        _ => "this value".to_owned(),
+    };
+    ExecError::AbsentEntity { entity, span }
 }
 
 /// The identity of an expression node within its (owned, un-moved)

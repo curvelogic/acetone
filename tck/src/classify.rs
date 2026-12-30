@@ -400,7 +400,8 @@ fn error_class(error: &ExecError) -> Option<&'static str> {
         ExecError::Overflow { .. } | ExecError::DivisionByZero { .. } => Some("ArithmeticError"),
         ExecError::InvalidArgument { .. } => Some("ArgumentError"),
         ExecError::MissingParameter { .. } => Some("ParameterMissing"),
-        ExecError::DeletedEntity { .. } => Some("EntityNotFound"),
+        ExecError::MergeOnNull { .. } => Some("SemanticError"),
+        ExecError::DeletedEntity { .. } | ExecError::AbsentEntity { .. } => Some("EntityNotFound"),
         ExecError::Unsupported { .. } | ExecError::ResourceExceeded { .. } => None,
     }
 }

@@ -1,6 +1,6 @@
 # ADR-0112: Writing null removes a property, on every path
 
-*Status: accepted (Phase 14, `acetone-h7j3`) · Date: 2026-12-30 · Implements and amends: ADR-0061 · Amends: ADR-0109*
+*Status: accepted (Phase 14, `acetone-h7j3`) · Date: 2026-12-30 · Implements and amends: ADR-0061 · Amends: ADR-0109 · Amended by: ADR-0127 (`MERGE` refuses a null in its pattern)*
 
 ## Context
 
@@ -17,6 +17,7 @@ than the same graph without the property.
    `put_edge` see to it for every caller. In a merge, a null given to them
    decides on the property, as removing it does, so it resolves the conflict.
    In Cypher the rest of the statement sees the property as absent too.
+   *(ADR-0127: a `MERGE` whose pattern holds a null is refused.)*
 2. **A null for a key property or a declared discriminator is refused**, as
    leaving it out is.
 3. **A stored null reads as absent**: in queries, exports, `REQUIRE`,

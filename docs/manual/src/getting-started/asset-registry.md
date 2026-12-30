@@ -46,7 +46,7 @@ The schema declarations demonstrate three features beyond plain keys:
 
   ```console
   $ acetone query 'CREATE (:Service {name: "search"})'
-  error: node "Service" ["search"] is missing required property "tier"
+  error: line 1, column 8: node "Service" ["search"] is missing required property "tier"
   ```
 
 - `declare-index host_by_region` declares a **property index** — equality

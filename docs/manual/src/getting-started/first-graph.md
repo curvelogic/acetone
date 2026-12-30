@@ -47,7 +47,7 @@ declared. Trying to create a node with an undeclared label fails cleanly:
 
 ```console
 $ acetone query 'CREATE (:Host {name: "web1"})'
-error: cannot persist node: none of the labels ["Host"] declares a key, so this node has no identity (Invariant #3) — declare one first, e.g. `acetone declare-label "Host" --key <property>`
+error: line 1, column 8: cannot persist: none of the labels ["Host"] declares a key, so this node has no identity (Invariant #3) — declare one first, e.g. `acetone declare-label "Host" --key <property>`
 ```
 
 (Once at least one label exists, referencing an undeclared label fails
