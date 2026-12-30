@@ -8,6 +8,7 @@ mod commands;
 mod export;
 mod import;
 mod json;
+mod manifest;
 mod output;
 mod query;
 mod report;

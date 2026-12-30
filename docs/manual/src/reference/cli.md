@@ -367,7 +367,7 @@ Read-only; `--at` inspects any version without checking it out. Takes
 
 ## Data & query commands
 
-### `acetone import -f <csv|json|ndjson> <SOURCE> ...`
+### `acetone import -f <csv|json|ndjson> <SOURCE> ...`, `acetone import <DIR>`
 
 Import a source file, recording provenance trailers
 (`Acetone-Source`/`-Extractor`/`-Source-Hash`) and detecting a no-op when the
@@ -382,7 +382,11 @@ one that cannot be fails the import, and the error names its row, its column
 and the value.
 
 - **Node mode**: `--label <LABEL>` maps each row to a node; the label's
-  declared key selects which fields form the node key.
+  declared key selects which fields form the node key. `--labels <FIELD>`
+  names the field with the list of a node's secondary labels, in a CSV the text
+  of a JSON list. A node imported without it has none, even if it had some.
+  Check the spelling: a CSV whose header lacks FIELD is refused, but JSON and
+  NDJSON rows may leave it out, so there a wrong name imports no labels.
 - **Edge mode**: `--edge <RTYPE>` maps each row to a relationship; requires
   `--from LABEL=field[,field...]` and `--to LABEL=field[,field...]` (the
   fields carry each endpoint's key, in key order), with `--disc <FIELD>`
@@ -396,6 +400,11 @@ and the value.
   refused. Two rows with one pair and one discriminator are one relationship,
   the last row winning, as for node rows sharing a key. A refused row
   fails the whole import and leaves the graph as it was.
+- **A whole-graph export**: if the source is a directory that `export --out`
+  wrote, its `acetone-export.json` says what every table is, so `--format`,
+  `--label` and `--edge` are refused. The import declares what the schema lacks
+  and brings in every table, in one commit, so it needs no schema beforehand.
+  A definition that differs from the repository's is refused.
 - Rows that share a key are allowed: the last is used, and the summary counts
   the others. A repeated CSV column or JSON key is refused.
 - `--batch-size <N>` sets how many rows are held in memory at a time. It does
@@ -410,15 +419,25 @@ and the value.
 ### `acetone export -f <csv|json|ndjson> [-l <LABEL> | --edge <RTYPE>] [-o <OUT>] [--spreadsheet]`
 
 Export node tables per label and edge tables per type — the inverse of
-`import`: exporting then importing into a fresh repository with the same
-schema reproduces identical map roots. With `--label` or `--edge`, export a
+`import`. With `--label` or `--edge`, export a
 single table (to stdout, or to `-o <file>`); with neither, `-o` names the
 directory to write one table per label and type into, as `nodes/<label>.<ext>`
-and `relationships/<type>.<ext>`. That writes every table or none. Two labels,
+and `relationships/<type>.<ext>`. A type that connects more than one pair of
+labels has a table for each, `relationships/<type>/<from>/<to>.<ext>`. Beside
+them goes `acetone-export.json`, which holds the schema and says what each
+table's columns are: `acetone import <dir>` rebuilds the graph from it, and from
+JSON or NDJSON to identical map roots. That writes every table or none. Two labels,
 or two types, whose names differ only in case, or only in how an accent is
 encoded, stop it, because some filesystems would keep only one of the files;
 export those one at a time. A file already at a table's place is replaced; if
 it is a symbolic link, the link is replaced, not the file it points to.
+
+An edge table has the columns `src` and `dst`, or `src.<property>` and
+`dst.<property>` for each part of a composite key, and `disc` if a relationship
+has a discriminator. A node table has `labels` if a node has secondary labels.
+Where a property has one of those names, the export's own column gets `_` in
+front. `--edge` refuses such a table, and a type that connects more than one pair
+of labels, because nothing beside a single table says what its columns are.
 
 The line that says what was exported goes to stderr when the table goes to
 stdout.

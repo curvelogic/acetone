@@ -19,14 +19,20 @@ use anyhow::{Context, Result, bail};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
+use crate::manifest::{self, Manifest};
 use crate::output::outln;
 use acetone_core::graph::Repository;
+use acetone_core::model::schema::PropertyType;
 
 /// How source rows map to canonical records.
 #[derive(Debug, Clone)]
 pub enum Mapping {
-    /// Each row is a node of `label`; every field is a property.
-    Node { label: String },
+    /// Each row is a node of `label`; the `labels` field (if any) lists its
+    /// other labels, and every remaining field is a property.
+    Node {
+        label: String,
+        labels: Option<String>,
+    },
     /// Each row is an edge of `rtype`; the endpoint fields carry the endpoint
     /// keys, the discriminator field (if any) the discriminator, and every
     /// remaining field is an edge property.
@@ -308,7 +314,7 @@ impl FileExtractor {
             Format::Csv => {
                 let again = file
                     .try_clone()
-                    .with_context(|| format!("opening import source {}", source.display()))?;
+                    .with_context(|| format!("opening import source {}", shown(source)))?;
                 let text = std::rc::Rc::new(std::cell::RefCell::new(RowText::default()));
                 let tap = RowTap {
                     inner: file,
@@ -325,6 +331,16 @@ impl FileExtractor {
                 let mut names = BTreeSet::new();
                 if let Some(twice) = headers.iter().find(|name| !names.insert(*name)) {
                     bail!("the CSV header has the column {twice:?} twice");
+                }
+                // A row may lack the value, so a name that is wrong would drop
+                // the labels in silence.
+                if let Mapping::Node {
+                    labels: Some(column),
+                    ..
+                } = &mapping
+                    && !names.contains(&column[..])
+                {
+                    bail!("the CSV header has no column {column:?} for the labels");
                 }
                 text.borrow_mut().take(reader.position().byte());
                 ExtractorState::Csv {
@@ -343,7 +359,7 @@ impl FileExtractor {
                 let mut reader = BufReader::new(file);
                 reader
                     .read_to_end(&mut bytes)
-                    .with_context(|| format!("reading import source {}", source.display()))?;
+                    .with_context(|| format!("reading import source {}", shown(source)))?;
                 ExtractorState::Json {
                     rows: parse_json(&bytes)
                         .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -502,10 +518,18 @@ fn json_row(text: &str) -> Result<Row, String> {
 /// Apply the mapping to one row.
 fn map_row(row: Row, mapping: &Mapping) -> Result<ImportRecord, ImportError> {
     match mapping {
-        Mapping::Node { label } => Ok(ImportRecord::Node {
-            label: label.clone(),
-            properties: row,
-        }),
+        Mapping::Node { label, labels } => {
+            let mut row = row;
+            let labels = match labels.as_ref().and_then(|c| Some((c, row.remove(c)?))) {
+                Some((column, value)) => secondary_labels(column, value)?,
+                None => Vec::new(),
+            };
+            Ok(ImportRecord::Node {
+                label: label.clone(),
+                labels,
+                properties: row,
+            })
+        }
         Mapping::Edge {
             rtype,
             from,
@@ -531,6 +555,25 @@ fn map_row(row: Row, mapping: &Mapping) -> Result<ImportRecord, ImportError> {
     }
 }
 
+/// A list of label names, from the field `column`. In a CSV it is the text of a
+/// JSON list.
+fn secondary_labels(column: &str, value: Value) -> Result<Vec<String>, ImportError> {
+    let refuse = |why: String| ImportError::Mapping(format!("column {column:?}: {why}"));
+    let items = match value {
+        Value::Null => return Ok(Vec::new()),
+        value => match PropertyType::List.coerce(value) {
+            Ok(Value::List(items)) => items,
+            Ok(_) => return Err(refuse("not a list of labels".to_owned())),
+            Err(e) => return Err(refuse(e.to_string())),
+        },
+    };
+    let name = |item| match item {
+        Value::String(name) => Ok(name),
+        _ => Err(refuse("a label must be text".to_owned())),
+    };
+    items.into_iter().map(name).collect()
+}
+
 /// An endpoint's key values, from the columns that `spec` names.
 fn endpoint(row: &Row, spec: &EndpointSpec) -> Result<EndpointRef, ImportError> {
     let mut key = Vec::with_capacity(spec.fields.len());
@@ -549,6 +592,16 @@ fn endpoint(row: &Row, spec: &EndpointSpec) -> Result<EndpointRef, ImportError> 
     })
 }
 
+/// `source` as a message may show it: the last part of a table's path comes
+/// from an export's manifest, which can come from anyone.
+fn shown(source: &Path) -> String {
+    crate::value::sanitise_identifier(&source.display().to_string())
+}
+
+fn open_source(source: &Path) -> Result<File> {
+    File::open(source).with_context(|| format!("opening import source {}", shown(source)))
+}
+
 /// SHA-256 of the raw source bytes, lower-case hex — a git-object-format
 /// independent provenance hash (ADR-0021). Streamed in 64 KiB chunks so
 /// hashing a source larger than memory stays O(1) resident (ADR-0062);
@@ -560,20 +613,19 @@ fn source_hash(file: &mut File, source: &Path) -> Result<String> {
     loop {
         let n = file
             .read(&mut buffer)
-            .with_context(|| format!("reading import source {}", source.display()))?;
+            .with_context(|| format!("reading import source {}", shown(source)))?;
         if n == 0 {
             break;
         }
         hasher.update(&buffer[..n]);
     }
     file.seek(std::io::SeekFrom::Start(0))
-        .with_context(|| format!("rewinding import source {}", source.display()))?;
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    Ok(hex)
+        .with_context(|| format!("rewinding import source {}", shown(source)))?;
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Run the `import` subcommand.
@@ -581,13 +633,14 @@ fn source_hash(file: &mut File, source: &Path) -> Result<String> {
 pub fn run(
     repo_path: &Path,
     graph: Option<&str>,
-    format: &str,
+    format: Option<&str>,
     source: &Path,
     label: Option<&str>,
     edge: Option<&str>,
     from: Option<&str>,
     to: Option<&str>,
     disc: Option<&str>,
+    labels: Option<&str>,
     branch: Option<&str>,
     message: Option<&str>,
     author: Option<&str>,
@@ -596,21 +649,33 @@ pub fn run(
     // The CLI's authorship rule: --author, else GIT_AUTHOR_*, else neutral.
     let author = crate::author::resolve(author)?;
     let repo = crate::commands::open(repo_path, graph)?;
-    let outcome = import_core(
-        &repo,
-        format,
-        source,
-        &source.display().to_string(),
-        label,
-        edge,
-        from,
-        to,
-        disc,
-        branch,
-        message,
-        author,
-        batch_size,
-    )?;
+    let outcome = if source.is_dir() {
+        if format.is_some() || label.is_some() || edge.is_some() {
+            bail!(
+                "{} is a directory, so it is read as a whole-graph export, which says itself \
+                 what its tables are: leave out --format, --label and --edge",
+                source.display()
+            );
+        }
+        import_export(&repo, source, branch, message, author, batch_size)?
+    } else {
+        import_core(
+            &repo,
+            format.context("a source file needs --format csv, json or ndjson")?,
+            source,
+            &source.display().to_string(),
+            label,
+            edge,
+            from,
+            to,
+            disc,
+            labels,
+            branch,
+            message,
+            author,
+            batch_size,
+        )?
+    };
 
     let target = branch.unwrap_or("the current branch");
     let repeats = match outcome {
@@ -662,16 +727,16 @@ pub fn import_core(
     from: Option<&str>,
     to: Option<&str>,
     disc: Option<&str>,
+    labels: Option<&str>,
     branch: Option<&str>,
     message: Option<&str>,
     author: Option<acetone_core::store::Signature>,
     batch_size: Option<usize>,
 ) -> Result<ImportOutcome> {
     let format = Format::parse(format)?;
-    let mapping = build_mapping(label, edge, from, to, disc)?;
+    let mapping = build_mapping(label, edge, from, to, disc, labels)?;
 
-    let mut file = File::open(source)
-        .with_context(|| format!("opening import source {}", source.display()))?;
+    let mut file = open_source(source)?;
     let hash = source_hash(&mut file, source)?;
     let mut extractor = FileExtractor::from_file(format, file, source, mapping)?;
 
@@ -685,8 +750,158 @@ pub fn import_core(
         },
         author,
         batch_size,
+        schema: Vec::new(),
     };
     acetone_core::graph::import(repo, &mut extractor, opts).context("importing")
+}
+
+/// Import the whole-graph export in `dir` (ADR-0111): its schema and every
+/// table its manifest lists, in one commit.
+fn import_export(
+    repo: &Repository,
+    dir: &Path,
+    branch: Option<&str>,
+    message: Option<&str>,
+    author: Option<acetone_core::store::Signature>,
+    batch_size: Option<usize>,
+) -> Result<ImportOutcome> {
+    let (
+        Manifest {
+            format,
+            spreadsheet,
+            schema,
+            tables,
+        },
+        text,
+    ) = Manifest::read(dir)?;
+    if spreadsheet {
+        bail!(
+            "this export was made with --spreadsheet, which changes text, so it does not \
+             read back as it was; export again without it"
+        );
+    }
+    let mut extractor = ExportExtractor::new(dir, Format::parse(&format)?, tables)?;
+    let opts = ImportOptions {
+        branch: branch.map(str::to_owned),
+        message: message.map(str::to_owned),
+        provenance: Provenance {
+            source: dir.display().to_string(),
+            extractor: extractor.name().to_owned(),
+            source_hash: extractor.hash(&text),
+        },
+        author,
+        batch_size,
+        schema,
+    };
+    acetone_core::graph::import(repo, &mut extractor, opts).context("importing")
+}
+
+/// Reads the tables of a whole-graph export, one after another.
+struct ExportExtractor {
+    format: Format,
+    tables: std::vec::IntoIter<ListedTable>,
+    /// The table being read, and its name as it may be shown: the manifest can
+    /// come from anyone.
+    current: Option<(String, FileExtractor)>,
+}
+
+struct ListedTable {
+    name: String,
+    path: std::path::PathBuf,
+    mapping: Mapping,
+    /// Of its bytes, before anything was imported.
+    hash: String,
+}
+
+impl ExportExtractor {
+    /// Find and hash every table, so that one which is not there stops the
+    /// import before it starts.
+    fn new(dir: &Path, format: Format, tables: Vec<(String, Mapping)>) -> Result<Self> {
+        let table = |(name, mapping): (String, Mapping)| {
+            let path = manifest::table_path(dir, &name)?;
+            let mut file = open_source(&path)?;
+            let hash = source_hash(&mut file, &path)?;
+            Ok(ListedTable {
+                name,
+                path,
+                mapping,
+                hash,
+            })
+        };
+        let tables: Vec<_> = tables.into_iter().map(table).collect::<Result<_>>()?;
+        Ok(ExportExtractor {
+            format,
+            tables: tables.into_iter(),
+            current: None,
+        })
+    }
+
+    /// The hash of the whole source: of the manifest's hash and then each
+    /// table's, in hex, one a line.
+    fn hash(&self, manifest: &str) -> String {
+        let mut hashes = hex(&Sha256::digest(manifest)) + "\n";
+        for table in self.tables.as_slice() {
+            hashes += &table.hash;
+            hashes.push('\n');
+        }
+        hex(&Sha256::digest(hashes))
+    }
+
+    fn open(&self, table: ListedTable) -> Result<FileExtractor> {
+        let ListedTable {
+            path,
+            mapping,
+            hash,
+            ..
+        } = table;
+        let mut file = open_source(&path)?;
+        // The commit records the hash, so it must be of what is read here.
+        if source_hash(&mut file, &path)? != hash {
+            bail!("the file changed during the import");
+        }
+        FileExtractor::from_file(self.format, file, &path, mapping)
+    }
+}
+
+impl SourceExtractor for ExportExtractor {
+    fn name(&self) -> &str {
+        "acetone-export"
+    }
+
+    fn next_record(&mut self) -> Result<Option<ImportRecord>, ImportError> {
+        loop {
+            if let Some((name, table)) = &mut self.current {
+                let record = table.next_record().map_err(|e| match e {
+                    ImportError::Extract(why) => ImportError::Extract(format!("{name}: {why}")),
+                    ImportError::Mapping(why) => ImportError::Mapping(format!("{name}: {why}")),
+                    other => other,
+                })?;
+                if record.is_some() {
+                    return Ok(record);
+                }
+            }
+            let Some(table) = self.tables.next() else {
+                return Ok(None);
+            };
+            let name = crate::value::sanitise_identifier(&table.name);
+            let opened = self
+                .open(table)
+                .map_err(|e| ImportError::Extract(format!("{name}: {e:#}")))?;
+            self.current = Some((name, opened));
+        }
+    }
+
+    fn position(&self) -> Option<String> {
+        let (name, table) = self.current.as_ref()?;
+        Some(match table.position() {
+            Some(position) => format!("{name}: {position}"),
+            None => name.clone(),
+        })
+    }
+
+    fn column(&self, field: SourceField<'_>) -> Option<String> {
+        self.current.as_ref()?.1.column(field)
+    }
 }
 
 /// Turn the mutually-exclusive node/edge flags into a [`Mapping`].
@@ -696,10 +911,15 @@ fn build_mapping(
     from: Option<&str>,
     to: Option<&str>,
     disc: Option<&str>,
+    labels: Option<&str>,
 ) -> Result<Mapping> {
+    if labels.is_some() && label.is_none() {
+        bail!("--labels applies to --label (nodes) only");
+    }
     match (label, edge) {
         (Some(label), None) => Ok(Mapping::Node {
             label: label.to_owned(),
+            labels: labels.map(str::to_owned),
         }),
         (None, Some(rtype)) => {
             let from = from.context("--edge requires --from LABEL=field[,field...]")?;
@@ -730,7 +950,10 @@ mod tests {
     /// Pull every row through the streaming extractor under a node mapping.
     fn rows_via(format: Format, contents: &[u8]) -> Vec<Row> {
         let (_dir, path) = temp_source(contents);
-        let mapping = Mapping::Node { label: "N".into() };
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
         let file = File::open(&path).expect("open");
         let mut extractor = FileExtractor::from_file(format, file, &path, mapping).expect("open");
         let mut rows = Vec::new();
@@ -741,6 +964,50 @@ mod tests {
             }
         }
         rows
+    }
+
+    #[test]
+    fn a_table_that_changes_during_the_import_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("t.json");
+        std::fs::write(&path, "[]").expect("write");
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
+        let tables = vec![("t.json".to_owned(), mapping)];
+        let new = || ExportExtractor::new(dir.path(), Format::Json, tables.clone());
+        let mut same = new().expect("found");
+        assert_eq!(same.next_record().expect("read"), None);
+        let mut changed = new().expect("found");
+        std::fs::write(&path, r#"[{"id": 1}]"#).expect("write");
+        let error = changed.next_record().expect_err("refused").to_string();
+        assert!(
+            error.contains("t.json: the file changed during the import"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_without_its_control_characters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("\u{1b}[31mX.json");
+        let escaped = |error: anyhow::Error| {
+            let error = format!("{error:#}");
+            assert!(!error.contains('\u{1b}'), "{error:?}");
+            assert!(error.contains("\\u{1b}[31mX.json"), "{error}");
+        };
+        escaped(open_source(&path).expect_err("not there"));
+        // A directory opens and then cannot be read.
+        std::fs::create_dir(&path).expect("directory");
+        let mut file = File::open(&path).expect("opens");
+        escaped(source_hash(&mut file, &path).expect_err("not a file"));
+        let mapping = Mapping::Node {
+            label: "N".into(),
+            labels: None,
+        };
+        let read = FileExtractor::from_file(Format::Json, file, &path, mapping);
+        escaped(read.err().expect("not a file"));
     }
 
     #[test]

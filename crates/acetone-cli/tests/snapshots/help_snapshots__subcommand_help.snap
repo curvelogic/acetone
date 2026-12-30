@@ -341,7 +341,7 @@ Options:
 ========== acetone export --help ==========
 Export a graph version as per-label and per-type tables.
 
-Exports node tables per label and edge tables per type (spec §7, §9). The inverse of `import`: exporting then importing into a fresh repo with the same schema reproduces identical map roots.
+Exports node tables per label and edge tables per type (spec §7, §9). The inverse of `import`: a whole-graph export in JSON or NDJSON, imported into a fresh repo, reproduces identical map roots.
 
 Usage: acetone export [OPTIONS] --format <FORMAT>
 
@@ -366,7 +366,7 @@ Options:
           Export only this relationship type's edges
 
   -o, --out <OUT>
-          Output file (single table) or, with neither `--label` nor `--edge`, the directory to write one table per label and type into, as `nodes/<label>` and `relationships/<type>`. A single table with no `--out` goes to stdout
+          Output file (single table) or, with neither `--label` nor `--edge`, the directory to write one table per label and type into, as `nodes/<label>` and `relationships/<type>`, with the schema and a list of the tables in `acetone-export.json`: `import <dir>` reads them all back. A single table with no `--out` goes to stdout
 
       --spreadsheet
           With `--format csv`, write a file for a spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or `@`) gets a leading apostrophe. Open it with the comma as the only separator: at another, such as `;`, text can still split into a formula. Such a file does not import back exactly
@@ -619,15 +619,15 @@ Import a source file into the graph.
 
 Imports a source file, recording provenance trailers (`Acetone-Source`/`-Extractor`/`-Source-Hash`) and detecting a no-op when the source is unchanged (spec §7). Node mode (`--label`) maps each row to a node; edge mode (`--edge`) maps each row to a relationship. Requires a clean workspace — declare and `commit` the target label's schema (and any relationship type) before importing.
 
-Usage: acetone import [OPTIONS] --format <FORMAT> <SOURCE>
+Usage: acetone import [OPTIONS] <SOURCE>
 
 Arguments:
   <SOURCE>
-          Path to the source file
+          Path to the source file, or to the directory of a whole-graph export (`export --out <dir>`), which says itself what it holds: it takes no mapping options, and its schema is declared too
 
 Options:
   -f, --format <FORMAT>
-          Source format
+          The format of a source file. Not for a whole-graph export
           
           [possible values: csv, json, ndjson]
 
@@ -641,6 +641,9 @@ Options:
 
   -l, --label <LABEL>
           Node mode: the primary label for every imported row. The label's declared key selects which fields form the node key
+
+      --labels <FIELD>
+          Node mode: the field with the list of a node's other labels (optional). A node imported without it keeps none
 
       --edge <EDGE>
           Edge mode: the relationship type for every imported row. Requires `--from` and `--to`

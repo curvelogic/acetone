@@ -557,6 +557,7 @@ pub acetone_graph::error::GraphError::NothingToCommit
 pub acetone_graph::error::GraphError::OtherWorkspaces
 pub acetone_graph::error::GraphError::OtherWorkspaces::interrupted: bool
 pub acetone_graph::error::GraphError::OtherWorkspaces::worktrees: alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>
+pub acetone_graph::error::GraphError::Projection(acetone_graph::projection::ProjectionError)
 pub acetone_graph::error::GraphError::Prolly(acetone_prolly::error::ProllyError)
 pub acetone_graph::error::GraphError::PropertyTypeViolation
 pub acetone_graph::error::GraphError::PropertyTypeViolation::actual: &'static str
@@ -599,6 +600,8 @@ pub acetone_graph::error::GraphError::WorktreeAnchorUnnameable
 pub acetone_graph::error::GraphError::WorktreeAnchorUnnameable::id: alloc::string::String
 impl core::convert::From<acetone_graph::import::ImportError> for acetone_graph::error::GraphError
 pub fn acetone_graph::error::GraphError::from(acetone_graph::import::ImportError) -> Self
+impl core::convert::From<acetone_graph::projection::ProjectionError> for acetone_graph::error::GraphError
+pub fn acetone_graph::error::GraphError::from(acetone_graph::projection::ProjectionError) -> Self
 impl core::convert::From<acetone_model::graph_keys::GraphKeyError> for acetone_graph::error::GraphError
 pub fn acetone_graph::error::GraphError::from(acetone_model::graph_keys::GraphKeyError) -> Self
 impl core::convert::From<acetone_model::manifest::ManifestDecodeError> for acetone_graph::error::GraphError
@@ -1071,6 +1074,7 @@ pub acetone_graph::import::ImportRecord::Edge::rtype: alloc::string::String
 pub acetone_graph::import::ImportRecord::Edge::src: acetone_graph::import::EndpointRef
 pub acetone_graph::import::ImportRecord::Node
 pub acetone_graph::import::ImportRecord::Node::label: alloc::string::String
+pub acetone_graph::import::ImportRecord::Node::labels: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::import::ImportRecord::Node::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>
 impl core::clone::Clone for acetone_graph::import::ImportRecord
 pub fn acetone_graph::import::ImportRecord::clone(&self) -> acetone_graph::import::ImportRecord
@@ -1206,6 +1210,7 @@ pub acetone_graph::import::ImportOptions::batch_size: core::option::Option<usize
 pub acetone_graph::import::ImportOptions::branch: core::option::Option<alloc::string::String>
 pub acetone_graph::import::ImportOptions::message: core::option::Option<alloc::string::String>
 pub acetone_graph::import::ImportOptions::provenance: acetone_graph::import::Provenance
+pub acetone_graph::import::ImportOptions::schema: alloc::vec::Vec<acetone_model::schema::SchemaEntry>
 impl core::clone::Clone for acetone_graph::import::ImportOptions
 pub fn acetone_graph::import::ImportOptions::clone(&self) -> acetone_graph::import::ImportOptions
 impl core::fmt::Debug for acetone_graph::import::ImportOptions
@@ -1958,6 +1963,242 @@ pub fn acetone_graph::migrate::Rechunk::describe(&self) -> alloc::string::String
 pub fn acetone_graph::migrate::Rechunk::transform(&self, &acetone_store::git::GitStore, &acetone_model::manifest::Manifest) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::pending_migration(&acetone_graph::repo::Repository) -> core::result::Result<core::option::Option<acetone_graph::migrate::MigrateJournal>, acetone_graph::error::GraphError>
 pub fn acetone_graph::migrate::rewrite_history(&acetone_graph::repo::Repository, &dyn acetone_graph::migrate::FormatTransform) -> core::result::Result<acetone_graph::migrate::MigrateReport, acetone_graph::error::GraphError>
+pub mod acetone_graph::projection
+#[non_exhaustive] pub enum acetone_graph::projection::ProjectionError
+pub acetone_graph::projection::ProjectionError::KeyLength
+pub acetone_graph::projection::ProjectionError::KeyLength::declared: usize
+pub acetone_graph::projection::ProjectionError::KeyLength::found: usize
+pub acetone_graph::projection::ProjectionError::KeyLength::label: alloc::string::String
+pub acetone_graph::projection::ProjectionError::UndeclaredLabel
+pub acetone_graph::projection::ProjectionError::UndeclaredLabel::label: alloc::string::String
+impl core::clone::Clone for acetone_graph::projection::ProjectionError
+pub fn acetone_graph::projection::ProjectionError::clone(&self) -> acetone_graph::projection::ProjectionError
+impl core::cmp::Eq for acetone_graph::projection::ProjectionError
+impl core::cmp::PartialEq for acetone_graph::projection::ProjectionError
+pub fn acetone_graph::projection::ProjectionError::eq(&self, &acetone_graph::projection::ProjectionError) -> bool
+impl core::convert::From<acetone_graph::projection::ProjectionError> for acetone_graph::error::GraphError
+pub fn acetone_graph::error::GraphError::from(acetone_graph::projection::ProjectionError) -> Self
+impl core::error::Error for acetone_graph::projection::ProjectionError
+impl core::fmt::Debug for acetone_graph::projection::ProjectionError
+pub fn acetone_graph::projection::ProjectionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for acetone_graph::projection::ProjectionError
+pub fn acetone_graph::projection::ProjectionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::projection::ProjectionError
+impl core::marker::Freeze for acetone_graph::projection::ProjectionError
+impl core::marker::Send for acetone_graph::projection::ProjectionError
+impl core::marker::Sync for acetone_graph::projection::ProjectionError
+impl core::marker::Unpin for acetone_graph::projection::ProjectionError
+impl core::marker::UnsafeUnpin for acetone_graph::projection::ProjectionError
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::projection::ProjectionError
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::projection::ProjectionError
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::projection::ProjectionError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::projection::ProjectionError::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::projection::ProjectionError where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::projection::ProjectionError::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::projection::ProjectionError where U: core::convert::From<T>
+pub fn acetone_graph::projection::ProjectionError::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::projection::ProjectionError where U: core::convert::Into<T>
+pub type acetone_graph::projection::ProjectionError::Error = core::convert::Infallible
+pub fn acetone_graph::projection::ProjectionError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::projection::ProjectionError where U: core::convert::TryFrom<T>
+pub type acetone_graph::projection::ProjectionError::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::projection::ProjectionError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::projection::ProjectionError where T: core::clone::Clone
+pub type acetone_graph::projection::ProjectionError::Owned = T
+pub fn acetone_graph::projection::ProjectionError::clone_into(&self, &mut T)
+pub fn acetone_graph::projection::ProjectionError::to_owned(&self) -> T
+impl<T> alloc::string::ToString for acetone_graph::projection::ProjectionError where T: core::fmt::Display + ?core::marker::Sized
+pub fn acetone_graph::projection::ProjectionError::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for acetone_graph::projection::ProjectionError where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::projection::ProjectionError::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::projection::ProjectionError where T: ?core::marker::Sized
+pub fn acetone_graph::projection::ProjectionError::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::projection::ProjectionError where T: ?core::marker::Sized
+pub fn acetone_graph::projection::ProjectionError::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::projection::ProjectionError where T: core::clone::Clone
+pub unsafe fn acetone_graph::projection::ProjectionError::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::projection::ProjectionError
+pub fn acetone_graph::projection::ProjectionError::from(T) -> T
+impl<T> gix_error::exn::ext::ErrorExt for acetone_graph::projection::ProjectionError where T: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+impl<T> typenum::type_operators::Same for acetone_graph::projection::ProjectionError
+pub type acetone_graph::projection::ProjectionError::Output = T
+#[non_exhaustive] pub struct acetone_graph::projection::EdgeTable
+pub acetone_graph::projection::EdgeTable::disc: core::option::Option<alloc::string::String>
+pub acetone_graph::projection::EdgeTable::ends: core::option::Option<(acetone_graph::projection::EndpointColumns, acetone_graph::projection::EndpointColumns)>
+pub acetone_graph::projection::EdgeTable::rtype: alloc::string::String
+pub acetone_graph::projection::EdgeTable::table: acetone_graph::projection::Table
+impl core::clone::Clone for acetone_graph::projection::EdgeTable
+pub fn acetone_graph::projection::EdgeTable::clone(&self) -> acetone_graph::projection::EdgeTable
+impl core::cmp::PartialEq for acetone_graph::projection::EdgeTable
+pub fn acetone_graph::projection::EdgeTable::eq(&self, &acetone_graph::projection::EdgeTable) -> bool
+impl core::fmt::Debug for acetone_graph::projection::EdgeTable
+pub fn acetone_graph::projection::EdgeTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::projection::EdgeTable
+impl core::marker::Freeze for acetone_graph::projection::EdgeTable
+impl core::marker::Send for acetone_graph::projection::EdgeTable
+impl core::marker::Sync for acetone_graph::projection::EdgeTable
+impl core::marker::Unpin for acetone_graph::projection::EdgeTable
+impl core::marker::UnsafeUnpin for acetone_graph::projection::EdgeTable
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::projection::EdgeTable
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::projection::EdgeTable
+impl<T, U> core::convert::Into<U> for acetone_graph::projection::EdgeTable where U: core::convert::From<T>
+pub fn acetone_graph::projection::EdgeTable::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::projection::EdgeTable where U: core::convert::Into<T>
+pub type acetone_graph::projection::EdgeTable::Error = core::convert::Infallible
+pub fn acetone_graph::projection::EdgeTable::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::projection::EdgeTable where U: core::convert::TryFrom<T>
+pub type acetone_graph::projection::EdgeTable::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::projection::EdgeTable::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::projection::EdgeTable where T: core::clone::Clone
+pub type acetone_graph::projection::EdgeTable::Owned = T
+pub fn acetone_graph::projection::EdgeTable::clone_into(&self, &mut T)
+pub fn acetone_graph::projection::EdgeTable::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::projection::EdgeTable where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::projection::EdgeTable::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::projection::EdgeTable where T: ?core::marker::Sized
+pub fn acetone_graph::projection::EdgeTable::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::projection::EdgeTable where T: ?core::marker::Sized
+pub fn acetone_graph::projection::EdgeTable::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::projection::EdgeTable where T: core::clone::Clone
+pub unsafe fn acetone_graph::projection::EdgeTable::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::projection::EdgeTable
+pub fn acetone_graph::projection::EdgeTable::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::projection::EdgeTable
+pub type acetone_graph::projection::EdgeTable::Output = T
+#[non_exhaustive] pub struct acetone_graph::projection::EndpointColumns
+pub acetone_graph::projection::EndpointColumns::columns: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::projection::EndpointColumns::label: alloc::string::String
+impl core::clone::Clone for acetone_graph::projection::EndpointColumns
+pub fn acetone_graph::projection::EndpointColumns::clone(&self) -> acetone_graph::projection::EndpointColumns
+impl core::cmp::Eq for acetone_graph::projection::EndpointColumns
+impl core::cmp::PartialEq for acetone_graph::projection::EndpointColumns
+pub fn acetone_graph::projection::EndpointColumns::eq(&self, &acetone_graph::projection::EndpointColumns) -> bool
+impl core::fmt::Debug for acetone_graph::projection::EndpointColumns
+pub fn acetone_graph::projection::EndpointColumns::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::projection::EndpointColumns
+impl core::marker::Freeze for acetone_graph::projection::EndpointColumns
+impl core::marker::Send for acetone_graph::projection::EndpointColumns
+impl core::marker::Sync for acetone_graph::projection::EndpointColumns
+impl core::marker::Unpin for acetone_graph::projection::EndpointColumns
+impl core::marker::UnsafeUnpin for acetone_graph::projection::EndpointColumns
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::projection::EndpointColumns
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::projection::EndpointColumns
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::projection::EndpointColumns where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::projection::EndpointColumns::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::projection::EndpointColumns where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::projection::EndpointColumns::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::projection::EndpointColumns where U: core::convert::From<T>
+pub fn acetone_graph::projection::EndpointColumns::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::projection::EndpointColumns where U: core::convert::Into<T>
+pub type acetone_graph::projection::EndpointColumns::Error = core::convert::Infallible
+pub fn acetone_graph::projection::EndpointColumns::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::projection::EndpointColumns where U: core::convert::TryFrom<T>
+pub type acetone_graph::projection::EndpointColumns::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::projection::EndpointColumns::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::projection::EndpointColumns where T: core::clone::Clone
+pub type acetone_graph::projection::EndpointColumns::Owned = T
+pub fn acetone_graph::projection::EndpointColumns::clone_into(&self, &mut T)
+pub fn acetone_graph::projection::EndpointColumns::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::projection::EndpointColumns where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::projection::EndpointColumns::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::projection::EndpointColumns where T: ?core::marker::Sized
+pub fn acetone_graph::projection::EndpointColumns::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::projection::EndpointColumns where T: ?core::marker::Sized
+pub fn acetone_graph::projection::EndpointColumns::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::projection::EndpointColumns where T: core::clone::Clone
+pub unsafe fn acetone_graph::projection::EndpointColumns::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::projection::EndpointColumns
+pub fn acetone_graph::projection::EndpointColumns::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::projection::EndpointColumns
+pub type acetone_graph::projection::EndpointColumns::Output = T
+#[non_exhaustive] pub struct acetone_graph::projection::NodeTable
+pub acetone_graph::projection::NodeTable::label: alloc::string::String
+pub acetone_graph::projection::NodeTable::labels: core::option::Option<alloc::string::String>
+pub acetone_graph::projection::NodeTable::table: acetone_graph::projection::Table
+impl core::clone::Clone for acetone_graph::projection::NodeTable
+pub fn acetone_graph::projection::NodeTable::clone(&self) -> acetone_graph::projection::NodeTable
+impl core::cmp::PartialEq for acetone_graph::projection::NodeTable
+pub fn acetone_graph::projection::NodeTable::eq(&self, &acetone_graph::projection::NodeTable) -> bool
+impl core::fmt::Debug for acetone_graph::projection::NodeTable
+pub fn acetone_graph::projection::NodeTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::projection::NodeTable
+impl core::marker::Freeze for acetone_graph::projection::NodeTable
+impl core::marker::Send for acetone_graph::projection::NodeTable
+impl core::marker::Sync for acetone_graph::projection::NodeTable
+impl core::marker::Unpin for acetone_graph::projection::NodeTable
+impl core::marker::UnsafeUnpin for acetone_graph::projection::NodeTable
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::projection::NodeTable
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::projection::NodeTable
+impl<T, U> core::convert::Into<U> for acetone_graph::projection::NodeTable where U: core::convert::From<T>
+pub fn acetone_graph::projection::NodeTable::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::projection::NodeTable where U: core::convert::Into<T>
+pub type acetone_graph::projection::NodeTable::Error = core::convert::Infallible
+pub fn acetone_graph::projection::NodeTable::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::projection::NodeTable where U: core::convert::TryFrom<T>
+pub type acetone_graph::projection::NodeTable::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::projection::NodeTable::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::projection::NodeTable where T: core::clone::Clone
+pub type acetone_graph::projection::NodeTable::Owned = T
+pub fn acetone_graph::projection::NodeTable::clone_into(&self, &mut T)
+pub fn acetone_graph::projection::NodeTable::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::projection::NodeTable where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::projection::NodeTable::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::projection::NodeTable where T: ?core::marker::Sized
+pub fn acetone_graph::projection::NodeTable::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::projection::NodeTable where T: ?core::marker::Sized
+pub fn acetone_graph::projection::NodeTable::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::projection::NodeTable where T: core::clone::Clone
+pub unsafe fn acetone_graph::projection::NodeTable::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::projection::NodeTable
+pub fn acetone_graph::projection::NodeTable::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::projection::NodeTable
+pub type acetone_graph::projection::NodeTable::Output = T
+pub struct acetone_graph::projection::Table
+pub acetone_graph::projection::Table::columns: alloc::vec::Vec<alloc::string::String>
+pub acetone_graph::projection::Table::rows: alloc::vec::Vec<alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>>
+impl core::clone::Clone for acetone_graph::projection::Table
+pub fn acetone_graph::projection::Table::clone(&self) -> acetone_graph::projection::Table
+impl core::cmp::PartialEq for acetone_graph::projection::Table
+pub fn acetone_graph::projection::Table::eq(&self, &acetone_graph::projection::Table) -> bool
+impl core::default::Default for acetone_graph::projection::Table
+pub fn acetone_graph::projection::Table::default() -> acetone_graph::projection::Table
+impl core::fmt::Debug for acetone_graph::projection::Table
+pub fn acetone_graph::projection::Table::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::projection::Table
+impl core::marker::Freeze for acetone_graph::projection::Table
+impl core::marker::Send for acetone_graph::projection::Table
+impl core::marker::Sync for acetone_graph::projection::Table
+impl core::marker::Unpin for acetone_graph::projection::Table
+impl core::marker::UnsafeUnpin for acetone_graph::projection::Table
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::projection::Table
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::projection::Table
+impl<T, U> core::convert::Into<U> for acetone_graph::projection::Table where U: core::convert::From<T>
+pub fn acetone_graph::projection::Table::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::projection::Table where U: core::convert::Into<T>
+pub type acetone_graph::projection::Table::Error = core::convert::Infallible
+pub fn acetone_graph::projection::Table::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::projection::Table where U: core::convert::TryFrom<T>
+pub type acetone_graph::projection::Table::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::projection::Table::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::projection::Table where T: core::clone::Clone
+pub type acetone_graph::projection::Table::Owned = T
+pub fn acetone_graph::projection::Table::clone_into(&self, &mut T)
+pub fn acetone_graph::projection::Table::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::projection::Table where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::projection::Table::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::projection::Table where T: ?core::marker::Sized
+pub fn acetone_graph::projection::Table::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::projection::Table where T: ?core::marker::Sized
+pub fn acetone_graph::projection::Table::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::projection::Table where T: core::clone::Clone
+pub unsafe fn acetone_graph::projection::Table::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::projection::Table
+pub fn acetone_graph::projection::Table::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::projection::Table
+pub type acetone_graph::projection::Table::Output = T
+pub fn acetone_graph::projection::edge_tables(&[acetone_model::schema::SchemaEntry], &[(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)], &str) -> core::result::Result<alloc::vec::Vec<acetone_graph::projection::EdgeTable>, acetone_graph::projection::ProjectionError>
+pub fn acetone_graph::projection::node_table(&[acetone_model::schema::SchemaEntry], &[(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)], &str) -> core::result::Result<acetone_graph::projection::NodeTable, acetone_graph::projection::ProjectionError>
+pub fn acetone_graph::projection::project(&[acetone_model::schema::SchemaEntry], &[(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)], &[(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)]) -> core::result::Result<(alloc::vec::Vec<acetone_graph::projection::NodeTable>, alloc::vec::Vec<acetone_graph::projection::EdgeTable>), acetone_graph::projection::ProjectionError>
 pub mod acetone_graph::refns
 pub struct acetone_graph::refns::GraphRefNamespace
 impl acetone_graph::refns::GraphRefNamespace
@@ -2597,6 +2838,7 @@ pub acetone_graph::GraphError::NothingToCommit
 pub acetone_graph::GraphError::OtherWorkspaces
 pub acetone_graph::GraphError::OtherWorkspaces::interrupted: bool
 pub acetone_graph::GraphError::OtherWorkspaces::worktrees: alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>
+pub acetone_graph::GraphError::Projection(acetone_graph::projection::ProjectionError)
 pub acetone_graph::GraphError::Prolly(acetone_prolly::error::ProllyError)
 pub acetone_graph::GraphError::PropertyTypeViolation
 pub acetone_graph::GraphError::PropertyTypeViolation::actual: &'static str
@@ -2639,6 +2881,8 @@ pub acetone_graph::GraphError::WorktreeAnchorUnnameable
 pub acetone_graph::GraphError::WorktreeAnchorUnnameable::id: alloc::string::String
 impl core::convert::From<acetone_graph::import::ImportError> for acetone_graph::error::GraphError
 pub fn acetone_graph::error::GraphError::from(acetone_graph::import::ImportError) -> Self
+impl core::convert::From<acetone_graph::projection::ProjectionError> for acetone_graph::error::GraphError
+pub fn acetone_graph::error::GraphError::from(acetone_graph::projection::ProjectionError) -> Self
 impl core::convert::From<acetone_model::graph_keys::GraphKeyError> for acetone_graph::error::GraphError
 pub fn acetone_graph::error::GraphError::from(acetone_model::graph_keys::GraphKeyError) -> Self
 impl core::convert::From<acetone_model::manifest::ManifestDecodeError> for acetone_graph::error::GraphError
@@ -2789,6 +3033,7 @@ pub acetone_graph::ImportRecord::Edge::rtype: alloc::string::String
 pub acetone_graph::ImportRecord::Edge::src: acetone_graph::import::EndpointRef
 pub acetone_graph::ImportRecord::Node
 pub acetone_graph::ImportRecord::Node::label: alloc::string::String
+pub acetone_graph::ImportRecord::Node::labels: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::ImportRecord::Node::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>
 impl core::clone::Clone for acetone_graph::import::ImportRecord
 pub fn acetone_graph::import::ImportRecord::clone(&self) -> acetone_graph::import::ImportRecord
@@ -3274,6 +3519,7 @@ pub acetone_graph::ImportOptions::batch_size: core::option::Option<usize>
 pub acetone_graph::ImportOptions::branch: core::option::Option<alloc::string::String>
 pub acetone_graph::ImportOptions::message: core::option::Option<alloc::string::String>
 pub acetone_graph::ImportOptions::provenance: acetone_graph::import::Provenance
+pub acetone_graph::ImportOptions::schema: alloc::vec::Vec<acetone_model::schema::SchemaEntry>
 impl core::clone::Clone for acetone_graph::import::ImportOptions
 pub fn acetone_graph::import::ImportOptions::clone(&self) -> acetone_graph::import::ImportOptions
 impl core::fmt::Debug for acetone_graph::import::ImportOptions
