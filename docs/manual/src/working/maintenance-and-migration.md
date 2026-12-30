@@ -108,9 +108,9 @@ What to know about its behaviour:
   object's bytes, so every object ID — and every prolly root above it — is
   preserved exactly. A stored copy is deleted only after the object is
   confirmed present in the freshly written pack, or written out as a loose
-  object. Every reachable object is checked against its hash first: if one is
-  damaged, gc names it, stops, and deletes
-  no object ([recovery](../recovery/runbook.md#a-corrupt-object)).
+  object. Every object that goes into the pack is checked against its hash
+  first: if one is damaged, gc names it, stops, and deletes no object
+  ([recovery](../recovery/runbook.md#a-corrupt-object)).
 - **Unreachable objects go after a grace period.** The 238 objects remaining
   above are mostly superseded workspace states no longer reachable from any
   ref. gc notes when it first saw each one, and a later run deletes it once 14
@@ -145,6 +145,10 @@ What to know about its behaviour:
   acetone repository corrupts nothing, but discards the hand-chosen deltas
   (git's heuristics never pair a content-addressed chunk with its
   predecessor). Re-running `acetone gc` restores them. Prefer acetone's.
+  In a repository shared with code it may also print `error: Object … not a
+  commit` and `error: object … is a commit, not a tree`, and still succeed.
+  Nothing is wrong: the workspace is a tree held by a ref, which git allows,
+  but git's pass over the reflogs expects every ref to lead to a commit.
 
 When to run it: after churn — a large import, a long editing session, a
 history rewrite — or periodically. Between times, loose objects cost disk,

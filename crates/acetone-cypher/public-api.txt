@@ -3478,8 +3478,8 @@ pub type acetone_cypher::exec::eval::Row::Output = T
 pub fn acetone_cypher::exec::eval::eval(&acetone_cypher::bind::bound::BoundExpr, &acetone_cypher::exec::eval::Row, &acetone_cypher::exec::eval::EvalCtx<'_>) -> core::result::Result<acetone_cypher::exec::value::Value, acetone_cypher::exec::eval::ExecError>
 pub fn acetone_cypher::exec::eval::truth(&acetone_cypher::exec::value::Value, acetone_cypher::span::Span) -> core::result::Result<acetone_cypher::exec::value::Ternary, acetone_cypher::exec::eval::ExecError>
 pub mod acetone_cypher::exec::functions
+pub use acetone_cypher::exec::functions::format_float
 pub fn acetone_cypher::exec::functions::call(&str, alloc::vec::Vec<acetone_cypher::exec::value::Value>, acetone_cypher::span::Span, &dyn acetone_cypher::exec::source::GraphSource, &acetone_cypher::exec::governor::Governor) -> core::result::Result<acetone_cypher::exec::value::Value, acetone_cypher::exec::eval::ExecError>
-pub fn acetone_cypher::exec::functions::format_float(f64) -> alloc::string::String
 pub mod acetone_cypher::exec::governor
 pub struct acetone_cypher::exec::governor::Governor
 impl acetone_cypher::exec::governor::Governor

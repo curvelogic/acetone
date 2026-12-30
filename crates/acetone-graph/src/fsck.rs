@@ -909,10 +909,86 @@ pub fn check_path_graph(
             Err(_) => GraphRefNamespace::standalone(),
         },
     };
+    if let Some(name) = graph
+        && !holds_graph_named(&store, name, &ns)?
+    {
+        return Err(GraphError::NoSuchGraph {
+            name: name.to_owned(),
+            available: crate::repo::list_graph_names(&store)?,
+        });
+    }
+    if graph.is_none() && report.findings.is_empty() && holds_no_graph(&store)? {
+        return Err(GraphError::NoWorkspace {
+            name: crate::repo::DEFAULT_WORKSPACE.to_owned(),
+        });
+    }
     let mut findings = Findings::default();
     check_store(&store, &ns, &mut findings)?;
     report.findings.extend(findings.finish().findings);
     Ok(report)
+}
+
+/// Whether anything of the graph called `name` is here: its marker, its
+/// `HEAD`, a workspace, a branch or a tag. A graph that has lost some of them
+/// is still checked.
+fn holds_graph_named(
+    store: &GitStore,
+    name: &str,
+    ns: &GraphRefNamespace,
+) -> Result<bool, GraphError> {
+    let marker = format!("{}{name}", crate::repo::GRAPHS_REF_PREFIX);
+    let refs = [marker.as_str(), ns.workspace_ref(), ns.head_ref()];
+    // One that cannot be read, or is symbolic, is there: the check reports it.
+    if refs
+        .into_iter()
+        .chain(ns.legacy_workspace_ref())
+        .any(|reference| !matches!(store.read_ref(reference), Ok(None)))
+    {
+        return Ok(true);
+    }
+    for prefix in [ns.branch_prefix(), ns.tag_prefix()] {
+        if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether this is a repository acetone has nothing to do with: none of
+/// acetone's own refs, and no graph at `HEAD` or at any branch or tag.
+/// Anything unreadable counts as a graph, so that the check runs and reports
+/// it.
+fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
+    for prefix in ["refs/acetone/", "refs/worktree/acetone/"] {
+        if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    // A clone may have a detached HEAD and no branch or tag at all.
+    let mut tips = match store.head_commit_id("HEAD") {
+        Ok(head) => Vec::from_iter(head),
+        Err(_) => return Ok(false),
+    };
+    for prefix in ["refs/heads/", "refs/tags/"] {
+        tips.extend(store.list_refs(prefix)?.into_iter().map(|(_, tip)| tip));
+        for (_, target) in store.list_symbolic_refs(prefix)? {
+            match store.read_ref(&target) {
+                Ok(Some(tip)) => tips.push(tip),
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(tips.iter().all(|tip| {
+        store.peel_tag(tip).is_ok_and(|object| {
+            store.is_commit_without_graph(&object)
+                // Git lets a tag name a file or a directory.
+                || matches!(
+                    store.read_commit(&object),
+                    Err(StoreError::WrongObjectKind { actual, .. })
+                        if actual == "blob" || actual == "tree"
+                )
+        })
+    }))
 }
 
 /// How much of the chunks read `fsck` keeps in memory. Each version is read
@@ -938,9 +1014,31 @@ fn check_store(
         &mut verified,
         report,
     )?;
-    for (prefix, is_tag) in [(ns.branch_prefix(), false), (ns.tag_prefix(), true)] {
-        check_commit_tips(store, prefix, is_tag, &mut verified, report)?;
-    }
+    // A detached HEAD may be all that leads to its commit. One at a commit
+    // that holds no graph is somebody's code, beside a graph on a branch.
+    let head = ns.head_ref();
+    let checked_out = store
+        .read_head(head)
+        .and_then(|branch| Ok((branch, store.head_commit_id(head)?)));
+    let detached = match checked_out {
+        Ok((None, Some(at))) if !store.is_commit_without_graph(&at) => Some((head.to_owned(), at)),
+        Ok(_) => None,
+        // The branches and tags are checked all the same.
+        Err(err) => {
+            report.not_checked(
+                Severity::Error,
+                &Origin::Ref {
+                    reference: head.to_owned(),
+                },
+                None,
+                format!("what is checked out cannot be read: {err}"),
+            );
+            None
+        }
+    };
+    let (branches, tags) = (ns.branch_prefix(), ns.tag_prefix());
+    check_commit_tips(store, branches, detached, false, &mut verified, report)?;
+    check_commit_tips(store, tags, None, true, &mut verified, report)?;
     Ok(())
 }
 
@@ -1222,6 +1320,7 @@ fn push_resolved_symref(
 fn check_commit_tips(
     store: &GitStore,
     prefix: &str,
+    also: Option<(String, Hash)>,
     is_tag: bool,
     verified: &mut Verified,
     report: &mut Findings,
@@ -1237,6 +1336,7 @@ fn check_commit_tips(
             report,
         );
     }
+    tips.extend(also);
     let mut seen = BTreeSet::new();
     for (reference, tip) in tips {
         let mut stack = vec![(tip, true)];

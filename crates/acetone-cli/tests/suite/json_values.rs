@@ -292,3 +292,18 @@ fn a_large_whole_float_is_never_shown_as_an_integer() {
     ));
     assert!(out.contains("{\"a\": 1000000000000000.0}"), "{out}");
 }
+
+#[test]
+fn the_keys_1_and_1_0_are_shown_apart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    declare(&repo, false);
+    let file = dir.path().join("k.ndjson");
+    fs::write(&file, "{\"on\":1,\"p\":[1.0,[]]}\n{\"on\":1.0}\n").expect("write");
+    import_nodes(&repo, "ndjson", &file);
+    let diff = ok(&acetone(&repo, &["diff", "HEAD~1", "HEAD"]));
+    assert!(diff.contains("\"K\" [1]\n"), "{diff}");
+    assert!(diff.contains("\"K\" [1.0]\n"), "{diff}");
+    let node = ok(&acetone(&repo, &["get-node", "K", "1"]));
+    assert!(node.contains("[1.0, []]"), "{node}");
+}

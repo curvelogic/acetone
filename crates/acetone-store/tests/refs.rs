@@ -640,3 +640,27 @@ fn any_worktree_has_ref_sees_a_linked_worktrees_private_ref() {
         "a deleted checkout neither errors nor hides the ref"
     );
 }
+
+/// A branch that is itself a symbolic ref is refused, not taken for unborn:
+/// an unborn branch may be written from nothing, over the real one's history.
+#[test]
+fn a_head_on_a_symbolic_branch_is_not_unborn() {
+    let (dir, store) = new_store();
+    let path = dir.path().join("repo.git");
+    let value = store
+        .create_commit(&NewCommit::new(b"m", "readme", "seed"))
+        .expect("commit");
+    store
+        .write_ref("refs/heads/real", None, &value)
+        .expect("write");
+    git(&path, &["symbolic-ref", "HEAD", "refs/heads/real"]);
+    assert_eq!(store.head_commit_id("HEAD").expect("head"), Some(value));
+    git(
+        &path,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/real"],
+    );
+    git(&path, &["symbolic-ref", "HEAD", "refs/heads/alias"]);
+    assert!(store.head_commit_id("HEAD").is_err());
+    git(&path, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    assert_eq!(store.head_commit_id("HEAD").expect("head"), None);
+}

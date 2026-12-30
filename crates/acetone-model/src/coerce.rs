@@ -28,7 +28,7 @@ use thiserror::Error;
 #[non_exhaustive]
 pub enum CoercionError {
     /// Text that does not spell a value of the type.
-    #[error("{text} is not a valid {}", .to.as_str())]
+    #[error("{text} is not a valid {}{}", .to.as_str(), form(.to))]
     Text {
         /// The text, quoted, escaped and shortened for display.
         text: String,
@@ -52,6 +52,23 @@ pub enum CoercionError {
         /// The declared type.
         to: PropertyType,
     },
+}
+
+/// For a type whose text is its JSON form (ADR-0105), what that looks like.
+fn form(to: &PropertyType) -> &'static str {
+    match to {
+        PropertyType::Bytes => r#"; write it as {"$type": "bytes", "hex": "00ff"}"#,
+        PropertyType::Date => r#"; write it as {"$type": "date", "days": 20000}"#,
+        PropertyType::Time => r#"; write it as {"$type": "time", "nanos": 0}"#,
+        PropertyType::DateTime => {
+            r#"; write it as {"$type": "datetime", "epoch_nanos": 0, "offset_minutes": 0}"#
+        }
+        PropertyType::Duration => {
+            r#"; write it as {"$type": "duration", "months": 0, "days": 0, "nanos": 0}"#
+        }
+        PropertyType::List => r#"; write it as JSON, such as [1, "two"]"#,
+        _ => "",
+    }
 }
 
 /// Characters of a refused value that a message shows.
@@ -159,6 +176,17 @@ mod tests {
 
     fn refused(ty: PropertyType, value: Value) -> String {
         ty.coerce(value).expect_err("refused").to_string()
+    }
+
+    #[test]
+    fn a_refusal_shows_a_form_that_is_taken() {
+        use PropertyType::*;
+        for ty in [Bytes, Date, Time, DateTime, Duration, List] {
+            let message = refused(ty, text("2020-01-01"));
+            let example = &message[message.find(['{', '[']).expect("an example")..];
+            let value = ty.coerce(text(example)).expect("the example is taken");
+            assert!(ty.matches(&value), "{message}");
+        }
     }
 
     #[test]

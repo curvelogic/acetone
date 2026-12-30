@@ -50,6 +50,13 @@ lands back near the un-deltified baseline (roughly 7× more retained history).
   for **every** worktree, not just the main one. `acetone gc` prunes stale
   anchors (it runs only when no linked worktree exists). Like all
   `refs/acetone/*`, the anchor is local-only and never transferred.
+- **It may print two errors and succeed.** In a repository with a work tree,
+  so one shared with code, `git gc` prints `error: Object <id> not a commit`
+  and `error: object <id> is a commit, not a tree` (seen with git 2.43). They
+  come from its `git reflog expire --all`, which looks up every ref as a
+  commit, and the workspace ref names a tree. The exit status is 0 and nothing
+  is lost. Silencing them would mean a workspace stored as a commit, a change
+  of format for a cosmetic fault.
 - The base-hint cache (`<git-dir>/acetone-pack-bases`) and the consolidation
   pack list (`<git-dir>/acetone-consolidation-packs`) are **local**: they are
   not refs and do not travel with clone/push/fetch. A clone therefore starts

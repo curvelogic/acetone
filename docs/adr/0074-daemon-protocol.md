@@ -3,7 +3,8 @@
 *Status: accepted (agent decision per the mid-phase decision rule; the
 security-model principles were discussed with Greg in-session 2026-08-06
 and are recorded on `acetone-pz0k`; flagged for Phase 11 boundary review)
-· Date: 2026-08-06 · Bead: acetone-pz0k*
+· Date: 2026-08-06 · Bead: acetone-pz0k ·
+Amended by: ADR-0105 (the JSON form of values in rows)*
 
 ## Context
 

@@ -594,7 +594,7 @@ fn rewrite_locked(
     // commit and the workspace go first, because the dirty check below reads
     // them without hashing, and would take damage for an uncommitted change.
     let store = &repo.store().verifying_reads();
-    if let Some(head) = store.head_commit_id(repo.namespace().head_ref())? {
+    if let Some(head) = repo.head_commit()? {
         store.read_commit(&head)?;
     }
     if let Some(target) = repo.workspace_ref_target()? {
@@ -723,7 +723,10 @@ fn rewrite_locked(
     // shared ref exists, the swing materialises the per-worktree ref at the
     // rewritten head (the same shadowing upgrade every workspace write
     // performs, ADR-0014).
-    if let Some(old_head) = repo.head_commit()?
+    // A detached HEAD does not follow the rewrite, so neither does its
+    // workspace.
+    if repo.current_branch()?.is_some()
+        && let Some(old_head) = repo.head_commit()?
         && repo.workspace_ref_target()?.is_some()
     {
         let new_head = *mapping.get(&old_head).ok_or_else(|| {
