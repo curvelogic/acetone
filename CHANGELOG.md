@@ -393,6 +393,21 @@ fine.)
   `--disc` cell where the type declares a discriminator, is now refused; both
   used to be the empty string.
 
+- **Breaking: the exit code says what kind of failure it was** (ADR-0118,
+  acetone-rrbj.7). 3 means that conflicts are left, by `merge` or in the way of
+  `commit`; 4 that `fsck` found errors; 5 that another writer was at work and
+  the command can be run again. All were 1, which is every other failure. A
+  shell that reads a script from a pipe or a file still runs all of it, but now
+  exits 1 at the end if a statement failed. **What to do:** test for not 0, or
+  for the new code, where a script tests for 1.
+
+- **The commands that write take `--json`** (ADR-0118, acetone-rrbj.7):
+  `commit`, `checkout`, `discard`, `merge`, `resolve`, `reindex`, `fsck`, `gc`,
+  `migrate`, `rekey`, `rename-rel-type`, and the `declare-` and `put-` commands.
+  Where the daemon has the same verb, the answer is the same. A `--json` command
+  that fails, one that reads included, now prints `{"error": {"kind",
+  "message"}}` on stdout, which used to stay empty.
+
 - **Breaking: `IS NULL` covers a whole sum** (acetone-ujss.1). `a + b IS NOT
   NULL` now means `(a + b) IS NOT NULL`, as in the openCypher grammar; it
   used to mean `a + (b IS NOT NULL)`, a type error for numbers. **What to

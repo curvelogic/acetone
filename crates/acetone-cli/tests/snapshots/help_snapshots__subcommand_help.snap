@@ -56,6 +56,9 @@ Options:
       --author <AUTHOR>
           The commit's author, as `'Name <email>'`. Defaults to `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` when both are set, else acetone's neutral identity. The committer is always acetone
 
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -153,6 +156,9 @@ Arguments:
           Branch to switch to
 
 Options:
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
           
@@ -167,7 +173,7 @@ Options:
 ========== acetone merge --help ==========
 Merge another version into the current branch.
 
-Merges another version (spec §7). The workspace must be clean and a branch checked out; fast-forwards when possible, otherwise a clean three-way merge writes a two-parent merge commit. Conflicts — cell-level (a key edited incompatibly) or graph-level (a dangling edge or broken schema constraint) — enter a merge-in-progress state: resolve cell conflicts with `acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each conflicted property, repair graph violations by editing the graph, then `acetone commit` to complete (it re-validates first). `merge --abort` discards the merge and restores the pre-merge branch tip.
+Merges another version (spec §7). The workspace must be clean and a branch checked out; fast-forwards when possible, otherwise a clean three-way merge writes a two-parent merge commit. Conflicts — cell-level (a key edited incompatibly) or graph-level (a dangling edge or broken schema constraint) — enter a merge-in-progress state: resolve cell conflicts with `acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each conflicted property, repair graph violations by editing the graph, then `acetone commit` to complete (it re-validates first). `merge --abort` discards the merge and restores the pre-merge branch tip. Exits 3 when the merge stops on conflicts.
 
 Usage: acetone merge [OPTIONS] [REF]
 
@@ -192,6 +198,9 @@ Options:
 
       --abort
           Abandon a merge in progress, restoring the pre-merge branch tip
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
 
   -h, --help
           Print help (see a summary with '-h')
@@ -230,6 +239,9 @@ Options:
       --unique <UNIQUE>
           A non-key property that must be unique across nodes of this label (UNIQUE constraint); repeat
 
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -257,6 +269,9 @@ Options:
 
       --graph <GRAPH>
           Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
 
   -h, --help
           Print help (see a summary with '-h')
@@ -287,6 +302,9 @@ Options:
       --property <PROPERTY>
           An indexed property; repeat, in order, for a composite index
 
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -298,6 +316,9 @@ Rebuilds the workspace's derived maps from their sources (spec §3.3): every dec
 Usage: acetone reindex [OPTIONS]
 
 Options:
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
           
@@ -387,6 +408,7 @@ Options:
       --prop <PROP>    A `KEY=VALUE` non-key property, whose VALUE is a literal too ('os="linux"'); null leaves it out. May be repeated
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
   -h, --help           Print help
 
 ========== acetone rekey --help ==========
@@ -418,6 +440,9 @@ Options:
       --graph <GRAPH>
           Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -442,6 +467,9 @@ Options:
 
       --graph <GRAPH>
           Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
 
   -h, --help
           Print help (see a summary with '-h')
@@ -506,6 +534,7 @@ Options:
       --disc <VALUE>   The value of the discriminator, for a relationship type that declares one, a literal as for a key. Such a type needs it, and any other type refuses it
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
   -h, --help           Print help
 
 ========== acetone list-nodes --help ==========
@@ -541,11 +570,14 @@ Options:
 ========== acetone fsck --help ==========
 Verify repository integrity.
 
-Checks manifest decode, chunk reachability and prolly-tree structure for every version reachable from workspaces, branches and tags; that the reverse edge map and every index are exactly what the edges and nodes imply (repair with `reindex`); and that the node, edge, reverse edge and index maps are stored in canonical form. Breaches of a declared constraint are advisories. Exits non-zero when any error-severity finding exists.
+Checks manifest decode, chunk reachability and prolly-tree structure for every version reachable from workspaces, branches and tags; that the reverse edge map and every index are exactly what the edges and nodes imply (repair with `reindex`); and that the node, edge, reverse edge and index maps are stored in canonical form. Breaches of a declared constraint are advisories. Exits 4 when any error-severity finding exists.
 
 Usage: acetone fsck [OPTIONS]
 
 Options:
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
           
@@ -583,6 +615,9 @@ Options:
       --keep-unreachable
           Delete no unreachable objects
 
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -610,6 +645,9 @@ Options:
 
       --max-bytes <MAX_BYTES>
           Target maximum chunk size in bytes (default: the repo's current value)
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
 
   -h, --help
           Print help (see a summary with '-h')

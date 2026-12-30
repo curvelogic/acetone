@@ -14,6 +14,8 @@ use acetone_core::store::{ConsolidateOptions, ObjectFormat, StoreError};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::Command;
+use crate::documents;
+use crate::failure::{Exit, Failure};
 use crate::json::{emit_json, key_tuple_to_json, value_to_json};
 use crate::value::{
     format_label, format_value, parse_kv, read_literal, sanitise_identifier, sanitise_line,
@@ -33,12 +35,13 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
         } => init(repo_path, &object_format, co_tenant.as_deref(), path),
         Command::Attach => attach(repo_path, graph),
         Command::Status { json } => status(repo_path, graph, json),
-        Command::Discard => discard(repo_path, graph),
+        Command::Discard { json } => discard(repo_path, graph, json),
         Command::Commit {
             message,
             trailer,
             allow_empty,
             author,
+            json,
         } => commit(
             repo_path,
             graph,
@@ -46,6 +49,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             &trailer,
             allow_empty,
             author.as_deref(),
+            json,
         ),
         Command::Log { all, oneline, json } => log(repo_path, graph, all, oneline, json),
         Command::Blame {
@@ -84,12 +88,13 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             delete.as_deref(),
             json,
         ),
-        Command::Checkout { branch: name } => checkout(repo_path, graph, &name),
+        Command::Checkout { branch: name, json } => checkout(repo_path, graph, &name, json),
         Command::Merge {
             refspec,
             message,
             author,
             abort,
+            json,
         } => merge(
             repo_path,
             graph,
@@ -97,27 +102,41 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             message.as_deref(),
             author.as_deref(),
             abort,
+            json,
         ),
         Command::Resolve {
             all_ours,
             all_theirs,
-        } => resolve(repo_path, graph, all_ours, all_theirs),
+            json,
+        } => resolve(repo_path, graph, all_ours, all_theirs, json),
         Command::DeclareLabel {
             label,
             key,
             r#type,
             require,
             unique,
-        } => declare_label(repo_path, graph, &label, &key, &r#type, &require, &unique),
-        Command::DeclareRelType { rtype, r#type } => {
-            declare_rel_type(repo_path, graph, &rtype, &r#type)
+            json,
+        } => {
+            let flags = LabelFlags {
+                key: &key,
+                types: &r#type,
+                require: &require,
+                unique: &unique,
+            };
+            declare_label(repo_path, graph, &label, flags, json)
         }
+        Command::DeclareRelType {
+            rtype,
+            r#type,
+            json,
+        } => declare_rel_type(repo_path, graph, &rtype, &r#type, json),
         Command::DeclareIndex {
             name,
             label,
             property,
-        } => declare_index(repo_path, graph, &name, &label, &property),
-        Command::Reindex => reindex(repo_path, graph),
+            json,
+        } => declare_index(repo_path, graph, &name, &label, &property, json),
+        Command::Reindex { json } => reindex(repo_path, graph, json),
         Command::Schema { action, at, json } => match action {
             Some(crate::cli::SchemaAction::Apply { file, dry_run }) => {
                 // The export flags would otherwise be silently ignored
@@ -137,7 +156,8 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             min_bytes,
             mask_bits,
             max_bytes,
-        } => migrate(repo_path, graph, min_bytes, mask_bits, max_bytes),
+            json,
+        } => migrate(repo_path, graph, min_bytes, mask_bits, max_bytes, json),
         Command::Export {
             format,
             label,
@@ -153,19 +173,26 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             out.as_deref(),
             spreadsheet,
         ),
-        Command::PutNode { label, key, prop } => put_node(repo_path, graph, &label, &key, &prop),
+        Command::PutNode {
+            label,
+            key,
+            prop,
+            json,
+        } => put_node(repo_path, graph, &label, &key, &prop, json),
         Command::Rekey {
             label,
             old_key,
             new_key,
             message,
-        } => rekey(repo_path, graph, &label, &old_key, &new_key, &message),
+            json,
+        } => rekey(repo_path, graph, &label, &old_key, &new_key, &message, json),
         Command::RenameRelType {
             old,
             new,
             merge,
             message,
-        } => rename_rel_type(repo_path, graph, &old, &new, merge, &message),
+            json,
+        } => rename_rel_type(repo_path, graph, &old, &new, merge, &message, json),
         Command::Diff { from, to, json } => diff(repo_path, graph, &from, &to, json),
         Command::Report { from, to, json } => report(repo_path, graph, &from, &to, json),
         Command::GetNode { label, key, json } => get_node(repo_path, graph, &label, &key, json),
@@ -176,6 +203,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             dst_label,
             dst_key,
             disc,
+            json,
         } => put_edge(
             repo_path,
             graph,
@@ -183,6 +211,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             &rtype,
             (&dst_label, &dst_key),
             disc.as_deref(),
+            json,
         ),
         Command::ListNodes { label, json } => list_nodes(repo_path, graph, label.as_deref(), json),
         Command::Query {
@@ -220,11 +249,17 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
             (Some(_), true) => unreachable!("clap refuses --socket with --stdio"),
         },
         Command::Shell { timeout } => crate::query::shell(repo_path, graph, timeout),
-        Command::Fsck => fsck(repo_path, graph),
+        Command::Fsck { json } => fsck(repo_path, graph, json),
         Command::Gc {
             grace_days,
             keep_unreachable,
-        } => gc(repo_path, graph, (!keep_unreachable).then_some(grace_days)),
+            json,
+        } => gc(
+            repo_path,
+            graph,
+            (!keep_unreachable).then_some(grace_days),
+            json,
+        ),
         Command::Import {
             format,
             source,
@@ -288,13 +323,22 @@ fn with_visible_names(finding: &Finding) -> Finding {
     finding
 }
 
-fn fsck(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+fn fsck(repo_path: &Path, graph: Option<&str>, json: bool) -> Result<()> {
     // Open only the store (not a full Repository): fsck must run even when the
     // default workspace manifest is damaged — precisely when it is needed
     // (acetone-zhp). `Repository::open` would fail-fast decoding that manifest.
     // `--graph` scopes the check to one graph of a multi-graph repo.
     let report = acetone_core::graph::fsck::check_path_graph(repo_path, graph)
         .map_err(|e| not_opened(e, repo_path, "checking repository"))?;
+    if json {
+        let mut document = documents::fsck(&report);
+        document["findings"] = report.findings.iter().map(Finding::to_string).collect();
+        emit_json(&document);
+        if report.has_errors() {
+            return Err(damaged(Failure::after_result));
+        }
+        return Ok(());
+    }
     for finding in &report.findings {
         // Findings embed repository-controlled text (index names, ref
         // names, decode-error detail): sanitise at the terminal boundary.
@@ -313,9 +357,14 @@ fn fsck(repo_path: &Path, graph: Option<&str>) -> Result<()> {
         );
     }
     if report.has_errors() {
-        bail!("repository has integrity errors");
+        return Err(damaged(Failure::new));
     }
     Ok(())
+}
+
+/// The failure of an `fsck` that found errors.
+fn damaged(failure: fn(Exit, &'static str) -> Failure) -> anyhow::Error {
+    failure(Exit::Damaged, "repository has integrity errors").into()
 }
 
 fn init(
@@ -589,6 +638,7 @@ pub(crate) fn commit(
     trailers: &[String],
     allow_empty: bool,
     author: Option<&str>,
+    json: bool,
 ) -> Result<()> {
     let author = crate::author::resolve(author)?;
     let repo = open(repo_path, graph)?;
@@ -611,11 +661,12 @@ pub(crate) fn commit(
             })
             .count();
         if cell_remaining > 0 {
-            bail!(
+            let message = format!(
                 "cannot commit: {cell_remaining} unresolved conflict(s) — \
                  resolve with `acetone resolve --all-ours|--all-theirs`, or SET or \
                  REMOVE each conflicted property"
             );
+            return Err(Failure::new(Exit::Conflicts, message).into());
         }
     }
     let trailers: Vec<(String, String)> = trailers
@@ -632,6 +683,10 @@ pub(crate) fn commit(
         txn.commit(message, &trailers, author)
     };
     let id = result.context("committing workspace")?;
+    if json {
+        emit_json(&documents::commit(&id));
+        return Ok(());
+    }
     outln!("committed {}", id.to_hex());
     Ok(())
 }
@@ -761,7 +816,7 @@ fn blame(
             if json {
                 emit_json(&Json::Null);
             }
-            bail!("not found");
+            return Err(Failure::after_result(Exit::Failed, "not found").into());
         }
         if json {
             emit_json(&Json::Array(Vec::new()));
@@ -972,20 +1027,26 @@ fn tag(
     Ok(())
 }
 
-fn checkout(repo_path: &Path, graph: Option<&str>, name: &str) -> Result<()> {
+fn checkout(repo_path: &Path, graph: Option<&str>, name: &str, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
     repo.checkout_branch(name)
         .with_context(|| format!("checking out branch {name:?}"))?;
+    if json {
+        emit_json(&documents::checkout(name));
+        return Ok(());
+    }
     outln!("switched to branch {name:?}");
     Ok(())
 }
 
-fn discard(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+fn discard(repo_path: &Path, graph: Option<&str>, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    if repo
+    let discarded = repo
         .discard_workspace()
-        .context("discarding workspace changes")?
-    {
+        .context("discarding workspace changes")?;
+    if json {
+        emit_json(&documents::discard(discarded));
+    } else if discarded {
         outln!("discarded uncommitted changes — workspace restored to HEAD");
     } else {
         outln!("nothing to discard — workspace is clean");
@@ -1000,10 +1061,15 @@ fn merge(
     message: Option<&str>,
     author: Option<&str>,
     abort: bool,
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     if abort {
         repo.abort_merge().context("aborting merge")?;
+        if json {
+            emit_json(&documents::merge_aborted());
+            return Ok(());
+        }
         outln!("merge aborted — workspace restored to the branch tip");
         return Ok(());
     }
@@ -1013,10 +1079,25 @@ fn merge(
     let message = message
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Merge {refspec}"));
-    match repo
+    let outcome = repo
         .merge_with_author(refspec, &message, author)
-        .with_context(|| format!("merging {refspec:?}"))?
-    {
+        .with_context(|| format!("merging {refspec:?}"))?;
+    // Non-zero exit: the merge did not finish.
+    const LEFT: &str = "merge conflicts remain";
+    if json {
+        let stopped = matches!(outcome, MergeOutcome::Conflicts(_));
+        let document = documents::merge(&repo, &outcome);
+        if !stopped {
+            emit_json(&document?);
+            return Ok(());
+        }
+        // Whether or not they can be listed, the merge is in progress.
+        let document = document
+            .map_err(|e| Failure::new(Exit::Conflicts, format!("{LEFT}, not listed: {e:#}")))?;
+        emit_json(&document);
+        return Err(Failure::after_result(Exit::Conflicts, LEFT).into());
+    }
+    match outcome {
         MergeOutcome::AlreadyUpToDate => outln!("already up to date"),
         MergeOutcome::FastForward(head) => {
             outln!("fast-forwarded to {}", head.to_hex());
@@ -1050,14 +1131,19 @@ fn merge(
                      `acetone merge --abort` to back out"
                 );
             }
-            // Non-zero exit: the merge did not finish.
-            bail!("merge conflicts remain");
+            return Err(Failure::new(Exit::Conflicts, LEFT).into());
         }
     }
     Ok(())
 }
 
-fn resolve(repo_path: &Path, graph: Option<&str>, all_ours: bool, all_theirs: bool) -> Result<()> {
+fn resolve(
+    repo_path: &Path,
+    graph: Option<&str>,
+    all_ours: bool,
+    all_theirs: bool,
+    json: bool,
+) -> Result<()> {
     let side = match (all_ours, all_theirs) {
         (true, false) => acetone_core::graph::repo::ResolveSide::Ours,
         (false, true) => acetone_core::graph::repo::ResolveSide::Theirs,
@@ -1081,6 +1167,12 @@ fn resolve(repo_path: &Path, graph: Option<&str>, all_ours: bool, all_theirs: bo
             acetone_core::graph::conflicts::WorkspaceConflict::Cell { .. } => None,
         })
         .collect();
+    if json {
+        let mut document = documents::resolve(count);
+        document["violations"] = json!(violations);
+        emit_json(&document);
+        return Ok(());
+    }
     if violations.is_empty() {
         outln!("resolved {count} conflict(s) — run `acetone commit` to complete the merge");
     } else {
@@ -1276,16 +1368,39 @@ fn parse_property_types(
     Ok(types)
 }
 
+/// What `declare-label` is told about the label, as given.
+pub(crate) struct LabelFlags<'a> {
+    pub key: &'a [String],
+    pub types: &'a [String],
+    pub require: &'a [String],
+    pub unique: &'a [String],
+}
+
+/// One declaration, as `schema --json` lists it.
+fn entry_to_json(entry: &acetone_core::model::schema::SchemaEntry) -> Json {
+    use acetone_core::model::schema::SchemaEntry;
+    let section = match entry {
+        SchemaEntry::Label { .. } => "labels",
+        SchemaEntry::RelType { .. } => "relationship_types",
+        SchemaEntry::Index { .. } => "indexes",
+    };
+    schema_document(std::slice::from_ref(entry))[section][0].take()
+}
+
 pub(crate) fn declare_label(
     repo_path: &Path,
     graph: Option<&str>,
     label: &str,
-    key: &[String],
-    types: &[String],
-    require: &[String],
-    unique: &[String],
+    flags: LabelFlags<'_>,
+    json: bool,
 ) -> Result<()> {
     use acetone_core::model::schema::{LabelDef, SchemaEntry};
+    let LabelFlags {
+        key,
+        types,
+        require,
+        unique,
+    } = flags;
     let types = parse_property_types(types)?;
     let def = LabelDef::new(key.to_vec(), types, require.to_vec(), unique.to_vec())
         .with_context(|| format!("declaring schema for label {label:?}"))?;
@@ -1328,6 +1443,10 @@ pub(crate) fn declare_label(
     let mut txn = repo.begin_write()?;
     txn.put_schema(&entry)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&entry_to_json(&entry));
+        return Ok(());
+    }
     // Escape every echoed name at the terminal boundary — key/require/unique
     // property names are user- (or schema-) controlled, like the label.
     let escaped = |names: &[String]| {
@@ -1355,6 +1474,7 @@ pub(crate) fn declare_rel_type(
     graph: Option<&str>,
     rtype: &str,
     type_specs: &[String],
+    json: bool,
 ) -> Result<()> {
     use acetone_core::model::schema::{RelTypeDef, SchemaEntry};
     let types = parse_property_types(type_specs)?;
@@ -1368,6 +1488,10 @@ pub(crate) fn declare_rel_type(
     let mut txn = repo.begin_write()?;
     txn.put_schema(&entry)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&entry_to_json(&entry));
+        return Ok(());
+    }
     outln!("declared relationship type {}", format_label(rtype));
     Ok(())
 }
@@ -1378,6 +1502,7 @@ pub(crate) fn declare_index(
     name: &str,
     label: &str,
     properties: &[String],
+    json: bool,
 ) -> Result<()> {
     use acetone_core::model::schema::{IndexDef, SchemaEntry};
     let def = IndexDef::new(label, properties.to_vec())
@@ -1392,6 +1517,10 @@ pub(crate) fn declare_index(
     // `idx/<name>` map from the current nodes (spec §3.3, Invariant #5).
     txn.put_schema(&entry)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&entry_to_json(&entry));
+        return Ok(());
+    }
     let props = properties
         .iter()
         .map(|p| format_label(p))
@@ -1406,9 +1535,13 @@ pub(crate) fn declare_index(
     Ok(())
 }
 
-fn reindex(repo_path: &Path, graph: Option<&str>) -> Result<()> {
+fn reindex(repo_path: &Path, graph: Option<&str>, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
     repo.reindex().context("reindexing")?;
+    if json {
+        emit_json(&json!({ "reindexed": true }));
+        return Ok(());
+    }
     outln!("reindexed");
     Ok(())
 }
@@ -2117,6 +2250,7 @@ fn migrate(
     min_bytes: Option<u32>,
     mask_bits: Option<u32>,
     max_bytes: Option<u32>,
+    json: bool,
 ) -> Result<()> {
     use acetone_core::graph::{Rechunk, rewrite_history};
 
@@ -2135,6 +2269,22 @@ fn migrate(
     let transform = Rechunk::from_raw(min_bytes, mask_bits, max_bytes)
         .context("invalid target chunk parameters")?;
     let report = rewrite_history(&repo, &transform).context("rewriting history")?;
+    if json {
+        let recovered = report.recovered.as_ref().map(|journal| {
+            json!({
+                "transform": journal.transform,
+                "backup": journal.backup_prefix(repo.namespace()),
+            })
+        });
+        emit_json(&json!({
+            "commits_rewritten": report.commits_rewritten,
+            "refs_updated": report.refs_updated,
+            "tags_rewritten": report.tags_rewritten,
+            "backup": report.backup_prefix,
+            "recovered": recovered,
+        }));
+        return Ok(());
+    }
     if let Some(journal) = &report.recovered {
         outln!(
             "migrate: finished an interrupted migration ({})",
@@ -2166,7 +2316,7 @@ fn migrate(
     Ok(())
 }
 
-fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<()> {
+fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>, json: bool) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let mut options = ConsolidateOptions::default();
     options.expire_unreachable =
@@ -2174,6 +2324,22 @@ fn gc(repo_path: &Path, graph: Option<&str>, grace_days: Option<u32>) -> Result<
     let stats = repo
         .gc_with(options)
         .context("consolidating the object store")?;
+    if json {
+        emit_json(&json!({
+            "objects": stats.objects,
+            "deltas": stats.deltas,
+            "whole": stats.whole,
+            "pack_bytes": stats.pack_bytes,
+            "pruned_loose": stats.pruned_loose,
+            "pruned_packs": stats.pruned_packs,
+            "unpacked": stats.unpacked,
+            "kept_packs": stats.kept_packs,
+            "expired": stats.expired,
+            "unexpired": stats.unexpired,
+            "expiry_skipped": stats.expiry_skipped,
+        }));
+        return Ok(());
+    }
     let mut notes = String::new();
     if stats.unpacked > 0 {
         notes += &format!("; unpacked {} unreachable object(s)", stats.unpacked);
@@ -2211,6 +2377,7 @@ fn rekey(
     old_key: &str,
     new_key: &str,
     message: &str,
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let old = read_key(&repo, label, old_key)?;
@@ -2218,6 +2385,13 @@ fn rekey(
     let commit = repo
         .rekey(&old, &new, message)
         .with_context(|| format!("rekeying {}", format_node_key(&old)))?;
+    if json {
+        let mut document = documents::commit(&commit);
+        document["old"] = node_key_to_json(&old);
+        document["new"] = node_key_to_json(&new);
+        emit_json(&document);
+        return Ok(());
+    }
     outln!(
         "rekeyed {} -> {} in {}",
         format_node_key(&old),
@@ -2234,6 +2408,7 @@ fn rename_rel_type(
     new: &str,
     merge: bool,
     message: &str,
+    json: bool,
 ) -> Result<()> {
     use acetone_core::graph::repo::RenamePolicy;
     let repo = open(repo_path, graph)?;
@@ -2245,6 +2420,13 @@ fn rename_rel_type(
     let commit = repo
         .rename_rel_type(old, new, policy, message)
         .with_context(|| format!("renaming relationship type {old:?} to {new:?}"))?;
+    if json {
+        let mut document = documents::commit(&commit);
+        document["old"] = json!(old);
+        document["new"] = json!(new);
+        emit_json(&document);
+        return Ok(());
+    }
     outln!(
         "renamed relationship type {} -> {} in {}",
         sanitise_identifier(old),
@@ -2260,6 +2442,7 @@ fn put_node(
     label: &str,
     key: &str,
     props: &[String],
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     let node_key = read_key(&repo, label, key)?;
@@ -2307,6 +2490,10 @@ fn put_node(
     let mut txn = repo.begin_write()?;
     txn.put_node(&node_key, &record)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&node_to_json(&node_key, &record));
+        return Ok(());
+    }
     outln!("put node {}", format_node_key(&node_key));
     Ok(())
 }
@@ -2361,20 +2548,9 @@ fn diff(repo_path: &Path, graph: Option<&str>, from: &str, to: &str, json: bool)
             }));
         }
         for change in &diff.edges {
-            let key = &change.key;
-            changes.push(json!({
-                "kind": rel_kind(change.kind),
-                "rel_type": key.rtype(),
-                "src": json!({
-                    "label": key.src().label(),
-                    "key": key_tuple_to_json(key.src().key()),
-                }),
-                "dst": json!({
-                    "label": key.dst().label(),
-                    "key": key_tuple_to_json(key.dst().key()),
-                }),
-                "disc": value_to_json(key.disc()),
-            }));
+            let mut fields = edge_key_to_json(&change.key);
+            fields.insert("kind".to_owned(), json!(rel_kind(change.kind)));
+            changes.push(Json::Object(fields));
         }
         emit_json(&json!({
             "from": from,
@@ -2451,7 +2627,7 @@ fn get_node(
             if json {
                 emit_json(&Json::Null);
             }
-            bail!("not found");
+            return Err(Failure::after_result(Exit::Failed, "not found").into());
         }
         Some(record) => {
             if json {
@@ -2475,6 +2651,21 @@ fn get_node(
         }
     }
     Ok(())
+}
+
+/// A node's identity as a JSON object.
+fn node_key_to_json(key: &NodeKey) -> Json {
+    json!({ "label": key.label(), "key": key_tuple_to_json(key.key()) })
+}
+
+/// A relationship's identity as the fields of a JSON object.
+fn edge_key_to_json(key: &EdgeKey) -> serde_json::Map<String, Json> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("rel_type".to_owned(), json!(key.rtype()));
+    fields.insert("src".to_owned(), node_key_to_json(key.src()));
+    fields.insert("dst".to_owned(), node_key_to_json(key.dst()));
+    fields.insert("disc".to_owned(), value_to_json(key.disc()));
+    fields
 }
 
 /// A node's identity and record as a JSON object, shared by `get-node` and
@@ -2505,6 +2696,7 @@ fn put_edge(
     rtype: &str,
     (dst_label, dst_key): (&str, &str),
     disc: Option<&str>,
+    json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
     // Everything below is read from the workspace this transaction locked.
@@ -2516,6 +2708,10 @@ fn put_edge(
     let record = EdgeRecord::new(BTreeMap::new());
     txn.put_edge(&edge_key, &record)?;
     txn.save().context("saving workspace")?;
+    if json {
+        emit_json(&Json::Object(edge_key_to_json(&edge_key)));
+        return Ok(());
+    }
     outln!("put edge {}", format_edge_key(&edge_key));
     Ok(())
 }
