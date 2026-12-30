@@ -7,7 +7,7 @@ use bytes::Bytes;
 use crate::hash::Hash;
 
 /// What keeping a chunk takes beyond its bytes, roughly: a hash and a handle in
-/// each of the map's slots, a third of which may be empty, and the allocations'
+/// each of the map's slots, over half of which may be empty, and the allocations'
 /// own records. It matters only where chunks are tiny, as a crafted repository
 /// can make them.
 const PER_CHUNK: usize = 256;

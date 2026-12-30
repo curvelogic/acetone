@@ -48,8 +48,9 @@ for `gc` to track. Chunks stay loose until `gc`.
 - Each open handle may hold 32 MiB more, counting each chunk's own bytes and 256
   more for keeping it. The query memory limit (ADR-0087) does not count it, as it
   is bounded by itself. `serve` opens a handle for each connection and takes 256
-  at once, so 8 GiB in the worst case. Only the repository's owner can connect,
-  and one query may already hold 4 GiB, so the daemon gets no limit of its own.
+  at once, so 8 GiB in the worst case. The daemon gets no lower limit: a
+  connection holds only what it has read, gives it back on closing, and only the
+  repository's owner can connect.
 - A chunk damaged on disk after a handle has read it is noticed by the next
   handle, or by `fsck`, not by that one.
 - A merge no longer reads the side it takes, so it no longer notices damage in
