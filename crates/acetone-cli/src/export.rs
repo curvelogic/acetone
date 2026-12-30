@@ -636,7 +636,8 @@ fn csv_cell(value: &Value) -> String {
         Value::Null => String::new(),
         Value::Bool(b) => b.to_string(),
         Value::Int(n) => n.to_string(),
-        Value::Float(f) => f.to_string(),
+        // With its fraction or exponent, so it never reads as an integer.
+        Value::Float(f) => format!("{f:?}"),
         Value::String(s) => s.clone(),
         Value::Bytes(b) => hex(b),
         Value::List(_) => serde_json::to_string(&json_of(value)).unwrap_or_default(),

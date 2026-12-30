@@ -372,7 +372,11 @@ source is unchanged. Requires a clean workspace — declare and `commit` the
 target label's schema (and any relationship type) first. Declared
 constraints (`--require`, `--unique`) are enforced over the imported rows
 exactly as on the Cypher write path: any violation fails the whole import
-atomically, with the violations listed.
+atomically, with the violations listed. Each value is read as the type its
+property declares (see
+[how a value gets its type](../working/importing.md#how-a-value-gets-its-type));
+one that cannot be fails the import, and the error names its row, its column
+and the value.
 
 - **Node mode**: `--label <LABEL>` maps each row to a node; the label's
   declared key selects which fields form the node key.
@@ -572,8 +576,13 @@ finishes moving that run's branches and tags first.)
 Low-level single-entity tools, useful for scripting and repair. They
 deliberately cover less than Cypher does: `put-node`, `get-node` and `rekey`
 handle single-column keys only, and `put-edge` sets no properties and no
-discriminator. Key arguments are parsed as an integer if they look like one,
-else as a string.
+discriminator.
+
+Keys and `--prop` values are read as the type the schema declares for the
+property, exactly as `import` reads a CSV cell (see
+[how a value gets its type](../working/importing.md#how-a-value-gets-its-type)).
+Where it declares none, a whole number is an integer, refused if it does not
+fit in 64 bits, and anything else is a string.
 
 ### `acetone put-node <LABEL> <KEY> [--prop KEY=VALUE]...`
 
