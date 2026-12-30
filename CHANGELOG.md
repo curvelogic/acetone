@@ -275,7 +275,8 @@ fine.)
   "NaN"}`, where it was null or a string. A map with a key `$type` in a query
   result is wrapped as `{"$type": "map", "entries": {…}}`. A whole float always
   shows a fraction or an exponent, so 1e15 no longer reads as an integer, in
-  `toString` too. The daemon sends a value nested past 128 levels, which used to
+  `toString` too, and `diff`, `get-node` and messages show the keys `1` and
+  `1.0` apart. The daemon sends a value nested past 128 levels, which used to
   arrive as null. Import now takes lists in lists. **What to do:** a client that
   reads these kinds of value should read the objects; `docs/protocol.md` lists
   them. Format impact: none. Library: new `acetone_model::json`.

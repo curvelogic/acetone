@@ -7,19 +7,14 @@
 //! names (the record stores only non-key properties, spec §2/§3), so a node's
 //! full identity survives.
 //!
-//! **Round-trip fidelity.** `json`/`ndjson` are the faithful formats: they
-//! preserve value types and distinguish absent from present properties, so
-//! export → import into a fresh repo with the same schema reproduces identical
-//! map roots (Invariant #1) for every value type the system can store —
-//! *except* non-finite floats (NaN/±Inf are not JSON-representable and export
-//! as `null`; rare, and flagged as a limitation). `csv` is a **lossy**
-//! relational/spreadsheet export: cells are untyped (so numeric/bool values
-//! reimport as strings unless the target schema declares their types — which
-//! the CLI cannot do yet), and an empty cell cannot distinguish an absent
-//! property from a null or empty-string one. CSV therefore round-trips exactly
-//! only for a label whose nodes all carry the same, all-string, non-null
-//! property set (and edges with uniform discriminators). Use `json`/`ndjson`
-//! when a faithful round-trip matters.
+//! **Round-trip fidelity.** `json`/`ndjson` are the faithful formats: every
+//! value has one JSON form (ADR-0105) that import reads back as itself, and an
+//! absent property is left out, so export → import into a fresh repo with the
+//! same schema reproduces identical map roots (Invariant #1). `csv` is a
+//! **lossy** export: a cell is text, so a value comes back as its own type
+//! only if the schema declares one (`declare-label --type`), and an empty cell
+//! cannot distinguish an absent property from a null or empty-string one. Use
+//! `json`/`ndjson` when a faithful round-trip matters.
 //!
 //! Whole-graph export is not yet self-describing: reimport needs the caller to
 //! supply each relationship type's endpoint labels (`--from`/`--to`) and

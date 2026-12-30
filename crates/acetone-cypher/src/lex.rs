@@ -67,7 +67,7 @@ impl TokenKind {
             TokenKind::Ident { name, .. } => format!("'{name}'"),
             TokenKind::Integer(n) => format!("integer {n}"),
             TokenKind::IntegerTooLarge(n) => format!("out-of-range integer {n}"),
-            TokenKind::Float(x) => format!("float {x}"),
+            TokenKind::Float(x) => format!("float {}", acetone_model::display::format_float(*x)),
             TokenKind::Str(_) => "string literal".into(),
             TokenKind::Parameter(name) => format!("parameter ${name}"),
             TokenKind::LParen => "'('".into(),
