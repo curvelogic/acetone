@@ -662,8 +662,22 @@ fn blame(
     json: bool,
 ) -> Result<()> {
     let repo = open(repo_path, graph)?;
-    let node_key = single_key(&repo, label, key)?;
-    let commits = repo.blame(&node_key)?;
+    // The node may be gone from the workspace, so its history says which
+    // reading of the key names it.
+    let mut node_key = single_key(&repo, label, key);
+    let mut commits = match &node_key {
+        Ok(node_key) => repo.blame(node_key)?,
+        Err(_) => Vec::new(),
+    };
+    if commits.is_empty()
+        && let (_, Some(integer)) = key_readings(&repo.workspace_snapshot()?, label, key)?
+    {
+        commits = repo.blame(&integer)?;
+        if !commits.is_empty() {
+            node_key = Ok(integer);
+        }
+    }
+    let node_key = node_key?;
     if commits.is_empty() {
         // Distinguish "never existed" (the get-node precedent: not found,
         // nonzero) from "exists only uncommitted in the workspace" (a real
@@ -1072,35 +1086,51 @@ fn label_def(
         }))
 }
 
-/// The key of one property that `key` spells for `label`, read as the type
-/// the label declares for it.
-fn single_key(repo: &Repository, label: &str, key: &str) -> Result<NodeKey> {
-    let snapshot = repo.workspace_snapshot()?;
-    let def = label_def(&snapshot, label)?;
+/// The nodes that `key` may name for `label`, whose key is one property, the
+/// likeliest first.
+///
+/// `key` is read as the type the label declares. A `float` property also
+/// admits an integer, and a query stores one as it is, so `8` can name a node
+/// whose key is the integer too. It is then the only reading of an integer
+/// that no float holds. The error, for a key that no reading allows, is that
+/// of the declared type.
+fn key_readings(
+    snapshot: &acetone_core::Snapshot<'_>,
+    label: &str,
+    key: &str,
+) -> Result<(Result<NodeKey>, Option<NodeKey>)> {
+    let def = label_def(snapshot, label)?;
     let declared = def.as_ref().and_then(|def| match def.key() {
         [name] => def.types().get(name).copied(),
         _ => None,
     });
-    let build = |value| {
+    let read = |declared| {
+        let value = parse_value(key, declared)
+            .with_context(|| format!("reading the key of label {label:?}"))?;
         NodeKey::new(label, vec![value])
             .with_context(|| format!("building key for label {label:?}"))
     };
-    let read = |declared| {
-        parse_value(key, declared).with_context(|| format!("reading the key of label {label:?}"))
-    };
-    let node = build(read(declared)?)?;
-    // A `float` property also admits an integer, and a query stores one as it
-    // is, so `8` may name a node whose key is the integer.
-    if declared == Some(acetone_core::model::schema::PropertyType::Float)
-        && snapshot.get_node(&node)?.is_none()
-        && let Ok(value @ Value::Int(_)) = read(None)
+    let integer = (declared == Some(acetone_core::model::schema::PropertyType::Float))
+        .then(|| read(None).ok())
+        .flatten()
+        .filter(|node| matches!(node.key(), [Value::Int(_)]));
+    Ok((read(declared), integer))
+}
+
+/// The node that `key` names for `label`: one that is in the workspace, by
+/// any reading of the key, or else the key a new node would have.
+fn single_key(repo: &Repository, label: &str, key: &str) -> Result<NodeKey> {
+    let snapshot = repo.workspace_snapshot()?;
+    let (node, integer) = key_readings(&snapshot, label, key)?;
+    if let Ok(node) = &node
+        && snapshot.get_node(node)?.is_some()
     {
-        let integer = build(value)?;
-        if snapshot.get_node(&integer)?.is_some() {
-            return Ok(integer);
-        }
+        return Ok(node.clone());
     }
-    Ok(node)
+    match integer {
+        Some(integer) if snapshot.get_node(&integer)?.is_some() => Ok(integer),
+        _ => node,
+    }
 }
 
 /// Parse the repeatable `--type <property>:<type>` flag.

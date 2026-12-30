@@ -14,9 +14,10 @@
 //!
 //! Null passes for every type: whether a value must be there is the key's
 //! and `REQUIRE`'s business. Spaces round the text of an `int`, `float` or
-//! `bool` are ignored. Nothing is rounded to an integer, and an integer that
-//! its type cannot hold exactly is refused, because rounding would give two
-//! different keys the same value.
+//! `bool` are ignored. An integer that its type cannot hold exactly is
+//! refused, because rounding would give two different keys the same value. A
+//! number written with a fraction or an exponent asks for a float, and is the
+//! float nearest to it.
 
 use crate::Value;
 use crate::schema::PropertyType;
@@ -102,6 +103,10 @@ fn parse_float(text: &str) -> Result<f64, CoercionError> {
         };
         if digits(&format!("{float:.0}")) != digits(text) {
             return Err(CoercionError::Inexact(shorten(text)));
+        }
+        // An integer has one zero.
+        if float == 0.0 {
+            return Ok(0.0);
         }
     }
     Ok(float)
@@ -198,7 +203,13 @@ mod tests {
             }
         }
         assert_eq!(Float.coerce(text("+007")), Ok(Value::Float(7.0)));
-        assert_eq!(Float.coerce(text("0")), Ok(Value::Float(0.0)));
+        // `==` does not tell the zeros apart, and what is stored does.
+        for (zero, bits) in [("0", 0.0f64), ("-0", 0.0), ("-0.0", -0.0)] {
+            let Ok(Value::Float(read)) = Float.coerce(text(zero)) else {
+                panic!("{zero} is a float");
+            };
+            assert_eq!(read.to_bits(), bits.to_bits(), "{zero}");
+        }
     }
 
     #[test]

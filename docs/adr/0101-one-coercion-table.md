@@ -32,7 +32,9 @@ All three rounded, or could: an integer above 2^53 in a `float` column, and
    Null passes. Spaces round text are ignored for the three scalar types.
 2. **An integer that does not fit is refused**: outside 64 bits anywhere, or
    not exact as a float. A key is an identity, and rounding merges identities.
-   So is a number past the largest float. The words `inf`, `infinity` and
+   So is a number past the largest float. A number written with a fraction or
+   an exponent asks for a float and gets the nearest one: that is what a float
+   is, and two such keys that round alike are one key. The words `inf`, `infinity` and
    `NaN` still give what they name.
 3. **A JSON number is an integer if it is written as one**, and a float if it
    has a fraction or an exponent. So `1e19` is a float and
@@ -48,7 +50,13 @@ All three rounded, or could: an integer above 2^53 in a `float` column, and
 
 A `float` property admits a stored integer (ADR-0066), and a query stores one
 as it is. A plumbing key for such a label therefore names the node with the
-integer key where that is the one that exists.
+integer key where that is the one that exists, or for `blame` existed. That
+holds too for an integer that no float holds, which only a query can have
+stored there; `put-node` refuses to add a node under one.
+
+`acetone.blame('S', '007')` still reads its key by the old rule until
+`acetone-rrbj.6`, so it differs from `acetone blame S 007` where the key is
+declared a string.
 
 ## Consequences
 

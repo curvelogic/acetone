@@ -98,7 +98,10 @@ integer. If the schema declares a type for the property (`declare-label
 Nothing is rounded to make an integer fit. An integer outside the 64-bit
 range is refused, and so is one that a `float` property would round, because
 two different keys could then become one node. A number past the largest
-float, such as `1e999`, is refused too. To import such a number as text, quote
+float, such as `1e999`, is refused too. A number written with a fraction or an
+exponent becomes the nearest float, as in any program, so
+`9007199254740993.0` and `9007199254740992.0` are one value: write a large key
+as an integer or as text. To import such a number as text, quote
 it in the JSON, or declare the property a string for a CSV.
 
 ## Nodes from CSV

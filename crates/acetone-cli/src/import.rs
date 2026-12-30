@@ -83,8 +83,44 @@ struct FileExtractor {
     state: ExtractorState,
     /// Rows pulled so far, so the number of the current one, from 1.
     row_no: u64,
-    /// The line the current row starts on, where the format has lines.
-    line_no: Option<u64>,
+    /// Where the current row starts, where the format has lines.
+    start: Option<RowStart>,
+}
+
+/// Where a row starts in its file.
+enum RowStart {
+    Line(u64),
+    /// Where the CSV reader began to look for the row, in a handle on the
+    /// file. Line ends that it had yet to pass come first.
+    Csv(csv::Position, std::rc::Rc<File>),
+}
+
+impl RowStart {
+    /// The line the row is on, counted from 1.
+    fn line(&self) -> Option<u64> {
+        match self {
+            RowStart::Line(line) => Some(*line),
+            RowStart::Csv(position, file) => line_after_breaks(file, position).ok(),
+        }
+    }
+}
+
+/// The line of the first character from `position` on that ends no line.
+///
+/// The CSV reader takes the `\n` of a `\r\n`, and blank lines, as part of the
+/// row that follows, so its own line number can be too small. This reads the
+/// file again at that place, for an error message only, and puts it back.
+fn line_after_breaks(mut file: &File, position: &csv::Position) -> std::io::Result<u64> {
+    let resume = file.stream_position()?;
+    file.seek(std::io::SeekFrom::Start(position.byte()))?;
+    let mut line = position.line();
+    let breaks = BufReader::new(file)
+        .bytes()
+        .map_while(Result::ok)
+        .take_while(|byte| matches!(byte, b'\n' | b'\r'));
+    line += breaks.filter(|byte| *byte == b'\n').count() as u64;
+    file.seek(std::io::SeekFrom::Start(resume))?;
+    Ok(line)
 }
 
 /// The per-record/per-line resident-memory bound (acetone-7qw.4): ADR-0062
@@ -154,6 +190,7 @@ enum ExtractorState {
         headers: csv::StringRecord,
         records: csv::StringRecordsIntoIter<BufReader<CappedRead<File>>>,
         record_span: std::rc::Rc<std::cell::Cell<u64>>,
+        file: std::rc::Rc<File>,
     },
     Ndjson {
         reader: BufReader<File>,
@@ -177,6 +214,9 @@ impl FileExtractor {
     ) -> Result<FileExtractor> {
         let state = match format {
             Format::Csv => {
+                let again = file
+                    .try_clone()
+                    .with_context(|| format!("opening import source {}", source.display()))?;
                 let record_span = std::rc::Rc::new(std::cell::Cell::new(0u64));
                 let capped = CappedRead {
                     inner: file,
@@ -194,6 +234,7 @@ impl FileExtractor {
                     headers,
                     records: reader.into_records(),
                     record_span,
+                    file: std::rc::Rc::new(again),
                 }
             }
             Format::Ndjson => ExtractorState::Ndjson {
@@ -218,7 +259,7 @@ impl FileExtractor {
             mapping,
             state,
             row_no: 0,
-            line_no: None,
+            start: None,
         })
     }
 }
@@ -259,6 +300,7 @@ impl SourceExtractor for FileExtractor {
                 headers,
                 records,
                 record_span,
+                file,
             } => match records.next() {
                 None => return Ok(None),
                 Some(record) => {
@@ -266,7 +308,9 @@ impl SourceExtractor for FileExtractor {
                     let record = record
                         .map_err(|e| ImportError::Extract(format!("reading CSV row: {e}")))?;
                     record_span.set(0);
-                    self.line_no = record.position().map(csv::Position::line);
+                    self.start = record
+                        .position()
+                        .map(|at| RowStart::Csv(at.clone(), std::rc::Rc::clone(file)));
                     let mut row = Row::new();
                     for (name, value) in headers.iter().zip(record.iter()) {
                         row.insert(name.to_owned(), Value::String(value.to_owned()));
@@ -285,7 +329,7 @@ impl SourceExtractor for FileExtractor {
                 if line.trim().is_empty() {
                     continue;
                 }
-                self.line_no = Some(*line_no);
+                self.start = Some(RowStart::Line(*line_no));
                 break json_row(&line).map_err(|e| {
                     let row = self.row_no + 1;
                     ImportError::Extract(format!("row {row} (line {line_no}): {e}"))
@@ -307,7 +351,7 @@ impl SourceExtractor for FileExtractor {
     }
 
     fn position(&self) -> Option<String> {
-        Some(match self.line_no {
+        Some(match self.start.as_ref().and_then(RowStart::line) {
             Some(line) => format!("row {} (line {line})", self.row_no),
             None => format!("row {}", self.row_no),
         })

@@ -107,6 +107,17 @@ fn an_import_error_names_the_row_the_column_and_the_value() {
             "id,s\n1,\"a\nb\"\nx,c\n",
             "row 2 (line 4): column \"id\": \"x\" is not a valid int",
         ),
+        // Line ends of two characters, and blank lines, before the row.
+        ("id\r\n1\r\nx\r\n", "row 2 (line 3): column \"id\": \"x\""),
+        ("id\n1\n\n\nx\n", "row 2 (line 5): column \"id\": \"x\""),
+        (
+            "\r\nid\r\n\r\nx\r\n",
+            "row 1 (line 4): column \"id\": \"x\"",
+        ),
+        (
+            "id,s\r\n1,\"a\r\n\r\nb\"\r\n\r\nx,c",
+            "row 2 (line 6): column \"id\": \"x\"",
+        ),
         (
             "id\n9223372036854775808\n",
             "row 1 (line 2): column \"id\": 9223372036854775808 does not fit a 64-bit integer",
@@ -189,21 +200,16 @@ fn csv_json_and_put_node_give_the_same_values() {
     let export = |repo: &Path| ok(repo, &["export", "-f", "json", "--label", "T"]);
 
     let (_a, csv) = repo();
-    let rows = "id,f,b,s\n-9223372036854775808,9007199254740992,true,8\n7,1e23,false,007\n";
+    let rows = "id,f,b,s\n-9223372036854775808,-0,true,8\n7,1e23,false,007\n";
     import(&csv, "csv", "T", rows).expect("csv");
     let (_b, json) = repo();
     let rows = r#"[
-        {"id":-9223372036854775808,"f":9007199254740992,"b":true,"s":"8"},
+        {"id":-9223372036854775808,"f":-0,"b":true,"s":"8"},
         {"id":7,"f":1e23,"b":false,"s":"007"}]"#;
     import(&json, "json", "T", rows).expect("json");
     let (_c, put) = repo();
     for (id, f, b, s) in [
-        (
-            "-9223372036854775808",
-            "f=9007199254740992",
-            "b=true",
-            "s=8",
-        ),
+        ("-9223372036854775808", "f=-0", "b=true", "s=8"),
         ("7", "f=1e23", "b=false", "s=007"),
     ] {
         ok(
@@ -267,6 +273,25 @@ fn a_float_key_finds_a_node_a_query_stored_under_an_integer() {
     // The same node, not a second one beside it.
     ok(&repo, &["put-node", "F", "8", "--prop", "x=1"]);
     assert!(ok(&repo, &["status"]).contains("nodes: 1"));
+    // An integer that no float holds is found, but not added.
+    let large = "9007199254740993";
+    let absent = "9007199254740995";
+    ok(&repo, &["query", &format!("CREATE (:F {{k: {large}}})")]);
+    assert!(ok(&repo, &["get-node", "F", large]).contains(large));
+    ok(&repo, &["put-node", "F", large, "--prop", "x=1"]);
+    assert!(ok(&repo, &["status"]).contains("nodes: 2"));
+    ok(&repo, &["declare-rel-type", "R"]);
+    ok(&repo, &["put-edge", "F", large, "R", "F", "8"]);
+    let message = refused(&repo, &["put-node", "F", absent]);
+    assert!(message.contains("cannot be held exactly"), "{message}");
+    ok(&repo, &["commit", "-m", "floats"]);
+    ok(&repo, &["rekey", "F", large, "3.5", "-m", "rekey"]);
+    ok(&repo, &["get-node", "F", "3.5"]);
+    ok(&repo, &["query", "MATCH (n:F {k: 8}) DETACH DELETE n"]);
+    ok(&repo, &["commit", "-m", "delete"]);
+    // History finds what the workspace no longer has.
+    assert!(ok(&repo, &["blame", "F", "8"]).contains("delete"));
+    assert!(ok(&repo, &["blame", "F", large]).contains("rekey"));
     ok(&repo, &["put-node", "F", "2.5"]);
     ok(&repo, &["get-node", "F", "2.5"]);
 }
