@@ -8,6 +8,7 @@ mod authorship;
 mod autodeclare;
 mod coercion;
 mod empty_cells;
+mod exit_codes;
 mod export;
 mod import;
 mod index;
