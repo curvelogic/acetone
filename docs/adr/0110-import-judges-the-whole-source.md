@@ -37,6 +37,10 @@ members with one name each let the last one win without a word.
 - A process killed part way can leave uncommitted changes that break a
   constraint in the workspace, as it could already leave part of a source
   there. `acetone discard` clears them.
+- The writer lock is free between batches, as before. If another process
+  commits while an import runs, its commit takes the batches saved so far,
+  unjudged. That commit stays if the import is then refused, and `fsck` names
+  the nodes that breach a constraint.
 - A relationship must still come after its nodes (ADR-0062, point 3). A library
   source that breaks this can pass in one batch and fail in two. The built-in
   formats hold only nodes or only relationships, so it cannot happen there.

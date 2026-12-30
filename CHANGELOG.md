@@ -289,7 +289,8 @@ fine.)
   reported with its own line. **What to do:** rename or drop a repeated column.
   Library: `ImportOutcome` has a `repeated` count in both variants. Daemon:
   `import` answers with `repeated`. Import uses 16 to 32 more bytes of memory a
-  row.
+  row, and also holds the key of each node that lacks a required property until
+  the source ends.
 
 - **Breaking: a value has one JSON form** (ADR-0105, acetone-rrbj.3), in
   `query --format json`, the daemon's rows, exports and the change report, and
