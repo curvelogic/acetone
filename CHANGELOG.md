@@ -32,7 +32,7 @@ fine.)
 - **`CALL acetone.diff` names what changed** (acetone-6jxh). A new last column,
   `entity`, holds the changed node or relationship as typed fields, as in
   `acetone.conflicts`, where a relationship had only its display text in `key`.
-  A script that reads the columns by position without `YIELD` sees one more.
+  A script that does not name the columns in `YIELD` sees one more.
   Library: `Snapshot::get_edge` and `ConflictBase::edge_property`.
 
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
