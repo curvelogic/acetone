@@ -53,7 +53,7 @@ use acetone_model::schema::{PropertyType, SchemaEntry};
 use std::ops::Bound;
 
 use crate::ast::Direction;
-use crate::exec::adapter::{node_value, rel_value};
+use crate::exec::adapter::{equal_numbers, node_value, rel_value};
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 
@@ -372,9 +372,9 @@ impl<'s> StoreBackedSource<'s> {
         value: &Value,
     ) -> Option<Vec<ModelValue>> {
         match value {
-            // A null or NaN pin selects nothing (indexes are null/NaN-blind).
+            // A null pin selects nothing, nor does NaN below (indexes are
+            // null/NaN-blind).
             Value::Null => Some(Vec::new()),
-            Value::Float(f) if f.is_nan() => Some(Vec::new()),
             // A list pin needs element-wise equality no byte bucket serves.
             Value::List(_) => None,
             // A stored date or byte string read from an earlier row equals
@@ -383,19 +383,7 @@ impl<'s> StoreBackedSource<'s> {
             // A numeric pin is always safe: it can never cross-type match a
             // Bytes/temporal *rendering* (a hex/debug string), so no raw entry
             // is missed. Probe BOTH numeric encodings (3 = 3.0).
-            Value::Int(n) => Some(vec![ModelValue::Int(*n), ModelValue::Float(*n as f64)]),
-            Value::Float(f) => {
-                // An integer-valued float ≥ 2^53 has a non-unique i64 preimage,
-                // so the single `f as i64` probe would under-select — scan.
-                if f.fract() == 0.0 && f.abs() >= 9_007_199_254_740_992.0 {
-                    return None;
-                }
-                let mut values = vec![ModelValue::Float(*f)];
-                if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
-                    values.push(ModelValue::Int(*f as i64));
-                }
-                Some(values)
-            }
+            Value::Int(_) | Value::Float(_) => equal_numbers(value),
             Value::Bool(b) => Some(vec![ModelValue::Bool(*b)]),
             // A string pin could equal a Bytes/temporal value's rendering, which
             // is keyed raw — so a raw probe would miss it. Safe only when the
@@ -790,19 +778,7 @@ impl StoreBackedSource<'_> {
                 // so nothing matches; the scan says so.
                 Value::Null => return None,
                 Value::Float(f) if f.is_nan() => return None,
-                Value::Int(n) => vec![ModelValue::Int(*n), ModelValue::Float(*n as f64)],
-                Value::Float(f) => {
-                    // An integral float >= 2^53 has a non-unique i64
-                    // preimage; a single probe would under-select.
-                    if f.fract() == 0.0 && f.abs() >= 9_007_199_254_740_992.0 {
-                        return None;
-                    }
-                    let mut alts = vec![ModelValue::Float(*f)];
-                    if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
-                        alts.push(ModelValue::Int(*f as i64));
-                    }
-                    alts
-                }
+                Value::Int(_) | Value::Float(_) => equal_numbers(value)?,
                 // A STRING pin is served only when the key property's
                 // DECLARED type rules out a deferred value — the same
                 // guard, and the same shared predicate, that `probe_value`
