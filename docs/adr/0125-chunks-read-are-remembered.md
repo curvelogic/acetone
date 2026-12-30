@@ -3,11 +3,15 @@
 *Status: accepted (Phase 14, `acetone-yljb.11`) · Date: 2026-12-30*
 
 > *Amended 2026-12-30 (`acetone-yljb.17`), adding to point 3:* 16 MiB is less
-> than the 64 MiB an object may have, and gix counts a delta's base, result and
-> deltas together, so a value over 16 MiB, or over about 8 MiB once packed, was
-> saved and could not be read back. A read that fails is now tried again with
-> room for 8 times the cap, but only once the object's header says it is within
-> the cap. So one crafted object can cost up to 512 MiB while it is read.
+> than the 64 MiB an object may have, and for a delta gix counts the largest
+> object on its chain twice and every delta on it. So a value over 16 MiB, or
+> over about 8 MiB once packed as a delta, was saved and could not be read back.
+> A read that fails is now tried again with room for 8 times the cap (512 MiB),
+> but only once the object's header says it is within the cap. `gc` stores an
+> object whole, as ADR-0011 has it do every 32 links, where its chain would need
+> more than that. A pack from an earlier `gc` or another tool may hold a chain
+> that does; its end is still refused, though git can read it. One crafted object
+> can cost up to 512 MiB while it is read.
 
 ## Context
 

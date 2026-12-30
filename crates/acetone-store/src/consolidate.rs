@@ -39,7 +39,7 @@ use crate::error::{StoreError, reason};
 use crate::expire::{Expired, Named, files_in, push_children};
 use crate::git::GitStore;
 use crate::hash::Hash;
-use crate::pack::{self, PackEntry, PackWriter};
+use crate::pack::{self, Base, Chain, PackEntry, PackWriter};
 
 /// Whole anchor cadence: a delta chain is broken with a whole object every
 /// this many links, bounding the cost of a point read (ADR-0011). The
@@ -266,7 +266,8 @@ impl GitStore {
             .truncate(true)
             .open(&temp.0)
             .map_err(writing)?;
-        let mut pack = PackWriter::new(file, self.object_hash()).map_err(writing)?;
+        let mut pack =
+            PackWriter::new(file, self.object_hash(), self.read_limit()).map_err(writing)?;
         let (reachable, graph_complete) =
             self.reachable_from(&pack_roots, &mut |oid, kind, data| {
                 let whole = PackEntry {
@@ -275,7 +276,7 @@ impl GitStore {
                     data,
                     base: None,
                 };
-                pack.add(&whole).map_err(writing)
+                pack.add(&whole).map(drop).map_err(writing)
             })?;
         let (guarded, guard_complete) = self.reachable_from(&guard_roots, &mut |_, _, _| Ok(()))?;
         let guard: HashSet<ObjectId> = guarded.into_iter().map(|(oid, _)| oid).collect();
@@ -552,10 +553,14 @@ impl GitStore {
             })?;
             let base = match plan.base.get(&oid) {
                 Some(base) => {
-                    let data = bases.held.get(base).ok_or_else(|| {
+                    let (data, chain) = bases.held.get(base).ok_or_else(|| {
                         StoreError::corrupt("consolidation", "a delta base was not written first")
                     })?;
-                    Some((*base, data.as_slice()))
+                    Some(Base {
+                        oid: *base,
+                        data,
+                        chain: *chain,
+                    })
                 }
                 None => None,
             };
@@ -565,9 +570,10 @@ impl GitStore {
                 data: &data,
                 base,
             };
-            pack.add(&entry)
+            let chain = pack
+                .add(&entry)
                 .map_err(|e| StoreError::backend("writing pack", e))?;
-            bases.written(oid, plan.base.get(&oid), data);
+            bases.written(oid, plan.base.get(&oid), (data, chain));
         }
         Ok(())
     }
@@ -1265,11 +1271,11 @@ pub(crate) fn fsync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
 }
 
 /// The delta bases that [`GitStore::pack_chunks`] still needs, with their
-/// contents.
+/// contents and what reading them takes.
 struct Bases {
     /// How many deltas against each base are still to be written.
     waiting: HashMap<ObjectId, usize>,
-    held: HashMap<ObjectId, Vec<u8>>,
+    held: HashMap<ObjectId, (Vec<u8>, Chain)>,
 }
 
 impl Bases {
@@ -1286,7 +1292,7 @@ impl Bases {
 
     /// Note that `oid` has been written against `base`: let go of the base if
     /// that was the last to need it, and hold `oid` if others need it.
-    fn written(&mut self, oid: ObjectId, base: Option<&ObjectId>, data: Vec<u8>) {
+    fn written(&mut self, oid: ObjectId, base: Option<&ObjectId>, written: (Vec<u8>, Chain)) {
         if let Some(base) = base
             && let Some(left) = self.waiting.get_mut(base)
         {
@@ -1296,7 +1302,7 @@ impl Bases {
             }
         }
         if self.waiting.contains_key(&oid) {
-            self.held.insert(oid, data);
+            self.held.insert(oid, written);
         }
     }
 }
@@ -1388,7 +1394,7 @@ mod tests {
         for oid in &plan.order {
             let base = plan.base.get(oid);
             assert!(base.is_none_or(|base| bases.held.contains_key(base)));
-            bases.written(*oid, base, Vec::new());
+            bases.written(*oid, base, Default::default());
             most = most.max(bases.held.len());
         }
         assert!(most <= 2, "{most} bases held");

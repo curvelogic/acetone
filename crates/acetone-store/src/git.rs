@@ -66,11 +66,13 @@ pub const MAX_SYMREF_DEPTH: usize = 10;
 /// via [`GitStoreOptions::max_chunk_size`] if a deployment needs more.
 pub const DEFAULT_MAX_CHUNK_SIZE: u64 = 64 * 1024 * 1024;
 
-/// How many times the size cap may be allocated to read one object within it.
-/// A long chain of deltas that are each nearly as large as the largest object
-/// would need more, and is refused: without a bound, a crafted pack could ask
-/// for any amount.
+/// How many times the size cap may be allocated to read one object within it;
+/// see [`GitStore::read_limit`].
 const LARGE_READ_FACTOR: u64 = 8;
+
+/// How many bytes gix allocates at most to read an object of a repository
+/// opened with reduced trust.
+const REDUCED_TRUST_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// How many bytes of chunks a [`GitStore`] keeps in memory once read, unless
 /// [`GitStore::remembering_reads`] says otherwise: room for the upper levels of
@@ -385,19 +387,26 @@ impl GitStore {
         "core.useReplaceRefs=false",
     ];
 
-    /// This repository opened with room for the largest object it may hold.
-    ///
-    /// gix allocates at most 16 MiB to read an object of a repository opened
-    /// with reduced trust, which is less than [`DEFAULT_MAX_CHUNK_SIZE`]. For a
-    /// delta it counts the base, the result and every delta on the way
-    /// together, hence [`LARGE_READ_FACTOR`]. Only for an object whose header
-    /// says it is within the cap.
+    /// How many bytes may be allocated to read one object. For a delta, gix
+    /// counts the largest object on its chain twice, and every delta on it.
+    /// Consolidation writes no chain that needs more. One that another tool
+    /// wrote may, and is refused: without a bound, a crafted pack could ask for
+    /// any amount.
+    pub(crate) fn read_limit(&self) -> u64 {
+        self.max_chunk_size
+            .saturating_mul(LARGE_READ_FACTOR)
+            .clamp(REDUCED_TRUST_LIMIT, 1 << 40)
+    }
+
+    /// This repository opened with room for the largest object it may hold,
+    /// which for [`DEFAULT_MAX_CHUNK_SIZE`] is more than gix allows a repository
+    /// opened with reduced trust. Only for an object whose header says it is
+    /// within the cap.
     fn large_objects(&self) -> Result<&gix::Repository, StoreError> {
         if let Some(repo) = self.large.get() {
             return Ok(repo);
         }
-        let limit = self.max_chunk_size.saturating_mul(LARGE_READ_FACTOR);
-        let limit = format!("gitoxide.objects.allocLimit={}", limit.min(1 << 40));
+        let limit = format!("gitoxide.objects.allocLimit={}", self.read_limit());
         let options = Self::isolated_open_options()
             .config_overrides(Self::CONFIG_OVERRIDES.into_iter().chain([limit.as_str()]));
         let repo = gix::open_opts(self.repo.path(), options)
