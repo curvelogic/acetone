@@ -603,6 +603,15 @@ impl GraphSource for MutableGraph<'_> {
         nodes
     }
 
+    fn nodes_by_labels(&self, labels: &[String]) -> Vec<NodeValue> {
+        let mut nodes = Vec::new();
+        self.visit_nodes(labels, &mut |node| {
+            nodes.push(node);
+            ControlFlow::Continue(())
+        });
+        nodes
+    }
+
     fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
         let has_labels = |node: &NodeValue| labels.iter().all(|l| node.labels.contains(l));
         // A changed node may have gained or lost a label.
@@ -819,6 +828,39 @@ mod tests {
         assert!(upserted.is_sorted());
         assert_eq!(changes.deleted_nodes.len(), 10);
         assert!(changes.deleted_nodes.is_sorted());
+    }
+
+    /// A base that must be asked for the labels it is searched for.
+    struct ByLabelOnly(MemoryGraph);
+
+    impl GraphSource for ByLabelOnly {
+        fn all_nodes(&self) -> Vec<NodeValue> {
+            panic!("read every node")
+        }
+        fn visit_nodes(&self, labels: &[String], f: &mut dyn FnMut(NodeValue) -> ControlFlow<()>) {
+            assert_eq!(labels, ["A"]);
+            self.0.visit_nodes(labels, f);
+        }
+        fn expand(&self, n: &EntityId, d: Direction, t: &[String]) -> Vec<(RelValue, NodeValue)> {
+            self.0.expand(n, d, t)
+        }
+        fn node(&self, id: &EntityId) -> Option<NodeValue> {
+            self.0.node(id)
+        }
+    }
+
+    #[test]
+    fn a_label_is_read_from_the_base_as_one() {
+        let mut base = MemoryGraph::new();
+        base.add_node(["A"], BTreeMap::new());
+        base.add_node(["B"], BTreeMap::new());
+        let base = ByLabelOnly(base);
+        let mut graph = MutableGraph::new(&base);
+        let a = ["A".to_owned()];
+        assert_eq!(graph.nodes_by_labels(&a).len(), 1);
+        graph.create_node(a.to_vec(), BTreeMap::new());
+        graph.create_node(vec!["B".into()], BTreeMap::new());
+        assert_eq!(graph.nodes_by_labels(&a).len(), 2);
     }
 
     #[test]

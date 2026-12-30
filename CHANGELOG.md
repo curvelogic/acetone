@@ -29,6 +29,12 @@ fine.)
   `MERGE (a)-[:R]-(b)` matches one either way round, and creates one from left
   to right if there is none, as openCypher defines.
 
+- **`CALL acetone.diff` names what changed** (acetone-6jxh). A new last column,
+  `entity`, holds the changed node or relationship as typed fields, as in
+  `acetone.conflicts`, where a relationship had only its display text in `key`.
+  A script that does not name the columns in `YIELD` sees one more.
+  Library: `Snapshot::get_edge` and `ConflictBase::edge_property`.
+
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
   `SET (n).name = 'x'`.
 
@@ -45,6 +51,16 @@ fine.)
   `acetone_prolly::chunk_set_change`, `NewCommit::anchor_tree`,
   `GitStore::commit_summary`, and `AnchorTree` with the `GitStore` methods that
   make one.
+
+- **Breaking: null is no value** (acetone-h7j3, ADR-0061, ADR-0112). `CREATE`,
+  `MERGE`, import and the library's `put_node` and `put_edge` now leave out a
+  property given as null, as `SET` did; they used to store the null. `REQUIRE`
+  takes only a value, and two nulls no longer collide under `UNIQUE`. A null
+  already stored reads as absent, in queries and exports too, and goes when its
+  node or relationship is next written. **What to do:** run `fsck`: it names
+  the nodes that have null for a required property. Give each a value. The first
+  import of a source with nulls may make one commit that only drops them.
+  Format impact: none.
 
 - **The markdown change report puts everything from the graph in code
   spans** (ADR-0091): names, keys, values and commit subjects, with
@@ -67,6 +83,15 @@ fine.)
   workspace as it was.
 
 - **`schema apply` reads at most 16 MiB**, as the daemon already did.
+
+- **The daemon refuses a request that it cannot follow to the letter**
+  (acetone-6dzw.1, ADR-0113). An unknown parameter or field, a value of the
+  wrong type, and parameters that contradict each other are now `bad-request`,
+  and nothing runs. They were ignored, so `{"dry_run": "true"}` applied the
+  schema. A refused `import` or `schema-apply` leaves the connection usable,
+  and a frame that is not JSON is answered before the connection closes.
+  **What to do:** send only the names in `docs/protocol.md`, and leave out a
+  parameter instead of sending `null` (only `author` may be `null`).
 
 - **One of the daemon's queries may hold 1 GiB** (ADR-0108), where the command
   line and the library allow 4 GiB, because the daemon runs several at once. A
@@ -244,6 +269,21 @@ fine.)
 
 - **Creating many nodes in one statement takes time in proportion to their
   number**, where it grew with the square of it (acetone-yljb.1).
+
+- **Checking a long query with many pattern comprehensions no longer copies
+  every name in scope for each** (acetone-yljb.13). A 789 KB query took 16 s
+  before any limit applied.
+
+- **A match on a label no longer decodes every other label's nodes**
+  (ADR-0115, acetone-yljb.2). On 200,000 nodes, counting another label's 4
+  took 0.59 s and now takes 0.06 s, and with `LIMIT 1` or `list-nodes --label`
+  3 ms. Without an `ORDER BY`, a node that bears the label as a secondary one
+  now comes after the others. Library: new `Snapshot::nodes_bearing`,
+  `Snapshot::nodes_of_label` and `NodeRecord::decode_secondary_labels`.
+
+- **A statement that writes to a label with an unindexed `UNIQUE` property
+  scans that label once**, not the whole graph for each node it writes
+  (ADR-0115, acetone-7qw.15).
 
 - **Breaking (library, `acetone-cypher`):** `Mutation` and
   `MutableGraph::into_log` are gone, as nothing read the log they exposed.
@@ -562,6 +602,11 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
+- **A conflict on a relationship shows its three values** (acetone-6jxh).
+  `base`, `ours` and `theirs` were null for a relationship's property in
+  `acetone.conflicts`, `report` and the daemon's `merge` reply. They hold the
+  value on each side now, as they do for a node.
+
 - **`put-edge` and `fsck` know about discriminators** (acetone-d5is.16,
   acetone-d5is.17). `put-edge` stored a relationship without the discriminator
   its type declares; it now refuses, and takes the value with the new `--disc`.
@@ -622,6 +667,16 @@ fine.)
   In the library, `Repository::head_commit` gives a detached commit where it
   gave `None`; ask `current_branch` whether a branch is checked out.
   New: `Repository::merge_ours`.
+
+- **Clearer messages** (acetone-6g5.8, acetone-7bn.20, acetone-becn).
+  `branch`, `tag` and `import --branch` in a repository with no commit now say
+  that nothing is committed yet, not that a branch is missing; the library
+  returns `GraphError::NoCommits` and the daemon the kind `no-commits`, where
+  both had `NoCurrentBranch` for this: a program that matches on that one, or on
+  `no-current-branch`, should match the new one too. A path that cannot be opened is named
+  once. `fsck` escapes an invisible character in the name of a ref or an index.
+  A mistyped name is no longer compared with names of a very different length,
+  so a schema with an enormous name cannot slow down the error.
 
 - **`acetone migrate` refuses to copy a damaged object** (acetone-i0at.9). A
   well-formed object with the wrong contents, left by bit rot or a disk fault,

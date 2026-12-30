@@ -192,12 +192,14 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
     let frame = read_frame(&mut s);
     assert_eq!(frame["error"]["kind"], "unknown-verb", "{frame}");
 
-    // An over-cap frame is refused at the framing layer: the daemon drops
-    // the connection rather than allocating.
+    // An over-cap frame is refused at the framing layer: the daemon says so
+    // and drops the connection rather than allocating.
     let mut s3 = UnixStream::connect(&socket).expect("connect");
     let _ = read_frame(&mut s3);
     s3.write_all(&(20 * 1024 * 1024u32).to_be_bytes())
         .expect("len");
+    let frame = read_frame(&mut s3);
+    assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
     let mut probe = [0u8; 1];
     // The daemon closes on us; reading eventually errors or EOFs.
     let closed = matches!(s3.read(&mut probe), Ok(0) | Err(_));
@@ -213,6 +215,21 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// acetone-6g5.8: nothing is wrong with the branch that is checked out.
+#[test]
+fn a_branch_in_a_repository_with_no_commit_is_refused_as_no_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    let frame = verb(
+        &mut s,
+        serde_json::json!({"id": 1, "verb": "branch", "params": {"name": "side"}}),
+    );
+    assert_eq!(frame["error"]["kind"], "no-commits", "{frame}");
 }
 
 #[test]
@@ -1000,6 +1017,45 @@ fn schema_apply_rejects_a_malformed_chunk_frame_and_closes() {
         matches!(s.read(&mut probe), Ok(0) | Err(_)),
         "a malformed chunk stream closes the connection"
     );
+}
+
+/// Over a real socket: a misspelt or ill-typed parameter runs nothing, the
+/// payload behind it is not read as requests, and a frame that is not JSON is
+/// answered before the close (ADR-0113). Every verb and parameter is covered
+/// in `serve.rs`'s own tests.
+#[test]
+fn a_request_the_daemon_cannot_honour_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let socket = dir.path().join("acetone.sock");
+    let _daemon = start_daemon(&repo, &socket);
+    let mut s = hello(&socket);
+    for (id, params) in [
+        serde_json::json!({"dry_run": "true"}),
+        serde_json::json!({"dryrun": true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let document = r#"{"labels": [{"name": "New", "key": ["id"]}]}"#;
+        write_frame(
+            &mut s,
+            &serde_json::json!({"id": id, "verb": "schema-apply", "params": params}),
+        );
+        write_frame(&mut s, &serde_json::json!({"id": id, "chunk": document}));
+        write_frame(&mut s, &serde_json::json!({"id": id, "chunk_end": true}));
+        let frame = read_frame(&mut s);
+        assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
+        assert_eq!(frame["id"], id, "{frame}");
+    }
+    let schema = verb(&mut s, serde_json::json!({"id": 9, "verb": "schema"}));
+    assert_eq!(schema["id"], 9, "{schema}");
+    assert_eq!(schema["ok"]["labels"].as_array().map(Vec::len), Some(1));
+
+    s.write_all(b"\0\0\0\x03{]}").expect("write");
+    let frame = read_frame(&mut s);
+    assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
+    assert!(matches!(s.read(&mut [0]), Ok(0) | Err(_)), "closed");
 }
 
 #[test]
@@ -2196,13 +2252,23 @@ fn the_query_verb_accepts_params_at() {
     for verb in ["branch", "tag"] {
         assert!(acetone(&repo, &[verb, "both"]).status.success());
     }
-    for (id, verb) in [(6, "query"), (7, "schema"), (8, "report")] {
+    let count = "MATCH (d:Doc) RETURN count(d)";
+    for (id, verb, params) in [
+        (
+            6,
+            "query",
+            serde_json::json!({"cypher": count, "at": "both"}),
+        ),
+        (7, "schema", serde_json::json!({"at": "both"})),
+        (
+            8,
+            "report",
+            serde_json::json!({"from": "both", "to": "HEAD"}),
+        ),
+    ] {
         write_frame(
             &mut s,
-            &serde_json::json!({"id": id, "verb": verb, "params": {
-                "cypher": "MATCH (d:Doc) RETURN count(d)", "at": "both",
-                "from": "both", "to": "HEAD",
-            }}),
+            &serde_json::json!({"id": id, "verb": verb, "params": params}),
         );
         let e = read_frame(&mut s);
         assert_eq!(e["error"]["kind"], "ambiguous-ref", "{verb}: {e}");
@@ -2703,16 +2769,23 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
         assert!(out.status.success(), "{args:?}: {out:?}");
     };
     run(&["declare-label", "Person", "--key", "org", "--key", "n"]);
+    run(&["declare-rel-type", "KNOWS"]);
     run(&[
         "query",
-        "CREATE (:Person {org: 'acme', n: 7, team: 'core'})",
+        "CREATE (p:Person {org: 'acme', n: 7, team: 'core'})-[:KNOWS {since: 1}]->(p)",
     ]);
     run(&["commit", "-m", "base"]);
     run(&["branch", "reorg"]);
-    run(&["query", "MATCH (p:Person) SET p.team = 'infra'"]);
+    run(&[
+        "query",
+        "MATCH (p:Person)-[r]->() SET p.team = 'infra', r.since = 2",
+    ]);
     run(&["commit", "-m", "ours"]);
     run(&["checkout", "reorg"]);
-    run(&["query", "MATCH (p:Person) SET p.team = 'platform'"]);
+    run(&[
+        "query",
+        "MATCH (p:Person)-[r]->() SET p.team = 'platform', r.since = 3",
+    ]);
     run(&["commit", "-m", "theirs"]);
     run(&["checkout", "main"]);
 
@@ -2724,12 +2797,19 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
         serde_json::json!({"id": 1, "verb": "merge", "params": {"refspec": "reorg"}}),
     );
     assert_eq!(merged["ok"]["outcome"], "conflicts", "{merged}");
-    assert_eq!(merged["ok"]["count"], 1, "{merged}");
+    assert_eq!(merged["ok"]["count"], 2, "{merged}");
     let item = &merged["ok"]["conflicts"][0];
     assert_eq!(item["kind"], "cell", "{merged}");
     assert_eq!(item["label"], "Person");
     assert_eq!(item["key"], serde_json::json!(["acme", 7]));
     assert_eq!(item["property"], "team");
+    let knows = &merged["ok"]["conflicts"][1];
+    assert_eq!(knows["rel_type"], "KNOWS", "{merged}");
+    let sides = ["property", "base", "ours", "theirs"].map(|name| knows[name].clone());
+    assert_eq!(
+        serde_json::json!(sides),
+        serde_json::json!(["since", 1, 2, 3])
+    );
 
     write_frame(
         &mut s,
@@ -2737,7 +2817,7 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
             "params": {"from": "main", "to": "reorg", "json": true}}),
     );
     let (streamed, terminal) = collect_stream(&mut s);
-    assert_eq!(terminal["ok"]["conflicts"], 1, "{terminal}");
+    assert_eq!(terminal["ok"]["conflicts"], 2, "{terminal}");
     let text: String = streamed
         .iter()
         .map(|f| f["chunk"].as_str().expect("chunk"))

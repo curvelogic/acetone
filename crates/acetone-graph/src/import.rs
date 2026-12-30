@@ -555,6 +555,7 @@ fn stream_batches(
                     let src_key = endpoint_key(&src, &labels, SourceField::SourceKey, &at)?;
                     let dst_key = endpoint_key(&dst, &labels, SourceField::TargetKey, &at)?;
                     let def = rtypes.get(&rtype);
+                    let properties = crate::constraints::without_nulls(properties);
                     let discriminator =
                         edge_discriminator(&rtype, def, discriminator, &properties, &at)?;
                     let props = match def {
@@ -870,7 +871,9 @@ fn node_key_and_record(
 
     let record_props = properties
         .into_iter()
-        .filter(|(name, _)| !key_names.iter().any(|k| k == name))
+        .filter(|(name, value)| {
+            !matches!(value, Value::Null) && !key_names.iter().any(|k| k == name)
+        })
         .collect();
     if secondary.iter().any(String::is_empty) {
         return Err(at.record("a secondary label is the empty string"));

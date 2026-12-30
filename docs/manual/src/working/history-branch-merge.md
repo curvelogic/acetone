@@ -646,10 +646,11 @@ semantics, as above).
 
 And `acetone.diff` is the in-query counterpart of the CLI's `diff`, yielding
 one row per change with `_Added`/`_Removed`/`_Modified` virtual elements you
-can filter like any other rows:
+can filter like any other rows (a fifth column, `entity`, gives each changed node
+or relationship as typed fields):
 
 ```console
-$ acetone query "CALL acetone.diff('inventory-v1', 'main')"
+$ acetone query "CALL acetone.diff('inventory-v1', 'main') YIELD kind, label, key, node"
 ┌──────────┬─────────┬─────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────┐
 │ kind     │ label   │ key                                                 │ node                                                              │
 ├──────────┼─────────┼─────────────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────┤

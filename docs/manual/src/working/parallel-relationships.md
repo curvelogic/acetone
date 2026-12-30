@@ -90,7 +90,7 @@ Two relationships now join `web` to `api`, one per source. The rules are:
   ```console
   $ acetone query "MATCH (a:Service {name: 'web'}), (b:Service {name: 'api'})
                    CREATE (a)-[:DEPENDS_ON]->(b)"
-  error: cannot persist: relationship type "DEPENDS_ON" declares discriminator property "source": a created relationship must supply it
+  error: cannot persist: relationship type "DEPENDS_ON" declares discriminator property "source": a created relationship must supply it (null counts as absent: it must supply a non-null value)
   ```
 
 `MERGE` matches on the discriminator when you give it, so it is the

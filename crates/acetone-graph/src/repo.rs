@@ -996,7 +996,7 @@ impl Repository {
     pub fn create_branch(&self, name: &str, refspec: Option<&str>) -> Result<Hash, GraphError> {
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
-            None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
+            None => self.head_commit()?.ok_or(GraphError::NoCommits)?,
         };
         let full = self.namespace.branch_ref(name);
         // Existence first: a caller may treat "already there" as success,
@@ -1117,7 +1117,7 @@ impl Repository {
         check_new_ref_name("tag", name, taken.iter().map(|(n, _)| n.as_str()))?;
         let target = match refspec {
             Some(spec) => self.resolve_commit(spec)?,
-            None => self.head_commit()?.ok_or(GraphError::NoCurrentBranch)?,
+            None => self.head_commit()?.ok_or(GraphError::NoCommits)?,
         };
         let message = message.unwrap_or(name);
         if message.trim().is_empty() {
@@ -2213,6 +2213,7 @@ impl Repository {
             edges_fwd: Vec::new(),
             edges_rev: Vec::new(),
             named: Vec::new(),
+            nulled: Vec::new(),
             takes_a_side: false,
         })
     }
@@ -2684,7 +2685,8 @@ fn move_node(
     }
     let mut properties = record.properties().clone();
     for (name, value) in names.iter().zip(old.key()) {
-        if properties.get(name) == Some(value) {
+        // A stored null reads as absent, so it says nothing against the key.
+        if matches!(properties.get(name), Some(held) if held == value || *held == Value::Null) {
             properties.remove(name);
         }
     }
@@ -3296,10 +3298,10 @@ fn merge_edge_records(
     old_rec: &EdgeRecord,
     existing: &EdgeRecord,
 ) -> Result<EdgeRecord, GraphError> {
-    let mut merged = existing.properties().clone();
-    for (prop, value) in old_rec.properties() {
-        if let Some(current) = merged.get(prop)
-            && current != value
+    let mut merged = crate::constraints::without_nulls(existing.properties().clone());
+    for (prop, value) in crate::constraints::without_nulls(old_rec.properties().clone()) {
+        if let Some(current) = merged.get(&prop)
+            && *current != value
         {
             return Err(GraphError::RelTypeRenameConflict {
                 reason: format!(
@@ -3310,7 +3312,7 @@ fn merge_edge_records(
                 ),
             });
         }
-        merged.insert(prop.clone(), value.clone());
+        merged.insert(prop, value);
     }
     Ok(EdgeRecord::new(merged))
 }
@@ -3604,6 +3606,17 @@ pub(crate) fn read_manifest_chunk(store: &GitStore, hash: &Hash) -> Result<Manif
     Ok(Manifest::decode(&bytes)?)
 }
 
+/// The span of node keys whose primary label is `label`: from its prefix up to,
+/// but not including, the first key past it.
+fn label_range(label: &str) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    let prefix = acetone_model::graph_keys::node_label_prefix(label);
+    let end = match acetone_model::graph_keys::prefix_successor(&prefix) {
+        Some(end) => Bound::Excluded(end),
+        None => Bound::Unbounded,
+    };
+    (Bound::Included(prefix), end)
+}
+
 /// A write transaction: staged mutations against the workspace, applied
 /// atomically by [`Transaction::save`] (or [`Transaction::commit`]).
 /// Holds the single-writer lock for its lifetime.
@@ -3631,6 +3644,9 @@ pub struct Transaction<'r> {
     /// Properties named by [`Transaction::resolve_node`] and
     /// [`Transaction::resolve_edge`], by encoded key.
     named: Vec<(ConflictMap, Vec<u8>, NamedProperties)>,
+    /// The nulls that [`Transaction::put_node`] was given and left out, so that
+    /// saving can refuse one for a key property.
+    nulled: Vec<(NodeKey, NodeRecord)>,
     /// Whether this transaction takes one side of every conflict, which may
     /// leave a dangling edge for the merge's completion to refuse
     /// (ADR-0028, amended).
@@ -3644,9 +3660,22 @@ impl<'r> Transaction<'r> {
     /// `record` carries a value for, and no others: a property that is
     /// conflicted and absent from `record` stays conflicted. To resolve one by
     /// removing it, name it with [`resolve_node`](Self::resolve_node).
+    ///
+    /// A property that `record` gives as null is left out (ADR-0112), and named
+    /// as `resolve_node` would name it.
     pub fn put_node(&mut self, key: &NodeKey, record: &NodeRecord) -> Result<(), GraphError> {
-        self.nodes
-            .push(BatchOp::Put(key.encode()?, record.encode()?));
+        let Some((values, nulls)) = split_nulls(record.properties()) else {
+            self.nodes
+                .push(BatchOp::Put(key.encode()?, record.encode()?));
+            return Ok(());
+        };
+        let labels = record.secondary_labels().iter().cloned();
+        self.nodes.push(BatchOp::Put(
+            key.encode()?,
+            NodeRecord::new(labels, values).encode()?,
+        ));
+        self.resolve_node(key, NamedProperties::Only(nulls.keys().cloned().collect()))?;
+        self.nulled.push((key.clone(), NodeRecord::new([], nulls)));
         Ok(())
     }
 
@@ -3683,10 +3712,18 @@ impl<'r> Transaction<'r> {
     }
 
     /// Insert or replace an edge, maintaining both edge maps. During a merge
-    /// it resolves conflicts as [`put_node`](Self::put_node) does.
+    /// it resolves conflicts as [`put_node`](Self::put_node) does, and it
+    /// leaves out a null as that does.
     pub fn put_edge(&mut self, key: &EdgeKey, record: &EdgeRecord) -> Result<(), GraphError> {
+        let encoded = match split_nulls(record.properties()) {
+            None => record.encode()?,
+            Some((values, nulls)) => {
+                self.resolve_edge(key, NamedProperties::Only(nulls.into_keys().collect()))?;
+                EdgeRecord::new(values).encode()?
+            }
+        };
         self.edges_fwd
-            .push(BatchOp::Put(key.encode_fwd()?, record.encode()?));
+            .push(BatchOp::Put(key.encode_fwd()?, encoded));
         self.edges_rev
             .push(BatchOp::Put(key.encode_rev()?, Vec::new()));
         Ok(())
@@ -3743,6 +3780,7 @@ impl<'r> Transaction<'r> {
         params: ChunkParams,
         schema: &MapRoot,
         staged: &[BatchOp],
+        nulled: &[(NodeKey, NodeRecord)],
     ) -> Result<(), GraphError> {
         if staged.iter().all(|op| matches!(op, BatchOp::Delete(_))) {
             return Ok(());
@@ -3758,6 +3796,14 @@ impl<'r> Transaction<'r> {
         // No label is declared: nothing to enforce, and no record decoding.
         if labels.is_empty() {
             return Ok(());
+        }
+        // A null removes a property, and a key property cannot be removed.
+        for (node, nulls) in nulled {
+            if let Some(def) = labels.get(node.label())
+                && let Some(why) = crate::constraints::key_contradiction(node, nulls, def)
+            {
+                return Err(GraphError::NodeContradictsKey(why));
+            }
         }
         for op in staged {
             let BatchOp::Put(key, value) = op else {
@@ -3994,7 +4040,7 @@ impl<'r> Transaction<'r> {
         //
         // Staged ops are validated by reference before they are consumed, so
         // this costs no extra allocation on a large batched import.
-        Self::check_staged_node_types(store, params, &new_schema, &self.nodes)?;
+        Self::check_staged_node_types(store, params, &new_schema, &self.nodes, &self.nulled)?;
         // The edge counterpart (acetone-7qw.12): relationship property
         // types were declarable-but-inert — stored, round-tripped, and
         // enforced nowhere. Same chokepoint argument; the one difference
@@ -4603,7 +4649,10 @@ impl<'r> Transaction<'r> {
                 let labels: Vec<String> = merged.secondary_labels().to_vec();
                 let mut properties: BTreeMap<String, Value> = merged.properties().clone();
                 for name in names {
-                    match source.as_ref().and_then(|s| s.properties().get(*name)) {
+                    match source
+                        .as_ref()
+                        .and_then(|s| crate::constraints::held(s.properties(), name))
+                    {
                         Some(v) => {
                             properties.insert((*name).to_owned(), v.clone());
                         }
@@ -4631,7 +4680,10 @@ impl<'r> Transaction<'r> {
                 };
                 let mut properties: BTreeMap<String, Value> = merged.properties().clone();
                 for name in names {
-                    match source.as_ref().and_then(|s| s.properties().get(*name)) {
+                    match source
+                        .as_ref()
+                        .and_then(|s| crate::constraints::held(s.properties(), name))
+                    {
                         Some(v) => {
                             properties.insert((*name).to_owned(), v.clone());
                         }
@@ -4654,6 +4706,22 @@ impl<'r> Transaction<'r> {
         }
         Ok(())
     }
+}
+
+/// `properties` parted into those with a value and those given as null, or
+/// `None` if none is null.
+fn split_nulls(
+    properties: &BTreeMap<String, Value>,
+) -> Option<(BTreeMap<String, Value>, BTreeMap<String, Value>)> {
+    if !properties.values().any(|value| *value == Value::Null) {
+        return None;
+    }
+    Some(
+        properties
+            .clone()
+            .into_iter()
+            .partition(|(_, value)| *value != Value::Null),
+    )
 }
 
 /// The byte string a bound constrains against, for the inverted-range
@@ -4901,6 +4969,15 @@ impl<'s> Snapshot<'s> {
         }
     }
 
+    /// Point lookup of a relationship.
+    pub fn get_edge(&self, key: &EdgeKey) -> Result<Option<EdgeRecord>, GraphError> {
+        let root = self.root(&self.manifest.edges_fwd)?;
+        match acetone_prolly::get(self.store, &root, &key.encode_fwd()?)? {
+            None => Ok(None),
+            Some(bytes) => Ok(Some(EdgeRecord::decode(&bytes)?)),
+        }
+    }
+
     /// Stream the raw node-map entries in key order without decoding —
     /// callers decode lazily (e.g. the streaming UNIQUE seed skips
     /// non-unique labels before touching record bytes, ADR-0062).
@@ -4942,10 +5019,108 @@ impl<'s> Snapshot<'s> {
         &self,
     ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
     {
-        Ok(self.scan_nodes()?.map(|item| {
+        self.decoded_nodes((Bound::Unbounded, Bound::Unbounded))
+    }
+
+    /// The nodes whose primary label is `label`, in key order, each read as it
+    /// is asked for. A node's key begins with that label, so nothing else is
+    /// read. A node that bears `label` as a secondary one is not among them:
+    /// see [`Self::nodes_bearing`].
+    pub fn nodes_of_label(
+        &self,
+        label: &str,
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        self.decoded_nodes(label_range(label))
+    }
+
+    /// The nodes that bear every one of `labels`, as the primary label or a
+    /// secondary one, each read as it is asked for. No labels means every node.
+    ///
+    /// First come those whose primary label is the first of `labels`, then the
+    /// others, each part in key order. Only a node's record says which
+    /// secondary labels it bears, so the second part passes over every other
+    /// node, but reads no further into its record than those labels
+    /// (ADR-0115). A caller that stops within the first part never starts it.
+    pub fn nodes_bearing<'a>(
+        &'a self,
+        labels: &'a [String],
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + 'a, GraphError>
+    {
+        let bears_all = move |key: &NodeKey, record: &NodeRecord| {
+            labels
+                .iter()
+                .all(|label| label == key.label() || record.secondary_labels().contains(label))
+        };
+        let first = labels.first();
+        let own = match first {
+            Some(first) => label_range(first),
+            None => (Bound::Unbounded, Bound::Unbounded),
+        };
+        let before = match &own.0 {
+            Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from.clone()))),
+            _ => None,
+        };
+        let after = match &own.1 {
+            Bound::Excluded(to) => Some((Bound::Included(to.clone()), Bound::Unbounded)),
+            _ => None,
+        };
+        let own = self.decoded_nodes(own)?.filter(move |item| match item {
+            Ok((key, record)) => bears_all(key, record),
+            Err(_) => true,
+        });
+        let others = before
+            .into_iter()
+            .chain(after)
+            // Opened only when the part before it has been read.
+            .flat_map(move |range| {
+                let (entries, failed) = match self.raw_nodes(range) {
+                    Ok(entries) => (Some(entries), None),
+                    Err(e) => (None, Some(Err(e))),
+                };
+                failed.into_iter().chain(entries.into_iter().flatten())
+            })
+            .filter_map(move |item| {
+                let read = |(key, value): (acetone_prolly::Bytes, acetone_prolly::Bytes)| {
+                    let secondary = NodeRecord::decode_secondary_labels(&value)?;
+                    if !first.is_some_and(|first| secondary.contains(first)) {
+                        return Ok(None);
+                    }
+                    let node = (NodeKey::decode(&key)?, NodeRecord::decode(&value)?);
+                    Ok(bears_all(&node.0, &node.1).then_some(node))
+                };
+                item.and_then(read).transpose()
+            });
+        Ok(own.chain(others))
+    }
+
+    /// The nodes with keys in `range`, decoded.
+    fn decoded_nodes(
+        &self,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + '_, GraphError>
+    {
+        Ok(self.raw_nodes(range)?.map(|item| {
             let (key, value) = item?;
             Ok((NodeKey::decode(&key)?, NodeRecord::decode(&value)?))
         }))
+    }
+
+    /// The node-map entries with keys in `range`, as stored.
+    fn raw_nodes(
+        &self,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> Result<
+        impl Iterator<Item = Result<(acetone_prolly::Bytes, acetone_prolly::Bytes), GraphError>> + '_,
+        GraphError,
+    > {
+        let root = self.root(&self.manifest.nodes)?;
+        let range = (
+            range.0.as_ref().map(Vec::as_slice),
+            range.1.as_ref().map(Vec::as_slice),
+        );
+        Ok(acetone_prolly::scan(self.store, &root, range)?
+            .map(|item| item.map_err(GraphError::from)))
     }
 
     /// All edges (from the forward map), in key order.

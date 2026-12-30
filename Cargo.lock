@@ -47,6 +47,7 @@ version = "0.7.0"
 dependencies = [
  "acetone-graph",
  "acetone-model",
+ "acetone-prolly",
  "insta",
  "proptest",
  "tempfile",

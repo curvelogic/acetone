@@ -354,7 +354,7 @@ pub fn serve(
     // the honest model anyway: concurrent connections behave exactly
     // like concurrent CLI processes (unlimited MVCC readers, one writer
     // via the existing lock).
-    let probe = Repository::open(repo_path).context("opening repository")?;
+    let probe = crate::commands::open(repo_path, None)?;
     // The daemon-exclusivity lock (ADR-0077, acetone-pz0k.7): one daemon
     // per worktree, enforced by a kernel flock held for this process's
     // lifetime — the premise LOCK_RECOVERY's one-recoverer argument needs,
@@ -577,7 +577,7 @@ pub fn serve_stdio(repo_path: &Path, max_concurrent: usize, timeout_secs: u64) -
     if max_concurrent == 0 {
         bail!("--max-concurrent must be at least 1");
     }
-    let repo = Repository::open(repo_path).context("opening repository")?;
+    let repo = crate::commands::open(repo_path, None)?;
     // A stdio child is a daemon instance: the same exclusivity lock
     // applies to it identically (ADR-0077; PR #278 review).
     let _daemon_lock =
@@ -730,108 +730,41 @@ fn connection(
         let request = &frame.json;
         stream.start_message(); // the reply
         let id = request.get("id").cloned().unwrap_or(Json::Null);
-        let verb = request.get("verb").and_then(Json::as_str).unwrap_or("");
-        match verb {
-            "query" => {
-                let _permit = bounds.execution.acquire();
-                run_query(stream, repo, request, &id, timeout_secs)?;
+        if request.get("verb").is_none()
+            && (request.get("chunk").is_some() || request.get("chunk_end").is_some())
+        {
+            // The payload of a verb that was not known to have one. Answering
+            // each of its frames would put every later reply out of step.
+            bad_request(stream, &id, "a chunk frame came where a request belongs")?;
+            bail!("a chunk frame outside a payload");
+        }
+        match read_request(request) {
+            Ok((verb, params)) => {
+                let _permit = match verb.bound {
+                    Bound::Execution => Some(bounds.execution.acquire()),
+                    Bound::Lookup => Some(bounds.lookups.acquire()),
+                    Bound::OncePayloadIsIn => None,
+                };
+                let served = Served {
+                    repo,
+                    repo_path,
+                    bounds,
+                    timeout_secs,
+                };
+                (verb.run)(stream, &served, &params, &id)?;
             }
-            // A read-only snapshot of the workspace state — the same
-            // document `acetone status --json` prints (acetone-pz0k.4,
-            // acetone-sye1). Cheap; bounded apart from queries, so that it
-            // answers while they run.
-            "status" => {
-                let _permit = bounds.lookups.acquire();
-                run_status(stream, repo, &id)?;
-            }
-            // The declared schema as `acetone schema --json`'s document —
-            // the read half of the socket's read-modify-apply loop with
-            // schema-apply (acetone-ezyj).
-            "schema" => {
-                let _permit = bounds.lookups.acquire();
-                run_schema(stream, repo, request, &id)?;
-            }
-            // The first payload verb (acetone-pz0k.3): the schema document
-            // arrives as a stream of `chunk` text frames after the request —
-            // NO PATHS OVER THE WIRE (ADR-0074 §4): a path param would let
-            // any socket peer read anything the daemon's uid can. `import`
-            // (bytes) follows the same protocol in its own unit.
-            "schema-apply" => {
-                run_schema_apply(stream, repo, request, &id, bounds)?;
-            }
-            // Streamed import (acetone-pz0k.4): the source bytes arrive as
-            // chunk frames — NO path over the wire — and are staged to a
-            // daemon-private temp file the peer never names, then run
-            // through the same import path as the CLI.
-            "import" => {
-                run_import(stream, repo, request, &id, bounds)?;
-            }
-            // The ref-advancing verbs (acetone-pz0k.5). The owner's decision: a
-            // connection is a view onto the ONE shared per-worktree workspace,
-            // exactly like concurrent CLI processes — a `commit` commits
-            // whatever is staged, a `checkout` moves the HEAD every connection
-            // sees, a merge-in-progress is shared. (Per-connection isolated
-            // sessions are anticipated future work; the verbs here are thin
-            // wrappers over the same `Repository` methods, so that mode is a
-            // matter of which workspace ref a connection resolves, not a
-            // protocol change.) All take a query permit.
-            "commit" => {
-                let _permit = bounds.execution.acquire();
-                run_commit(stream, repo, request, &id)?;
-            }
-            "branch" => {
-                let _permit = bounds.execution.acquire();
-                run_branch(stream, repo, request, &id)?;
-            }
-            "checkout" => {
-                let _permit = bounds.execution.acquire();
-                run_checkout(stream, repo, request, &id)?;
-            }
-            "merge" => {
-                let _permit = bounds.execution.acquire();
-                run_merge(stream, repo, request, &id)?;
-            }
-            "resolve" => {
-                let _permit = bounds.execution.acquire();
-                run_resolve(stream, repo, request, &id)?;
-            }
-            // Discard the shared workspace's uncommitted changes
-            // (acetone-omk): every connection's staged writes, not only
-            // this one's, under the shared-workspace model above.
-            "discard" => {
-                let _permit = bounds.execution.acquire();
-                run_discard(stream, repo, &id)?;
-            }
-            // Read-only projections at CLI parity (acetone-zavr.4): the
-            // export streams table text as chunk frames — the outbound
-            // mirror of schema-apply/import's inbound chunks, and again NO
-            // paths over the wire (ADR-0074 §4): the peer receives bytes
-            // and names its own files. fsck streams findings as frames.
-            "export" => {
-                let _permit = bounds.execution.acquire();
-                run_export(stream, repo, request, &id)?;
-            }
-            "fsck" => {
-                let _permit = bounds.execution.acquire();
-                run_fsck(stream, repo_path, &id)?;
-            }
-            // The change report (acetone-zavr.7): the same document/markdown
-            // the CLI produces, streamed as chunk frames.
-            "report" => {
-                let _permit = bounds.execution.acquire();
-                run_report(stream, repo, request, &id)?;
-            }
-            other => {
+            Err(refusal) => {
+                // The payload is on its way whatever the answer: read it, so
+                // that what follows it is read as the next request.
+                if let Some(cap) = refusal.payload {
+                    let cap = payload_cap(cap);
+                    read_payload_to_writer(stream, &id, cap, bounds, &mut std::io::sink())?;
+                }
                 write_frame(
                     stream,
                     &json!({"id": id, "error": {
-                        "kind": "unknown-verb",
-                        "message": format!(
-                            "verb {other:?} is not served (this build serves \"query\" \
-                             (read and write), \"status\", \"schema-apply\", \"import\", \
-                             \"commit\", \"branch\", \"checkout\", \"merge\", \"resolve\", \
-                             \"discard\", \"export\", \"fsck\", \"report\" and \"schema\")"
-                        ),
+                        "kind": refusal.kind,
+                        "message": refusal.message,
                     }}),
                 )?;
             }
@@ -845,22 +778,410 @@ fn connection(
     }
 }
 
+// --- what a request may say (ADR-0113) --------------------------------------
+
+/// What every verb is served with.
+struct Served<'a> {
+    repo: &'a Repository,
+    repo_path: &'a Path,
+    bounds: &'a Bounds,
+    timeout_secs: u64,
+}
+
+/// The type of a parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Text,
+    Flag,
+    Count,
+    /// `["key=value", ...]`.
+    Trailers,
+    /// `{name, email}`, or null for the neutral identity.
+    Author,
+    /// Values for a query's `$name`s.
+    Bindings,
+}
+
+impl Kind {
+    fn admits(self, value: &Json) -> bool {
+        match self {
+            Kind::Text => value.is_string(),
+            Kind::Flag => value.is_boolean(),
+            Kind::Count => value.is_u64(),
+            Kind::Trailers => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Json::is_string)),
+            Kind::Author => value.is_null() || value.is_object(),
+            Kind::Bindings => value.is_object(),
+        }
+    }
+
+    fn described(self) -> &'static str {
+        match self {
+            Kind::Text => "a string",
+            Kind::Flag => "true or false",
+            Kind::Count => "a whole number, 0 or more",
+            Kind::Trailers => "an array of \"key=value\" strings",
+            Kind::Author => AUTHOR_SHAPE,
+            Kind::Bindings => "a JSON object {name: value}",
+        }
+    }
+}
+
+/// What bounds a verb while it runs (ADR-0090).
+#[derive(Clone, Copy)]
+enum Bound {
+    Execution,
+    /// Apart from queries, so that it answers while they run.
+    Lookup,
+    /// The verb takes its own permit once its payload has arrived.
+    OncePayloadIsIn,
+}
+
+type Run = fn(&mut dyn Transport, &Served, &Params, &Json) -> Result<()>;
+
+/// A verb and all that a request for it may say.
+struct Verb {
+    name: &'static str,
+    /// Without these it is refused.
+    needs: &'static [(&'static str, Kind)],
+    takes: &'static [(&'static str, Kind)],
+    /// The first cannot be given with any of the others.
+    apart: &'static [(&'static str, &'static [&'static str])],
+    bound: Bound,
+    /// The most its payload may hold, if chunk frames follow the request. No
+    /// path ever crosses the wire (ADR-0074 §4).
+    payload: Option<usize>,
+    run: Run,
+}
+
+impl Verb {
+    fn params(&self) -> impl Iterator<Item = &'static (&'static str, Kind)> {
+        self.needs.iter().chain(self.takes)
+    }
+
+    fn kind_of(&self, name: &str) -> Option<Kind> {
+        self.params().find(|(n, _)| *n == name).map(|(_, k)| *k)
+    }
+}
+
+/// Every verb served. The ones that change refs (`commit`, `branch`,
+/// `checkout`, `merge`, `resolve`, `discard`) work on the ONE workspace that
+/// all connections share, exactly like concurrent CLI processes (the owner's
+/// decision).
+const VERBS: &[Verb] = &[
+    Verb {
+        name: "query",
+        needs: &[("cypher", Kind::Text)],
+        takes: &[
+            ("parameters", Kind::Bindings),
+            ("autodeclare", Kind::Flag),
+            ("at", Kind::Text),
+        ],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_query,
+    },
+    Verb {
+        name: "status",
+        needs: &[],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Lookup,
+        payload: None,
+        run: run_status,
+    },
+    Verb {
+        name: "schema",
+        needs: &[],
+        takes: &[("at", Kind::Text)],
+        apart: &[],
+        bound: Bound::Lookup,
+        payload: None,
+        run: run_schema,
+    },
+    Verb {
+        name: "schema-apply",
+        needs: &[],
+        takes: &[("dry_run", Kind::Flag)],
+        apart: &[],
+        bound: Bound::OncePayloadIsIn,
+        payload: Some(SCHEMA_APPLY_MAX_BYTES),
+        run: run_schema_apply,
+    },
+    Verb {
+        name: "import",
+        needs: &[("format", Kind::Text)],
+        takes: &[
+            ("label", Kind::Text),
+            ("edge", Kind::Text),
+            ("from", Kind::Text),
+            ("to", Kind::Text),
+            ("disc", Kind::Text),
+            ("labels", Kind::Text),
+            ("branch", Kind::Text),
+            ("message", Kind::Text),
+            ("author", Kind::Author),
+            ("batch_size", Kind::Count),
+        ],
+        apart: &[
+            ("label", &["edge", "from", "to", "disc"]),
+            ("edge", &["labels"]),
+        ],
+        bound: Bound::OncePayloadIsIn,
+        payload: Some(IMPORT_MAX_BYTES),
+        run: run_import,
+    },
+    Verb {
+        name: "commit",
+        needs: &[("message", Kind::Text)],
+        takes: &[
+            ("trailer", Kind::Trailers),
+            ("allow_empty", Kind::Flag),
+            ("author", Kind::Author),
+        ],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_commit,
+    },
+    Verb {
+        name: "branch",
+        needs: &[],
+        takes: &[
+            ("name", Kind::Text),
+            ("refspec", Kind::Text),
+            ("delete", Kind::Text),
+        ],
+        apart: &[("delete", &["name", "refspec"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_branch,
+    },
+    Verb {
+        name: "checkout",
+        needs: &[("branch", Kind::Text)],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_checkout,
+    },
+    Verb {
+        name: "merge",
+        needs: &[],
+        takes: &[
+            ("refspec", Kind::Text),
+            ("message", Kind::Text),
+            ("author", Kind::Author),
+            ("abort", Kind::Flag),
+        ],
+        apart: &[("abort", &["refspec", "message", "author"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_merge,
+    },
+    Verb {
+        name: "resolve",
+        needs: &[],
+        takes: &[("all_ours", Kind::Flag), ("all_theirs", Kind::Flag)],
+        apart: &[("all_ours", &["all_theirs"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_resolve,
+    },
+    Verb {
+        name: "discard",
+        needs: &[],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_discard,
+    },
+    Verb {
+        name: "export",
+        needs: &[("format", Kind::Text)],
+        takes: &[("label", Kind::Text), ("edge", Kind::Text)],
+        apart: &[("label", &["edge"])],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_export,
+    },
+    Verb {
+        name: "fsck",
+        needs: &[],
+        takes: &[],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_fsck,
+    },
+    Verb {
+        name: "report",
+        needs: &[("from", Kind::Text), ("to", Kind::Text)],
+        takes: &[("json", Kind::Flag)],
+        apart: &[],
+        bound: Bound::Execution,
+        payload: None,
+        run: run_report,
+    },
+];
+
+/// The parameters of one request, already held to its verb's table.
+struct Params<'r> {
+    verb: &'static Verb,
+    given: Option<&'r serde_json::Map<String, Json>>,
+    author: Option<Signature>,
+}
+
+impl<'r> Params<'r> {
+    fn get(&self, name: &str, kind: Kind) -> Option<&'r Json> {
+        debug_assert_eq!(self.verb.kind_of(name), Some(kind), "{name}");
+        self.given?.get(name)
+    }
+
+    fn text(&self, name: &str) -> Option<&'r str> {
+        self.get(name, Kind::Text)?.as_str()
+    }
+
+    /// One of the verb's `needs`, which every request that gets here has.
+    fn needed(&self, name: &str) -> &'r str {
+        self.text(name).unwrap_or_default()
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        self.get(name, Kind::Flag).and_then(Json::as_bool) == Some(true)
+    }
+
+    /// Whether the request asks for `name`. A flag that is false, or an author
+    /// that is null, asks for nothing.
+    fn asks_for(&self, name: &str) -> bool {
+        self.given
+            .and_then(|given| given.get(name))
+            .is_some_and(|value| *value != json!(false) && !value.is_null())
+    }
+}
+
+/// A request that will not run.
+struct Refusal {
+    kind: &'static str,
+    message: String,
+    /// The cap on the payload that follows the request all the same.
+    payload: Option<usize>,
+}
+
+/// Hold a request to its verb's table. Nothing has run when this refuses.
+fn read_request(request: &Json) -> std::result::Result<(&'static Verb, Params<'_>), Refusal> {
+    let refuse = |message: String| Refusal {
+        kind: "bad-request",
+        message,
+        payload: None,
+    };
+    let Some(request) = request.as_object() else {
+        return Err(refuse(
+            "a request must be a JSON object {id, verb, params}".into(),
+        ));
+    };
+    let name = match request.get("verb") {
+        Some(Json::String(name)) => name,
+        _ => return Err(refuse("a request needs a verb (a string)".into())),
+    };
+    let Some(verb) = VERBS.iter().find(|verb| verb.name == name) else {
+        let served: Vec<_> = VERBS.iter().map(|verb| verb.name).collect();
+        return Err(Refusal {
+            kind: "unknown-verb",
+            message: format!(
+                "verb {} is not served; this build serves {}",
+                shown(name),
+                served.join(", ")
+            ),
+            payload: None,
+        });
+    };
+    let refuse = |message: String| Refusal {
+        payload: verb.payload,
+        ..refuse(message)
+    };
+    if let Some(key) = request
+        .keys()
+        .find(|key| !["id", "verb", "params"].contains(&key.as_str()))
+    {
+        return Err(refuse(format!(
+            "a request has no field {}; it is {{id, verb, params}}",
+            shown(key)
+        )));
+    }
+    let given = match request.get("params") {
+        None => None,
+        Some(Json::Object(given)) => Some(given),
+        Some(_) => return Err(refuse("params must be a JSON object".into())),
+    };
+    for (key, value) in given.into_iter().flatten() {
+        let Some(kind) = verb.kind_of(key) else {
+            let known: Vec<_> = verb.params().map(|(name, _)| *name).collect();
+            let known = match known.as_slice() {
+                [] => "no parameters".to_owned(),
+                names => names.join(", "),
+            };
+            return Err(refuse(format!(
+                "{name} has no parameter {}; it takes {known}",
+                shown(key)
+            )));
+        };
+        if !kind.admits(value) {
+            return Err(refuse(format!("params.{key} must be {}", kind.described())));
+        }
+    }
+    for (key, kind) in verb.needs {
+        if given.is_none_or(|given| !given.contains_key(*key)) {
+            let what = kind.described();
+            return Err(refuse(format!("{name} needs params.{key} ({what})")));
+        }
+    }
+    let author = match given.and_then(|given| given.get("author")) {
+        None => None,
+        Some(author) => request_author(author).map_err(|e| match e {
+            AuthorError::Shape(message) => refuse(message),
+            AuthorError::Invalid(message) => Refusal {
+                kind: "invalid-author",
+                ..refuse(message)
+            },
+        })?,
+    };
+    let params = Params {
+        verb,
+        given,
+        author,
+    };
+    for (one, others) in verb.apart {
+        if let Some(other) = others.iter().find(|other| params.asks_for(other))
+            && params.asks_for(one)
+        {
+            return Err(refuse(format!(
+                "params.{one} cannot be given with params.{other}"
+            )));
+        }
+    }
+    Ok((verb, params))
+}
+
+/// A name the peer sent, quoted and cut short.
+fn shown(name: &str) -> String {
+    let start: String = name.chars().take(64).collect();
+    let more = if start.len() < name.len() { "..." } else { "" };
+    format!("{start:?}{more}")
+}
+
 fn run_query(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
-    timeout_secs: u64,
 ) -> Result<()> {
-    let Some(cypher) = request.pointer("/params/cypher").and_then(Json::as_str) else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "query needs params.cypher (a string)",
-            }}),
-        );
-    };
+    let repo = served.repo;
+    let cypher = params.needed("cypher");
     // Writes are served (acetone-pz0k.2): `run_with` dispatches read vs
     // write. The single-writer lock is fail-fast (O_EXCL, never blocks),
     // so a concurrent write does NOT queue — one wins, the other returns
@@ -874,43 +1195,20 @@ fn run_query(
     // coinage (ADR-0060), exactly as the CLI's `query --autodeclare` — so a
     // non-Rust client can coin over the socket. It only affects writes; a read
     // never coins.
-    let autodeclare = request
-        .pointer("/params/autodeclare")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let autodeclare = params.flag("autodeclare");
     // `params.at` (acetone-ghpf): whole-query time travel — a read against
     // a past version via the library's query_at_with, exactly the CLI's
-    // `query --at`. Present-but-not-a-string is refused rather than
-    // silently ignored (ignoring it would answer from the WRONG version).
-    let at = match request.pointer("/params/at") {
-        None => None,
-        Some(v) => match v.as_str() {
-            Some(refspec) => Some(refspec),
-            None => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {
-                        "kind": "bad-request",
-                        "message": "params.at must be a string refspec",
-                    }}),
-                );
-            }
-        },
-    };
+    // `query --at`.
+    let at = params.text("at");
     // `params.parameters` (acetone-d5is.1): Cypher parameter binding, the
     // socket's counterpart of the CLI's `--param`, so a client never has to
     // interpolate untrusted text into the query. A JSON object `{name:
-    // value}`; anything ill-typed is refused before the query runs.
-    let params = match request.pointer("/params/parameters") {
+    // value}`; a value that cannot be bound is refused before the query runs.
+    let bindings = match params.get("parameters", Kind::Bindings) {
         None => BTreeMap::new(),
         Some(v) => match json_params(v) {
-            Ok(params) => params,
-            Err(message) => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {"kind": "bad-request", "message": message}}),
-                );
-            }
+            Ok(bindings) => bindings,
+            Err(message) => return bad_request(stream, id, &message),
         },
     };
     let session = Session::new(repo).autodeclare(autodeclare);
@@ -920,7 +1218,7 @@ fn run_query(
     // that peak SUMMED. So the daemon caps the rows a query returns well
     // below the library default (1,000,000), and what a query holds on the
     // way there (ADR-0074 §6, ADR-0104, ADR-0108).
-    let limits = crate::query::cli_limits(timeout_secs)
+    let limits = crate::query::cli_limits(served.timeout_secs)
         .with_max_result_rows(DAEMON_MAX_RESULT_ROWS)
         .with_max_memory_bytes(DAEMON_MAX_QUERY_MEMORY);
     // Daemon-only stale-writer-lock recovery (ADR-0074 §8): a write that hit
@@ -931,12 +1229,12 @@ fn run_query(
         // A versioned read takes no lock, so no recovery wrap; a write
         // with `at` is refused inside the library (WriteAtVersion).
         Some(refspec) => session
-            .query_at_with(cypher, refspec, &params, &limits)
+            .query_at_with(cypher, refspec, &bindings, &limits)
             .map(Outcome::Read),
         None => with_lock_recovery(
             repo,
             |e: &QueryError| matches!(e, QueryError::Graph(GraphError::Locked { .. })),
-            || session.run_with(cypher, &params, &limits),
+            || session.run_with(cypher, &bindings, &limits),
         ),
     };
     match outcome {
@@ -1123,8 +1421,13 @@ fn json_param_value(v: &Json) -> std::result::Result<QueryValue, String> {
 /// one terminal `ok` frame (acetone-pz0k.4). Read-only — takes no write lock.
 /// The body is the same document `status --json` prints — both render from
 /// [`commands::StatusFacts`], so CLI parity is structural (acetone-sye1).
-fn run_status(stream: &mut dyn Transport, repo: &Repository, id: &Json) -> Result<()> {
-    let status = crate::commands::StatusFacts::gather(repo).map(|facts| facts.to_json());
+fn run_status(
+    stream: &mut dyn Transport,
+    served: &Served,
+    _params: &Params,
+    id: &Json,
+) -> Result<()> {
+    let status = crate::commands::StatusFacts::gather(served.repo).map(|facts| facts.to_json());
     match status {
         Ok(ok) => write_frame(stream, &json!({"id": id, "ok": ok})),
         // A damaged/absent workspace is reported as a typed error, mirroring
@@ -1162,25 +1465,12 @@ fn send_chunks(stream: &mut dyn Transport, id: &Json, text: &str) -> Result<()> 
 /// `params.at` for a past version's schema, the query verb's pattern.
 fn run_schema(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let at = match request.pointer("/params/at") {
-        None => None,
-        Some(v) => match v.as_str() {
-            Some(refspec) => Some(refspec),
-            None => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {
-                        "kind": "bad-request",
-                        "message": "params.at must be a string refspec",
-                    }}),
-                );
-            }
-        },
-    };
+    let repo = served.repo;
+    let at = params.text("at");
     let entries = (|| -> Result<_, GraphError> {
         let snapshot = match at {
             Some(refspec) => repo.snapshot(refspec)?,
@@ -1219,43 +1509,19 @@ fn run_schema(
 /// export processes would; no extra row cap is imposed.
 fn run_export(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
     use crate::export::{Format, TableKind, one_label, one_type, render_table, whole_graph};
 
-    let format = match request.pointer("/params/format").and_then(Json::as_str) {
-        None => {
-            return write_frame(
-                stream,
-                &json!({"id": id, "error": {
-                    "kind": "bad-request",
-                    "message": "export needs params.format (\"csv\", \"json\" or \"ndjson\")",
-                }}),
-            );
-        }
-        Some(name) => match Format::parse(name) {
-            Ok(f) => f,
-            Err(e) => {
-                return write_frame(
-                    stream,
-                    &json!({"id": id, "error": {"kind": "bad-request", "message": e.to_string()}}),
-                );
-            }
-        },
+    let repo = served.repo;
+    let format = match Format::parse(params.needed("format")) {
+        Ok(format) => format,
+        Err(e) => return bad_request(stream, id, &e.to_string()),
     };
-    let label = request.pointer("/params/label").and_then(Json::as_str);
-    let edge = request.pointer("/params/edge").and_then(Json::as_str);
-    if label.is_some() && edge.is_some() {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "params.label and params.edge are mutually exclusive",
-            }}),
-        );
-    }
+    let label = params.text("label");
+    let edge = params.text("edge");
 
     // Build every table first (announcement, text); stream only on success.
     let built = (|| -> anyhow::Result<(Vec<(Json, String)>, Json)> {
@@ -1304,8 +1570,8 @@ fn run_export(
                 let ok = json!({"tables": tables.len()});
                 Ok((tables, ok))
             }
-            // Refused with a bad-request frame before this closure runs.
-            (Some(_), Some(_)) => unreachable!("label+edge refused above"),
+            // The table refuses the two together.
+            (Some(_), Some(_)) => unreachable!("label with edge is refused"),
         }
     })();
 
@@ -1337,8 +1603,13 @@ fn run_export(
 /// the store directly (not the connection's `Repository`) so a damaged
 /// workspace manifest — precisely when fsck is needed — can still be
 /// checked, mirroring the CLI (acetone-zhp).
-fn run_fsck(stream: &mut dyn Transport, repo_path: &Path, id: &Json) -> Result<()> {
-    match acetone_core::graph::fsck::check_path_graph(repo_path, None) {
+fn run_fsck(
+    stream: &mut dyn Transport,
+    served: &Served,
+    _params: &Params,
+    id: &Json,
+) -> Result<()> {
+    match acetone_core::graph::fsck::check_path_graph(served.repo_path, None) {
         Ok(report) => {
             for finding in &report.findings {
                 write_frame(stream, &json!({"id": id, "finding": finding.to_string()}))?;
@@ -1368,32 +1639,13 @@ fn run_fsck(stream: &mut dyn Transport, repo_path: &Path, id: &Json) -> Result<(
 /// terminal `ok` carries the summary counts.
 fn run_report(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let Some(from) = request.pointer("/params/from").and_then(Json::as_str) else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "report needs params.from and params.to (refspecs)",
-            }}),
-        );
-    };
-    let Some(to) = request.pointer("/params/to").and_then(Json::as_str) else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "report needs params.from and params.to (refspecs)",
-            }}),
-        );
-    };
-    let as_json = request
-        .pointer("/params/json")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let repo = served.repo;
+    let (from, to) = (params.needed("from"), params.needed("to"));
+    let as_json = params.flag("json");
     match crate::report::build(repo, from, to) {
         Ok(doc) => {
             let text = if as_json {
@@ -1504,11 +1756,13 @@ fn read_payload_to_writer(
         };
         wire = wire.saturating_add(frame.bytes);
         let frame = &frame.json;
-        if frame.get("chunk_end").and_then(Json::as_bool) == Some(true) {
+        let (chunk, end) = (frame.get("chunk"), frame.get("chunk_end"));
+        if chunk.is_none() && end.and_then(Json::as_bool) == Some(true) {
             stream.start_message(); // the reply
             return Ok(());
         }
-        match frame.pointer("/chunk").and_then(Json::as_str) {
+        // A frame with both would lose its text if it were taken as the end.
+        match chunk.filter(|_| end.is_none()).and_then(Json::as_str) {
             Some(chunk) => {
                 total = total.saturating_add(chunk.len());
                 if total > cap || wire > wire_cap {
@@ -1573,15 +1827,12 @@ fn payload_place<'b>(
 /// read); a payload-protocol violation closes the connection (`read_payload`).
 fn run_schema_apply(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
-    bounds: &Bounds,
 ) -> Result<()> {
-    let dry_run = request
-        .pointer("/params/dry_run")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let Served { repo, bounds, .. } = *served;
+    let dry_run = params.flag("dry_run");
     let _place = payload_place(stream, id, bounds)?;
     let cap = payload_cap(SCHEMA_APPLY_MAX_BYTES);
     let text = read_payload(stream, id, cap, bounds)?;
@@ -1668,27 +1919,14 @@ impl Drop for StagedPayload {
 /// `message`, `author` (`{name, email}`; absent = neutral), `batch_size`.
 fn run_import(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
-    bounds: &Bounds,
 ) -> Result<()> {
-    let param = |k: &str| {
-        request
-            .pointer(&format!("/params/{k}"))
-            .and_then(Json::as_str)
-    };
-    let Some(format) = param("format") else {
-        return write_frame(
-            stream,
-            &json!({"id": id, "error": {
-                "kind": "bad-request",
-                "message": "import needs params.format (e.g. \"csv\" or \"ndjson\")",
-            }}),
-        );
-    };
-    let batch_size = request
-        .pointer("/params/batch_size")
+    let Served { repo, bounds, .. } = *served;
+    let format = params.needed("format");
+    let batch_size = params
+        .get("batch_size", Kind::Count)
         .and_then(Json::as_u64)
         .map(|n| n as usize);
 
@@ -1700,13 +1938,6 @@ fn run_import(
     let cap = payload_cap(IMPORT_MAX_BYTES);
     read_payload_to_writer(stream, id, cap, bounds, &mut file)?;
     drop(file);
-    // The author is checked after the payload is drained, so a refusal
-    // leaves the connection in sync (the chunks are not misread as
-    // requests), and before any import work.
-    let author = match request_author(request) {
-        Ok(author) => author,
-        Err(e) => return author_error_frame(stream, id, e),
-    };
     // Only now, so that a client still sending holds no other request up.
     let _permit = bounds.execution.acquire();
 
@@ -1719,15 +1950,15 @@ fn run_import(
             format,
             &staged.0,
             "(streamed over the acetone daemon socket)",
-            param("label"),
-            param("edge"),
-            param("from"),
-            param("to"),
-            param("disc"),
-            param("labels"),
-            param("branch"),
-            param("message"),
-            author.clone(),
+            params.text("label"),
+            params.text("edge"),
+            params.text("from"),
+            params.text("to"),
+            params.text("disc"),
+            params.text("labels"),
+            params.text("branch"),
+            params.text("message"),
+            params.author.clone(),
             batch_size,
         )
     });
@@ -1780,9 +2011,11 @@ fn bad_request(stream: &mut dyn Transport, id: &Json, message: &str) -> Result<(
 /// Why a request's `params.author` was refused: the wrong JSON shape (a
 /// `bad-request`) or an identity git cannot store (`invalid-author`).
 enum AuthorError {
-    Shape(&'static str),
+    Shape(String),
     Invalid(String),
 }
+
+const AUTHOR_SHAPE: &str = "an object of exactly {\"name\": string, \"email\": string}";
 
 /// Read `params.author` (acetone-gid): absent or `null` is `None`, which the
 /// library stamps as its neutral signature. The daemon NEVER falls back to
@@ -1791,36 +2024,24 @@ enum AuthorError {
 /// (ADR-0079). A present author must be exactly `{"name": str, "email": str}`
 /// (any other key is a `bad-request`, so a misspelt field is never silently
 /// dropped) and pass the store's own identity rule ([`Signature::validate`]).
-fn request_author(request: &Json) -> std::result::Result<Option<Signature>, AuthorError> {
-    const SHAPE: &str =
-        "params.author must be an object of exactly {\"name\": string, \"email\": string}";
-    let author = match request.pointer("/params/author") {
-        None | Some(Json::Null) => return Ok(None),
-        Some(Json::Object(map)) => map,
-        Some(_) => return Err(AuthorError::Shape(SHAPE)),
+fn request_author(author: &Json) -> std::result::Result<Option<Signature>, AuthorError> {
+    let shape = || AuthorError::Shape(format!("params.author must be {AUTHOR_SHAPE}"));
+    let author = match author {
+        Json::Null => return Ok(None),
+        Json::Object(map) => map,
+        _ => return Err(shape()),
     };
     if author.keys().any(|k| k != "name" && k != "email") {
-        return Err(AuthorError::Shape(SHAPE));
+        return Err(shape());
     }
     let field = |k: &str| author.get(k).and_then(Json::as_str).map(str::to_owned);
     let (Some(name), Some(email)) = (field("name"), field("email")) else {
-        return Err(AuthorError::Shape(SHAPE));
+        return Err(shape());
     };
     let sig = Signature { name, email };
     sig.validate()
         .map_err(|e| AuthorError::Invalid(e.to_string()))?;
     Ok(Some(sig))
-}
-
-/// The typed error frame for a refused `params.author`.
-fn author_error_frame(stream: &mut dyn Transport, id: &Json, e: AuthorError) -> Result<()> {
-    match e {
-        AuthorError::Shape(message) => bad_request(stream, id, message),
-        AuthorError::Invalid(message) => write_frame(
-            stream,
-            &json!({"id": id, "error": {"kind": "invalid-author", "message": message}}),
-        ),
-    }
 }
 
 /// A typed error frame for a `GraphError`, mapping the common variants to
@@ -1833,6 +2054,7 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
         GraphError::NoSuchBranch { .. } => "no-such-branch",
         GraphError::BranchExists { .. } => "branch-exists",
         GraphError::NoCurrentBranch => "no-current-branch",
+        GraphError::NoCommits => "no-commits",
         GraphError::AmbiguousRefspec { .. } => "ambiguous-ref",
         GraphError::NothingToCommit => "nothing-to-commit",
         GraphError::BranchHeld { .. } => "branch-held",
@@ -1861,57 +2083,29 @@ fn graph_error_frame(stream: &mut dyn Transport, id: &Json, e: &GraphError) -> R
 /// `params.author` (optional `{name, email}`; absent = neutral).
 fn run_commit(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let Some(message) = request.pointer("/params/message").and_then(Json::as_str) else {
-        return bad_request(stream, id, "commit needs params.message (a string)");
-    };
-    let allow_empty = request
-        .pointer("/params/allow_empty")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let repo = served.repo;
+    let message = params.needed("message");
+    let allow_empty = params.flag("allow_empty");
     let mut trailers: Vec<(String, String)> = Vec::new();
-    match request.pointer("/params/trailer") {
-        None => {}
-        // A present-but-not-an-array trailer is a client mistake, not
-        // silently dropped metadata (PR #270 review M-3).
-        Some(Json::Array(arr)) => {
-            for entry in arr {
-                let Some(raw) = entry.as_str() else {
-                    return bad_request(
-                        stream,
-                        id,
-                        "trailer entries must be \"key=value\" strings",
-                    );
-                };
-                match crate::value::parse_kv(raw, "trailer") {
-                    Ok((k, v)) => trailers.push((k.to_owned(), v.to_owned())),
-                    Err(e) => return bad_request(stream, id, &e.to_string()),
-                }
-            }
-        }
-        Some(_) => {
-            return bad_request(
-                stream,
-                id,
-                "params.trailer must be an array of \"key=value\" strings",
-            );
+    let given = params.get("trailer", Kind::Trailers);
+    for raw in given.and_then(Json::as_array).into_iter().flatten() {
+        match crate::value::parse_kv(raw.as_str().unwrap_or_default(), "params.trailer") {
+            Ok((k, v)) => trailers.push((k.to_owned(), v.to_owned())),
+            Err(e) => return bad_request(stream, id, &e.to_string()),
         }
     }
     // Take the lock through the stale-lock-recovery wrapper (ADR-0074 §8), so
     // a dead writer's lock doesn't wedge `commit` (PR #270 review MAJOR-1).
-    let author = match request_author(request) {
-        Ok(author) => author,
-        Err(e) => return author_error_frame(stream, id, e),
-    };
     let committed = with_lock_recovery(repo, is_graph_locked, || {
         let txn = repo.begin_write()?;
         if allow_empty {
-            txn.commit_allow_empty(message, &trailers, author.clone())
+            txn.commit_allow_empty(message, &trailers, params.author.clone())
         } else {
-            txn.commit(message, &trailers, author.clone())
+            txn.commit(message, &trailers, params.author.clone())
         }
     });
     match committed {
@@ -1927,16 +2121,12 @@ fn run_commit(
 /// `params.refspec`), or delete (`params.delete`).
 fn run_branch(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let p = |k: &str| {
-        request
-            .pointer(&format!("/params/{k}"))
-            .and_then(Json::as_str)
-    };
-    if let Some(name) = p("delete") {
+    let repo = served.repo;
+    if let Some(name) = params.text("delete") {
         return match repo.delete_branch(name) {
             Ok(was) => write_frame(
                 stream,
@@ -1945,14 +2135,17 @@ fn run_branch(
             Err(e) => graph_error_frame(stream, id, &e),
         };
     }
-    if let Some(name) = p("name") {
-        return match repo.create_branch(name, p("refspec")) {
+    if let Some(name) = params.text("name") {
+        return match repo.create_branch(name, params.text("refspec")) {
             Ok(at) => write_frame(
                 stream,
                 &json!({"id": id, "ok": {"created": name, "at": at.to_hex()}}),
             ),
             Err(e) => graph_error_frame(stream, id, &e),
         };
+    }
+    if params.text("refspec").is_some() {
+        return bad_request(stream, id, "params.refspec needs params.name with it");
     }
     match repo.branches() {
         Ok(branches) => {
@@ -1969,13 +2162,12 @@ fn run_branch(
 /// Serve `checkout`: switch the shared current-branch pointer. `params.branch`.
 fn run_checkout(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let Some(branch) = request.pointer("/params/branch").and_then(Json::as_str) else {
-        return bad_request(stream, id, "checkout needs params.branch (a string)");
-    };
+    let repo = served.repo;
+    let branch = params.needed("branch");
     match with_lock_recovery(repo, is_graph_locked, || repo.checkout_branch(branch)) {
         Ok(()) => write_frame(stream, &json!({"id": id, "ok": {"checked_out": branch}})),
         Err(e) => graph_error_frame(stream, id, &e),
@@ -1988,33 +2180,23 @@ fn run_checkout(
 /// terminal frame, mid-merge on the shared workspace — a client resolves via `resolve`/write queries then `commit`.
 fn run_merge(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    if request
-        .pointer("/params/abort")
-        .and_then(Json::as_bool)
-        .unwrap_or(false)
-    {
+    let repo = served.repo;
+    if params.flag("abort") {
         return match with_lock_recovery(repo, is_graph_locked, || repo.abort_merge()) {
             Ok(()) => write_frame(stream, &json!({"id": id, "ok": {"aborted": true}})),
             Err(e) => graph_error_frame(stream, id, &e),
         };
     }
-    let Some(refspec) = request.pointer("/params/refspec").and_then(Json::as_str) else {
+    let Some(refspec) = params.text("refspec") else {
         return bad_request(stream, id, "merge needs params.refspec (or params.abort)");
     };
-    let message = request
-        .pointer("/params/message")
-        .and_then(Json::as_str)
-        .unwrap_or("merge");
-    let author = match request_author(request) {
-        Ok(author) => author,
-        Err(e) => return author_error_frame(stream, id, e),
-    };
+    let message = params.text("message").unwrap_or("merge");
     match with_lock_recovery(repo, is_graph_locked, || {
-        repo.merge_with_author(refspec, message, author.clone())
+        repo.merge_with_author(refspec, message, params.author.clone())
     }) {
         Ok(acetone_core::graph::merge::MergeOutcome::AlreadyUpToDate) => {
             write_frame(stream, &json!({"id": id, "ok": {"outcome": "up-to-date"}}))
@@ -2059,8 +2241,15 @@ fn run_merge(
 /// throwing away every connection's staged changes. `ok.discarded` says
 /// whether anything was staged. Refused mid-merge (`merge-in-progress`):
 /// `merge` with `params.abort` is that state's way out.
-fn run_discard(stream: &mut dyn Transport, repo: &Repository, id: &Json) -> Result<()> {
-    match with_lock_recovery(repo, is_graph_locked, || repo.discard_workspace()) {
+fn run_discard(
+    stream: &mut dyn Transport,
+    served: &Served,
+    _params: &Params,
+    id: &Json,
+) -> Result<()> {
+    match with_lock_recovery(served.repo, is_graph_locked, || {
+        served.repo.discard_workspace()
+    }) {
         Ok(discarded) => write_frame(stream, &json!({"id": id, "ok": {"discarded": discarded}})),
         Err(e) => graph_error_frame(stream, id, &e),
     }
@@ -2070,18 +2259,12 @@ fn run_discard(stream: &mut dyn Transport, repo: &Repository, id: &Json) -> Resu
 /// `params.all_ours` or `params.all_theirs`.
 fn run_resolve(
     stream: &mut dyn Transport,
-    repo: &Repository,
-    request: &Json,
+    served: &Served,
+    params: &Params,
     id: &Json,
 ) -> Result<()> {
-    let ours = request
-        .pointer("/params/all_ours")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
-    let theirs = request
-        .pointer("/params/all_theirs")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let repo = served.repo;
+    let (ours, theirs) = (params.flag("all_ours"), params.flag("all_theirs"));
     let side = match (ours, theirs) {
         (true, false) => acetone_core::graph::repo::ResolveSide::Ours,
         (false, true) => acetone_core::graph::repo::ResolveSide::Theirs,
@@ -2159,6 +2342,16 @@ fn parsed_bytes(text: &[u8]) -> usize {
     bytes
 }
 
+/// Tell the peer that its frame cannot be read, and so that the connection
+/// ends: what follows may be more of the same. No `id` is known.
+fn unreadable(stream: &mut dyn Transport, why: String) -> anyhow::Error {
+    let _ = write_frame(
+        stream,
+        &json!({"error": {"kind": "bad-request", "message": why}}),
+    );
+    anyhow::anyhow!(why)
+}
+
 /// `Ok(None)` is a clean EOF between frames.
 fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Option<Frame<'b>>> {
     let mut len_bytes = [0u8; 4];
@@ -2171,7 +2364,8 @@ fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Opti
     if len > MAX_FRAME_BYTES {
         // Refused BEFORE allocating or parsing (ADR-0074 §2): a 4-byte
         // header cannot commit up to 16 MiB (review major 4).
-        bail!("peer sent a frame of {len} bytes, over the {MAX_FRAME_BYTES}-byte cap");
+        let why = format!("a frame of {len} bytes is over the {MAX_FRAME_BYTES}-byte cap");
+        return Err(unreadable(stream, why));
     }
     let bytes = len as usize;
     let text_share = if bytes <= SMALL_FRAME_BYTES {
@@ -2192,8 +2386,12 @@ fn read_frame<'b>(stream: &mut dyn Transport, bounds: &'b Bounds) -> Result<Opti
         let most = parsed.min(PARSED_BUDGET_BYTES);
         Some(frame_share(stream, &bounds.parsed, bounds, most)?)
     };
+    let json = match serde_json::from_slice(&buf) {
+        Ok(json) => json,
+        Err(e) => return Err(unreadable(stream, format!("a frame is not JSON: {e}"))),
+    };
     Ok(Some(Frame {
-        json: serde_json::from_slice(&buf).context("parsing frame JSON")?,
+        json,
         bytes,
         _share: [text_share, parsed_share],
     }))
@@ -2602,13 +2800,349 @@ mod tests {
             failed: false,
             written_after: 0,
         };
-        let request = json!({"params": {
+        let request = json!({"verb": "query", "params": {
             "cypher": "RETURN $text AS text",
             "parameters": {"text": "x".repeat(5000)},
         }});
-        assert!(run_query(&mut peer, &repo, &request, &json!(1), 60).is_err());
+        let served = Served {
+            repo: &repo,
+            repo_path: dir.path(),
+            bounds: &bounds(),
+            timeout_secs: 60,
+        };
+        let (_, params) = read_request(&request).ok().expect("a good request");
+        assert!(run_query(&mut peer, &served, &params, &json!(1)).is_err());
         assert!(peer.failed);
         assert_eq!(peer.written_after, 0);
+    }
+
+    /// A peer that has sent all it will send, and keeps what it is sent.
+    struct Script {
+        sends: std::io::Cursor<Vec<u8>>,
+        got: Vec<u8>,
+    }
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.sends.read(buf)
+        }
+    }
+
+    impl Write for Script {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.got.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for Script {}
+
+    fn framed(text: &[u8]) -> Vec<u8> {
+        let mut frame = (text.len() as u32).to_be_bytes().to_vec();
+        frame.extend_from_slice(text);
+        frame
+    }
+
+    /// Serve one connection whose peer says hello, then `sends`. Returns the
+    /// replies after the daemon's hello, and whether it ended in an error.
+    fn converse(dir: &Path, sends: &[Vec<u8>]) -> (Vec<Json>, bool) {
+        let hello = framed(br#"{"acetone": {"protocol": 1}}"#);
+        let mut peer = Script {
+            sends: std::io::Cursor::new([&[hello], sends].concat().concat()),
+            got: Vec::new(),
+        };
+        let repo = Repository::open(dir).expect("open");
+        let draining = AtomicBool::new(false);
+        let ended = connection(&mut peer, &repo, dir, &bounds(), &draining, 60);
+        let (mut replies, mut rest) = (Vec::<Json>::new(), peer.got.as_slice());
+        while let Some((len, tail)) = rest.split_first_chunk() {
+            let (body, tail) = tail.split_at(u32::from_be_bytes(*len) as usize);
+            replies.push(serde_json::from_slice(body).expect("json"));
+            rest = tail;
+        }
+        assert_eq!(replies.remove(0)["acetone"]["protocol"], PROTOCOL);
+        (replies, ended.is_err())
+    }
+
+    fn send_json(frames: &[Json]) -> Vec<Vec<u8>> {
+        frames
+            .iter()
+            .map(|frame| framed(frame.to_string().as_bytes()))
+            .collect()
+    }
+
+    /// A repository where every request in [`good_request`] would change
+    /// something, or answer.
+    fn busy_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Repository::init(dir.path(), Default::default()).expect("init");
+        let schema = r#"{"labels": [{"name": "Doc", "key": ["id"]}]}"#;
+        let ask = |verb: &str, params: Json| json!({"id": verb, "verb": verb, "params": params});
+        let write = |id: &str| {
+            ask(
+                "query",
+                json!({"cypher": format!("CREATE (:Doc {{id: '{id}'}})")}),
+            )
+        };
+        let (replies, _) = converse(
+            dir.path(),
+            &send_json(&[
+                ask("schema-apply", json!({})),
+                json!({"chunk": schema}),
+                json!({"chunk_end": true}),
+                write("a"),
+                ask("commit", json!({"message": "one"})),
+                ask("branch", json!({"name": "other"})),
+                ask("checkout", json!({"branch": "other"})),
+                write("b"),
+                ask("commit", json!({"message": "two"})),
+                ask("checkout", json!({"branch": "main"})),
+            ]),
+        );
+        for reply in &replies {
+            assert!(reply.get("error").is_none(), "{reply}");
+        }
+        dir
+    }
+
+    /// For each verb, parameters that it accepts.
+    fn good_params(verb: &str) -> Json {
+        match verb {
+            "query" => json!({"cypher": "CREATE (:Doc {id: $id})", "parameters": {"id": "q"}}),
+            "import" => json!({"format": "ndjson", "label": "Doc"}),
+            "commit" => json!({"message": "m", "allow_empty": true}),
+            "branch" => json!({"name": "new"}),
+            "checkout" => json!({"branch": "other"}),
+            "merge" => json!({"refspec": "other"}),
+            "resolve" => json!({"all_ours": true}),
+            "export" => json!({"format": "csv"}),
+            "report" => json!({"from": "main", "to": "other"}),
+            "status" | "schema" | "schema-apply" | "discard" | "fsck" => json!({}),
+            other => panic!("give {other} some parameters here"),
+        }
+    }
+
+    /// A request for `verb`, and its payload if it has one.
+    fn request_for(verb: &Verb, request: Json) -> Vec<Json> {
+        let mut frames = vec![request];
+        if verb.payload.is_some() {
+            let text = match verb.name {
+                "import" => r#"{"id": "imported"}"#,
+                _ => r#"{"labels": [{"name": "New", "key": ["id"]}]}"#,
+            };
+            frames.push(json!({"id": 1, "chunk": text}));
+            frames.push(json!({"id": 1, "chunk_end": true}));
+        }
+        frames
+    }
+
+    /// Values that are not of `kind`. Listed, not worked out from
+    /// [`Kind::admits`], which is under test.
+    fn wrong_values(kind: Kind) -> Vec<Json> {
+        match kind {
+            Kind::Text => vec![json!(null), json!(1), json!(true), json!(["x"]), json!({})],
+            Kind::Flag => vec![json!(null), json!("true"), json!(1), json!(0), json!([])],
+            Kind::Count => vec![json!(null), json!("5"), json!(-1), json!(1.5), json!(true)],
+            Kind::Trailers => vec![
+                json!(null),
+                json!("k=v"),
+                json!(["k=v", 1]),
+                json!({"k": "v"}),
+            ],
+            Kind::Author => vec![
+                json!("A <a@b.c>"),
+                json!(false),
+                json!({"name": "A"}),
+                json!({"name": "A", "email": 1}),
+                json!({"name": "A", "email": "a@b.c", "date": "now"}),
+            ],
+            Kind::Bindings => vec![json!(null), json!([]), json!("id=1"), json!(1)],
+        }
+    }
+
+    /// Every request here is refused with `bad-request`, changes nothing, and
+    /// leaves the connection fit for the next, payload or not.
+    #[test]
+    fn a_request_that_is_not_as_its_verb_says_is_refused() {
+        let dir = busy_repo();
+        let mut wrong = Vec::new();
+        for verb in VERBS {
+            let good = good_params(verb.name);
+            let with = |key: &str, value: Json| {
+                let mut params = good.clone();
+                params[key] = value;
+                json!({"id": 1, "verb": verb.name, "params": params})
+            };
+            for (key, kind) in verb.params() {
+                for value in wrong_values(*kind) {
+                    wrong.push((verb, with(key, value)));
+                }
+            }
+            for value in [json!(true), json!("x"), json!(null)] {
+                wrong.push((verb, with("no_such", value)));
+            }
+            for (key, _) in verb.needs {
+                let mut request = with(key, json!("x"));
+                let params = request["params"].as_object_mut().expect("params");
+                params.remove(*key);
+                wrong.push((verb, request));
+            }
+            for params in [json!(null), json!([]), json!("x")] {
+                wrong.push((verb, json!({"id": 1, "verb": verb.name, "params": params})));
+            }
+            wrong.push((
+                verb,
+                json!({"id": 1, "verb": verb.name, "params": good, "parms": {}}),
+            ));
+        }
+        let named = |name: &str| VERBS.iter().find(|v| v.name == name).expect("a verb");
+        for (name, params) in [
+            ("merge", json!({"abort": true, "refspec": "other"})),
+            ("merge", json!({"abort": true, "message": "m"})),
+            ("merge", json!({"abort": false})),
+            ("branch", json!({"delete": "other", "name": "new"})),
+            ("branch", json!({"delete": "other", "refspec": "main"})),
+            ("branch", json!({"refspec": "main"})),
+            ("resolve", json!({"all_ours": true, "all_theirs": true})),
+            ("resolve", json!({"all_ours": false})),
+            (
+                "export",
+                json!({"format": "csv", "label": "Doc", "edge": "R"}),
+            ),
+            (
+                "import",
+                json!({"format": "ndjson", "label": "Doc", "edge": "R"}),
+            ),
+            (
+                "import",
+                json!({"format": "ndjson", "label": "Doc", "disc": "x"}),
+            ),
+            (
+                "import",
+                json!({"format": "ndjson", "edge": "R", "from": "Doc=a", "to": "Doc=b", "labels": "x"}),
+            ),
+        ] {
+            wrong.push((
+                named(name),
+                json!({"id": 1, "verb": name, "params": params}),
+            ));
+        }
+
+        let look = [
+            json!({"id": 2, "verb": "status"}),
+            json!({"id": 3, "verb": "branch"}),
+            json!({"id": 4, "verb": "schema"}),
+        ];
+        let (before, _) = converse(dir.path(), &send_json(&look));
+        assert_eq!(before.len(), 3);
+        for (verb, request) in wrong {
+            let mut frames = request_for(verb, request.clone());
+            frames.extend(look.clone());
+            let (replies, failed) = converse(dir.path(), &send_json(&frames));
+            assert!(!failed, "{request}");
+            assert_eq!(replies[0]["id"], 1, "{request}: {}", replies[0]);
+            assert_eq!(replies[0]["error"]["kind"], "bad-request", "{request}");
+            assert_eq!(replies[1..], before, "{request}");
+        }
+    }
+
+    /// The other half: what the test above spoils is good before it is spoilt.
+    #[test]
+    fn a_request_as_its_verb_says_is_not_refused() {
+        for verb in VERBS {
+            let dir = busy_repo();
+            for params in [Some(good_params(verb.name)), None] {
+                let mut request = json!({"id": 1, "verb": verb.name});
+                if let Some(params) = params {
+                    request["params"] = params;
+                } else if good_params(verb.name) != json!({}) {
+                    continue;
+                }
+                let frames = request_for(verb, request);
+                let (replies, failed) = converse(dir.path(), &send_json(&frames));
+                assert!(!failed, "{}", verb.name);
+                let last = replies.last().expect("a reply");
+                // There is no merge to resolve.
+                let ok = verb.name == "resolve" || last.get("ok").is_some();
+                assert!(ok, "{}: {last}", verb.name);
+                assert_ne!(last["error"]["kind"], "bad-request", "{last}");
+            }
+        }
+        // False, and an author of null, ask for nothing.
+        let dir = busy_repo();
+        let quiet = json!({"refspec": "other", "abort": false, "author": null});
+        let sends = send_json(&[json!({"id": 1, "verb": "merge", "params": quiet})]);
+        let (replies, _) = converse(dir.path(), &sends);
+        assert_eq!(replies[0]["ok"]["outcome"], "fast-forward");
+    }
+
+    /// An identity git cannot store has its own kind, and the payload after it
+    /// is read too.
+    #[test]
+    fn a_refused_author_does_not_leave_its_payload_behind() {
+        let dir = busy_repo();
+        let import = VERBS.iter().find(|v| v.name == "import").expect("import");
+        let mut params = good_params("import");
+        params["author"] = json!({"name": "a\nb", "email": "a@b.c"});
+        let mut frames = request_for(import, json!({"id": 1, "verb": "import", "params": params}));
+        frames.push(json!({"id": 2, "verb": "status"}));
+        let (replies, _) = converse(dir.path(), &send_json(&frames));
+        assert_eq!(replies[0]["error"]["kind"], "invalid-author");
+        assert_eq!(replies[1]["ok"]["workspace"], "clean", "{replies:?}");
+    }
+
+    /// Neither a verb nor its absence can be mistaken for another.
+    #[test]
+    fn a_request_without_a_known_verb_is_refused() {
+        let dir = busy_repo();
+        let frames = send_json(&[
+            json!({"id": 1}),
+            json!({"id": 2, "verb": 7}),
+            json!({"id": 3, "verb": "schema_apply"}),
+            json!([4]),
+            json!({"id": 5, "verb": "x".repeat(1000)}),
+            json!({"id": 6, "verb": "status"}),
+        ]);
+        let (replies, failed) = converse(dir.path(), &frames);
+        assert!(!failed);
+        let kinds: Vec<_> = replies.iter().map(|r| r["error"]["kind"].clone()).collect();
+        let (bad, unknown) = (json!("bad-request"), json!("unknown-verb"));
+        let want = [&bad, &bad, &unknown, &bad, &unknown, &Json::Null].map(Json::clone);
+        assert_eq!(kinds, want);
+        let message = replies[2]["error"]["message"].as_str().expect("message");
+        for verb in VERBS {
+            assert!(message.contains(verb.name), "{message}");
+        }
+        assert!(replies[4].to_string().len() < 500, "{}", replies[4]);
+    }
+
+    /// The daemon says why before it ends a connection that it cannot follow.
+    #[test]
+    fn a_frame_that_cannot_be_read_is_answered_before_the_close() {
+        let dir = busy_repo();
+        let status = framed(br#"{"id": 9, "verb": "status"}"#);
+        let apply = framed(br#"{"id": 1, "verb": "schema-apply"}"#);
+        let chunk = framed(br#"{"id": 1, "chunk": "{}"}"#);
+        let both = framed(br#"{"id": 1, "chunk": "{}", "chunk_end": true}"#);
+        let over = (MAX_FRAME_BYTES + 1).to_be_bytes().to_vec();
+        for (sends, id) in [
+            (vec![framed(b"{\"verb\": ")], json!(null)),
+            (vec![framed(b"\"\xff\"")], json!(null)),
+            (vec![framed(b"")], json!(null)),
+            (vec![over], json!(null)),
+            (vec![apply.clone(), framed(b"nonsense")], json!(null)),
+            (vec![apply, both], json!(1)),
+            (vec![chunk], json!(1)),
+        ] {
+            let sends = [sends, vec![status.clone()]].concat();
+            let (replies, failed) = converse(dir.path(), &sends);
+            assert!(failed, "{replies:?}");
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(replies[0]["error"]["kind"], "bad-request", "{replies:?}");
+            assert_eq!(replies[0]["id"], id, "{replies:?}");
+        }
     }
 
     /// The last wait is cut to the time that is left.

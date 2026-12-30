@@ -30,6 +30,7 @@ use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::values::encode_value;
 
 use crate::GraphError;
+use crate::constraints::held;
 use crate::merge_base::Dispute;
 
 /// A per-property clash within a record modified on both branches: the property
@@ -92,9 +93,11 @@ fn merge_properties_over(
     let mut conflicts = Vec::new();
     for name in names {
         let disputed = dispute.is_some_and(|dispute| dispute.covers(name));
-        let b = if disputed { None } else { base.get(name) };
-        let o = ours.get(name);
-        let t = theirs.get(name);
+        // A stored null reads as absent, and the merged record is a new one, so
+        // it holds none (ADR-0112).
+        let b = if disputed { None } else { held(base, name) };
+        let o = held(ours, name);
+        let t = held(theirs, name);
         // Resolve to the value the merged record should hold (or `None` to omit
         // a deleted property), else record a conflict.
         let resolved: Option<Option<&Value>> = if opt_eq(o, t)? {

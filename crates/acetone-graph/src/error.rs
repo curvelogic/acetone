@@ -195,6 +195,10 @@ pub enum GraphError {
     /// Committing requires the checked-out ref to be a branch.
     #[error("cannot commit: the checked-out ref is not a branch")]
     NoCurrentBranch,
+    /// A new branch or tag starts at the checked-out commit, and there is none:
+    /// nothing has been committed on the branch.
+    #[error("nothing is committed yet, so a branch or tag has nowhere to start: commit first")]
+    NoCommits,
     /// The workspace has uncommitted changes that the operation would
     /// discard.
     #[error("workspace has uncommitted changes; commit them first")]

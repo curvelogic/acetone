@@ -1013,19 +1013,21 @@ mod tests {
 
     #[test]
     fn call_binds_yields_and_applies_where() {
-        // acetone.diff yields (kind, label, key, node); the provider returns
-        // two rows, one added and one removed (node column unused here).
+        // acetone.diff yields (kind, label, key, node, entity); the provider
+        // returns two rows, one added and one removed (the last two unused).
         let provider = FixedProcedures(vec![
             vec![
                 Value::String("added".into()),
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 Value::Null,
+                Value::Null,
             ],
             vec![
                 Value::String("removed".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
+                Value::Null,
                 Value::Null,
             ],
         ]);
@@ -1048,11 +1050,13 @@ mod tests {
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 Value::Null,
+                Value::Null,
             ],
             vec![
                 Value::String("removed".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
+                Value::Null,
                 Value::Null,
             ],
         ]);
@@ -1076,6 +1080,7 @@ mod tests {
             Value::String("N".into()),
             Value::String("k1".into()),
             Value::Null,
+            Value::Null,
         ]]);
         let result = call_with(
             "CALL acetone.diff('a', 'b') YIELD kind AS key, key AS kind RETURN key, kind",
@@ -1096,6 +1101,7 @@ mod tests {
             Value::String("N".into()),
             Value::String("k1".into()),
             Value::Null,
+            Value::Null,
         ]]);
         let result = call_with(
             "CALL acetone.diff('a', 'b') YIELD kind AS a, kind AS b RETURN a, b",
@@ -1114,11 +1120,13 @@ mod tests {
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 Value::Null,
+                Value::Null,
             ],
             vec![
                 Value::String("removed".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
+                Value::Null,
                 Value::Null,
             ],
         ]);
@@ -1126,7 +1134,10 @@ mod tests {
             "CALL acetone.diff('a', 'b') YIELD * WHERE kind = 'added'",
             &provider,
         );
-        assert_eq!(result.columns, vec!["kind", "label", "key", "node"]);
+        assert_eq!(
+            result.columns,
+            vec!["kind", "label", "key", "node", "entity"]
+        );
         assert_eq!(result.rows.len(), 1);
         assert!(matches!(&result.rows[0][2], Value::String(s) if s == "k1"));
     }
@@ -1171,6 +1182,7 @@ mod tests {
             Value::String("added".into()),
             Value::String("N".into()),
             Value::String("k1".into()),
+            Value::Null,
             Value::Null,
         ]]);
         let result = call_with(
@@ -1641,12 +1653,14 @@ mod tests {
                 Value::String("N".into()),
                 Value::String("k1".into()),
                 node(1, "_Modified"),
+                Value::Null,
             ],
             vec![
                 Value::String("added".into()),
                 Value::String("N".into()),
                 Value::String("k2".into()),
                 node(2, "_Added"),
+                Value::Null,
             ],
         ]);
         let result = call_with(
@@ -1678,6 +1692,7 @@ mod tests {
             Value::String("added".into()),
             Value::String("N".into()),
             Value::String("k1".into()),
+            Value::Null,
             Value::Null,
         ]]);
         let result = call_with("CALL acetone.diff('a', 'b') YIELD kind, key", &provider);
@@ -1748,9 +1763,16 @@ mod tests {
             Value::String("N".into()),
             Value::String("k1".into()),
             Value::Null,
+            Value::Null,
         ]]);
         let result = call_with("CALL acetone.diff('a', 'b')", &provider);
-        assert_eq!(result.columns, vec!["kind", "label", "key", "node"]);
-        assert_eq!(result.identifier_columns, vec![false, true, false, false]);
+        assert_eq!(
+            result.columns,
+            vec!["kind", "label", "key", "node", "entity"]
+        );
+        assert_eq!(
+            result.identifier_columns,
+            vec![false, true, false, false, false]
+        );
     }
 }

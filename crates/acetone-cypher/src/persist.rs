@@ -272,6 +272,7 @@ pub(crate) fn persist_changes_within(
     for (node, (key, _)) in changes.upserted_nodes.iter().zip(&node_records) {
         checker.check(node, key)?;
     }
+    checker.check_unindexed()?;
 
     // Stage deletions BEFORE upserts, so a delete-plus-create of the same
     // key (the rekey path) nets to the create rather than the delete
@@ -669,21 +670,30 @@ fn node_key_and_record(
 /// the *statement* claims (two upserts colliding on a value — neither
 /// in the base yet) and the *stored* state, where nodes deleted or
 /// upserted by this statement are skipped (their old records are
-/// superseded). The stored probe uses a declared single-property index
-/// over `(label, property)` when one exists — O(log n) via the stored
-/// `idx/` map instead of the O(nodes) label scan — falling back to the
-/// scan otherwise. Uniqueness is type-exact (`ModelValue` equality:
-/// `1` and `1.0` do not collide), so the index probe uses exactly the
-/// value's own encoding, mirroring the scan's `==`.
+/// superseded). The stored probe is one lookup in a declared
+/// single-property index over `(label, property)` when there is one. The
+/// values claimed without one wait for [`Self::check_unindexed`], which
+/// reads each of their labels once for the whole statement (ADR-0115).
+/// Uniqueness is type-exact (`1` and `1.0` do not collide), and both ways
+/// compare the value's own key encoding.
 struct UniqueChecker<'a> {
     catalogue: &'a Catalogue,
     base: &'a Snapshot<'a>,
     written_keys: &'a HashSet<Vec<u8>>,
     deleted_keys: &'a HashSet<Vec<u8>>,
     governor: &'a Governor,
-    /// `(label, property, canonical value encoding)` claimed so far this
-    /// statement.
-    statement_claims: HashSet<(String, String, Vec<u8>)>,
+    /// What the statement has claimed so far, by label and property.
+    claims: BTreeMap<String, BTreeMap<String, Claims>>,
+}
+
+/// The values one statement gives to one UNIQUE property.
+#[derive(Default)]
+struct Claims {
+    /// The key encoding of each.
+    values: HashSet<Vec<u8>>,
+    /// Whether they are still to be compared with the stored nodes, there
+    /// being no index to look them up in.
+    unindexed: bool,
 }
 
 impl<'a> UniqueChecker<'a> {
@@ -700,7 +710,7 @@ impl<'a> UniqueChecker<'a> {
             written_keys,
             deleted_keys,
             governor,
-            statement_claims: HashSet::new(),
+            claims: BTreeMap::new(),
         }
     }
 
@@ -709,7 +719,7 @@ impl<'a> UniqueChecker<'a> {
             return Ok(());
         };
         for property in def.exists() {
-            if !node.properties.contains_key(property) {
+            if node.properties.get(property).is_none_or(Value::is_null) {
                 return Err(PersistError::MissingRequired {
                     label: key.label().to_string(),
                     key: format_key_tuple(key.key()),
@@ -756,13 +766,13 @@ impl<'a> UniqueChecker<'a> {
             .filter_map(|property| {
                 node.properties
                     .get(property)
+                    .filter(|value| !value.is_null())
                     .map(|value| convert_value(value).map(|v| (property.as_str(), v)))
             })
             .collect::<Result<_, _>>()?;
         if wanted.is_empty() {
             return Ok(());
         }
-        let this_key = key.encode()?;
         for (property, value) in &wanted {
             // In-statement claims: a value only ever admits one claimant
             // per statement. The claim key is the memcomparable KEY
@@ -774,27 +784,32 @@ impl<'a> UniqueChecker<'a> {
             // zeros per ADR-0004; NaN equals nothing and claims
             // nothing). Using CBOR here admitted a signed-zero breach
             // and falsely rejected NaN pairs (PR #208 review).
-            if let Ok(value_enc) = acetone_model::keys::encode_key(std::slice::from_ref(value)) {
-                self.governor.hold(key_bytes(&value_enc))?;
-                let claim = (key.label().to_owned(), (*property).to_owned(), value_enc);
-                if !self.statement_claims.insert(claim) {
-                    return Err(PersistError::UniqueViolation {
-                        label: key.label().to_string(),
-                        property: (*property).to_string(),
-                    });
-                }
-            }
-            // Stored state, skipping superseded and deleted records.
-            let colliding = match self.indexed_collisions(key.label(), property, value)? {
-                Some(keys) => keys,
-                None => self.scanned_collisions(key.label(), property, value)?,
+            //
+            // A value with no key encoding is NaN, or a list holding one: it
+            // collides with nothing, stored or not.
+            let Ok(encoded) = acetone_model::keys::encode_key(std::slice::from_ref(value)) else {
+                continue;
             };
-            for other in colliding {
-                let other_encoded = other.encode()?;
-                if other_encoded == this_key
-                    || self.deleted_keys.contains(&other_encoded)
-                    || self.written_keys.contains(&other_encoded)
-                {
+            self.governor.hold(key_bytes(&encoded))?;
+            // Stored state: by index now, or with the rest of the label later.
+            let colliding = self.indexed_collisions(key.label(), property, value)?;
+            let claims = self
+                .claims
+                .entry(key.label().to_owned())
+                .or_default()
+                .entry((*property).to_owned())
+                .or_default();
+            claims.unindexed |= colliding.is_none();
+            if !claims.values.insert(encoded) {
+                return Err(PersistError::UniqueViolation {
+                    label: key.label().to_string(),
+                    property: (*property).to_string(),
+                });
+            }
+            // Skipping superseded and deleted records.
+            for other in colliding.into_iter().flatten() {
+                let other = other.encode()?;
+                if self.deleted_keys.contains(&other) || self.written_keys.contains(&other) {
                     continue;
                 }
                 return Err(PersistError::UniqueViolation {
@@ -838,23 +853,41 @@ impl<'a> UniqueChecker<'a> {
         }
     }
 
-    /// The label-scan fallback: every stored node of `label` whose
-    /// `property` equals `value` (type-exact).
-    fn scanned_collisions(
-        &self,
-        label: &str,
-        property: &str,
-        value: &ModelValue,
-    ) -> Result<Vec<NodeKey>, PersistError> {
-        let mut out = Vec::new();
-        for (other_key, other_record) in self.base.nodes()? {
-            self.governor.poll_clock()?;
-            if other_key.label() == label && other_record.properties().get(property) == Some(value)
-            {
-                out.push(other_key);
+    /// Compare the values claimed without an index with those stored: one
+    /// scan of each label's nodes, however many the statement writes.
+    fn check_unindexed(&self) -> Result<(), PersistError> {
+        for (label, properties) in &self.claims {
+            let wanted: Vec<(&String, &HashSet<Vec<u8>>)> = properties
+                .iter()
+                .filter(|(_, claims)| claims.unindexed)
+                .map(|(property, claims)| (property, &claims.values))
+                .collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            for item in self.base.nodes_of_label(label)? {
+                self.governor.poll_clock()?;
+                let (other, record) = item?;
+                for (property, values) in &wanted {
+                    let Some(value) = record.properties().get(*property) else {
+                        continue;
+                    };
+                    let claimed = acetone_model::keys::encode_key(std::slice::from_ref(value))
+                        .is_ok_and(|encoded| values.contains(&encoded));
+                    if !claimed {
+                        continue;
+                    }
+                    let other = other.encode()?;
+                    if !self.deleted_keys.contains(&other) && !self.written_keys.contains(&other) {
+                        return Err(PersistError::UniqueViolation {
+                            label: label.clone(),
+                            property: (*property).clone(),
+                        });
+                    }
+                }
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -922,25 +955,19 @@ fn created_edge_key(
     else {
         return Ok(base);
     };
-    let Some(value) = rel.properties.get(name) else {
+    // A null walks the same path as an absent property — the parameterised-ingest
+    // case ($disc unset) must hit the explicit refusal, not silently mint the
+    // ambiguous Null-keyed edge (PR #252 review major 3; NodeKey::new refuses
+    // Null likewise).
+    let Some(value) = rel.properties.get(name).filter(|value| !value.is_null()) else {
         return Err(PersistError::Identity(format!(
             "relationship type {rtype:?} declares discriminator property \
-             {name:?}: a created relationship must supply it",
+             {name:?}: a created relationship must supply it (null counts as absent: \
+             it must supply a non-null value)",
             rtype = base.rtype(),
         )));
     };
     let disc = convert_value(value)?;
-    // A null VALUE walks the same path as an absent property — the
-    // parameterised-ingest case ($disc unset) must hit the explicit
-    // refusal, not silently mint the ambiguous Null-keyed edge
-    // (PR #252 review major 3; NodeKey::new refuses Null likewise).
-    if matches!(disc, ModelValue::Null) {
-        return Err(PersistError::Identity(format!(
-            "relationship type {rtype:?} declares discriminator property \
-             {name:?}: a created relationship must supply a non-null value",
-            rtype = base.rtype(),
-        )));
-    }
     // The deferred types must not form identity, exactly as for node keys
     // (acetone-7vw; PR #252 review major 2): a Stored-carrier
     // discriminator would compare renderings while the key stays typed.
@@ -1640,5 +1667,73 @@ mod held_bytes_tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// Nodes with values for a UNIQUE property that has no index are checked
+    /// against the stored ones together, in one scan of their label
+    /// (acetone-7qw.15): a value that is taken is not found out before that.
+    #[test]
+    fn unindexed_unique_values_are_checked_in_one_scan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
+        let unique = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], ["text".into()]);
+        let label = SchemaEntry::Label {
+            name: "N".into(),
+            def: unique.expect("label"),
+        };
+        let mut txn = repo.begin_write().expect("begin");
+        txn.put_schema(&label).expect("schema");
+        for id in ["a", "b"] {
+            let (key, node) = node(id, &[("text", id)]);
+            let catalogue = catalogue_from_schema(vec![label.clone()]);
+            let (_, record) = node_key_and_record(&node, &catalogue).expect("record");
+            txn.put_node(&key, &record).expect("put");
+        }
+        // UNIQUE is about the nodes of one label, so this is no collision.
+        let other = NodeKey::new("O", vec![ModelValue::Int(1)]).expect("key");
+        let new = BTreeMap::from([("text".to_owned(), ModelValue::String("new".into()))]);
+        txn.put_node(&other, &NodeRecord::new(vec![], new))
+            .expect("put");
+        txn.save().expect("save");
+
+        let catalogue = catalogue_from_schema(vec![label]);
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        // `b`'s value is free only if the statement writes or deletes `b` too.
+        let (free, taken) = (("c", "new"), ("d", "b"));
+        for (writes, frees_b, accepted) in [
+            (vec![free], false, true),
+            (vec![free, taken], false, false),
+            (vec![free, taken], true, true),
+        ] {
+            let nodes: Vec<_> = writes
+                .iter()
+                .map(|(id, text)| node(id, &[("text", *text)]))
+                .collect();
+            let written = nodes.iter().map(|(key, _)| key.encode().expect("key"));
+            let written: HashSet<Vec<u8>> = written.collect();
+            let b = node("b", &[]).0.encode().expect("key");
+            for b_is_written in [true, false] {
+                let (mut written, mut deleted) = (written.clone(), HashSet::new());
+                if frees_b {
+                    let to = if b_is_written {
+                        &mut written
+                    } else {
+                        &mut deleted
+                    };
+                    to.insert(b.clone());
+                }
+                let governor = Governor::new(QueryLimits::unbounded());
+                let mut checker =
+                    UniqueChecker::new(&catalogue, &snapshot, &written, &deleted, &governor);
+                for (key, node) in &nodes {
+                    checker
+                        .check(node, key)
+                        .expect("nothing stored is read yet");
+                }
+                let result = checker.check_unindexed();
+                assert_eq!(result.is_ok(), accepted, "{writes:?} {frees_b}: {result:?}");
+            }
+        }
     }
 }

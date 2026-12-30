@@ -947,20 +947,21 @@ $ acetone query --at 'main^2' 'MATCH (h:Host {name: "app3"}) RETURN h.region'
 **Diff as rows.** `CALL acetone.diff(from, to)` yields the graph-level
 difference — the same information as `acetone diff`, but as data you can
 filter, count or join. Note the `_Added`/`_Modified` virtual labels on the
-node column:
+node column, and `entity`, which names the node or relationship as a map of
+typed fields, as it does for a conflict below:
 
 ```console
 $ acetone query 'CALL acetone.diff("7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33", "main")'
-┌──────────┬─────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┐
-│ kind     │ label   │ key                                                 │ node                                                             │
-├──────────┼─────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────┤
-│ added    │ Host    │ "Host" ["app3"]                                     │ (:_Added:Host {name: app3, os: linux, region: eu-west})          │
-│ modified │ Service │ "Service" ["postgres"]                              │ (:_Modified:Service {name: postgres, tier: data, version: 16.4}) │
-│ removed  │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app1"]  │ NULL                                                             │
-│ added    │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app3"]  │ NULL                                                             │
-│ removed  │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app1"] │ NULL                                                             │
-│ added    │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app3"] │ NULL                                                             │
-└──────────┴─────────┴─────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────┘
+┌──────────┬─────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ kind     │ label   │ key                                                 │ node                                                             │ entity                                                                                                   │
+├──────────┼─────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ added    │ Host    │ "Host" ["app3"]                                     │ (:_Added:Host {name: app3, os: linux, region: eu-west})          │ {key: [app3], label: Host}                                                                               │
+│ modified │ Service │ "Service" ["postgres"]                              │ (:_Modified:Service {name: postgres, tier: data, version: 16.4}) │ {key: [postgres], label: Service}                                                                        │
+│ removed  │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app1"]  │ NULL                                                             │ {disc: NULL, dst: {key: [app1], label: Host}, rel_type: RUNS_ON, src: {key: [billing], label: Service}}  │
+│ added    │ RUNS_ON │ "Service" ["billing"] -"RUNS_ON"-> "Host" ["app3"]  │ NULL                                                             │ {disc: NULL, dst: {key: [app3], label: Host}, rel_type: RUNS_ON, src: {key: [billing], label: Service}}  │
+│ removed  │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app1"] │ NULL                                                             │ {disc: NULL, dst: {key: [app1], label: Host}, rel_type: RUNS_ON, src: {key: [identity], label: Service}} │
+│ added    │ RUNS_ON │ "Service" ["identity"] -"RUNS_ON"-> "Host" ["app3"] │ NULL                                                             │ {disc: NULL, dst: {key: [app3], label: Host}, rel_type: RUNS_ON, src: {key: [identity], label: Service}} │
+└──────────┴─────────┴─────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 6 rows
 ```
 
