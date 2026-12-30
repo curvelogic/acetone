@@ -272,8 +272,8 @@ pub(crate) fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> 
 // Pack writing
 // ---------------------------------------------------------------------------
 
-/// What gix holds at once to read an object packed as a delta: two buffers for the largest object on the way to it, and every
-/// delta on the way.
+/// What gix holds at once to read an object packed as a delta: two buffers
+/// for the largest object on the way to it, and every delta on the way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Chain {
     largest: u64,

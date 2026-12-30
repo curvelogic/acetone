@@ -27,8 +27,9 @@
 //! repo-local config file itself, and object/ref decoding still runs on
 //! untrusted bytes — which is why every decode path here returns `Result`
 //! and object sizes are checked against a hard cap: from the header, before
-//! materialisation, except for a chunk, whose read is bounded by gix's own
-//! limit for reduced trust (`GitStore::read_blob`).
+//! materialisation, except for a chunk (`GitStore::read_blob`). A chunk is
+//! first read under gix's own limit for reduced trust, and under a higher one
+//! (`GitStore::read_limit`) only once its header says it is within the cap.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1610,7 +1611,10 @@ impl GitStore {
         #[cfg(test)]
         crate::consolidate::BODIES_READ.with_borrow_mut(|read| read.push(*hash));
         let object = self.find_object_settled(hash, "reading object for consolidation", true)?;
-        let object = object.detach();
+        let mut object = object.detach();
+        // The buffer a delta was resolved in has room for all it took, and
+        // consolidation keeps an object for as long as it is a base.
+        object.data.shrink_to_fit();
         Ok(Some((object.kind, object.data)))
     }
 
@@ -2920,6 +2924,52 @@ fn identity_from_ref(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is over the cap gets no more than gix's own limit to be read in.
+    #[test]
+    fn only_an_object_within_the_cap_is_read_with_more_room() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let writer = GitStore::create(&dir.path().join("r.git")).expect("create");
+        let hash = writer.put(&vec![0; 17 << 20]).expect("put");
+        assert!(writer.get(&hash).expect("get").is_some());
+        assert!(writer.large.get().is_some(), "read with more room");
+
+        let options = GitStoreOptions {
+            max_chunk_size: (17 << 20) - 1,
+            ..Default::default()
+        };
+        let capped = GitStore::open_with(&dir.path().join("r.git"), options).expect("open");
+        capped.get(&hash).expect_err("over the cap");
+        assert!(capped.large.get().is_none(), "never tried with more room");
+    }
+
+    /// Consolidation holds the objects it reads, so none may keep the buffer it
+    /// was resolved in.
+    #[test]
+    fn an_object_read_for_consolidation_keeps_no_spare_room() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = GitStore::create(&dir.path().join("r.git")).expect("create");
+        let old: Vec<u8> = (0..9000u32).flat_map(u32::to_le_bytes).collect();
+        let mut new = old.clone();
+        new[500] ^= 1;
+        let anchors = [&old, &new].map(|data| store.put(data).expect("put"));
+        let hints = [(anchors[1], anchors[0])];
+        store.record_base_hints(&hints).expect("hints");
+        let mut commit = NewCommit::new(b"m\n", "h\n", "two versions");
+        commit.anchors = &anchors;
+        let commit = store.create_commit(&commit).expect("commit");
+        store
+            .write_ref("refs/heads/main", None, &commit)
+            .expect("write ref");
+        let stats = store.consolidate(Default::default()).expect("consolidate");
+        assert_eq!(stats.deltas, 1);
+        let (_, data) = store
+            .read_any_capped(&anchors[1])
+            .expect("read")
+            .expect("present");
+        assert_eq!(data, new);
+        assert_eq!(data.capacity(), data.len());
+    }
 
     #[test]
     fn signature_blocks_of_every_git_format_are_detected() {
