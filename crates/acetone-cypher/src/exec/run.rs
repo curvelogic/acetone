@@ -17,10 +17,10 @@ use crate::bind::bound::*;
 use crate::exec::anchor::{Found, Step, Walk, choose, node_at};
 use crate::exec::eval::ResourceLimit;
 use crate::exec::eval::{EvalCtx, ExecError, ExpandEntry, Row, deleted, eval, eval_held, truth};
-use crate::exec::filter::{Filter, Settled, When, reads_any};
+use crate::exec::filter::{Filter, Settled, When};
 use crate::exec::governor::{Governor, QueryLimits};
 use crate::exec::source::{
-    GraphSource, NoProcedures, ProcedureProvider, SingleVersion, VersionResolver,
+    GraphSource, NoProcedures, OlderVersion, ProcedureProvider, SingleVersion, VersionResolver,
 };
 use crate::exec::value::{EntityId, MAX_VALUE_DEPTH, NodeValue, PathValue, RelValue, Value};
 use crate::exec::write::{MutableGraph, WriteChanges, WriteSummary};
@@ -196,7 +196,6 @@ fn run_versioned(
     // Write clauses mutate an overlay over the base version; reads in later
     // clauses see it. `AT` clauses resolve their own read-only sources.
     let mut graph = MutableGraph::new(base);
-    graph.older = older_vars(&query.clauses);
     let mut rows = vec![Row::default()];
     let mut result = None;
     // Variables currently carrying identifier-shaped repository text
@@ -231,11 +230,14 @@ fn run_versioned(
                                 span: *span,
                             }
                         })?;
-                        Some(at)
+                        Some(OlderVersion(at))
                     }
                 };
                 let clause_ctx = match &at_graph {
-                    Some(at) => EvalCtx::new(at.as_ref(), parameters, governor),
+                    Some(at) => EvalCtx {
+                        pending: Some(&graph),
+                        ..EvalCtx::new(at, parameters, governor)
+                    },
                     None => EvalCtx::over(&graph, parameters, governor),
                 };
                 rows = match_clause(
@@ -521,44 +523,6 @@ fn is_identifier_expr(expr: &BoundExpr, identifier_vars: &HashSet<VarId>) -> boo
     }
 }
 
-/// The variables that hold nodes and relationships as a `MATCH … AT` found
-/// them, or anything made from one. A write now does not change those.
-fn older_vars(clauses: &[BoundClause]) -> HashSet<VarId> {
-    let mut older = HashSet::new();
-    for clause in clauses {
-        match clause {
-            BoundClause::Match {
-                at_ref: Some(_),
-                patterns,
-                ..
-            } => {
-                for pattern in patterns {
-                    older.extend(pattern.path_var);
-                    older.extend(pattern.start.var);
-                    for (rel, node) in &pattern.steps {
-                        older.extend(rel.var);
-                        older.extend(node.var);
-                    }
-                }
-            }
-            BoundClause::Unwind { expr, alias, .. } if reads_any(expr, &older) => {
-                older.insert(*alias);
-            }
-            BoundClause::With(projection) => {
-                let made: Vec<VarId> = projection
-                    .items
-                    .iter()
-                    .filter(|item| reads_any(&item.expr, &older))
-                    .map(|item| item.var)
-                    .collect();
-                older.extend(made);
-            }
-            _ => {}
-        }
-    }
-    older
-}
-
 // --- CREATE -----------------------------------------------------------------
 
 /// Execute a CREATE clause: for each incoming row, create the unbound
@@ -818,12 +782,12 @@ fn apply_set_item(
                 Value::Null => {} // SET on a null entity is a no-op
                 Value::Node(node) => {
                     if let Some(updated) = graph.set_node_property(&node.id, key.clone(), value) {
-                        row.rebind(*target, &Value::Node(updated), &graph.older);
+                        row.rebind(*target, &Value::Node(updated));
                     }
                 }
                 Value::Relationship(rel) => {
                     let updated = graph.set_rel_property(rel, key.clone(), value);
-                    row.rebind(*target, &Value::Relationship(updated), &graph.older);
+                    row.rebind(*target, &Value::Relationship(updated));
                 }
                 other => return Err(not_an_entity(other, *span)),
             }
@@ -855,7 +819,7 @@ fn apply_set_item(
                         current = updated;
                     }
                 }
-                row.rebind(*target, &Value::Node(current), &graph.older);
+                row.rebind(*target, &Value::Node(current));
             }
             other => {
                 return Err(ExecError::Type {
@@ -904,12 +868,13 @@ fn apply_set_map(
 ) -> Result<(), ExecError> {
     let map = {
         let ctx = EvalCtx::over(graph, parameters, governor);
-        match eval(value, row, &ctx)? {
+        let source = eval(value, row, &ctx)?;
+        ctx.check_live(&source, span)?;
+        match source {
             Value::Map(map) => map,
             // openCypher: a node or relationship source copies its
             // property map, exactly as if a map literal had been written
             // (TCK Merge6/Merge7 `SET r = a`; bead acetone-q9m).
-            entity if graph.is_deleted(&entity) => return Err(deleted(&entity, span)),
             Value::Node(node) => node.properties,
             Value::Relationship(rel) => rel.properties,
             // openCypher: `SET x = null` clears all properties; `SET x +=
@@ -932,12 +897,12 @@ fn apply_set_map(
         Value::Null => {}
         Value::Node(node) => {
             if let Some(updated) = graph.set_node_properties(&node.id, map, merge) {
-                row.rebind(target, &Value::Node(updated), &graph.older);
+                row.rebind(target, &Value::Node(updated));
             }
         }
         Value::Relationship(rel) => {
             let updated = graph.set_rel_properties(rel, map, merge);
-            row.rebind(target, &Value::Relationship(updated), &graph.older);
+            row.rebind(target, &Value::Relationship(updated));
         }
         other => return Err(not_an_entity(other, span)),
     }
@@ -1123,24 +1088,28 @@ fn not_an_entity(value: &Value, span: crate::span::Span) -> ExecError {
 /// carry a different version's properties and must not be rewritten to the
 /// base version by a later write clause.
 fn refresh_entities(row: &mut Row, graph: &MutableGraph) {
-    row.update_all_but(&graph.older, |value| match value {
+    row.update_all(|value| match value {
         Value::Node(node) => {
-            if let Some(current) = graph.node_override(&node.id) {
+            if !node.id.is_older()
+                && let Some(current) = graph.node_override(&node.id)
+            {
                 *node = current;
             }
         }
         Value::Relationship(rel) => {
-            if let Some(current) = graph.rel_override(&rel.id) {
+            if !rel.id.is_older()
+                && let Some(current) = graph.rel_override(&rel.id)
+            {
                 *rel = current;
             }
         }
         Value::Path(path) => {
-            for node in &mut path.nodes {
+            for node in path.nodes.iter_mut().filter(|n| !n.id.is_older()) {
                 if let Some(current) = graph.node_override(&node.id) {
                     *node = current;
                 }
             }
-            for rel in &mut path.rels {
+            for rel in path.rels.iter_mut().filter(|r| !r.id.is_older()) {
                 if let Some(current) = graph.rel_override(&rel.id) {
                     *rel = current;
                 }

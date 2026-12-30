@@ -22,7 +22,6 @@ use std::ops::ControlFlow;
 use acetone_graph::conflicts::NamedProperties;
 
 use crate::ast::Direction;
-use crate::bind::bound::VarId;
 use crate::exec::changed_nodes::ChangedNodes;
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -129,7 +128,7 @@ fn name_properties<'k>(
 ) -> u64 {
     let mut bytes = 0u64;
     let entry = named.entry(id.clone()).or_insert_with(|| {
-        bytes = ENTRY_BYTES.saturating_add(id.0.len() as u64);
+        bytes = ENTRY_BYTES.saturating_add(id.bytes().len() as u64);
         NamedProperties::none()
     });
     if replaced {
@@ -184,9 +183,6 @@ pub struct MutableGraph<'a> {
     /// See [`WriteChanges::named_rel_properties`].
     named_rels: HashMap<EntityId, NamedProperties>,
     summary: WriteSummary,
-    /// The query's variables that hold an older version's nodes and
-    /// relationships, which a write now leaves as they were.
-    pub(crate) older: HashSet<VarId>,
     /// Monotonic counter for synthesising overlay identities. Shared
     /// across nodes and relationships so no two overlay elements collide.
     next_id: u64,
@@ -209,7 +205,6 @@ impl<'a> MutableGraph<'a> {
             named_nodes: HashMap::new(),
             named_rels: HashMap::new(),
             summary: WriteSummary::default(),
-            older: HashSet::new(),
             next_id: 0,
         }
     }
@@ -306,15 +301,32 @@ impl<'a> MutableGraph<'a> {
 
     /// The current value of a relationship the caller already holds
     /// (relationships have no by-id base lookup; the executor carries the
-    /// row's `RelValue`), overlay-aware.
+    /// row's `RelValue`), overlay-aware. One from an older version is looked
+    /// up in the base, so that a write through it keeps what changed since.
     pub fn current_rel(&self, rel: &RelValue) -> RelValue {
         self.rel_overrides.get(&rel.id).cloned().unwrap_or_else(|| {
             self.created_index
                 .get(&rel.id)
                 .and_then(|at| self.created_rels.get(*at))
                 .cloned()
-                .unwrap_or_else(|| rel.clone())
+                .or_else(|| rel.id.is_older().then(|| self.base_rel(rel))?)
+                .unwrap_or_else(|| RelValue {
+                    id: rel.id.now(),
+                    ..rel.clone()
+                })
         })
+    }
+
+    fn base_rel(&self, rel: &RelValue) -> Option<RelValue> {
+        self.base
+            .expand(
+                &rel.start,
+                Direction::Out,
+                std::slice::from_ref(&rel.rel_type),
+            )
+            .into_iter()
+            .map(|(now, _)| now)
+            .find(|now| now.id == rel.id)
     }
 
     /// Whether `value` is a node or relationship the query has deleted.
@@ -901,7 +913,7 @@ mod tests {
         let mut graph = MutableGraph::new(&empty);
         let a = graph.create_node(vec!["A".into()], BTreeMap::new());
         let b = graph.create_node(vec!["A".into()], BTreeMap::new());
-        assert_eq!(a.id.0[0], OVERLAY_ID_TAG);
+        assert_eq!(a.id.bytes()[0], OVERLAY_ID_TAG);
         assert_ne!(a.id, b.id, "overlay ids must be unique");
 
         // ...and the memcomparable key encoder never emits that first byte,

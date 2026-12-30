@@ -41,9 +41,49 @@ const _: () = assert!(
 
 /// Opaque, stable entity identity (in-memory counter bytes or storage key
 /// bytes). Equality of entities is identity, not property equality.
-#[derive(Debug, Clone, Eq, PartialOrd, Ord)]
-#[cfg_attr(not(test), derive(PartialEq, Hash))]
-pub struct EntityId(pub Arc<[u8]>);
+///
+/// It also says whether the value it names was read from an older version, by
+/// a `MATCH … AT`. That value is not the entity as it is now, so a write leaves
+/// it alone; but it is the same entity, so comparisons take no notice. The
+/// last byte held says so, not a field, which would make every [`Value`]
+/// larger.
+#[derive(Clone, Eq)]
+pub struct EntityId(Arc<[u8]>);
+
+const NOW: u8 = 0;
+const OLDER: u8 = 1;
+
+impl std::fmt::Debug for EntityId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("EntityId").field(&self.bytes()).finish()
+    }
+}
+
+impl PartialOrd for EntityId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for EntityId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.bytes().cmp(other.bytes())
+    }
+}
+
+#[cfg(not(test))]
+impl PartialEq for EntityId {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
+#[cfg(not(test))]
+impl std::hash::Hash for EntityId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.bytes().hash(state);
+    }
+}
 
 /// In this crate's unit tests, comparing two ids counts, so a test can tell a
 /// lookup from a search without a clock.
@@ -60,20 +100,44 @@ pub(crate) mod id_comparisons {
     impl PartialEq for EntityId {
         fn eq(&self, other: &Self) -> bool {
             COUNT.with(|count| count.set(count.get() + 1));
-            self.0 == other.0
+            self.bytes() == other.bytes()
         }
     }
 
     impl Hash for EntityId {
         fn hash<H: Hasher>(&self, state: &mut H) {
-            self.0.hash(state);
+            self.bytes().hash(state);
         }
     }
 }
 
 impl EntityId {
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
-        EntityId(bytes.into().into())
+        let mut held = bytes.into();
+        held.push(NOW);
+        EntityId(held.into())
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0[..self.0.len() - 1]
+    }
+
+    /// The same identity, naming a value read from an older version.
+    pub(crate) fn older(&self) -> Self {
+        self.marked(OLDER)
+    }
+
+    /// The same identity, naming a value as it is now.
+    pub(crate) fn now(&self) -> Self {
+        self.marked(NOW)
+    }
+
+    fn marked(&self, mark: u8) -> Self {
+        EntityId(self.bytes().iter().copied().chain([mark]).collect())
+    }
+
+    pub(crate) fn is_older(&self) -> bool {
+        self.0.last() == Some(&OLDER)
     }
 }
 
@@ -550,11 +614,11 @@ impl Value {
             }
             Value::Node(n) => {
                 out.push(1);
-                len_prefixed(out, &n.id.0);
+                len_prefixed(out, n.id.bytes());
             }
             Value::Relationship(r) => {
                 out.push(2);
-                len_prefixed(out, &r.id.0);
+                len_prefixed(out, r.id.bytes());
             }
             Value::List(items) => {
                 out.push(3);
@@ -578,10 +642,10 @@ impl Value {
                 out.extend_from_slice(&(p.nodes.len() as u64).to_be_bytes());
                 out.extend_from_slice(&(p.rels.len() as u64).to_be_bytes());
                 for n in &p.nodes {
-                    len_prefixed(out, &n.id.0);
+                    len_prefixed(out, n.id.bytes());
                 }
                 for r in &p.rels {
-                    len_prefixed(out, &r.id.0);
+                    len_prefixed(out, r.id.bytes());
                 }
             }
             Value::String(s) => {

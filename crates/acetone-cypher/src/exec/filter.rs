@@ -159,11 +159,6 @@ impl<'w> Filter<'w> {
     }
 }
 
-/// Whether `expr` reads any of `vars`.
-pub(crate) fn reads_any(expr: &BoundExpr, vars: &std::collections::HashSet<VarId>) -> bool {
-    !vars.is_empty() && wait(expr, vars).is_none_or(|wait| !wait.vars.is_empty())
-}
-
 /// What `conjunct` waits for, or `None` if that is too much to check at each
 /// step.
 fn wait(conjunct: &BoundExpr, clause_vars: &std::collections::HashSet<VarId>) -> Option<Wait> {

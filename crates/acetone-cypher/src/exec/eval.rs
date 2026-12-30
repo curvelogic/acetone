@@ -3,7 +3,7 @@
 //! Aggregate operator; here they read from a map keyed by the aggregate
 //! node's identity, so traversal order is deliberately not load-bearing.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 
 use crate::ast::QuantifierKind;
@@ -200,39 +200,31 @@ impl Row {
     /// Apply `f` to every bound value in place — used after a write clause
     /// to re-resolve entity values (nodes/relationships) from the graph
     /// overlay so aliases and downstream clauses observe the update.
-    pub fn update_all(&mut self, f: impl FnMut(&mut Value)) {
-        self.update_all_but(&HashSet::new(), f);
-    }
-
-    /// As [`Self::update_all`], but not for the variables in `skip`.
-    pub(crate) fn update_all_but(&mut self, skip: &HashSet<VarId>, mut f: impl FnMut(&mut Value)) {
-        for (var, value) in &mut self.slots {
-            if !skip.contains(&VarId(*var)) {
-                f(value);
-            }
+    pub fn update_all(&mut self, mut f: impl FnMut(&mut Value)) {
+        for value in self.slots.values_mut() {
+            f(value);
         }
         self.values_bytes = self.slots.values().map(Value::heap_bytes).sum();
     }
 
     /// Put `updated`, just written to through `target`, in place of every copy
-    /// of it in the row, whichever variable or path holds it, but for the
-    /// other variables in `skip`. Values that do not hold it cost no more than
-    /// a look at their ids.
-    pub(crate) fn rebind(&mut self, target: VarId, updated: &Value, skip: &HashSet<VarId>) {
+    /// of it in the row, whichever variable or path holds it, but for copies
+    /// from an older version. Values that do not hold it cost no more than a
+    /// look at their ids.
+    pub(crate) fn rebind(&mut self, target: VarId, updated: &Value) {
         for (var, value) in &mut self.slots {
-            let skipped = *var != target.0 && skip.contains(&VarId(*var));
-            if skipped || !holds(value, updated) {
+            if *var != target.0 && !holds(value, updated) {
                 continue;
             }
             let before = value.heap_bytes();
             match (&mut *value, updated) {
                 (Value::Path(path), Value::Node(new)) => {
-                    for node in path.nodes.iter_mut().filter(|node| node.id == new.id) {
+                    for node in path.nodes.iter_mut().filter(|n| is_now(&n.id, &new.id)) {
                         *node = new.clone();
                     }
                 }
                 (Value::Path(path), Value::Relationship(new)) => {
-                    for rel in path.rels.iter_mut().filter(|rel| rel.id == new.id) {
+                    for rel in path.rels.iter_mut().filter(|r| is_now(&r.id, &new.id)) {
                         *rel = new.clone();
                     }
                 }
@@ -246,15 +238,24 @@ impl Row {
     }
 }
 
-/// Whether `value` is the node or relationship `entity`, or a path through it.
+/// Whether `value` is the node or relationship `entity` as it is now, or a
+/// path through it.
 fn holds(value: &Value, entity: &Value) -> bool {
     match (value, entity) {
-        (Value::Node(a), Value::Node(b)) => a.id == b.id,
-        (Value::Relationship(a), Value::Relationship(b)) => a.id == b.id,
-        (Value::Path(path), Value::Node(b)) => path.nodes.iter().any(|node| node.id == b.id),
-        (Value::Path(path), Value::Relationship(b)) => path.rels.iter().any(|rel| rel.id == b.id),
+        (Value::Node(a), Value::Node(b)) => is_now(&a.id, &b.id),
+        (Value::Relationship(a), Value::Relationship(b)) => is_now(&a.id, &b.id),
+        (Value::Path(path), Value::Node(b)) => path.nodes.iter().any(|n| is_now(&n.id, &b.id)),
+        (Value::Path(path), Value::Relationship(b)) => {
+            path.rels.iter().any(|r| is_now(&r.id, &b.id))
+        }
         _ => false,
     }
+}
+
+/// Whether `held`, the id of a value in a row, is `id` and not from an older
+/// version.
+fn is_now(held: &EntityId, id: &EntityId) -> bool {
+    held == id && !held.is_older()
 }
 
 /// An expansion-probe cache key: which node, walked which way, under which
@@ -498,9 +499,7 @@ pub struct EvalCtx<'a> {
     /// external callers construct contexts through [`EvalCtx::new`], which
     /// starts it empty.
     pub(crate) scans: std::rc::Rc<ScanCache>,
-    /// The query's pending changes, which say what it has deleted. `None` in
-    /// a `MATCH … AT`, whose nodes are an older version's: deleting one now
-    /// does not delete it there.
+    /// The query's pending changes, which say what it has deleted.
     pub(crate) pending: Option<&'a MutableGraph<'a>>,
 }
 
@@ -533,8 +532,15 @@ impl<'a> EvalCtx<'a> {
         }
     }
 
+    /// Whether `value` is a node or relationship that the query has deleted.
+    /// Deleting one now does not delete it in an older version.
     fn is_deleted(&self, value: &Value) -> bool {
-        self.pending.is_some_and(|graph| graph.is_deleted(value))
+        let older = match value {
+            Value::Node(node) => node.id.is_older(),
+            Value::Relationship(rel) => rel.id.is_older(),
+            _ => return false,
+        };
+        !older && self.pending.is_some_and(|graph| graph.is_deleted(value))
     }
 
     /// Refuse to read `value` if it is a node or relationship that the query
@@ -547,9 +553,11 @@ impl<'a> EvalCtx<'a> {
     }
 
     /// Refuse to give the node at the end of a relationship if the query has
-    /// deleted that node.
+    /// deleted that node. In a `MATCH … AT` it is the older version's.
     fn check_end(&self, id: &EntityId, span: Span) -> Result<(), ExecError> {
-        if self.pending.is_some_and(|graph| graph.is_deleted_node(id)) {
+        if self.pending.is_some_and(|graph| graph.is_deleted_node(id))
+            && self.graph.node(id).is_none()
+        {
             return Err(ExecError::DeletedEntity {
                 entity: "node",
                 span,

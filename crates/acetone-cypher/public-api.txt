@@ -4029,23 +4029,23 @@ impl<T> core::convert::From<T> for acetone_cypher::exec::value::Value
 pub fn acetone_cypher::exec::value::Value::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_cypher::exec::value::Value
 pub type acetone_cypher::exec::value::Value::Output = T
-pub struct acetone_cypher::exec::value::EntityId(pub alloc::sync::Arc<[u8]>)
+pub struct acetone_cypher::exec::value::EntityId(_)
 impl acetone_cypher::exec::value::EntityId
+pub fn acetone_cypher::exec::value::EntityId::bytes(&self) -> &[u8]
 pub fn acetone_cypher::exec::value::EntityId::from_bytes(impl core::convert::Into<alloc::vec::Vec<u8>>) -> Self
 impl core::clone::Clone for acetone_cypher::exec::value::EntityId
 pub fn acetone_cypher::exec::value::EntityId::clone(&self) -> acetone_cypher::exec::value::EntityId
 impl core::cmp::Eq for acetone_cypher::exec::value::EntityId
 impl core::cmp::Ord for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::cmp(&self, &acetone_cypher::exec::value::EntityId) -> core::cmp::Ordering
+pub fn acetone_cypher::exec::value::EntityId::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::eq(&self, &acetone_cypher::exec::value::EntityId) -> bool
+pub fn acetone_cypher::exec::value::EntityId::eq(&self, &Self) -> bool
 impl core::cmp::PartialOrd for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::partial_cmp(&self, &acetone_cypher::exec::value::EntityId) -> core::option::Option<core::cmp::Ordering>
+pub fn acetone_cypher::exec::value::EntityId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for acetone_cypher::exec::value::EntityId
 pub fn acetone_cypher::exec::value::EntityId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for acetone_cypher::exec::value::EntityId
-pub fn acetone_cypher::exec::value::EntityId::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for acetone_cypher::exec::value::EntityId
+pub fn acetone_cypher::exec::value::EntityId::hash<H: core::hash::Hasher>(&self, &mut H)
 impl core::marker::Freeze for acetone_cypher::exec::value::EntityId
 impl core::marker::Send for acetone_cypher::exec::value::EntityId
 impl core::marker::Sync for acetone_cypher::exec::value::EntityId

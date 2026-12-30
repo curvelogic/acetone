@@ -32,6 +32,16 @@ fn repo() -> (tempfile::TempDir, Repository) {
     (dir, repo)
 }
 
+/// [`repo`], committed, so that `AT 'HEAD'` reads it.
+fn committed() -> (tempfile::TempDir, Repository) {
+    let (dir, repo) = repo();
+    repo.begin_write()
+        .expect("begin")
+        .commit("one", &[], None)
+        .expect("commit");
+    (dir, repo)
+}
+
 fn try_run(repo: &Repository, query: &str) -> Result<QueryResult, QueryError> {
     Session::new(repo).run(query).map(|outcome| match outcome {
         Outcome::Write(result) | Outcome::Read(result) => result,
@@ -166,11 +176,7 @@ fn what_is_not_deleted_can_still_be_read_and_written() {
 
 #[test]
 fn an_older_version_keeps_what_the_query_deletes() {
-    let (_dir, repo) = repo();
-    repo.begin_write()
-        .expect("begin")
-        .commit("one", &[], None)
-        .expect("commit");
+    let (_dir, repo) = committed();
     assert_eq!(
         cells(
             &repo,
@@ -183,11 +189,6 @@ fn an_older_version_keeps_what_the_query_deletes() {
 
 #[test]
 fn an_older_version_keeps_its_values_when_the_node_is_written_to() {
-    let (_dir, repo) = repo();
-    repo.begin_write()
-        .expect("begin")
-        .commit("one", &[], None)
-        .expect("commit");
     let old = "MATCH (n:P {id: 1})-[r:R]->() \
                MATCH p = (o:P {id: 1})-[s:R]->() AT 'HEAD' ";
     for (rest, expected) in [
@@ -206,17 +207,74 @@ fn an_older_version_keeps_its_values_when_the_node_is_written_to() {
             "MERGE (m:P {id: 1}) ON MATCH SET m.v = 6 RETURN n.v, o.v",
             vec!["6", "5"],
         ),
-        // Written through, it is the node as it is now.
+        // It can be read though the node is deleted now, and a node that is
+        // deleted now cannot, wherever the query reads it.
+        (
+            "DETACH DELETE n RETURN o.v, s.w, keys(o)[0]",
+            vec!["5", "7", "\"id\""],
+        ),
+        (
+            "DETACH DELETE n WITH 1 AS one MATCH (q:P {id: 1})-[t:R]->(u) AT 'HEAD' \
+             WHERE q.v = 5 AND startNode(t).v = 5 RETURN q.v, u.id",
+            vec!["5", "2"],
+        ),
+        // A node read as it is now stays that, though a pattern names it AT an
+        // older version, or an older one decides which it is.
+        (
+            "MATCH (m:P {id: 1}) MATCH (n)-[:R]->(:P {id: 2}) AT 'HEAD' \
+             SET m.v = 6 SET n.was = n.v RETURN n.was",
+            vec!["6"],
+        ),
+        (
+            "MATCH (m:P {id: 1}) MATCH (n) AT 'HEAD' \
+             SET m.v = 6 SET n.was = n.v RETURN n.was",
+            vec!["6"],
+        ),
+        (
+            "MATCH (m:P {id: 1}) OPTIONAL MATCH (n)-->(:Q) AT 'HEAD' WITH m, n \
+             SET m.v = 6 SET n.was = n.v RETURN n.was",
+            vec!["6"],
+        ),
+        (
+            "WITH n, o, CASE WHEN o.v = 5 THEN n END AS m, coalesce(o, n) AS q \
+             SET n.v = 6 RETURN m.v, q.v",
+            vec!["6", "5"],
+        ),
+        // Written through, it is the node as it is now, and stays so.
+        ("SET o.x = 1 SET n.v = 9 RETURN o.v", vec!["9"]),
         ("SET o.x = 1, o.y = o.x RETURN o.y, n.y", vec!["1", "1"]),
     ] {
+        let (_dir, repo) = committed();
         let query = format!("{old}{rest}");
         assert_eq!(cells(&repo, &query), [expected], "{query}");
-        // Put it back for the next.
-        run(
-            &repo,
-            "MATCH (n:P {id: 1})-[r:R]->() SET n = {id: 1, v: 5}, r = {w: 7}",
-        );
     }
+}
+
+#[test]
+fn a_write_through_an_older_version_keeps_what_changed_since() {
+    let (_dir, repo) = committed();
+    run(&repo, "MATCH (n:P {id: 1})-[r:R]->() SET n.v = 6, r.w = 8");
+    let query = "MATCH (o:P {id: 1})-[s:R]->() AT 'HEAD' SET o.x = 1, s.x = 1 \
+                 RETURN o.v, o.x, s.w, s.x";
+    assert_eq!(cells(&repo, query), [["6", "1", "8", "1"]]);
+    let query = "MATCH (n:P {id: 1})-[r:R]->() RETURN n.v, r.w";
+    assert_eq!(cells(&repo, query), [["6", "8"]]);
+    // One that is gone by now is made again, and is then as it is now.
+    run(&repo, "MATCH ()-[r:R]->() DELETE r");
+    let query = "MATCH ()-[s:R]->() AT 'HEAD' WITH s, s AS t SET s.x = 1 SET t.y = 2 \
+                 RETURN s.w, s.x, s.y";
+    assert_eq!(cells(&repo, query), [["7", "1", "2"]]);
+}
+
+#[test]
+fn a_deleted_node_cannot_be_read_by_a_match_of_an_older_version() {
+    let (_dir, repo) = committed();
+    let query = "MATCH (n:P {id: 1}) DETACH DELETE n WITH n \
+                 MATCH (o:P) AT 'HEAD' WHERE n.v = 5 RETURN count(*)";
+    assert!(matches!(
+        try_run(&repo, query),
+        Err(QueryError::Exec(ExecError::DeletedEntity { .. }))
+    ));
 }
 
 #[test]

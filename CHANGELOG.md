@@ -640,9 +640,8 @@ fine.)
   property, `properties()`, `keys()`, `labels()`, a label test, and creating a
   relationship at a deleted node are now errors that say so. So are
   `startNode()` and `endNode()` when that end is deleted; they gave null.
-  `RETURN n` still gives the node as it was, and `type(r)` still works. This
-  goes by identity, so it also covers an older version of the node read with
-  `AT`. **What to do:** take what you need with `WITH` before the `DELETE`.
+  `RETURN n` still gives the node as it was, and `type(r)` still works. An
+  older version of the node, read with `AT`, can still be read. **What to do:** take what you need with `WITH` before the `DELETE`.
 
 - **`DELETE` of something that is never a node, relationship or path is
   refused before the query runs** (acetone-2w0): a label (`DELETE n:Person`),
@@ -666,7 +665,10 @@ fine.)
 - **A `SET` or `REMOVE` leaves what `MATCH … AT` read as it was**
   (acetone-in0). After `SET n.v = 6`, the same node read `AT 'HEAD~1'` gave 6
   too, so restoring several properties from an older version in more than one
-  clause lost all but the first.
+  clause lost all but the first. A write to a relationship through its older
+  version keeps what has changed since; it put the older properties back.
+  Library: `EntityId` has `from_bytes` and `bytes()` in place of its public
+  field.
 
 - **Breaking: a write during a merge resolves only the properties it
   names** (ADR-0088). When a merge conflicted on two properties of one node or
