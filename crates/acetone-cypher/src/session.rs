@@ -163,7 +163,7 @@ impl<'r> Session<'r> {
     }
 
     /// As [`Session::run_with`], but a write is saved only if `check` accepts
-    /// its result (ADR-0116). For a caller that may be unable to hand the
+    /// its result (ADR-0117). For a caller that may be unable to hand the
     /// result on: once a write is saved it is too late to refuse it. The
     /// result is whole, advisories and counts included. A refusal is
     /// [`QueryError::Refused`] and leaves the workspace as it was. A read

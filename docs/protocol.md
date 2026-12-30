@@ -41,7 +41,7 @@ only by ADR. History of note within major 1:
   `bad-request`, where they used to be ignored; see "What a request may say".
   A frame that cannot be read is answered before the connection closes.
 - **0.8**: a write is saved only if its rows can be sent, and an `id` takes at
-  most 1 KiB (ADR-0116; see "Budgets and bounds" and "Framing").
+  most 1 KiB (ADR-0117; see "Budgets and bounds" and "Framing").
 - **0.8**: on SIGTERM a connection with no request in progress closes at once,
   where it used to be served one more request (see "Transports and
   lifecycle").

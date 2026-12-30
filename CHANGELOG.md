@@ -146,7 +146,7 @@ fine.)
   source before importing it over the socket, and retry on `busy`.
 
 - **An error from a `query` on the daemon means that nothing was saved**
-  (ADR-0116). A write that returned a row too large for one frame was saved and
+  (ADR-0117). A write that returned a row too large for one frame was saved and
   then answered with an error; it is now refused before it is saved. For the
   same reason a request's `id` may take at most 1 KiB, and a merge that stops on
   more conflicts than one frame can list is answered with a `report` error,

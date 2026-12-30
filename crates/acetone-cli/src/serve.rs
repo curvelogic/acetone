@@ -135,7 +135,7 @@ struct PacedSocket {
 }
 
 /// How often a connection with no request looks whether the daemon is
-/// draining. It then closes at once (ADR-0116).
+/// draining. It then closes at once (ADR-0117).
 const IDLE_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Bytes a second below which a peer is too slow, once its grace is spent.

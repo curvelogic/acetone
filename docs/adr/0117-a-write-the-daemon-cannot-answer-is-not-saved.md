@@ -1,4 +1,4 @@
-# ADR-0116: A write the daemon cannot answer is not saved
+# ADR-0117: A write the daemon cannot answer is not saved
 
 *Status: accepted (agent decision within Phase 14) · Date: 2026-12-30 ·
 Amends: ADR-0074*
