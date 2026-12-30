@@ -260,6 +260,10 @@ fine.)
 - **Creating many nodes in one statement takes time in proportion to their
   number**, where it grew with the square of it (acetone-yljb.1).
 
+- **Checking a long query with many pattern comprehensions no longer copies
+  every name in scope for each** (acetone-yljb.13). A 789 KB query took 16 s
+  before any limit applied.
+
 - **A match on a label no longer decodes every other label's nodes**
   (ADR-0115, acetone-yljb.2). On 200,000 nodes, counting another label's 4
   took 0.59 s and now takes 0.06 s, and with `LIMIT 1` or `list-nodes --label`

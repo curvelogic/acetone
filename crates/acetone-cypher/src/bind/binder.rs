@@ -1400,16 +1400,18 @@ impl<'a> Binder<'a> {
         // Fresh pattern variables (including the path variable)
         // are visible to the WHERE and map expressions only;
         // outer bindings referenced by name anchor the pattern.
-        // Restore the whole scope afterwards so nothing leaks.
+        // Take them out of scope afterwards so nothing leaks: no copy of
+        // the scope, which a long query makes large (acetone-yljb.13).
         // Aggregates are never valid inside the comprehension —
         // the map runs once per match, outside any grouping —
         // so both sub-expressions bind NO_AGG regardless of the
         // surrounding context (openCypher InvalidAggregation).
-        let saved_scope = self.scope.clone();
         let first_new = self.variables.len() as u32;
         let mut bound_pattern = self.path_pattern(pattern, true)?;
-        self.comprehension_vars
-            .extend(pattern_vars(&bound_pattern).filter(|var| *var >= first_new));
+        let introduced: Vec<u32> = pattern_vars(&bound_pattern)
+            .filter(|var| *var >= first_new)
+            .collect();
+        self.comprehension_vars.extend(&introduced);
         let bound_where = match where_clause {
             Some(expr) => Some(self.operand(expr, NO_AGG)?),
             None => None,
@@ -1420,7 +1422,11 @@ impl<'a> Binder<'a> {
             bound_where.as_deref(),
             self.catalogue,
         );
-        self.scope = saved_scope;
+        // A pattern only introduces names that were not in scope, so none of
+        // these hides an outer one.
+        for var in introduced {
+            self.scope.remove(&self.variables[var as usize].name);
+        }
         Ok(BoundExpr::PatternComprehension {
             pattern: Box::new(bound_pattern),
             where_clause: bound_where,
