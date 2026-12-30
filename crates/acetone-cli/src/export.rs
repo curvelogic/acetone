@@ -28,13 +28,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use acetone_core::model::Value;
 use acetone_core::model::graph_keys::{EdgeKey, NodeKey};
 use acetone_core::model::records::NodeRecord;
 use acetone_core::model::schema::SchemaEntry;
 use anyhow::{Context, Result, bail};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::output::{errln, outln};
 use crate::value::sanitise_identifier;
@@ -323,16 +324,14 @@ pub(crate) fn whole_graph(
     let (labels, rtypes) = table_names(schema, nodes, edges);
     let mut tables = Vec::new();
     for (kind, names) in [(TableKind::Nodes, labels), (TableKind::Edges, rtypes)] {
-        // Some filesystems take `Host` and `host` for one file.
         let mut taken: BTreeMap<String, String> = BTreeMap::new();
         for name in names {
             let file = safe_filename(&name, format)?;
-            let folded = file.to_uppercase().to_lowercase();
-            if let Some(other) = taken.insert(folded, name.clone()) {
+            if let Some(other) = taken.insert(file_identity(&file), name.clone()) {
                 bail!(
                     "cannot export the whole graph: the tables of {other:?} and {name:?} would \
-                     share a file where file names ignore case; export each on its own with \
-                     --label/--edge and --out <file>"
+                     share a file where file names ignore case or how an accent is encoded; \
+                     export each on its own with --label/--edge and --out <file>"
                 );
             }
             let table = match kind {
@@ -350,18 +349,37 @@ pub(crate) fn whole_graph(
     Ok(tables)
 }
 
+/// What a file name is to a filesystem that ignores case, or that takes a
+/// composed and a decomposed accent for one character, as macOS does. Names
+/// with different identities are different files there.
+fn file_identity(file: &str) -> String {
+    // Decomposed before and after, as Unicode's caseless match (D145) is.
+    // Lower case first: `ẞ` has no upper case, but its lower case `ß` has
+    // one, `SS`.
+    let folded = file
+        .nfd()
+        .collect::<String>()
+        .to_lowercase()
+        .to_uppercase()
+        .to_lowercase();
+    folded.nfd().collect()
+}
+
 /// Write the tables under `dir`, all of them or none.
 ///
 /// They are written to a directory beside their places first, then moved in.
 /// If a move fails, those already made are undone.
 fn export_all(tables: &[NamedTable], format: Format, dir: &Path) -> Result<()> {
-    let created = !dir.exists();
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating export directory {}", dir.display()))?;
-    let written = write_all(tables, format, dir);
-    if written.is_err() && created {
-        // Removes it only if it is empty.
-        let _ = std::fs::remove_dir(dir);
+    // `dir` and the parents that have to be made for it, innermost first.
+    let missing: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
+    let written = std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating export directory {}", dir.display()))
+        .and_then(|()| write_all(tables, format, dir));
+    if written.is_err() {
+        for made in missing {
+            // Removes it only if it is empty.
+            let _ = std::fs::remove_dir(made);
+        }
     }
     written?;
     for table in tables {
@@ -379,7 +397,8 @@ fn export_all(tables: &[NamedTable], format: Format, dir: &Path) -> Result<()> {
 /// The work of [`export_all`] once `dir` exists.
 fn write_all(tables: &[NamedTable], format: Format, dir: &Path) -> Result<()> {
     // Within `dir`, so that a move never crosses filesystems. It is deleted,
-    // with what is in it, however this ends.
+    // with what is in it, however this ends, unless a file that was here
+    // before cannot be put back from it.
     let staging = tempfile::Builder::new()
         .prefix(".acetone-export-")
         .tempdir_in(dir)
@@ -393,7 +412,7 @@ fn write_all(tables: &[NamedTable], format: Format, dir: &Path) -> Result<()> {
 
     // What to undo, oldest first.
     let mut made_dirs = Vec::new();
-    let mut moved: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = Vec::new();
+    let mut moved: Vec<Move> = Vec::new();
     let placed = (|| -> Result<()> {
         for kind in [TableKind::Nodes, TableKind::Edges] {
             let sub = dir.join(kind.dir());
@@ -414,23 +433,76 @@ fn write_all(tables: &[NamedTable], format: Format, dir: &Path) -> Result<()> {
             } else {
                 None
             };
+            let replaced = old.is_some();
             moved.push((path.clone(), old));
+            // Two names can still be one file, by a link or by a rule
+            // `file_identity` does not know. Then the file just moved aside
+            // is a table of this export.
+            if replaced
+                && let Some(clash) = moved[..i]
+                    .iter()
+                    .position(|(p, _)| p.symlink_metadata().is_err())
+            {
+                bail!(
+                    "{}: the table of {:?} is in the same file here",
+                    context(),
+                    tables[clash].name
+                );
+            }
             std::fs::rename(new_file(i), &path).with_context(context)?;
         }
         Ok(())
     })();
-    if placed.is_err() {
-        for (path, old) in moved.iter().rev() {
-            let _ = match old {
-                Some(old) => std::fs::rename(old, path),
-                None => std::fs::remove_file(path),
-            };
-        }
+    placed.map_err(|error| {
+        let stranded = undo(&moved);
         for sub in made_dirs.iter().rev() {
             let _ = std::fs::remove_dir(sub);
         }
+        keep_stranded(error, staging, &stranded)
+    })
+}
+
+/// The error of an export that was undone. If files that were there before
+/// could not be put back, `staging` holds the only copy: it is kept, and the
+/// error says where each file is.
+fn keep_stranded(
+    error: anyhow::Error,
+    staging: tempfile::TempDir,
+    stranded: &[(PathBuf, PathBuf)],
+) -> anyhow::Error {
+    if stranded.is_empty() {
+        return error;
     }
-    placed
+    let _ = staging.keep();
+    let files = stranded
+        .iter()
+        .map(|(path, old)| format!("{} is now {}", path.display(), old.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    error.context(format!(
+        "the export failed, and files it had moved could not be put back: {files}"
+    ))
+}
+
+/// A file put in place, and where the file it replaced now is.
+type Move = (PathBuf, Option<PathBuf>);
+
+/// Undo `moved`, the last first. Returns the files that could not be put
+/// back, each with where it is.
+fn undo(moved: &[Move]) -> Vec<(PathBuf, PathBuf)> {
+    let mut stranded = Vec::new();
+    for (path, old) in moved.iter().rev() {
+        match old {
+            Some(old) if std::fs::rename(old, path).is_err() => {
+                stranded.push((path.clone(), old.clone()));
+            }
+            Some(_) => {}
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    stranded
 }
 
 /// A filesystem-safe file name `<name>.<ext>` for a schema-declared label or
@@ -645,6 +717,28 @@ mod tests {
                     .collect(),
             ),
         )
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_put_back_is_kept_and_named() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let staging = tempfile::tempdir_in(dir.path()).expect("tempdir");
+        let old = staging.path().join("0.old");
+        std::fs::write(&old, "mine").expect("write");
+        // Its directory has gone, so the move back fails.
+        let path = dir.path().join("gone/K.csv");
+        let stranded = undo(&[(path.clone(), Some(old.clone()))]);
+        assert_eq!(stranded, [(path.clone(), old.clone())]);
+        let error = keep_stranded(anyhow::anyhow!("disk full"), staging, &stranded);
+        assert_eq!(std::fs::read_to_string(&old).expect("kept"), "mine");
+        let text = format!("{error:#}");
+        for part in [
+            &path.display().to_string(),
+            &old.display().to_string(),
+            "disk full",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
     }
 
     #[test]

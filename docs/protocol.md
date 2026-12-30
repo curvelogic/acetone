@@ -229,7 +229,10 @@ Streamed frame vocabulary (each carries the request's `id`):
   the reply is a `report` error, yet the merge **is** in progress on the
   shared workspace: read `status`, and list the conflicts with `report`
   or `CALL acetone.conflicts()`.
-- **`resolve`** `{all_ours|all_theirs}` → `ok {"resolved": n}`.
+- **`resolve`** `{all_ours|all_theirs}` → `ok {"resolved": n}`. The resolved
+  graph may still have graph-level violations, such as a relationship to a
+  node that side deleted: `status` counts them and `commit` refuses until they
+  are repaired.
 - **`discard`** `{}` → `ok {"discarded": bool}`. Resets the shared
   workspace to the checked-out commit (the empty graph on an unborn
   branch), throwing away **every** connection's staged changes, not
@@ -244,7 +247,7 @@ Streamed frame vocabulary (each carries the request's `id`):
   the same code as `acetone export`; the peer names its own files. In
   the whole-graph mode, a name the CLI would refuse a file for is refused
   on the wire too, as are two labels, or two types, that differ only in
-  case (an explicitly named single-table export is the escape hatch, as
+  case or in how an accent is encoded (an explicitly named single-table export is the escape hatch, as
   in the CLI). A label and a type can have the same name: `kind` tells
   their tables apart.
 - **`fsck`** `{}` — findings stream as `finding` frames (raw strings —

@@ -1321,8 +1321,8 @@ fn run_fsck(stream: &mut dyn Transport, repo_path: &Path, id: &Json) -> Result<(
                 stream,
                 &json!({"id": id, "ok": {
                     "clean": report.is_clean(),
-                    "errors": report.errors().count(),
-                    "advisories": report.advisories().count(),
+                    "errors": report.error_count(),
+                    "advisories": report.advisory_count(),
                 }}),
             )
         }

@@ -90,6 +90,14 @@ pub enum BindError {
         suggestion: Suggestion,
     },
 
+    /// An openCypher function acetone leaves out, named as such.
+    #[error("{name}() is not supported: {instead}")]
+    UnsupportedFunction {
+        name: &'static str,
+        instead: &'static str,
+        span: Span,
+    },
+
     #[error("wrong number of arguments for '{name}': got {got}, expected {expected}")]
     InvalidNumberOfArguments {
         name: String,
@@ -179,14 +187,14 @@ pub enum BindError {
     CreateRequiresDirectedRelationship { span: Span },
 
     #[error(
-        "CREATE requires a relationship type — write it with a colon, e.g. `[:LINK]`; a bare `[LINK]` is a variable, not a type"
+        "CREATE and MERGE need a relationship type — write it with a colon, e.g. `[:LINK]`; a bare `[LINK]` is a variable, not a type"
     )]
     CreateRequiresRelType { span: Span },
 
-    #[error("CREATE requires exactly one relationship type")]
+    #[error("CREATE and MERGE need exactly one relationship type")]
     CreateRequiresSingleRelType { span: Span },
 
-    #[error("variable-length relationships cannot be created")]
+    #[error("CREATE and MERGE cannot take a variable-length relationship")]
     CreateVarLengthRelationship { span: Span },
 
     #[error("cannot create node '{name}' with labels or properties here; it is already bound")]
@@ -211,6 +219,7 @@ impl BindError {
             | BindError::VariableAlreadyBound { span, .. }
             | BindError::VariableTypeConflict { span, .. }
             | BindError::UnknownFunction { span, .. }
+            | BindError::UnsupportedFunction { span, .. }
             | BindError::InvalidNumberOfArguments { span, .. }
             | BindError::InvalidAggregation { span }
             | BindError::AmbiguousAggregation { span }
@@ -245,7 +254,9 @@ impl BindError {
             BindError::RowVariableInSkipOrLimit { .. } => Some("NonConstantExpression"),
             BindError::VariableAlreadyBound { .. } => Some("VariableAlreadyBound"),
             BindError::VariableTypeConflict { .. } => Some("VariableTypeConflict"),
-            BindError::UnknownFunction { .. } => Some("UnknownFunction"),
+            BindError::UnknownFunction { .. } | BindError::UnsupportedFunction { .. } => {
+                Some("UnknownFunction")
+            }
             BindError::InvalidNumberOfArguments { .. } => Some("InvalidNumberOfArguments"),
             BindError::InvalidAggregation { .. } => Some("InvalidAggregation"),
             BindError::AmbiguousAggregation { .. } => Some("AmbiguousAggregationExpression"),

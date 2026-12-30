@@ -19,14 +19,21 @@ failed to import on its last line, and piped JSON did not parse.
 1. **Nodes go to `nodes/<label>.<ext>` and relationships to
    `relationships/<type>.<ext>`.** No name can bridge the two directories, so
    no prefix has to be kept out of labels.
-2. **Two names in one directory that differ only in case stop the export**, on
-   every platform, before anything is written. A set that is whole on one
+2. **Two names in one directory that differ only in case, or only in how an
+   accent is encoded, stop the export**, on every platform, before anything is
+   written. Names are compared decomposed (NFD) and with case folded, so
+   `STRAẞE`, `straße` and `strasse` are one name, and so are the two ways to
+   write `café`. A set that is whole on one
    machine and not on another is no backup. Each table can still be exported
    on its own. The daemon's whole-graph `export` refuses the same names, as it
    already refused the others the CLI does.
 3. **An export is all or nothing.** Every table is built first. The files are
    written to a temporary directory inside the target, then moved into place;
-   if a move fails, the moves made are undone. An export replaces the files it
+   if a move fails, the moves made are undone. A move also fails if it would
+   replace a table this export has just placed, which covers links and any
+   filesystem rule that point 2 does not. If an old file cannot be put back,
+   the temporary directory is kept and the error names it. A symbolic link at
+   a table's place is replaced, not written through. An export replaces the files it
    writes and leaves any others alone, among them the table of a label that is
    gone, so a clean set needs an empty directory.
 4. **If stdout carries data, a line about it goes to stderr.** That is so for
@@ -40,6 +47,6 @@ failed to import on its last line, and piped JSON did not parse.
 - A script that reads `rel-<type>` files, or the summary from stdout beside
   JSON or CSV, must change. The CHANGELOG says how.
 - `tempfile` becomes a dependency of the CLI. gix and the tests already bring
-  it in.
+  it in. So does `unicode-normalization`, which gix brings in too.
 - A process killed while it moves files can leave a set part old and part new,
   and a directory named `.acetone-export-…`.

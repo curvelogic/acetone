@@ -5,8 +5,8 @@
 mod common;
 
 use acetone_store::{
-    ChunkStore, CommitStore, GitStore, Hash, Identity, NewCommit, RefStore, RewriteCommit,
-    Signature, StoreError,
+    AnchorCache, ChunkStore, CommitStore, GitStore, Hash, Identity, NewCommit, RefStore,
+    RewriteCommit, Signature, StoreError,
 };
 use common::{git, git_stdin, new_capped_store, new_store, repo_path};
 
@@ -730,4 +730,40 @@ fn workspace_tree_without_chunks_entry_is_tree_unanchored() {
         store.workspace_anchors(&tree).expect("shape"),
         WorkspaceAnchors::TreeUnanchored
     ));
+}
+
+/// A walk over history passes one cache, so a part of the anchor tree that two
+/// commits share is read once. Removing it in between shows that.
+#[test]
+fn commits_that_share_anchors_share_the_reads() {
+    let (dir, store) = new_store();
+    let shared = store.put(b"shared chunk").expect("put");
+    let mut commits = Vec::new();
+    for body in ["one", "two"] {
+        let own = store.put(body.as_bytes()).expect("put");
+        let mut anchors = [shared, own];
+        anchors.sort();
+        let mut new = NewCommit::new(body.as_bytes(), "s", body);
+        new.anchors = &anchors;
+        commits.push((store.create_commit(&new).expect("commit"), anchors));
+    }
+    let mut cache = AnchorCache::default();
+    let read = |id: &Hash, cache: &mut AnchorCache| -> Result<Vec<Hash>, StoreError> {
+        let set = store.commit_anchors(id, cache)?.expect("anchors");
+        let mut hashes: Vec<Hash> = set.iter().collect();
+        hashes.sort();
+        Ok(hashes)
+    };
+    assert_eq!(read(&commits[0].0, &mut cache).expect("read"), commits[0].1);
+
+    let hex = shared.to_hex();
+    let repo = repo_path(&dir);
+    let at = format!("{}:.acetone/chunks/{}", commits[0].0.to_hex(), &hex[..2]);
+    let shard = git(&repo, &["rev-parse", &at]);
+    let shard = shard.trim();
+    let object = repo.join("objects").join(&shard[..2]).join(&shard[2..]);
+    std::fs::remove_file(object).expect("remove shard");
+
+    assert_eq!(read(&commits[1].0, &mut cache).expect("read"), commits[1].1);
+    read(&commits[1].0, &mut AnchorCache::default()).expect_err("not in a new cache");
 }

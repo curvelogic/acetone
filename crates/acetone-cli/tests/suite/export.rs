@@ -357,8 +357,17 @@ fn a_label_and_a_relationship_type_never_share_a_file() {
 }
 
 #[test]
-fn names_that_differ_only_in_case_stop_the_export_before_it_writes() {
-    for (one, other) in [("Host", "host"), ("STRASSE", "straße")] {
+fn names_that_some_filesystems_take_for_one_stop_the_export_before_it_writes() {
+    for (one, other) in [
+        ("Host", "host"),
+        ("STRASSE", "straße"),
+        ("STRAẞE", "straße"),
+        // Composed and decomposed, then in the other case as well.
+        ("caf\u{e9}", "cafe\u{301}"),
+        ("CAF\u{c9}", "cafe\u{301}"),
+        // One letter with two marks, given in either order.
+        ("\u{1fb4}", "\u{3b1}\u{345}\u{301}"),
+    ] {
         for declare in [
             &["declare-label", "--key", "id"][..],
             &["declare-rel-type"][..],
@@ -439,6 +448,60 @@ fn an_export_that_cannot_be_placed_leaves_what_was_there() {
         fs::read_to_string(out.join("nodes/A.csv")).expect("read"),
         "id\n1\n"
     );
+}
+
+#[test]
+fn a_failed_export_removes_the_parents_it_made() {
+    // The name is too long for a file.
+    let long = "L".repeat(300);
+    let (dir, repo, _) = repo_with(&[&["declare-label", &long, "--key", "id"]]);
+    let run = export_to(&repo, &dir.path().join("p/q/r"));
+    assert!(!run.status.success(), "{}", stdout(&run));
+    assert!(!dir.path().join("p").exists());
+}
+
+/// Two places can be one file by a rule the names do not show. A link
+/// between the two directories stands in for a filesystem's.
+#[cfg(unix)]
+#[test]
+fn an_export_never_replaces_a_table_it_has_just_placed() {
+    let (_dir, repo, out) = repo_with(&[
+        &["declare-label", "K", "--key", "id"],
+        &["declare-rel-type", "K"],
+        &["put-node", "K", "1"],
+    ]);
+    fs::create_dir_all(out.join("relationships")).expect("mkdir");
+    fs::write(out.join("relationships/K.csv"), "mine").expect("write");
+    std::os::unix::fs::symlink("relationships", out.join("nodes")).expect("link");
+    let run = export_to(&repo, &out);
+    assert!(!run.status.success(), "{}", stdout(&run));
+    assert!(
+        stderr(&run).contains("the table of \"K\" is in the same file here"),
+        "{}",
+        stderr(&run)
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("relationships/K.csv")).expect("read"),
+        "mine"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_export_replaces_a_link_and_not_what_it_points_to() {
+    let (dir, repo, out) = repo_with(&[
+        &["declare-label", "K", "--key", "id"],
+        &["put-node", "K", "1"],
+    ]);
+    let target = dir.path().join("target.csv");
+    fs::write(&target, "mine").expect("write");
+    fs::create_dir_all(out.join("nodes")).expect("mkdir");
+    std::os::unix::fs::symlink(&target, out.join("nodes/K.csv")).expect("link");
+    ok(export_to(&repo, &out), "export");
+    assert_eq!(fs::read_to_string(&target).expect("read"), "mine");
+    let placed = out.join("nodes/K.csv");
+    assert!(!placed.symlink_metadata().expect("stat").is_symlink());
+    assert_eq!(fs::read_to_string(placed).expect("read"), "id\n1\n");
 }
 
 #[test]

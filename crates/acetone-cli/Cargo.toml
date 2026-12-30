@@ -66,6 +66,10 @@ unicode-width = "0.2"
 # removed on every way out. MIT/Apache-2.0, maintained; already in the tree
 # through gix and every crate's tests.
 tempfile.workspace = true
+# unicode-normalization: tells whether two table names are one file name where
+# accents may be composed or decomposed (ADR-0102); std has no normalisation.
+# MIT/Apache-2.0, from the unicode-rs project; already in the tree through gix.
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 insta.workspace = true
