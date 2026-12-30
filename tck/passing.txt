@@ -460,6 +460,7 @@ clauses/merge/Merge1 [11] Merge should be able to merge using property of bound 
 clauses/merge/Merge1 [12] Merge should be able to merge using property of freshly created node
 clauses/merge/Merge1 [13] Merge should bind a path
 clauses/merge/Merge1 [14] Merges should not be able to match on deleted nodes
+clauses/merge/Merge1 [17] Fail on merging node with null property
 clauses/merge/Merge2 [1] Merge node with label add label on create
 clauses/merge/Merge2 [2] ON CREATE on created nodes
 clauses/merge/Merge2 [3] Merge node with label add property on create
@@ -499,6 +500,7 @@ clauses/merge/Merge5 [23] Fail when merging relationship without type
 clauses/merge/Merge5 [24] Fail when merging relationship without type, no colon
 clauses/merge/Merge5 [25] Fail when merging relationship with more than one type
 clauses/merge/Merge5 [28] Fail when using variable length relationship in MERGE
+clauses/merge/Merge5 [29] Fail on merging relationship with null property
 clauses/merge/Merge6 [1] Using ON CREATE on a node
 clauses/merge/Merge6 [2] Using ON CREATE on a relationship
 clauses/merge/Merge6 [3] Updating one property with ON CREATE
@@ -667,6 +669,7 @@ clauses/set/Set1 [6] Concatenate elements onto a list property
 clauses/set/Set1 [7] Concatenate elements in reverse onto a list property
 clauses/set/Set1 [8] Ignore null when setting property
 clauses/set/Set1 [9] Failing when using undefined variable in SET
+clauses/set/Set1 [10] Failing when setting a list of maps as a property
 clauses/set/Set1 [11] Set multiple node properties
 clauses/set/Set2 [1] Setting a node property to null removes the existing property
 clauses/set/Set2 [2] Setting a node property to null removes the existing property, but not before SET
