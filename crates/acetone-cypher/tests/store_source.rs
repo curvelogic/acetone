@@ -734,20 +734,19 @@ fn a_declared_string_key_is_seekable_and_agrees_with_the_scan() {
     );
     assert_eq!(seek_rows.len(), 1, "and that is one node, not zero");
 
-    // A pin that matches nothing still declines rather than asserting
-    // absence — unchanged, and the reason `served` is meaningful above.
+    // A pin that matches nothing is served too, with nothing.
+    let absent = RtValue::String("absent".into());
     assert!(
         source
-            .nodes_by_key("Host", &[RtValue::String("absent".into())])
-            .is_none()
+            .nodes_by_key("Host", std::slice::from_ref(&absent))
+            .is_some_and(|found| found.is_empty())
     );
+    assert!(scan_rows(&source, "id", &absent).is_empty());
 }
 
-/// The hazard, in the only shape that actually produces a wrong answer.
+/// The hazard, where a lookup finds something and yet too little.
 ///
-/// A lone `Bytes`-keyed node is *not* enough: a key probe that finds
-/// nothing returns `None` and the scan answers, so an under-selecting probe
-/// degrades safely. The wrong answer needs a **collision** — two nodes
+/// Two nodes
 /// under one label whose key values are distinct when stored (`String` vs
 /// `Bytes` encodings) but equal at runtime, because the `Bytes` value's
 /// ADR-0038 carrier decays to the same hex rendering under `eq3`. A raw
@@ -792,12 +791,8 @@ fn an_undeclared_string_key_pin_would_drop_a_colliding_row() {
 /// decline a string pin, and the proof is a state where declining changes
 /// the answer.
 ///
-/// An earlier version of this test used a lone `Bytes`-keyed node and was
-/// vacuous: with the guard forced open the probe builds
-/// `NodeKey("Blob", [String("deadbeef")])`, finds nothing, leaves `served`
-/// false, and returns `None` regardless. Only a **collision** distinguishes
-/// the two — a `String`-keyed and a `Bytes`-keyed node under one label,
-/// distinct in the nodes map, equal at runtime.
+/// That state is a **collision**: a `String`-keyed and a `Bytes`-keyed node
+/// under one label, distinct in the nodes map, equal at runtime.
 ///
 /// The collision is stored under an **untyped** label — which is legal —
 /// and the declaration is supplied through the source's own schema argument,

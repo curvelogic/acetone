@@ -2586,6 +2586,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::reverse_edge_keys(&self) -> core::resu
 pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entries(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::schema::SchemaEntry>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entry_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Snapshot<'s>::secondary_labels(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<alloc::vec::Vec<alloc::string::String>, acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
 impl<'s> core::marker::Freeze for acetone_graph::repo::Snapshot<'s>
 impl<'s> !core::marker::Send for acetone_graph::repo::Snapshot<'s>
 impl<'s> !core::marker::Sync for acetone_graph::repo::Snapshot<'s>
@@ -3906,6 +3907,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::reverse_edge_keys(&self) -> core::resu
 pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entries(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::schema::SchemaEntry>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entry_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Snapshot<'s>::secondary_labels(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<alloc::vec::Vec<alloc::string::String>, acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
 impl<'s> core::marker::Freeze for acetone_graph::repo::Snapshot<'s>
 impl<'s> !core::marker::Send for acetone_graph::repo::Snapshot<'s>
 impl<'s> !core::marker::Sync for acetone_graph::repo::Snapshot<'s>

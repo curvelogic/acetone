@@ -216,7 +216,6 @@ fn leftmost(mut query: BoundQuery) -> BoundQuery {
 
 #[test]
 fn each_query_shape_seeks_and_scans_as_expected() {
-    // Lookups that miss still scan, so each shape looks up what is there.
     let chain: Vec<(i64, &str, i64)> = (0..399).map(|n| (n, "R", n + 1)).collect();
     let (_dir, repo) = graph(400, &chain);
     let snapshot = repo.workspace_snapshot().expect("snapshot");
@@ -255,6 +254,16 @@ fn each_query_shape_seeks_and_scans_as_expected() {
             2,
             0,
         ),
+        // A key that no node has is answered by the lookup.
+        ("MATCH (n:L {k: 9999}) RETURN n", 1, 0),
+        ("MATCH (n:M {i: 5, j: 1}) RETURN n", 1, 0),
+        ("MATCH (n:L) WHERE n.k IN [1, 9999, 9998] RETURN n", 3, 0),
+        (
+            "UNWIND range(1000, 1009) AS x MATCH (n:L {k: x}) RETURN n",
+            10,
+            0,
+        ),
+        ("MERGE (n:L {k: 9999}) RETURN n.k", 1, 0),
         // A list: one lookup for each item that can equal something.
         ("MATCH (n:L) WHERE n.k IN [1, 2, 3] RETURN n", 3, 0),
         ("MATCH (n:L) WHERE n.k IN $list RETURN n", 2, 0),
@@ -425,6 +434,163 @@ fn a_pattern_predicate_tests_its_properties() {
     }
 }
 
+/// `N` keyed by `key`, none of it typed, and `P` keyed by `p`.
+fn two_labels(key: &[&str]) -> Vec<SchemaEntry> {
+    [("N", key), ("P", &["p"])]
+        .map(|(name, key)| SchemaEntry::Label {
+            name: name.into(),
+            def: LabelDef::new(
+                key.iter().map(|k| (*k).to_owned()).collect(),
+                BTreeMap::new(),
+                [],
+                [],
+            )
+            .expect("label"),
+        })
+        .to_vec()
+}
+
+/// The rows of `query`, bound against `schema`.
+fn answer(query: &str, schema: &[SchemaEntry], graph: &dyn GraphSource) -> Vec<String> {
+    let parsed = parse(query).expect("parse");
+    let catalogue = catalogue_from_schema(schema.to_vec());
+    let bound = bind(query, &parsed, &catalogue, BindMode::Strict).expect("bind");
+    rows(&bound, graph).0
+}
+
+/// A lookup reads the keys of the nodes whose primary label it is, so while
+/// any node bears the label as a secondary one, only a scan can say that none
+/// has the key. `import --labels` writes such nodes.
+#[test]
+fn a_missed_key_is_not_absent_while_a_node_bears_the_label_as_a_secondary_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+    let schema = two_labels(&["k"]);
+    let mut tx = repo.begin_write().expect("begin");
+    for entry in &schema {
+        tx.put_schema(entry).expect("schema");
+    }
+    tx.put_node(
+        &NodeKey::new("P", vec![MV::Int(1)]).expect("key"),
+        &NodeRecord::new(["N".to_owned()], ints(&[("k", 7)])),
+    )
+    .expect("node");
+    tx.save().expect("save");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let store = StoreBackedSource::new(&snapshot, &schema);
+    let whole = GraphSnapshot::from_records_with_schema(
+        &snapshot.nodes().expect("nodes"),
+        &snapshot.edges().expect("edges"),
+        &schema,
+    );
+    assert!(store.nodes_by_key("N", &[Value::Int(7)]).is_none());
+    // `P` is nobody's secondary label.
+    assert!(
+        store
+            .nodes_by_key("P", &[Value::Int(2)])
+            .is_some_and(|found| found.is_empty())
+    );
+    for graph in [&store as &dyn GraphSource, &whole] {
+        assert_eq!(
+            answer("MATCH (n:N {k: 7}) RETURN n", &schema, graph).len(),
+            1
+        );
+        assert_eq!(
+            answer("MATCH (n:N {k: 8}) RETURN n", &schema, graph).len(),
+            0
+        );
+    }
+    assert!(store.take_error().is_none());
+}
+
+/// Until a merge is finished, a node may be stored under one branch's key
+/// while the schema declares the other's.
+#[test]
+fn a_missed_key_is_not_absent_during_a_merge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+    let declare = |key: &[&str]| {
+        let mut tx = repo.begin_write().expect("begin");
+        for entry in two_labels(key) {
+            tx.put_schema(&entry).expect("schema");
+        }
+        tx.commit("declare", &[], None).expect("commit")
+    };
+    let base = declare(&["k"]);
+    repo.create_branch("other", Some(&base.to_hex()))
+        .expect("branch");
+    repo.checkout_branch("other").expect("checkout");
+    declare(&["k", "j"]);
+    repo.checkout_branch("main").expect("checkout");
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(
+        &NodeKey::new("N", vec![MV::Int(1)]).expect("key"),
+        &NodeRecord::new([], ints(&[("j", 2)])),
+    )
+    .expect("node");
+    tx.commit("a node under the old key", &[], None)
+        .expect("commit");
+    repo.merge("other", "merge").expect("merge");
+
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    assert!(snapshot.merge_in_progress());
+    let schema = snapshot.schema_entries().expect("schema");
+    let store = StoreBackedSource::new(&snapshot, &schema);
+    assert!(store.has_key("N", &["k".to_owned(), "j".to_owned()]));
+    let query = "MATCH (n:N {k: 1, j: 2}) RETURN n";
+    assert_eq!(answer(query, &schema, &store).len(), 1);
+}
+
+/// A query is bound against one version's schema, and `AT` runs it on
+/// another's. Its key values are then no lookup of this version's key.
+#[test]
+fn a_key_of_another_version_is_not_looked_up_in_this_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+    let schema = two_labels(&["k"]);
+    let mut tx = repo.begin_write().expect("begin");
+    for entry in &schema {
+        tx.put_schema(entry).expect("schema");
+    }
+    // Each one's `j` is the other's key, or no key at all.
+    for (k, j) in [(1, 2), (2, 9)] {
+        tx.put_node(
+            &NodeKey::new("N", vec![MV::Int(k)]).expect("key"),
+            &NodeRecord::new([], ints(&[("j", j)])),
+        )
+        .expect("node");
+    }
+    tx.save().expect("save");
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let store = StoreBackedSource::new(&snapshot, &schema);
+    let whole = GraphSnapshot::from_records_with_schema(
+        &snapshot.nodes().expect("nodes"),
+        &snapshot.edges().expect("edges"),
+        &schema,
+    );
+    let changed = acetone_cypher::exec::write::MutableGraph::new(&whole);
+    let later = two_labels(&["j"]);
+    for graph in [&store as &dyn GraphSource, &whole, &changed] {
+        for j in [2, 9] {
+            let query = format!("MATCH (n:N {{j: {j}}}) RETURN n");
+            assert_eq!(answer(&query, &later, graph).len(), 1, "{query}");
+        }
+    }
+}
+
+/// A key value, of every kind that can equal one of another kind.
+fn key_value() -> impl Strategy<Value = MV> {
+    prop_oneof![
+        4 => (0..4i64).prop_map(MV::Int),
+        2 => (0..8i64).prop_map(|n| MV::Float(n as f64 / 2.0)),
+        1 => Just(MV::Int((1 << 53) + 1)),
+        1 => Just(MV::Float((1i64 << 53) as f64)),
+        1 => Just(MV::String("ab".into())),
+        1 => Just(MV::Bytes(vec![0xab])),
+        1 => any::<bool>().prop_map(MV::Bool),
+    ]
+}
+
 /// A node position: a label or none, then at most one property map.
 fn node_text() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -524,7 +690,73 @@ proptest! {
         prop_assert!(store.take_error().is_none());
     }
 
-    /// As above, for shapes that chance seldom makes, on small graphs with
+    /// A key lookup that finds nothing is right: a scan finds nothing either.
+    /// Over the whole version in memory, one that finds something is too.
+    #[test]
+    fn a_key_lookup_never_says_too_little(
+        nodes in proptest::collection::vec((key_value(), any::<bool>()), 0..8),
+        pins in proptest::collection::vec(key_value(), 1..6),
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+        let schema = two_labels(&["k"]);
+        let mut tx = repo.begin_write().expect("begin");
+        for entry in &schema {
+            tx.put_schema(entry).expect("schema");
+        }
+        for (p, (k, primary)) in nodes.into_iter().enumerate() {
+            let (key, record) = if primary {
+                (NodeKey::new("N", vec![k]), NodeRecord::new([], BTreeMap::new()))
+            } else {
+                let properties = BTreeMap::from([("k".to_owned(), k)]);
+                (
+                    NodeKey::new("P", vec![MV::Int(p as i64)]),
+                    NodeRecord::new(["N".to_owned()], properties),
+                )
+            };
+            tx.put_node(&key.expect("key"), &record).expect("node");
+        }
+        tx.save().expect("save");
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let store = StoreBackedSource::new(&snapshot, &schema);
+        let whole = GraphSnapshot::from_records_with_schema(
+            &snapshot.nodes().expect("nodes"),
+            &snapshot.edges().expect("edges"),
+            &schema,
+        );
+        for pin in pins {
+            let pin = match pin {
+                MV::Int(n) => Value::Int(n),
+                MV::Float(f) => Value::Float(f),
+                MV::String(s) => Value::String(s),
+                MV::Bool(b) => Value::Bool(b),
+                stored => Value::Stored(stored),
+            };
+            let matching = |found: Vec<NodeValue>| {
+                let mut ids: Vec<EntityId> = found
+                    .into_iter()
+                    .filter(|n| n.properties["k"].eq3(&pin) == Some(true))
+                    .map(|n| n.id)
+                    .collect();
+                ids.sort();
+                ids
+            };
+            let scanned = matching(whole.nodes_by_labels(&["N".to_owned()]));
+            let probe = std::slice::from_ref(&pin);
+            if let Some(found) = store.nodes_by_key("N", probe)
+                && found.is_empty()
+            {
+                prop_assert!(scanned.is_empty(), "{pin:?} in the store");
+            }
+            if let Some(found) = whole.nodes_by_key("N", probe) {
+                prop_assert_eq!(&matching(found), &scanned, "{:?} in memory", pin);
+            }
+        }
+        prop_assert!(store.take_error().is_none());
+    }
+
+    /// The first property, for shapes that chance seldom makes, on small graphs with
     /// many ways through them.
     #[test]
     fn walking_back_gives_what_walking_forward_does(

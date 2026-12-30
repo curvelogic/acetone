@@ -5029,6 +5029,16 @@ impl<'s> Snapshot<'s> {
         Ok(own.chain(others))
     }
 
+    /// Each node's secondary labels, in key order, reading no further into its
+    /// record than those labels (ADR-0115).
+    pub fn secondary_labels(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<Vec<String>, GraphError>> + '_, GraphError> {
+        Ok(self
+            .raw_nodes((Bound::Unbounded, Bound::Unbounded))?
+            .map(|item| Ok(NodeRecord::decode_secondary_labels(&item?.1)?)))
+    }
+
     /// The nodes with keys in `range`, decoded.
     fn decoded_nodes(
         &self,

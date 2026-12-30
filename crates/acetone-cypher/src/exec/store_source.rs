@@ -35,11 +35,13 @@
 //! key property's declared type (`acetone-2ck.17`) — one shared predicate,
 //! [`string_probe_is_exact`]. Until ADR-0066 made a declared type a checked
 //! constraint there was nothing for a key pin to trust, so every string key
-//! pin declined and a primary-key point lookup cost a full scan.
+//! pin declined and a primary-key point lookup cost a full scan. A lookup that
+//! finds nothing answers empty (ADR-0116), so the rule guards that too.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, OnceCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::time::Instant;
 
 use acetone_graph::GraphError;
 use acetone_graph::repo::Snapshot;
@@ -125,6 +127,11 @@ pub struct StoreBackedSource<'s> {
     /// to every re-anchored seek, +43% on the per-row point-seek path
     /// (PR #224 review finding 3).
     node_count: Cell<Option<usize>>,
+    /// Which declared labels some node bears as a secondary one, read once if
+    /// a key lookup finds nothing.
+    secondary: OnceCell<HashSet<String>>,
+    /// When the query runs out of time.
+    deadline: Option<Instant>,
 }
 
 impl<'s> StoreBackedSource<'s> {
@@ -219,7 +226,15 @@ impl<'s> StoreBackedSource<'s> {
             indexes,
             error: Cell::new(None),
             node_count: Cell::new(None),
+            secondary: OnceCell::new(),
+            deadline: None,
         }
+    }
+
+    /// Give up a long read at `deadline`, for the caller to report.
+    pub(crate) fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     /// Take the first store read error hit during a query, if any. The caller
@@ -252,6 +267,46 @@ impl<'s> StoreBackedSource<'s> {
             }
         };
         Some(candidate_cap(rows))
+    }
+
+    /// Whether no node of `label` can have a key that its probes missed.
+    ///
+    /// A probe reads the key of the nodes whose primary label is `label`. Two
+    /// kinds of node could match and not be read: one that bears `label` as a
+    /// secondary one, and, until a merge is finished, one stored under another
+    /// branch's idea of the key (ADR-0096).
+    fn a_missed_key_is_absent(&self, label: &str) -> bool {
+        if self.snapshot.merge_in_progress() {
+            return false;
+        }
+        if let Some(secondary) = self.secondary.get() {
+            return !secondary.contains(label);
+        }
+        match self.declared_secondary_labels() {
+            Ok(Some(found)) => !self.secondary.get_or_init(|| found).contains(label),
+            // Out of time: the scan reports it.
+            Ok(None) => false,
+            Err(e) => self.fail(e, false),
+        }
+    }
+
+    /// The declared labels that some node bears as a secondary one, or `None`
+    /// if the deadline passes first.
+    fn declared_secondary_labels(&self) -> Result<Option<HashSet<String>>, GraphError> {
+        const NODES_PER_CLOCK_READ: usize = 1024;
+        let mut found = HashSet::new();
+        for (at, labels) in self.snapshot.secondary_labels()?.enumerate() {
+            if at % NODES_PER_CLOCK_READ == 0 && self.deadline.is_some_and(|d| Instant::now() >= d)
+            {
+                return Ok(None);
+            }
+            for label in labels? {
+                if self.key_names.contains_key(&label) {
+                    found.insert(label);
+                }
+            }
+        }
+        Ok(Some(found))
     }
 
     /// Fetch and build one node by its stored key, recording any read error.
@@ -419,24 +474,22 @@ impl GraphSource for StoreBackedSource<'_> {
     fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {
         let tuples = self.key_probe_tuples(label, key_values)?;
         let mut out = Vec::new();
-        let mut served = false;
         for tuple in tuples {
-            let Ok(key) = acetone_model::graph_keys::NodeKey::new(label, tuple) else {
+            // What cannot be a key is the key of no node.
+            let Ok(key) = NodeKey::new(label, tuple) else {
                 continue;
             };
             match self.snapshot.get_node(&key) {
-                Ok(Some(record)) => {
-                    served = true;
-                    out.push(node_value(&key, &record, &self.key_names));
-                }
-                // A well-formed probe that finds nothing is a real answer
-                // for an exact key, but stay conservative and let the
-                // scan confirm rather than assert absence here.
+                Ok(Some(record)) => out.push(node_value(&key, &record, &self.key_names)),
                 Ok(None) => {}
                 Err(e) => return self.fail(e, None),
             }
         }
-        if served { Some(out) } else { None }
+        (!out.is_empty() || self.a_missed_key_is_absent(label)).then_some(out)
+    }
+
+    fn has_key(&self, label: &str, key: &[String]) -> bool {
+        self.key_names.get(label).is_some_and(|names| names == key)
     }
 
     fn nodes_by_index(
@@ -687,22 +740,12 @@ impl StoreBackedSource<'_> {
         // differently), and a probe set we cannot form means "cannot
         // serve" — scan — never "definitively absent".
         //
-        // Only trust the recorded key types when their arity matches the pin,
-        // so a positional type lookup is never read against a key of a
-        // different shape — a hint may have been bound against another
-        // version's catalogue (AT clauses), which the index path guards the
-        // same way (PR #206 review finding 4).
-        //
-        // Defensive, not load-bearing, and deliberately untested: a pin whose
-        // arity differs from the label's key encodes to a tuple no stored key
-        // can equal, so it finds nothing, leaves `served` false and declines
-        // whether this filter is here or not. It cannot change an answer
-        // today; it keeps the code honest if partial-key pins ever become
-        // servable.
+        // Values for a key of another shape, as a hint bound against another
+        // version's schema may carry, are not a lookup that can miss.
         let key_types = self
             .key_types
             .get(label)
-            .filter(|types| types.len() == key_values.len());
+            .filter(|types| types.len() == key_values.len())?;
         let mut per_component: Vec<Vec<ModelValue>> = Vec::with_capacity(key_values.len());
         for (component, value) in key_values.iter().enumerate() {
             let alternatives = match value {
@@ -738,10 +781,7 @@ impl StoreBackedSource<'_> {
                 // a primary-key point lookup, the most valuable seek there
                 // is, cost a full 110,200-node scan.
                 Value::String(s) => {
-                    let declared = key_types
-                        .and_then(|types| types.get(component))
-                        .copied()
-                        .flatten();
+                    let declared = key_types.get(component).copied().flatten();
                     if !string_probe_is_exact(declared) {
                         return None;
                     }
@@ -975,17 +1015,47 @@ fn probe_tuples(per_component: &[Vec<ModelValue>]) -> Option<Vec<Vec<ModelValue>
 
 #[cfg(test)]
 mod tests {
-    use super::string_probe_is_exact;
-    use acetone_model::schema::PropertyType;
+    use super::*;
+    use acetone_graph::repo::{InitOptions, Repository};
+    use acetone_model::schema::LabelDef;
+
+    /// Out of time, a missed lookup leaves the answer to the scan, which
+    /// reports the limit.
+    #[test]
+    fn a_missed_key_is_not_judged_past_the_deadline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo =
+            Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+        let schema = [SchemaEntry::Label {
+            name: "N".into(),
+            def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+        }];
+        let mut txn = repo.begin_write().expect("begin");
+        txn.put_schema(&schema[0]).expect("schema");
+        let key = NodeKey::new("N", vec![ModelValue::Int(1)]).expect("key");
+        let record = acetone_model::records::NodeRecord::new([], BTreeMap::new());
+        txn.put_node(&key, &record).expect("node");
+        txn.save().expect("save");
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let source = |deadline| StoreBackedSource::new(&snapshot, &schema).with_deadline(deadline);
+        let found = |deadline, k| {
+            source(deadline)
+                .nodes_by_key("N", &[Value::Int(k)])
+                .map(|nodes| nodes.len())
+        };
+        assert_eq!(found(None, 2), Some(0));
+        assert_eq!(found(Some(Instant::now()), 2), None);
+        assert_eq!(found(Some(Instant::now()), 1), Some(1));
+    }
 
     /// The allow-list is what separates a sound string probe from a silent
     /// wrong answer, and it is checked here **by membership** rather than by
     /// behaviour.
     ///
-    /// A string probe that misses everything returns `None` and the scan
-    /// answers, so under-selection needs a *collision* — a `String`-keyed and
-    /// a `Bytes`-keyed node under one label, equal at runtime, distinct in
-    /// the map. Write-time enforcement stops a single branch from reaching
+    /// The wrong answer needs a node the string probe cannot see: beside one
+    /// it does see, that is a *collision* — a `String`-keyed and a
+    /// `Bytes`-keyed node under one label, equal at runtime, distinct in the
+    /// map. Write-time enforcement stops a single branch from reaching
     /// that state under a declaration, but a **conflicted merge** still does:
     /// see `a_bytes_declared_key_declines_where_declining_changes_the_answer`
     /// in `tests/store_source.rs`, which builds it from three ordinary

@@ -41,7 +41,8 @@ pub struct GraphSnapshot {
     /// byte order == logical order within a type family).
     by_index: HashMap<String, std::collections::BTreeMap<Vec<u8>, Vec<usize>>>,
     /// `(label, runtime-faithful encoded key tuple)` → node indices
-    /// (KeySeek). Keyed by the concatenated per-component encoding of the
+    /// (KeySeek), under every label the node bears, primary or secondary, so
+    /// that a miss means what a scan's would. Keyed by the concatenated per-component encoding of the
     /// node's *runtime* key values — the same representation
     /// `node_satisfies` filters — so a seek and the filter agree on
     /// equality. Values are vectors: numeric cross-typing means distinct
@@ -49,6 +50,8 @@ pub struct GraphSnapshot {
     /// equality probes. Populated only when the schema names the label's
     /// key.
     by_key: HashMap<(String, Vec<u8>), Vec<usize>>,
+    /// Label → its declared key properties, in order.
+    key_names: HashMap<String, Vec<String>>,
     /// Index name → indexed property list (declared order), for
     /// validating hints bound against a different version's catalogue
     /// (PR #206 review finding 4).
@@ -171,21 +174,22 @@ impl GraphSnapshot {
         // the tuple encoding — matching what probes can compute from a
         // pattern's pinned values.
         let mut by_key: HashMap<(String, Vec<u8>), Vec<usize>> = HashMap::new();
-        for (index, (key, _)) in nodes.iter().enumerate() {
-            let Some(names) = key_names.get(key.label()) else {
-                continue;
-            };
-            let node = &node_values[index];
-            let encoded: Option<Vec<u8>> = names
-                .iter()
-                .map(|name| node.properties.get(name).and_then(encode_index_value))
-                .collect::<Option<Vec<Vec<u8>>>>()
-                .map(|parts| parts.concat());
-            if let Some(encoded) = encoded {
-                by_key
-                    .entry((key.label().to_owned(), encoded))
-                    .or_default()
-                    .push(index);
+        for (index, node) in node_values.iter().enumerate() {
+            for label in &node.labels {
+                let Some(names) = key_names.get(label) else {
+                    continue;
+                };
+                let encoded: Option<Vec<u8>> = names
+                    .iter()
+                    .map(|name| node.properties.get(name).and_then(encode_index_value))
+                    .collect::<Option<Vec<Vec<u8>>>>()
+                    .map(|parts| parts.concat());
+                if let Some(encoded) = encoded {
+                    by_key
+                        .entry((label.clone(), encoded))
+                        .or_default()
+                        .push(index);
+                }
             }
         }
 
@@ -201,6 +205,7 @@ impl GraphSnapshot {
             by_label,
             by_index,
             by_key,
+            key_names: key_names.clone(),
             index_properties,
             out_edges,
             in_edges,
@@ -528,18 +533,19 @@ impl GraphSource for GraphSnapshot {
     }
 
     fn nodes_by_key(&self, label: &str, key_values: &[Value]) -> Option<Vec<NodeValue>> {
-        // Candidate-superset semantics (PR #206 review finding 1): the
-        // shared cartesian probe generalises the equality index's dual
-        // numeric probe; a complete miss means "cannot serve" (scan),
-        // never a definitive absence.
+        // `by_key` holds the values that the filter compares, for every node
+        // that bears the label, so when every probe misses a scan would find
+        // nothing either (ADR-0116). A node it leaves out has a null, NaN or
+        // unstorable key value, which equals no pin that has probes.
+        if self.key_names.get(label)?.len() != key_values.len() {
+            return None;
+        }
         let refs: Vec<&Value> = key_values.iter().collect();
         let probes = cartesian_probes(&refs)?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        let mut hit = false;
         for probe in probes {
             if let Some(indices) = self.by_key.get(&(label.to_owned(), probe)) {
-                hit = true;
                 for &i in indices {
                     if seen.insert(i) {
                         out.push(self.nodes[i].clone());
@@ -547,7 +553,11 @@ impl GraphSource for GraphSnapshot {
                 }
             }
         }
-        if hit { Some(out) } else { None }
+        Some(out)
+    }
+
+    fn has_key(&self, label: &str, key: &[String]) -> bool {
+        self.key_names.get(label).is_some_and(|names| names == key)
     }
 
     fn nodes_by_index_range(
@@ -1554,21 +1564,33 @@ mod tests {
             found[0].properties.get("cores"),
             Some(Value::Float(f)) if *f == 4.5
         ));
-        // A miss is NEVER a definitive absence — the caller scans
-        // (PR #206 review finding 1).
+        // A miss is an answer: no such node.
         assert!(
             snapshot
                 .nodes_by_key("Host", &[Value::String("nope".into())])
+                .is_some_and(|found| found.is_empty())
+        );
+        // A key of another shape is not a miss.
+        assert!(
+            snapshot
+                .nodes_by_key("Host", &[Value::Int(1), Value::Int(2)])
                 .is_none()
         );
+        assert!(snapshot.has_key("Host", &["hostname".to_owned()]));
+        assert!(!snapshot.has_key("Host", &["name".to_owned()]));
+        assert!(!snapshot.has_key("Software", &["hostname".to_owned()]));
         // A label the schema gave no key: cannot seek, fall back.
         assert!(
             snapshot
                 .nodes_by_key("Software", &[Value::Int(1)])
                 .is_none()
         );
-        // A null key value has no encoding: scan decides.
-        assert!(snapshot.nodes_by_key("Host", &[Value::Null]).is_none());
+        // Null equals nothing.
+        assert!(
+            snapshot
+                .nodes_by_key("Host", &[Value::Null])
+                .is_some_and(|found| found.is_empty())
+        );
     }
 
     /// Cross-type key pins through full execution: hinted results must

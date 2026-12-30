@@ -58,6 +58,6 @@ apart, so a composite key or index with one property in each was not used.
 - A lookup by key does not see a node that bears the label as a secondary one
   (`acetone-ujss.11`). That was so for literals; it now reaches joins and `IN`
   as well. Cypher cannot write such a node, only the library can.
-- A lookup by key that finds nothing still scans the label, and so does any
-  lookup after the statement's first change. Merging many *new* keys is
-  therefore no faster yet (`acetone-yljb.7`, `acetone-yljb.10`).
+- A lookup by key that finds nothing still scans the label (until ADR-0116),
+  and so does any lookup after the statement's first change. Merging many
+  *new* keys is therefore no faster yet (`acetone-yljb.10`).

@@ -246,6 +246,11 @@ impl Governor {
         Ok(())
     }
 
+    /// When the wall clock runs out, for a read too long to leave unchecked.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
     /// Check the wall clock now. For steps whose cost the odometer does not
     /// see: a store read, a clause, one entity of a write being saved.
     pub(crate) fn poll_clock(&self) -> Result<(), ExecError> {

@@ -218,7 +218,7 @@ impl<'r> Session<'r> {
             BindMode::Strict
         };
         let bound = bind(cypher, parsed, &catalogue, mode)?;
-        let base = StoreBackedSource::new(snapshot, &schema);
+        let base = StoreBackedSource::new(snapshot, &schema).with_deadline(governor.deadline());
         let resolver = StoreResolver {
             repo: self.repo,
             base: &base,
