@@ -285,6 +285,7 @@ pub fn run(
 ) -> Result<ImportOutcome, GraphError> {
     // A dirty workspace would fold pre-existing staged edits into the import
     // commit, muddying provenance and no-op detection. Refuse up front.
+    repo.check_no_merge_in_progress()?;
     if repo.is_dirty()? {
         return Err(GraphError::DirtyWorkspace);
     }

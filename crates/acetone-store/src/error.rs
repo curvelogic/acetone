@@ -117,6 +117,18 @@ pub enum StoreError {
         reason: &'static str,
     },
 
+    /// [`crate::GitStore::create_with`] was given a directory that already
+    /// holds something. A new repository takes the whole directory.
+    #[error("{} is not empty", path.display())]
+    DirectoryNotEmpty {
+        /// The directory.
+        path: PathBuf,
+    },
+
+    /// A commit was given a message with no text.
+    #[error("the commit message is empty")]
+    EmptyMessage,
+
     /// A commit trailer token or value that cannot be represented in the
     /// git trailer format (spec §3.5).
     #[error("invalid commit trailer {token:?}: {reason}")]

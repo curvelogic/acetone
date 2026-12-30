@@ -189,19 +189,22 @@ deterministic topological order, with a `merge: <parent> <parent>` line on
 merge commits. Takes `--json` (each entry always carries its `parents`, and
 its `author` and `committer` as `{name, email}`).
 `--oneline` prints one `<hash> <subject>` line per commit, with no
-trailers or `merge:` lines. The hash stays in full because refspecs do not
-resolve abbreviated hashes, so each line's first field can be passed to
-`--at`, `diff` or `report`. It cannot be combined with `--json`. `blame`
+trailers or `merge:` lines. The hash stays in full, so that each line's first
+field can be passed to `--at`, `diff` or `report` and go on meaning the same
+commit: a shorter one can come to begin a second commit's hash too. It cannot be combined with `--json`. `blame`
 takes `--oneline` too.
 
-### `acetone branch [NAME [REFSPEC]] [--delete NAME]`
+### `acetone branch [NAME [REFSPEC]] [--delete NAME [--force]]`
 
 With no argument, list branches. With `NAME`, create that branch — at the
 current head commit by default, or at `REFSPEC` (a branch or tag short name,
 full ref name or commit hash, with any ancestry suffix); the new branch is not checked out.
 `--delete NAME` (`-d`) deletes a branch instead. Only the ref goes at once:
 commits that nothing else reaches can still be read by hash until `acetone gc`
-deletes them, 14 days or more after a gc first finds them unreachable. A branch that this or another worktree has checked out is refused.
+deletes them, 14 days or more after a gc first finds them unreachable. A branch
+with such commits, that is, one whose last commit no other branch or tag of the
+graph reaches, is refused unless `--force` is given. So is, always, a branch
+that this or another worktree has checked out.
 Takes `--json`.
 
 A new branch cannot be called `HEAD`, `@`, another git `*_HEAD` word or a full
@@ -230,7 +233,7 @@ tag porcelain remain git's job, at the same namespaced path (ADR-0059).
 ### `acetone checkout <BRANCH>`
 
 Switch the checked-out branch. Refused while the workspace has uncommitted
-changes, and for a branch another worktree has checked out.
+changes or a merge is in progress, and for a branch another worktree has checked out.
 
 ### `acetone discard`
 

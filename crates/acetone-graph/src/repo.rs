@@ -49,7 +49,7 @@
 
 use crate::conflicts::{NamedProperties, WrittenKeys};
 use crate::diff::{EdgeChange, GraphDiff, NodeChange};
-use crate::error::GraphError;
+use crate::error::{DirectoryContents, GraphError};
 use crate::lock::WriteLock;
 use crate::merge::{ConflictMap, ManifestMerge, MergeOutcome, merge_over};
 use crate::merge_base::{ConflictBase, History};
@@ -66,7 +66,7 @@ use acetone_store::{
     GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::ops::Bound;
 use std::path::Path;
 
@@ -213,11 +213,17 @@ impl Repository {
     /// Create a new acetone repository at `path`: a bare git repository
     /// with an empty graph in the default workspace and the checked-out
     /// ref pointing at the (unborn) default branch. No commit is created
-    /// — like Dolt, history starts with the first `commit`.
+    /// — like Dolt, history starts with the first `commit`. A directory that
+    /// holds anything is refused ([`GraphError::DirectoryNotEmpty`]).
     pub fn init(path: &Path, options: InitOptions) -> Result<Repository, GraphError> {
         let mut store_options = GitStoreOptions::default();
         store_options.object_format = options.object_format;
-        let store = GitStore::create_with(path, store_options)?;
+        let store = GitStore::create_with(path, store_options).map_err(|e| match e {
+            StoreError::DirectoryNotEmpty { .. } => GraphError::DirectoryNotEmpty {
+                found: contents_of(path),
+            },
+            other => other.into(),
+        })?;
 
         provision_empty_workspace(&store, options.chunk_params, WORKTREE_WORKSPACE_REF)?;
         let namespace = GraphRefNamespace::standalone();
@@ -1028,7 +1034,69 @@ impl Repository {
     /// read by hash, and recovered by re-creating a branch there, until a `gc`
     /// deletes them: acetone's does once its grace period (14 days by default)
     /// has passed since a run first found them unreachable (ADR-0095).
+    ///
+    /// Whether anything else reaches those commits is not asked:
+    /// [`Self::delete_merged_branch`] does.
     pub fn delete_branch(&self, name: &str) -> Result<Hash, GraphError> {
+        self.delete_branch_if(name, |_, _| Ok(()))
+    }
+
+    /// [`Self::delete_branch`], refusing a branch with a commit that no other
+    /// branch or tag of the graph reaches ([`GraphError::BranchNotMerged`]).
+    ///
+    /// A branch that points at no commit in the store has none to lose, so it
+    /// goes. Another branch or tag whose history cannot be read all the way
+    /// counts for the part that can. One that is deleted at the same moment
+    /// may still have counted.
+    pub fn delete_merged_branch(&self, name: &str) -> Result<Hash, GraphError> {
+        self.delete_branch_if(name, |full, tip| {
+            if self.is_lost_without(full, tip)? {
+                return Err(GraphError::BranchNotMerged {
+                    name: name.to_owned(),
+                    tip: *tip,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether `tip` is a commit that no branch or tag but `branch` reaches.
+    fn is_lost_without(&self, branch: &str, tip: &Hash) -> Result<bool, GraphError> {
+        if matches!(
+            self.store.read_commit(tip),
+            Ok(None) | Err(StoreError::WrongObjectKind { .. })
+        ) {
+            return Ok(false);
+        }
+        let mut refs = self.store.list_refs(self.namespace.branch_prefix())?;
+        refs.extend(self.store.list_refs(self.namespace.tag_prefix())?);
+        let mut pending: Vec<Hash> = refs
+            .into_iter()
+            .filter(|(name, _)| name != branch)
+            .filter_map(|(_, target)| self.store.peel_tag(&target).ok())
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if id == *tip {
+                return Ok(false);
+            }
+            // A tag may name a blob, and a damaged history stops somewhere.
+            if seen.insert(id)
+                && let Ok(Some(commit)) = self.store.read_commit(&id)
+            {
+                pending.extend(commit.parents);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Delete branch `name` if `check`, given its full name and its tip,
+    /// agrees.
+    fn delete_branch_if(
+        &self,
+        name: &str,
+        check: impl FnOnce(&str, &Hash) -> Result<(), GraphError>,
+    ) -> Result<Hash, GraphError> {
         let full = self.namespace.branch_ref(name);
         if self.current_branch()?.as_deref() == Some(full.as_str()) {
             return Err(GraphError::BranchCheckedOut {
@@ -1042,6 +1110,7 @@ impl Repository {
                 name: name.to_owned(),
             })?;
         self.check_branch_not_held(&full)?;
+        check(&full, &target)?;
         match self.store.delete_ref_at(&full, &target) {
             Ok(()) => Ok(target),
             Err(StoreError::CasFailed { .. }) => Err(GraphError::BranchConflict {
@@ -1200,6 +1269,10 @@ impl Repository {
         between: impl FnOnce() -> Result<(), GraphError>,
     ) -> Result<(), GraphError> {
         let _lock = WriteLock::acquire(self.store.git_dir())?;
+        self.check_no_merge_in_progress()?;
+        // What a completed merge left behind must not pass for a merge into
+        // the other branch.
+        self.delete_merge_head()?;
         let full = self.namespace.branch_ref(name);
         let target = self.store.read_ref(&full)?;
         // Two worktrees on one branch overwrite each other's commits
@@ -1298,6 +1371,24 @@ impl Repository {
         let (_, start) = self.workspace_state()?;
         let tip = self.head_commit()?;
         Ok(start == Some(WorkspaceStart::Commit(*commit)) && tip != Some(*commit))
+    }
+
+    /// Refuse to start what a merge in progress would be lost to or mixed
+    /// with. Its workspace need not differ from the checked-out commit's: every
+    /// conflict may have been settled for `ours`. A `MERGE_HEAD` that is in the
+    /// branch's history already is left over from a merge that was completed,
+    /// and refuses nothing, as in [`Transaction::commit`].
+    pub(crate) fn check_no_merge_in_progress(&self) -> Result<(), GraphError> {
+        if self.workspace_manifest()?.conflicts.is_some() {
+            return Err(GraphError::MergeInProgress);
+        }
+        let Some(theirs) = self.merge_head()? else {
+            return Ok(());
+        };
+        match self.head_commit()? {
+            Some(head) if self.is_ancestor(&theirs, &head)? => Ok(()),
+            _ => Err(GraphError::MergeInProgress),
+        }
     }
 
     /// Refuse an operation that rewrites the graph and commits, unless a commit
@@ -1616,6 +1707,7 @@ impl Repository {
         // detached workspace also differs from its checked-out commit
         // (acetone-060).
         let branch = self.current_branch()?.ok_or(GraphError::NoCurrentBranch)?;
+        self.check_no_merge_in_progress()?;
         if self.is_dirty()? && !self.is_merge_interrupted(theirs)? {
             return Err(GraphError::DirtyWorkspace);
         }
@@ -2342,6 +2434,11 @@ impl Repository {
     /// ([`GitStore::peel_tag`]) to the commit underneath, so annotated tags
     /// address their target commit just as lightweight tags do.
     ///
+    /// Four or more hex digits that name no tag or branch are a short hash:
+    /// the one commit whose hash they begin (ADR-0119). If they begin several,
+    /// that is [`GraphError::AmbiguousHash`]. A tag or branch added later can
+    /// take the name, so what is kept should be the full hash.
+    ///
     /// A refspec that names nothing (no such ref, not a valid ref name, a
     /// hash of nothing or of a non-commit object) is
     /// [`GraphError::UnresolvedRefspec`]; genuine store damage — including a
@@ -2456,7 +2553,17 @@ impl Repository {
                 });
             }
             (Some(hash), None) | (None, Some(hash)) => hash,
-            (None, None) => return Err(unresolved()),
+            (None, None) => {
+                let mut commits = self.store.commits_with_prefix(refspec)?;
+                return match commits.len() {
+                    0 => Err(unresolved()),
+                    1 => Ok(commits.remove(0)),
+                    _ => Err(GraphError::AmbiguousHash {
+                        prefix: refspec.to_owned(),
+                        commits,
+                    }),
+                };
+            }
         };
         Ok(self.store.peel_tag(&hash)?)
     }
@@ -3575,6 +3682,17 @@ fn choose_head_branch(
                 }
             ),
         }),
+    }
+}
+
+/// What the directory at `path`, which is not empty, holds.
+fn contents_of(path: &Path) -> DirectoryContents {
+    match GitStore::open(path) {
+        Ok(store) if matches!(crate::fsck::holds_no_graph(&store), Ok(true)) => {
+            DirectoryContents::GitRepository
+        }
+        Ok(_) => DirectoryContents::AcetoneRepository,
+        Err(_) => DirectoryContents::Files,
     }
 }
 
@@ -5432,7 +5550,7 @@ mod tests {
     /// main and resolved to theirs: a merge in progress with no conflicts
     /// map and a workspace that differs from the branch tip. Returns
     /// (repo dir guard, repo, main tip, theirs).
-    fn resolved_merge() -> (tempfile::TempDir, Repository, Hash, Hash) {
+    fn conflicted_merge() -> (tempfile::TempDir, Repository, Hash, Hash) {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo =
             Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
@@ -5459,10 +5577,58 @@ mod tests {
             repo.merge("other", "m").expect("merge"),
             crate::merge::MergeOutcome::Conflicts(_)
         ));
+        (dir, repo, ours, theirs)
+    }
+
+    /// [`conflicted_merge`], resolved for `other` and not committed.
+    fn resolved_merge() -> (tempfile::TempDir, Repository, Hash, Hash) {
+        let (dir, repo, ours, theirs) = conflicted_merge();
         repo.resolve_all(ResolveSide::Theirs).expect("resolve");
         assert!(repo.workspace_manifest().expect("ws").conflicts.is_none());
         assert!(repo.is_dirty().expect("dirty"));
         (dir, repo, ours, theirs)
+    }
+
+    /// acetone-rrbj.7: what a merge in progress stands in the way of says so.
+    /// A merge settled for `ours` leaves the workspace as the branch has it,
+    /// so it does not look like uncommitted changes.
+    #[test]
+    fn nothing_starts_over_a_merge_in_progress() {
+        for side in [ResolveSide::Theirs, ResolveSide::Ours] {
+            let (_dir, repo, ours, theirs) = conflicted_merge();
+            repo.create_branch("third", None).expect("branch");
+            let refuses = |when: &str| {
+                for (what, result) in [
+                    ("merge", repo.merge("third", "m").map(|_| ())),
+                    ("merge again", repo.merge("other", "m").map(|_| ())),
+                    ("checkout", repo.checkout_branch("third")),
+                    ("checkout main", repo.checkout_branch("main")),
+                    ("checkout nowhere", repo.checkout_branch("nowhere")),
+                ] {
+                    assert!(
+                        matches!(result, Err(GraphError::MergeInProgress)),
+                        "{what}, {when}: {result:?}"
+                    );
+                }
+                assert_eq!(repo.merge_head().expect("merge head"), Some(theirs));
+            };
+            refuses("in conflict");
+            repo.resolve_all(side).expect("resolve");
+            refuses("resolved");
+            let tx = repo.begin_write().expect("begin");
+            let merged = tx.commit("merged", &[], None).expect("commit");
+            let commit = repo.store.read_commit(&merged).expect("read");
+            assert_eq!(commit.expect("a commit").parents, [ours, theirs]);
+
+            // A merge head left behind by a completed merge is no merge.
+            repo.store
+                .write_ref(repo.namespace.merge_head_ref(), None, &theirs)
+                .expect("stale");
+            repo.checkout_branch("third").expect("checkout");
+            assert_eq!(repo.merge_head().expect("merge head"), None);
+            repo.checkout_branch("main").expect("back");
+            repo.merge("third", "m").expect("merge");
+        }
     }
 
     /// `main` and `other` at a common base, with a node of its own on each

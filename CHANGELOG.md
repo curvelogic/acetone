@@ -414,6 +414,31 @@ fine.)
   exits 1 at the end if a statement failed. **What to do:** test for not 0, or
   for the new code, where a script tests for 1.
 
+- **Breaking: `branch --delete` keeps commits that nothing else reaches**
+  (ADR-0119, acetone-rrbj.7). It refuses a branch if no other branch or tag
+  reaches its last commit. **What to do:** add `--force` to delete it anyway.
+  The daemon's `branch` verb and the library's `delete_branch` have not changed;
+  the library's new `delete_merged_branch` makes the check.
+
+- **A merge in progress is no longer mistaken for a clean workspace**
+  (ADR-0119, acetone-rrbj.7). With every conflict settled by `resolve
+  --all-ours`, `checkout`, `merge` and `import` went ahead: another `merge`
+  dropped the one in progress, an import's commit became its merge commit, and
+  after a `checkout` the next commit on that branch did. All three now refuse until the merge is committed or aborted.
+  During any merge they say so, where they said to commit first, and the daemon
+  answers `merge-in-progress` instead of `dirty-workspace`.
+
+- **A commit's hash can be shortened** (ADR-0119, acetone-rrbj.7) wherever a
+  commit is asked for, to four or more digits that begin no other commit's. A
+  branch or tag of that name comes first, so scripts should keep full hashes.
+
+- **Clearer refusals** (acetone-rrbj.7). An empty commit message is called
+  empty, not corrupt. `init` in a directory that is not empty says what is
+  there, and names `--co-tenant` for a git repository. `fsck` with a `--graph`
+  that a standalone repository does not have is refused; it used to check the
+  repository and say "clean". Library: `GraphError::DirectoryNotEmpty` and
+  `StoreError::EmptyMessage`.
+
 - **The commands that write take `--json`** (ADR-0118, acetone-rrbj.7):
   `commit`, `checkout`, `discard`, `merge`, `resolve`, `reindex`, `fsck`, `gc`,
   `migrate`, `rekey`, `rename-rel-type`, and the `declare-` and `put-` commands.
