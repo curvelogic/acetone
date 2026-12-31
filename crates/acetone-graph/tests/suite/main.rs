@@ -55,6 +55,7 @@ mod referential_integrity;
 mod rel_type_required;
 mod repository;
 mod rewrite_guards;
+mod secondary_labels;
 mod shared_branch;
 mod sizes;
 mod surrogate_import;

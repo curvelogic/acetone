@@ -13,17 +13,18 @@
 //! different format era — can read the version *first* and stop. That
 //! outer shape is stable across format bumps; everything inside `body`
 //! belongs to the version. In versions 1 and 2 `body` is a canonical text-keyed
-//! map with the same fields:
+//! map with the same fields, but for the last, which only version 2 has:
 //!
-//! | field          | contents                                        |
-//! |----------------|-------------------------------------------------|
-//! | `nodes`        | map root `[hash bytes, height]`                 |
-//! | `schema`       | map root                                        |
-//! | `indexes`      | map: index name → map root (`idx/<name>`)       |
-//! | `conflicts`    | map root, **present only mid-merge** (spec §6)  |
-//! | `edges_fwd`    | map root                                        |
-//! | `edges_rev`    | map root                                        |
-//! | `chunk_params` | `[min_bytes, mask_bits, max_bytes]`             |
+//! | field              | contents                                            |
+//! |--------------------|-----------------------------------------------------|
+//! | `nodes`            | map root `[hash bytes, height]`                     |
+//! | `schema`           | map root                                            |
+//! | `indexes`          | map: index name → map root (`idx/<name>`)           |
+//! | `conflicts`        | map root, **present only mid-merge** (spec §6)      |
+//! | `edges_fwd`        | map root                                            |
+//! | `edges_rev`        | map root                                            |
+//! | `chunk_params`     | `[min_bytes, mask_bits, max_bytes]`                 |
+//! | `secondary_labels` | map root, **left out when the map is empty**        |
 //!
 //! (Table rows in canonical key order as encoded.) Chunk hashes are
 //! opaque byte strings ([`Hash::as_bytes`]); their width follows the
@@ -44,7 +45,7 @@
 //! read before the body, [`Manifest::decode`] *dispatches* on it rather
 //! than demanding the current version: [`Manifest::DECODERS`] holds one
 //! retained body reader per format acetone has ever shipped. New writes
-//! always emit `FORMAT_VERSION`; older commits are read through their era's
+//! emit `FORMAT_VERSION`; older commits are read through their era's
 //! decoder; nothing is rewritten, so a single repository may hold commits
 //! at several versions side by side. A version with no retained decoder — a
 //! repository from a *newer* build — is rejected, not guessed at.
@@ -60,9 +61,9 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// The current storage format version (spec §10), which every new manifest
-/// has. Any change to key encoding, value encoding, chunking parameters, map
-/// layouts or the manifest schema increments it, but for a new optional field
-/// (module docs).
+/// has (but see [`Manifest::encode`]). Any change to key encoding, value
+/// encoding, chunking parameters, map layouts or the manifest schema increments
+/// it, but for a new optional field (module docs).
 pub const FORMAT_VERSION: u32 = 2;
 
 /// A retained body decoder for one format version: reads `body` from a
@@ -134,6 +135,30 @@ impl MapRoot {
     }
 }
 
+/// The map of which nodes bear a label as a secondary one
+/// ([`LabelEntry`](crate::graph_keys::LabelEntry), ADR-0139). It is derived from
+/// `nodes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelMap {
+    /// The manifest has format version 1, which has no such map. Only the
+    /// records of the nodes say which labels they bear.
+    Unrecorded,
+    /// No node bears a secondary label.
+    Empty,
+    /// The root of the map, which has at least one entry.
+    Stored(MapRoot),
+}
+
+impl LabelMap {
+    /// The root, where there is a stored map.
+    pub fn root(&self) -> Option<&MapRoot> {
+        match self {
+            LabelMap::Stored(root) => Some(root),
+            LabelMap::Unrecorded | LabelMap::Empty => None,
+        }
+    }
+}
+
 /// One graph version: the roots of its maps plus format metadata
 /// (spec §3.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,28 +178,55 @@ pub struct Manifest {
     /// Root of the `conflicts` map — present only in a merge-in-progress
     /// workspace (spec §6).
     pub conflicts: Option<MapRoot>,
+    /// Which nodes bear a label as a secondary one.
+    pub secondary_labels: LabelMap,
 }
 
 impl Manifest {
     /// Encode as canonical CBOR. Deterministic: a pure function of the
     /// fields, so identical manifests yield identical bytes and hence
     /// identical chunk hashes.
+    ///
+    /// The version is `FORMAT_VERSION`, unless the secondary labels are
+    /// [`LabelMap::Unrecorded`]: version 2 has no way to say that, so such a
+    /// manifest is written as it was read, in version 1. Whatever makes a new
+    /// graph version records them first.
     pub fn encode(&self) -> Vec<u8> {
+        let version = match self.secondary_labels {
+            LabelMap::Unrecorded => 1,
+            LabelMap::Empty | LabelMap::Stored(_) => FORMAT_VERSION,
+        };
         let mut out = Vec::new();
         write_head(&mut out, MAJOR_ARRAY, 2);
-        write_head(&mut out, MAJOR_UNSIGNED, u64::from(FORMAT_VERSION));
+        write_head(&mut out, MAJOR_UNSIGNED, u64::from(version));
         self.write_body(&mut out);
         out
     }
 
-    /// Write the version-`FORMAT_VERSION` body map: everything inside the
+    /// Whether two manifests are of the same graph. They are if they are equal,
+    /// and also if they differ only in that one, of format version 1, does not
+    /// record the secondary labels: the other's come from the same nodes.
+    pub fn is_same_graph(&self, other: &Manifest) -> bool {
+        let unrecorded = |m: &Manifest| m.secondary_labels == LabelMap::Unrecorded;
+        if unrecorded(self) == unrecorded(other) {
+            return self == other;
+        }
+        let without = |m: &Manifest| Manifest {
+            secondary_labels: LabelMap::Unrecorded,
+            ..m.clone()
+        };
+        without(self) == without(other)
+    }
+
+    /// Write the body map: everything inside the
     /// outer `[format_version, body]` envelope.
     fn write_body(&self, out: &mut Vec<u8>) {
-        let fields = 6 + u64::from(self.conflicts.is_some());
+        let labels = self.secondary_labels.root();
+        let fields = 6 + u64::from(self.conflicts.is_some()) + u64::from(labels.is_some());
         write_head(out, MAJOR_MAP, fields);
         // Canonical key order (verified against canonical_str_cmp in
         // tests): nodes, schema, indexes, conflicts?, edges_fwd,
-        // edges_rev, chunk_params.
+        // edges_rev, chunk_params, secondary_labels?.
         write_text(out, "nodes");
         write_map_root(out, &self.nodes);
         write_text(out, "schema");
@@ -212,6 +264,10 @@ impl Manifest {
             MAJOR_UNSIGNED,
             u64::from(self.chunk_params.max_bytes()),
         );
+        if let Some(labels) = labels {
+            write_text(out, "secondary_labels");
+            write_map_root(out, labels);
+        }
     }
 
     /// Decode, strictly: exactly the bytes [`Self::encode`] produces.
@@ -220,9 +276,9 @@ impl Manifest {
     /// stable `[format_version, body]`, so decode reads the version *first*
     /// and dispatches to the retained decoder for that version, so a
     /// repository may hold commits at several versions side by side and old
-    /// commits stay readable with no history rewrite. The result does not say
-    /// which version it was: two manifests that decode equal are the same
-    /// graph, though their bytes and hashes differ. A version with no
+    /// commits stay readable with no history rewrite. Bytes and hashes of the same
+    /// graph differ between versions, and [`Self::is_same_graph`] compares them.
+    /// A version with no
     /// retained decoder (a repository written by a *newer* build) is rejected with
     /// [`ManifestDecodeError::UnsupportedVersion`] rather than misread.
     pub fn decode(bytes: &[u8]) -> Result<Self, ManifestDecodeError> {
@@ -273,25 +329,33 @@ impl Manifest {
                 "manifest body must have six fields (seven mid-merge)",
             ));
         }
-        Self::read_fields(reader, fields).map_err(|error| match error {
-            // No later acetone adds one here, so a newer build is no help.
-            ManifestDecodeError::UnknownField(_) => {
-                ManifestDecodeError::Shape("a field that version 1 does not have")
-            }
+        // No later acetone adds one here, so a newer build is no help.
+        const NOT_IN_VERSION_1: ManifestDecodeError =
+            ManifestDecodeError::Shape("a field that version 1 does not have");
+        let manifest = Self::read_fields(reader, fields).map_err(|error| match error {
+            ManifestDecodeError::UnknownField(_) => NOT_IN_VERSION_1,
             error => error,
+        })?;
+        if manifest.secondary_labels != LabelMap::Empty {
+            return Err(NOT_IN_VERSION_1);
+        }
+        Ok(Manifest {
+            secondary_labels: LabelMap::Unrecorded,
+            ..manifest
         })
     }
 
-    /// Decode a version-2 body: version 1's, to which a later acetone may have
-    /// added fields. This one knows of none.
+    /// Decode a version-2 body: version 1's fields and `secondary_labels`, to
+    /// which a later acetone may have added others.
     fn decode_v2_body(reader: &mut Reader) -> Result<Self, ManifestDecodeError> {
         let fields = reader.read_head(MAJOR_MAP)?;
         Self::read_fields(reader, fields)
     }
 
-    /// Read the fields that versions 1 and 2 share, of a body that has `fields`
-    /// of them, and the end of the input. Strict and total: exactly the bytes
-    /// [`Self::write_body`] produces.
+    /// Read the fields of version 2, of a body that has `fields` of them, and
+    /// the end of the input. Strict and total: exactly the bytes
+    /// [`Self::write_body`] produces. That a stored map of secondary labels is
+    /// not empty cannot be told from its root, so `fsck` checks it.
     fn read_fields(reader: &mut Reader, fields: u64) -> Result<Self, ManifestDecodeError> {
         expect_field(reader, "nodes")?;
         let nodes = read_map_root(reader)?;
@@ -346,7 +410,13 @@ impl Manifest {
         let max_bytes = read_u32(reader)?;
         let chunk_params = ChunkParams::new(min_bytes, mask_bits, max_bytes)
             .map_err(|e| ManifestDecodeError::InvalidParams(e.to_string()))?;
-        let known = 6 + u64::from(conflicts.is_some());
+        let mut known = 6 + u64::from(conflicts.is_some());
+        let mut secondary_labels = LabelMap::Empty;
+        if fields > known {
+            expect_field(reader, "secondary_labels")?;
+            secondary_labels = LabelMap::Stored(read_map_root(reader)?);
+            known += 1;
+        }
         if fields > known {
             check_field(&reader.read_text()?, "")?;
         }
@@ -364,6 +434,7 @@ impl Manifest {
             edges_rev,
             indexes,
             conflicts,
+            secondary_labels,
         })
     }
 }
@@ -402,7 +473,7 @@ fn expect_field(reader: &mut Reader, name: &'static str) -> Result<(), ManifestD
 }
 
 /// The fields of a manifest body, in canonical order.
-const BODY_FIELDS: [&str; 7] = [
+const BODY_FIELDS: [&str; 8] = [
     "nodes",
     "schema",
     "indexes",
@@ -410,6 +481,7 @@ const BODY_FIELDS: [&str; 7] = [
     "edges_fwd",
     "edges_rev",
     "chunk_params",
+    "secondary_labels",
 ];
 
 /// Check that a field is the one that comes next, and if it is not, whether it
@@ -480,7 +552,20 @@ mod tests {
                 hash: hash(7),
                 height: 1,
             }),
+            secondary_labels: LabelMap::Empty,
         }
+    }
+
+    /// `m` as each version can have it.
+    fn with_labels(m: Manifest) -> [Manifest; 3] {
+        let stored = LabelMap::Stored(MapRoot {
+            hash: hash(8),
+            height: 2,
+        });
+        [LabelMap::Unrecorded, LabelMap::Empty, stored].map(|secondary_labels| Manifest {
+            secondary_labels,
+            ..m.clone()
+        })
     }
 
     #[test]
@@ -494,11 +579,27 @@ mod tests {
     #[test]
     fn round_trips_with_and_without_conflicts() {
         for conflicts in [false, true] {
-            let m = manifest(conflicts);
-            let bytes = m.encode();
-            let back = Manifest::decode(&bytes).expect("decode");
-            assert_eq!(back, m);
-            assert_eq!(back.encode(), bytes, "re-encode is byte-identical");
+            for m in with_labels(manifest(conflicts)) {
+                let bytes = m.encode();
+                let back = Manifest::decode(&bytes).expect("decode");
+                assert_eq!(back, m);
+                assert_eq!(back.encode(), bytes, "re-encode is byte-identical");
+            }
+        }
+    }
+
+    /// Version 1 says nothing of the secondary labels, so it is the same graph
+    /// as either; two that do say must agree.
+    #[test]
+    fn unrecorded_labels_do_not_make_another_graph() {
+        let all = with_labels(manifest(true));
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(a.is_same_graph(b), i == j || i == 0 || j == 0, "{i} {j}");
+                let mut other = b.clone();
+                other.nodes.height += 1;
+                assert!(!a.is_same_graph(&other));
+            }
         }
     }
 
@@ -521,7 +622,7 @@ mod tests {
 
     #[test]
     fn decode_rejects_corrupted_fields() {
-        let m = manifest(false);
+        let [_, _, m] = with_labels(manifest(false));
         let good = m.encode();
         // Truncations at every prefix length must error, never panic.
         for len in 0..good.len() {
@@ -567,8 +668,8 @@ mod tests {
         assert_eq!(MapRoot::from_root(&root), m.nodes);
     }
 
-    /// The version-1 bytes of a manifest: versions 1 and 2 have the same
-    /// fields, so only the version differs.
+    /// The version-1 bytes of a manifest with no secondary labels: only the
+    /// version differs.
     fn as_v1(m: &Manifest) -> Vec<u8> {
         let mut bytes = m.encode();
         assert_eq!(bytes[..2], [0x82, 2]);
@@ -602,8 +703,10 @@ mod tests {
         for conflicts in [false, true] {
             let m = manifest(conflicts);
             let old = as_v1(&m);
-            assert_eq!(Manifest::decode(&old).expect("version 1"), m);
-            assert_ne!(old, m.encode(), "what is written is version 2");
+            let read = Manifest::decode(&old).expect("version 1");
+            assert_eq!(read.secondary_labels, LabelMap::Unrecorded);
+            assert!(read.is_same_graph(&m));
+            assert_eq!(read.encode(), old, "it is copied as it is");
             for len in 0..old.len() {
                 assert!(Manifest::decode(&old[..len]).is_err());
             }
@@ -629,6 +732,16 @@ mod tests {
                 assert!(matches!(error, ManifestDecodeError::Shape(_)), "{error}");
             }
         }
+    }
+
+    #[test]
+    fn version_1_has_no_secondary_labels() {
+        let [_, _, m] = with_labels(manifest(false));
+        let error = Manifest::decode(&as_v1(&m)).unwrap_err();
+        assert!(matches!(error, ManifestDecodeError::Shape(_)), "{error}");
+        // And a later field after them is still named.
+        let error = Manifest::decode(&with_field(&m, 2, "", "x".repeat(20).as_str())).unwrap_err();
+        assert_eq!(error, ManifestDecodeError::UnknownField("x".repeat(20)));
     }
 
     #[test]

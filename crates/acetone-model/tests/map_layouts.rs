@@ -4,11 +4,11 @@
 //! hostile bytes (Load-Bearing Invariants 2 and 3).
 
 use acetone_model::graph_keys::{
-    EdgeKey, IndexEntry, NodeKey, edge_endpoint_prefix, edge_endpoint_type_prefix,
-    index_value_prefix, node_label_prefix, prefix_successor,
+    EdgeKey, IndexEntry, LabelEntry, NodeKey, edge_endpoint_prefix, edge_endpoint_type_prefix,
+    index_value_prefix, label_entry_prefix, node_label_prefix, prefix_successor,
 };
 use acetone_model::keys::key_cmp;
-use acetone_model::manifest::{FORMAT_VERSION, Manifest, ManifestDecodeError, MapRoot};
+use acetone_model::manifest::{FORMAT_VERSION, LabelMap, Manifest, ManifestDecodeError, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{
     IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry, schema_kind_prefix,
@@ -189,6 +189,11 @@ fn manifest() -> impl Strategy<Value = Manifest> {
         map_root(),
         proptest::collection::btree_map(name(), map_root(), 0..4),
         proptest::option::of(map_root()),
+        prop_oneof![
+            Just(LabelMap::Unrecorded),
+            Just(LabelMap::Empty),
+            map_root().prop_map(LabelMap::Stored),
+        ],
         proptest::sample::select(vec![
             (256u32, 8u32, 4096u32),
             (1024, 12, 65536),
@@ -196,7 +201,16 @@ fn manifest() -> impl Strategy<Value = Manifest> {
         ]),
     )
         .prop_map(
-            |(schema, nodes, edges_fwd, edges_rev, indexes, conflicts, (min, mask, max))| {
+            |(
+                schema,
+                nodes,
+                edges_fwd,
+                edges_rev,
+                indexes,
+                conflicts,
+                secondary_labels,
+                (min, mask, max),
+            )| {
                 Manifest {
                     chunk_params: ChunkParams::new(min, mask, max).expect("valid params"),
                     schema,
@@ -205,6 +219,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                     edges_rev,
                     indexes,
                     conflicts,
+                    secondary_labels,
                 }
             },
         )
@@ -346,6 +361,30 @@ proptest! {
         prop_assert!(bytes.starts_with(&probe));
     }
 
+    /// Secondary-label entries: round trip, and the label's prefix is followed
+    /// by the node's own key, so entries of one label are in node order and no
+    /// other label's come between them.
+    #[test]
+    fn label_entry_round_trip_and_order(
+        label in ".{0,20}",
+        other in ".{0,20}",
+        a in node_key(),
+        b in node_key(),
+    ) {
+        let entry = LabelEntry::new(label.clone(), a.clone());
+        let bytes = entry.encode().expect("encodable");
+        let node = a.encode().expect("encodable");
+        prop_assert_eq!(LabelEntry::decode(&bytes).expect("decodable"), entry);
+        prop_assert_eq!(&bytes, &[label_entry_prefix(&label), node.clone()].concat());
+        let beside = LabelEntry::new(label.clone(), b.clone()).encode().expect("encodable");
+        prop_assert_eq!(bytes.cmp(&beside), node.cmp(&b.encode().expect("encodable")));
+        let elsewhere = LabelEntry::new(other.clone(), b).encode().expect("encodable");
+        prop_assert_eq!(
+            elsewhere.starts_with(&label_entry_prefix(&label)),
+            label == other
+        );
+    }
+
     /// Node records: round trip and byte-identical re-encoding.
     #[test]
     fn node_record_round_trip(rec in node_record()) {
@@ -411,6 +450,7 @@ proptest! {
         let _ = EdgeKey::decode_fwd(&bytes);
         let _ = EdgeKey::decode_rev(&bytes);
         let _ = IndexEntry::decode(&bytes);
+        let _ = LabelEntry::decode(&bytes);
         let _ = NodeRecord::decode(&bytes);
         let _ = EdgeRecord::decode(&bytes);
         let _ = SchemaEntry::decode(&bytes, &bytes);

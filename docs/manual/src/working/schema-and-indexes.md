@@ -522,7 +522,8 @@ $ acetone query 'MATCH ()-[r]->() WHERE type(r) = "ON_RACK" DELETE r'
 All of a node's properties together, with its secondary labels, may take up to
 8 MiB as stored. So may the properties of a relationship. A key may take up to
 1 MiB: a relationship's holds the keys of both its nodes, and an index entry
-holds the indexed values and the node's key. A write that goes over is refused,
+holds the indexed values and the node's key. A secondary label and the key of
+the node that bears it come under that limit together too. A write that goes over is refused,
 and the error names the largest property:
 
 ```text
@@ -645,8 +646,8 @@ $ acetone query 'MATCH (h:Host {region: "eu-west", os: "linux"}) RETURN h.name O
 Indexes are **derived data**: built from the nodes map at declaration time,
 maintained transactionally with every write thereafter, and — by another
 load-bearing invariant — exactly reproducible from their sources.
-`acetone reindex` rebuilds every declared index, and the reverse edge map,
-which is derived in the same way. It must produce byte-identical results; it
+`acetone reindex` rebuilds every declared index, and the reverse edge map and
+the map of secondary labels, which are derived in the same way. It must produce byte-identical results; it
 is a no-op on a healthy repository and
 [the repair](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map) when
 `fsck` reports that one is wrong:

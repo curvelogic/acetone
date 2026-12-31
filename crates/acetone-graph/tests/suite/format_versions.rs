@@ -6,21 +6,44 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::common::{
-    assert_sound, commit_node, diverge, edge, git, manifest_at, node, temp_repo, v_record, w_record,
+    assert_sound, commit_node, diverge, edge, git, labelled_record, manifest_at, map_chunks, node,
+    temp_repo, w_record,
 };
 use acetone_graph::merge::MergeOutcome;
+use acetone_graph::migrate::FormatTransform;
 use acetone_graph::repo::{Repository, ResolveSide, WORKTREE_WORKSPACE_REF};
 use acetone_graph::{GraphError, Rechunk, rewrite_history};
-use acetone_model::manifest::Manifest;
+use acetone_model::Value;
+use acetone_model::manifest::{LabelMap, Manifest};
+use acetone_model::records::NodeRecord;
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use acetone_prolly::reachable_chunks;
-use acetone_store::{ChunkStore, CommitStore, Hash, RefStore, RewriteCommit, WorkspaceStart};
+use acetone_store::{
+    ChunkStore, CommitStore, GitStore, Hash, RefStore, RewriteCommit, WorkspaceStart,
+};
 use proptest::prelude::*;
+
+/// A node record whose property `v` is `v`. An odd one bears a second label.
+fn v_of(v: i64) -> NodeRecord {
+    let second: &[&str] = if v % 2 == 1 { &["Odd"] } else { &[] };
+    labelled_record(second, &[("v", Value::Int(v))])
+}
 
 /// The format version of the manifest `bytes` hold.
 fn version_of(bytes: &[u8]) -> u8 {
     assert_eq!(bytes[0], 0x82, "a manifest is an array of two");
     bytes[1]
+}
+
+/// `manifest` as 0.7.0 wrote it: without the map of secondary labels.
+fn in_version_1(manifest: Manifest) -> Vec<u8> {
+    let secondary_labels = LabelMap::Unrecorded;
+    let bytes = Manifest {
+        secondary_labels,
+        ..manifest
+    }
+    .encode();
+    assert_eq!(version_of(&bytes), 1);
+    bytes
 }
 
 fn commit_version(repo: &Repository, id: &Hash) -> u8 {
@@ -42,24 +65,16 @@ fn store_as_version_1(
     let mut new_ids: HashMap<Hash, Hash> = HashMap::new();
     for (i, entry) in order.iter().enumerate() {
         let commit = store.read_commit(&entry.id).expect("read").expect("commit");
-        let mut bytes = commit.manifest.to_vec();
-        assert_eq!(version_of(&bytes), 2, "what acetone writes");
-        if old(i) {
-            bytes[1] = 1;
-        }
-        let manifest = Manifest::decode(&bytes).expect("manifest");
-        let mut anchors = BTreeSet::new();
-        let maps = [
-            manifest.schema,
-            manifest.nodes,
-            manifest.edges_fwd,
-            manifest.edges_rev,
-        ];
-        for map in maps.iter().chain(manifest.indexes.values()) {
-            let root = map.to_root(manifest.chunk_params).expect("root");
-            anchors.extend(reachable_chunks(store, &root).expect("chunks"));
-        }
-        let anchors: Vec<Hash> = anchors.into_iter().collect();
+        assert_eq!(version_of(&commit.manifest), 2, "what acetone writes");
+        let mut manifest = Manifest::decode(&commit.manifest).expect("manifest");
+        let bytes = if old(i) {
+            let bytes = in_version_1(manifest);
+            manifest = Manifest::decode(&bytes).expect("manifest");
+            bytes
+        } else {
+            commit.manifest.to_vec()
+        };
+        let anchors: Vec<Hash> = map_chunks(repo, &manifest).into_iter().collect();
         let parents: Vec<Hash> = commit.parents.iter().map(|p| new_ids[p]).collect();
         let summary = "A graph.\n";
         let mut spec = RewriteCommit::new(
@@ -128,7 +143,7 @@ fn graph() -> (tempfile::TempDir, Repository) {
         tx.put_schema(&entry).expect("declare");
     }
     for id in 0..4 {
-        tx.put_node(&node(id), &v_record(0)).expect("put");
+        tx.put_node(&node(id), &v_of(0)).expect("put");
     }
     tx.put_edge(&edge(0, 1), &w_record(0)).expect("put");
     tx.commit("base", &[], None).expect("commit");
@@ -168,7 +183,7 @@ fn a_save_that_changes_nothing_writes_nothing() {
     store_as_version_1(&repo, |_| true);
     let before = workspace_ref(&repo);
     let mut tx = repo.begin_write().expect("begin");
-    tx.put_node(&node(0), &v_record(0)).expect("put");
+    tx.put_node(&node(0), &v_of(0)).expect("put");
     tx.save().expect("save");
     assert_eq!(workspace_ref(&repo), before);
     assert_eq!(workspace_version(&repo), 1);
@@ -198,7 +213,7 @@ fn a_change_taken_back_leaves_nothing_to_commit() {
     store_as_version_1(&repo, |_| true);
     let save = |v| {
         let mut tx = repo.begin_write().expect("begin");
-        tx.put_node(&node(0), &v_record(v)).expect("put");
+        tx.put_node(&node(0), &v_of(v)).expect("put");
         tx.save().expect("save");
     };
     save(5);
@@ -231,7 +246,7 @@ fn discarding_and_checking_out_bring_back_the_stored_manifest() {
     );
     store_as_version_1(&repo, |_| true);
     let mut tx = repo.begin_write().expect("begin");
-    tx.put_node(&node(0), &v_record(5)).expect("put");
+    tx.put_node(&node(0), &v_of(5)).expect("put");
     tx.save().expect("save");
     assert!(repo.discard_workspace().expect("discard"));
     for branch in ["main", "other", "main"] {
@@ -277,9 +292,7 @@ fn a_merge_of_version_1_commits_aborts_and_completes() {
 
 /// The manifest of the version `refspec` names, in version 1.
 fn version_1_bytes(repo: &Repository, refspec: &str) -> Vec<u8> {
-    let mut bytes = manifest_at(repo, refspec).encode();
-    bytes[1] = 1;
-    bytes
+    in_version_1(manifest_at(repo, refspec))
 }
 
 /// 0.7.0 began a merge, this acetone committed it and died before it took the
@@ -331,7 +344,7 @@ fn a_moved_head_does_not_strand_an_unchanged_workspace() {
         store_as_version_1(&repo, |_| true);
         for v in [5, 0] {
             let mut tx = repo.begin_write().expect("begin");
-            tx.put_node(&node(0), &v_record(v)).expect("put");
+            tx.put_node(&node(0), &v_of(v)).expect("put");
             tx.save().expect("save");
         }
         assert_eq!(workspace_version(&repo), 2);
@@ -382,6 +395,37 @@ fn migrate_brings_a_mixed_history_to_version_2_once() {
     assert_eq!(heads(&repo), migrated);
 }
 
+/// A transform that keeps what each manifest says, as one from outside the crate
+/// might, and so knows nothing of the secondary labels of a version-1 one.
+struct Keep;
+
+impl FormatTransform for Keep {
+    fn transform(&self, _: &GitStore, old: &Manifest) -> Result<Manifest, GraphError> {
+        Ok(old.clone())
+    }
+
+    fn describe(&self) -> String {
+        "keep".to_owned()
+    }
+}
+
+#[test]
+fn any_history_rewrite_brings_every_commit_to_version_2() {
+    let (_dir, repo) = graph();
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(&node(2), &v_of(1)).expect("put");
+    tx.commit("a second label", &[], None).expect("commit");
+    let want = manifest_at(&repo, "main");
+    assert!(matches!(want.secondary_labels, LabelMap::Stored(_)));
+    store_as_version_1(&repo, |_| true);
+    rewrite_history(&repo, &Keep).expect("rewrite");
+    for entry in repo.log_all().expect("log") {
+        assert_eq!(commit_version(&repo, &entry.id), 2);
+    }
+    assert_eq!(manifest_at(&repo, "main"), want);
+    assert_sound(&repo);
+}
+
 /// A write, or the end of a commit.
 #[derive(Debug, Clone)]
 enum Op {
@@ -409,7 +453,7 @@ fn apply(repo: &Repository, message: &str, ops: &[Op]) {
         let mut tx = repo.begin_write().expect("begin");
         for op in ops {
             match op {
-                Op::Node(id, v) => tx.put_node(&node(*id), &v_record(*v)).expect("put"),
+                Op::Node(id, v) => tx.put_node(&node(*id), &v_of(*v)).expect("put"),
                 Op::Delete(id) => {
                     for other in 0u8..5 {
                         tx.delete_edge(&edge(*id, other)).expect("delete");
@@ -419,7 +463,7 @@ fn apply(repo: &Repository, message: &str, ops: &[Op]) {
                 }
                 Op::Edge(a, b, w) => {
                     for end in [a, b] {
-                        tx.put_node(&node(*end), &v_record(0)).expect("put");
+                        tx.put_node(&node(*end), &v_of(0)).expect("put");
                     }
                     tx.put_edge(&edge(*a, *b), &w_record(*w)).expect("put");
                 }
@@ -454,7 +498,7 @@ proptest! {
             let after: Vec<Manifest> = ["main", "other"]
                 .map(|name| manifest_at(&repo, name))
                 .into();
-            assert_eq!(before, after);
+            assert!(before.iter().zip(&after).all(|(a, b)| a.is_same_graph(b)));
             let (into, from) = if swap { ("other", "main") } else { ("main", "other") };
             repo.checkout_branch(into).expect("checkout");
             assert!(!repo.is_dirty().expect("dirty"));
@@ -515,7 +559,7 @@ fn a_criss_cross_has_the_same_merge_base_in_every_version() {
         };
         let all_new = base([false, false]);
         for old in [[false, true], [true, false], [true, true]] {
-            assert_eq!(base(old), all_new, "{value} {old:?}");
+            assert!(base(old).is_same_graph(&all_new), "{value} {old:?}");
         }
     }
 }

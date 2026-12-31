@@ -1,7 +1,8 @@
 //! Graph-level key layouts for the v0.1 maps (spec §3.3, ADR-0008).
 //!
 //! Composes the memcomparable primitives of [`crate::keys`] into the map
-//! keys of `nodes`, `edges_fwd`, `edges_rev` and `idx/<name>`:
+//! keys of `nodes`, `edges_fwd`, `edges_rev`, `secondary_labels` and
+//! `idx/<name>`:
 //!
 //! - a **node key** ([`NodeKey`], Load-Bearing Invariant 3) has exactly
 //!   one encoded form everywhere in the format — a single `List` element
@@ -18,7 +19,9 @@
 //! - an **index entry** ([`IndexEntry`]) encodes as
 //!   `[String(label), List(property names), List(values), node_key]` with an
 //!   empty map value (spec §3.3); a composite index keys on the ordered value
-//!   tuple, a single-property index on a one-element tuple (ADR-0027).
+//!   tuple, a single-property index on a one-element tuple (ADR-0027);
+//! - a **label entry** ([`LabelEntry`]) encodes as `[String(label), node_key]`
+//!   with an empty map value (ADR-0139).
 //!
 //! Prefix helpers return the byte prefixes that make the spec's scan
 //! shapes ("all nodes with label L", "all edges out of X", "all T-edges
@@ -277,6 +280,62 @@ pub fn edge_endpoint_type_prefix(node: &NodeKey, rtype: &str) -> Result<Vec<u8>,
         node.to_value(),
         Value::String(rtype.to_owned()),
     ])?)
+}
+
+/// One entry of the `secondary_labels` map: a label, and a node that bears it as
+/// a secondary one (ADR-0139). The key is `[String(label), node key]` and the
+/// value is empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelEntry {
+    label: String,
+    node: NodeKey,
+}
+
+impl LabelEntry {
+    /// Construct an entry. A node record can hold any text as a secondary label,
+    /// the empty one included, so an entry can too.
+    pub fn new(label: impl Into<String>, node: NodeKey) -> Self {
+        LabelEntry {
+            label: label.into(),
+            node,
+        }
+    }
+
+    /// The label.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The node that bears it.
+    pub fn node(&self) -> &NodeKey {
+        &self.node
+    }
+
+    /// The map key.
+    pub fn encode(&self) -> Result<Vec<u8>, GraphKeyError> {
+        Ok(keys::encode_key(&[
+            Value::String(self.label.clone()),
+            self.node.to_value(),
+        ])?)
+    }
+
+    /// Decode a map key.
+    pub fn decode(bytes: &[u8]) -> Result<Self, GraphKeyError> {
+        let tuple = keys::decode_key(bytes)?;
+        let [Value::String(label), node] = tuple.as_slice() else {
+            return Err(GraphKeyError::Shape(
+                "secondary-label key must be [label, node]",
+            ));
+        };
+        Ok(LabelEntry::new(label.clone(), NodeKey::from_value(node)?))
+    }
+}
+
+/// Byte prefix of every `secondary_labels` key for `label`. The rest of the key
+/// is the node's key in the `nodes` map, byte for byte, so the nodes follow in
+/// the order they have there.
+pub fn label_entry_prefix(label: &str) -> Vec<u8> {
+    keys::encode_key(&[Value::String(label.to_owned())]).expect("strings always encode")
 }
 
 /// One entry of a declared property index map `idx/<name>`:

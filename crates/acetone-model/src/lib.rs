@@ -11,7 +11,8 @@
 //! And their composition into the v0.1 maps (spec §3.3, ADR-0008):
 //!
 //! - [`graph_keys`] — node/edge/index key layouts for `nodes`,
-//!   `edges_fwd`, `edges_rev` and `idx/<name>`, plus scan-prefix helpers;
+//!   `edges_fwd`, `edges_rev`, `secondary_labels` and `idx/<name>`, plus
+//!   scan-prefix helpers;
 //! - [`records`] — node and edge record values;
 //! - [`schema`] — the `schema` map: label, relationship-type and index
 //!   declarations;

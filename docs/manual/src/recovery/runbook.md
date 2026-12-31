@@ -23,7 +23,7 @@ A quick index:
 | `fsck` names a file under `objects/pack` | [Damaged pack file](#a-damaged-pack-file) |
 | `fsck` says a chunk is absent from the store | [Missing object](#a-missing-object) |
 | `fsck` says a map is not the canonical tree | [Map not in canonical form](#a-map-not-in-canonical-form) |
-| `fsck` says an index or `edges_rev` disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
+| `fsck` says an index, `edges_rev` or `secondary_labels` disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
 | `fsck` reports a ref/commit error or advisory | [Damaged refs](#damaged-refs) |
 | `status` suddenly says `(no commits yet)` | [HEAD names a missing branch](#head-names-a-branch-that-does-not-exist) |
 | `status` says the workspace is at another commit | [Interrupted checkout or merge](#an-interrupted-checkout-or-merge) |
@@ -77,8 +77,8 @@ canonical tree for its contents
 ([a map not in canonical form](#a-map-not-in-canonical-form)), a record that
 [does not decode](#a-record-that-does-not-decode), and an edge
 referencing an absent endpoint.
-A derived index or the reverse edge map disagreeing with its source is an
-error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
+A derived map (an index, the reverse edge map, the map of secondary labels)
+disagreeing with its source is an error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
 So is a chunk that its version does not anchor (*incomplete anchor tree*): it is
 still there, but a `git gc` could delete it. Run `acetone reindex` for one in the
 workspace, `acetone migrate` for one in a commit.
@@ -374,15 +374,15 @@ The rest of history keeps its hashes.
 ## A record that does not decode
 
 **Symptom.** `acetone fsck` reports an error saying that a node, a
-relationship, or a schema, index, reverse edge or conflict entry "does not
-decode". Queries that reach the record fail.
+relationship, or a schema, index, reverse edge, secondary label or conflict
+entry "does not decode". Queries that reach the record fail.
 
 **Cause.** The object holding the record is intact, so this is not disk
 damage: whatever wrote the record wrote it wrongly. That is another tool, or a
 fault in acetone.
 
-**Fix.** For an index or reverse edge entry the message says to run
-`acetone reindex`: see
+**Fix.** For an index, reverse edge or secondary label entry the message says to
+run `acetone reindex`: see
 [the next section](#a-wrong-index-or-reverse-edge-map). In any other map the
 record cannot be rebuilt, and a version without it is the way back. `fsck`
 reports a map once, for the first version it finds holding it, and checks the
@@ -397,8 +397,10 @@ or restore from a [backup](#backup-and-restore).
 ## A wrong index or reverse edge map
 
 **Symptom.** `acetone fsck` reports an error saying an index "disagrees with
-nodes" or that "edges_rev disagrees with edges_fwd". Queries that use the
-index, or that follow relationships backwards, may return wrong rows.
+nodes", that "edges_rev disagrees with edges_fwd", or that "secondary_labels
+disagrees with nodes". Queries that use the index, that follow relationships
+backwards, or that match a label nodes bear beside their primary one, may return
+wrong rows.
 
 **Cause.** acetone writes these maps in the same transaction as the data they
 are derived from, so a mismatch comes from another tool, from damage, or from
@@ -424,7 +426,7 @@ declare the same schema in a new repository, then `acetone export` the corrected
 version and `acetone import` it there. The old history stays in the old
 repository.
 
-**Fix.** No data is lost: both maps are rebuilt from the nodes and forward
+**Fix.** No data is lost: these maps are rebuilt from the nodes and forward
 edges. For the workspace:
 
 ```console

@@ -1,6 +1,7 @@
 //! The size limits on keys and values (ADR-0137): what is refused, by each path
 //! that writes, and that larger entries stored before stay readable.
 
+use acetone_graph::merge::MergeOutcome;
 use acetone_graph::migrate::{Rechunk, rewrite_history};
 use acetone_graph::repo::{RenamePolicy, Repository, ResolveSide};
 use acetone_graph::{GraphError, LargeEntry, TooLarge};
@@ -227,6 +228,20 @@ fn every_kind_of_entry_is_limited_and_its_property_named() {
     });
     assert_eq!(refusal.property, None);
 
+    // The entry that lists the node under a label holds the label and the key.
+    let refusal = refused_save(&repo, |tx| {
+        let record = labelled_record(&[&half, "short"], &[]);
+        tx.put_node(&doc(&half), &record).expect("put");
+    });
+    let entry = LargeEntry::SecondaryLabel {
+        label: half.clone(),
+        node: doc(&half),
+    };
+    assert_eq!((&refusal.entry, refusal.limit), (&entry, KEY));
+    let message = refusal.to_string();
+    assert!(message.starts_with("secondary label \"hhhh"), "{message}");
+    assert!(message.len() < 500, "{message}");
+
     // A declaration, and its name.
     let name = "T".repeat(KEY);
     let refusal = refused_save(&repo, |tx| {
@@ -355,6 +370,91 @@ fn larger_entries_stored_before_can_be_read_copied_and_mended() {
         matches!(refusal.entry, LargeEntry::RelationshipKey(_)),
         "{refusal}"
     );
+    assert_sound(&repo);
+}
+
+/// A label that takes a node's entry in the map of secondary labels to the limit
+/// is stored, and one byte more is refused, unless the node bore it before.
+#[test]
+fn a_secondary_label_is_limited_with_the_nodes_key() {
+    let (_dir, repo) = repo();
+    let key = doc(&"k".repeat(KEY / 2));
+    let size = |label: &str| {
+        let entry = acetone_model::graph_keys::LabelEntry::new(label, key.clone());
+        entry.encode().expect("entry").len()
+    };
+    let fits = longest(KEY, size);
+    let over = format!("{fits}x");
+    let labelled = |label: &str, n| labelled_record(&[label], &[("n", Value::Int(n))]);
+    save(&repo, |tx| {
+        tx.put_node(&key, &labelled(&fits, 1)).expect("put");
+    });
+    assert_sound(&repo);
+    let refusal = refused_save(&repo, |tx| {
+        tx.put_node(&key, &labelled(&over, 1)).expect("put");
+    });
+    assert_eq!(refusal.size, size(&over));
+    // Only what the save leaves counts.
+    save(&repo, |tx| {
+        tx.put_node(&key, &labelled(&over, 1)).expect("put");
+        tx.put_node(&key, &labelled(&fits, 2)).expect("put");
+    });
+
+    // An empty label takes ten bytes, under a key that leaves one fewer.
+    let leaves_nine = (0..9)
+        .map(|n| {
+            let values = |id: &str| {
+                [
+                    vec![Value::String(id.to_owned())],
+                    vec![Value::Bool(true); n],
+                ]
+                .concat()
+            };
+            let key = |id: &str| NodeKey::new("Free", values(id)).expect("key");
+            let size = |id: &str| key(id).encode().expect("key").len();
+            let key = key(&longest(KEY - 9, size));
+            (key.encode().expect("key").len(), key)
+        })
+        .find(|(size, _)| *size == KEY - 9);
+    let (_, key_of_free) = leaves_nine.expect("a key of that size");
+    let refusal = refused_save(&repo, |tx| {
+        tx.put_node(&key_of_free, &labelled_record(&[""], &[]))
+            .expect("put");
+    });
+    assert_eq!(refusal.size, KEY + 1);
+
+    // As an earlier version stored it, the label stays through other writes,
+    // merges and a migration.
+    let edges = [];
+    store_as_0_7_0(&repo, &[(key.clone(), labelled(&over, 3))], &edges);
+    migrate(&repo);
+    assert_sound(&repo);
+    save(&repo, |tx| {
+        tx.put_node(&key, &labelled(&over, 4)).expect("put");
+    });
+    commit(&repo, "a", &int_record(&[("n", 1)]));
+    diverge(
+        &repo,
+        || {
+            let mut tx = repo.begin_write().expect("begin");
+            tx.put_node(&key, &labelled(&fits, 5)).expect("put");
+            tx.commit("ours", &[], None).expect("commit");
+        },
+        || {
+            let mut tx = repo.begin_write().expect("begin");
+            tx.put_node(&key, &labelled(&over, 6)).expect("put");
+            tx.commit("theirs", &[], None).expect("commit");
+        },
+    );
+    // Only the other side has it now, and its record is taken.
+    let outcome = repo.merge("other", "merge").expect("merge");
+    assert!(matches!(outcome, MergeOutcome::Conflicts(_)));
+    repo.resolve_all(ResolveSide::Theirs).expect("resolve");
+    save(&repo, |tx| {
+        tx.put_node(&key, &labelled(&over, 7)).expect("put");
+    });
+    let tx = repo.begin_write().expect("begin");
+    tx.commit("merged", &[], None).expect("commit");
     assert_sound(&repo);
 }
 

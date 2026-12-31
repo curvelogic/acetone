@@ -33,7 +33,8 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   mid-merge in the [history chapter](history-branch-merge.md), where it
   named the exact edge the commit error would not);
 - **derived data** — the reverse edge map is exactly the one `edges_fwd`
-  implies, and each index exactly the one the nodes map implies;
+  implies, and each index and the map of secondary labels exactly the one the
+  nodes map implies;
 - **schema constraints** — nodes breaching a declared `--require` or
   `--unique` constraint are named, per version, and so are relationships
   [without the discriminator](parallel-relationships.md#a-relationship-without-its-discriminator)
@@ -47,9 +48,9 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   branch as it is now, once where several hold the same graph.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
-exit status is 4. That includes a wrong index or reverse edge map,
-because queries answer from them; [`acetone reindex`](schema-and-indexes.md)
-rebuilds both. **Advisories** leave the exit status alone. A breach of a
+exit status is 4. That includes a wrong index, reverse edge map or map of secondary
+labels, because queries answer from them;
+[`acetone reindex`](schema-and-indexes.md) rebuilds them all. **Advisories** leave the exit status alone. A breach of a
 constraint or key (possible in repositories written before writes, imports and
 declarations all enforced them) is a data problem to fix with ordinary writes,
 not a corruption of record. Beside damage, an advisory names the checks that the
@@ -311,7 +312,7 @@ check out a branch there after the migration.
 `migrate` compares every object it reads with its hash, and if one does not
 match it names it and stops before it moves any branch or tag
 ([recovery](../recovery/runbook.md#a-corrupt-object)). It does not read the old
-indexes or reverse edge maps, which it rebuilds, so to check the old history
+derived maps, which it rebuilds, so to check the old history
 itself, run `fsck` first. Annotated tags come
 along faithfully — each tag object is rewritten preserving its name, tagger
 and message, pointing at the rewritten commit. The one tag migrate cannot
@@ -340,7 +341,7 @@ scratch reproduces byte-identical roots, so in a history that is all in format 2
 every commit hash comes out **unchanged**. (The
 exceptions are what the repair is for, and `fsck` reports each as an error: a map
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
-[a wrong index or reverse edge map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
+[a wrong derived map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
 and a commit that does not anchor all its chunks.)
 On such a history a no-flag migrate is therefore a safe
 repair pass:

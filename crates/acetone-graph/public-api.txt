@@ -741,6 +741,7 @@ pub acetone_graph::fsck::FindingKind::DanglingEdge
 pub acetone_graph::fsck::FindingKind::EdgeAsymmetry
 pub acetone_graph::fsck::FindingKind::HistoryIndependence
 pub acetone_graph::fsck::FindingKind::IndexInconsistency
+pub acetone_graph::fsck::FindingKind::LabelInconsistency
 pub acetone_graph::fsck::FindingKind::Manifest
 pub acetone_graph::fsck::FindingKind::MapRoot
 pub acetone_graph::fsck::FindingKind::MissingChunk
@@ -798,6 +799,7 @@ pub acetone_graph::fsck::MapId::EdgesRev
 pub acetone_graph::fsck::MapId::Index(alloc::string::String)
 pub acetone_graph::fsck::MapId::Nodes
 pub acetone_graph::fsck::MapId::Schema
+pub acetone_graph::fsck::MapId::SecondaryLabels
 impl core::clone::Clone for acetone_graph::fsck::MapId
 pub fn acetone_graph::fsck::MapId::clone(&self) -> acetone_graph::fsck::MapId
 impl core::cmp::Eq for acetone_graph::fsck::MapId
@@ -2820,6 +2822,7 @@ pub acetone_graph::FindingKind::DanglingEdge
 pub acetone_graph::FindingKind::EdgeAsymmetry
 pub acetone_graph::FindingKind::HistoryIndependence
 pub acetone_graph::FindingKind::IndexInconsistency
+pub acetone_graph::FindingKind::LabelInconsistency
 pub acetone_graph::FindingKind::Manifest
 pub acetone_graph::FindingKind::MapRoot
 pub acetone_graph::FindingKind::MissingChunk
@@ -3254,6 +3257,9 @@ pub acetone_graph::LargeEntry::Node(acetone_model::graph_keys::NodeKey)
 pub acetone_graph::LargeEntry::NodeKey(acetone_model::graph_keys::NodeKey)
 pub acetone_graph::LargeEntry::Relationship(acetone_model::graph_keys::EdgeKey)
 pub acetone_graph::LargeEntry::RelationshipKey(acetone_model::graph_keys::EdgeKey)
+pub acetone_graph::LargeEntry::SecondaryLabel
+pub acetone_graph::LargeEntry::SecondaryLabel::label: alloc::string::String
+pub acetone_graph::LargeEntry::SecondaryLabel::node: acetone_model::graph_keys::NodeKey
 impl core::clone::Clone for acetone_graph::LargeEntry
 pub fn acetone_graph::LargeEntry::clone(&self) -> acetone_graph::LargeEntry
 impl core::cmp::PartialEq for acetone_graph::LargeEntry
@@ -3299,6 +3305,7 @@ pub acetone_graph::MapId::EdgesRev
 pub acetone_graph::MapId::Index(alloc::string::String)
 pub acetone_graph::MapId::Nodes
 pub acetone_graph::MapId::Schema
+pub acetone_graph::MapId::SecondaryLabels
 impl core::clone::Clone for acetone_graph::fsck::MapId
 pub fn acetone_graph::fsck::MapId::clone(&self) -> acetone_graph::fsck::MapId
 impl core::cmp::Eq for acetone_graph::fsck::MapId

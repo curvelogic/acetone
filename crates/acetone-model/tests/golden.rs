@@ -19,8 +19,10 @@
 //! `acetone-prolly`'s golden suite, and the `conflicts` map, and what a
 //! transaction stores for an integer under a float key, in `acetone-graph`'s.
 
-use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey, node_label_prefix};
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::graph_keys::{
+    EdgeKey, IndexEntry, LabelEntry, NodeKey, label_entry_prefix, node_label_prefix,
+};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{
     IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry, schema_kind_prefix,
@@ -434,6 +436,20 @@ fn golden_composite_index_entry() {
     assert_eq!(IndexEntry::decode(&bytes).expect("decode"), entry);
 }
 
+/// A node that bears "Edge" as a secondary label: the label, then the node's key
+/// as in `golden_node_keys`.
+#[test]
+fn golden_label_entry() {
+    let entry = LabelEntry::new("Edge", host_web1());
+    let bytes = entry.encode().expect("encode");
+    assert_eq!(
+        hex(&bytes),
+        "064564676500000000fb 0c06486f737400000000fb067765623100000000fb00".replace(' ', "")
+    );
+    assert_eq!(LabelEntry::decode(&bytes).expect("decode"), entry);
+    assert_eq!(hex(&label_entry_prefix("Edge")), "064564676500000000fb");
+}
+
 #[test]
 fn golden_node_and_edge_records() {
     // [["Edge"], {"os": "linux", "cores": 8}] — property keys in canonical
@@ -609,6 +625,7 @@ fn golden_manifest() {
         edges_rev: root(0x44, 1),
         indexes: [("host_os".to_owned(), root(0x55, 1))].into(),
         conflicts: None,
+        secondary_labels: LabelMap::Empty,
     };
     // [2, {"nodes": …, "schema": …, "indexes": {…}, "edges_fwd": …,
     //      "edges_rev": …, "chunk_params": [1024, 12, 65536]}]
@@ -627,12 +644,31 @@ fn golden_manifest() {
         "manifest encoding changed — this is a format_version bump"
     );
     assert_eq!(Manifest::decode(&bytes).expect("decode"), manifest);
+    let as_version_1 = |manifest: &Manifest| Manifest {
+        secondary_labels: LabelMap::Unrecorded,
+        ..manifest.clone()
+    };
     let version_1 = expected.replacen("8202", "8201", 1);
     assert_eq!(
         Manifest::decode(&unhex(&version_1)).expect("decode version 1"),
-        manifest,
+        as_version_1(&manifest),
         "a manifest that 0.7.0 or earlier wrote must stay readable"
     );
+    assert_eq!(hex(&as_version_1(&manifest).encode()), version_1);
+
+    // With the map of secondary labels, which comes last.
+    let labelled = Manifest {
+        secondary_labels: LabelMap::Stored(root(0x77, 2)),
+        ..manifest.clone()
+    };
+    let expected_labelled = expected.replacen("8202a6", "8202a7", 1)
+        + "707365636f6e646172795f6c6162656c73\
+           8254777777777777777777777777777777777777777702"
+            .replace(char::is_whitespace, "")
+            .as_str();
+    let bytes = labelled.encode();
+    assert_eq!(hex(&bytes), expected_labelled);
+    assert_eq!(Manifest::decode(&bytes).expect("decode"), labelled);
 
     // Mid-merge variant carries a "conflicts" root between "indexes" and
     // "edges_fwd" (canonical key order).
@@ -655,6 +691,6 @@ fn golden_manifest() {
     let version_1 = expected_merging.replacen("8202", "8201", 1);
     assert_eq!(
         Manifest::decode(&unhex(&version_1)).expect("decode version 1"),
-        merging
+        as_version_1(&merging)
     );
 }

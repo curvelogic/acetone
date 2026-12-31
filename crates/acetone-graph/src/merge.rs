@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord, RecordEncodeError};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_model::values::encode_value;
@@ -564,6 +564,7 @@ pub(crate) fn merge_over<S: ChunkStore>(
         edges_rev: MapRoot::from_root(&edges_rev),
         indexes: Default::default(),
         conflicts: None,
+        secondary_labels: LabelMap::Unrecorded,
     };
     // Secondary `indexes` are likewise derived (Invariant #5): rebuild them from
     // the merged schema + nodes, exactly as `edges_rev` is rebuilt from
@@ -577,6 +578,8 @@ pub(crate) fn merge_over<S: ChunkStore>(
     let sides = [ours, theirs];
     let stored = |name: &str, key: &[u8]| crate::sizes::has_index_entry(store, &sides, name, key);
     merged.indexes = crate::index::rebuild_all(store, &merged, &entries, Some(&stored))?;
+    // And so is the map of secondary labels.
+    let merged = crate::secondary::recorded(store, merged, None)?;
 
     // Cell conflicts short-circuit graph validation: the merged graph is
     // partial (what is in conflict is absent), so referential/constraint checks
@@ -619,6 +622,8 @@ pub(crate) fn merge_ancestors<S: ChunkStore>(
         schema: MapRoot::from_root(&maps.schema),
         nodes: MapRoot::from_root(&maps.nodes),
         edges_fwd: MapRoot::from_root(&maps.edges_fwd),
+        // Not kept, so not worth the making.
+        secondary_labels: LabelMap::Unrecorded,
         ..ours.manifest.clone()
     };
     // A dispute between earlier ancestors stands, whatever this one holds.

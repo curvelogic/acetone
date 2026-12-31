@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{assert_sound, init, named_node, record};
+use crate::common::{assert_sound, init, named_node, record, set_workspace};
 use acetone_graph::GraphError;
 use acetone_graph::fsck::{self, FindingKind};
 use acetone_graph::migrate::{Rechunk, rewrite_history};
@@ -1008,32 +1008,11 @@ fn left_out_by_an_earlier_version(committed: bool) {
     declare_region_index(&repo);
 
     // The declared index, empty, beside the nodes map that holds the value.
-    let store = repo.store();
     let manifest = Manifest {
         nodes,
         ..repo.workspace_manifest().expect("manifest")
     };
-    let mut anchors = Vec::new();
-    for map in [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ]
-    .into_iter()
-    .chain(manifest.indexes.values())
-    {
-        let root = map.to_root(manifest.chunk_params).expect("root");
-        anchors.extend(acetone_prolly::reachable_chunks(store, &root).expect("chunks"));
-    }
-    let tree = store
-        .write_workspace_tree(&manifest.encode(), &anchors)
-        .expect("tree");
-    let name = "refs/worktree/acetone/workspace";
-    let current = store.read_ref(name).expect("read");
-    store
-        .write_ref(name, current.as_ref(), &tree)
-        .expect("write");
+    set_workspace(&repo, &manifest);
 
     let report = fsck::check(&repo).expect("fsck");
     let found: Vec<_> = report

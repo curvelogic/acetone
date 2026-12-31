@@ -1,6 +1,6 @@
 # ADR-0115: What reading a label reads
 
-*Status: accepted (Phase 14, `acetone-yljb.2`, `acetone-7qw.15`) · Date: 2026-12-30 · Amends: ADR-0040 · Amended by: ADR-0129 (point 4 is now the save's), ADR-0130 (point 4's scan is of all nodes)*
+*Status: accepted (Phase 14, `acetone-yljb.2`, `acetone-7qw.15`) · Date: 2026-12-30 · Amends: ADR-0040 · Amended by: ADR-0129 (point 4 is now the save's), ADR-0130 (point 4's scan is of all nodes), ADR-0139 (a map replaces point 1's passing over, but in storage format 1)*
 
 ## Context
 

@@ -78,9 +78,10 @@ fine.)
   acetone 0.7.0 and earlier cannot read a commit or a workspace that 0.8.0 has
   written: they stop with `unsupported format version 2`. Existing commits are
   read as they are and keep their hashes, and nothing needs migrating. Format 2
-  has the contents of format 1, and lets later releases add to a schema
-  definition without a new format. **What to do:** upgrade everyone who shares a
-  graph, daemons and scripts too, before anyone commits to it with 0.8.0. A plain
+  has the contents of format 1 and a map of secondary labels (ADR-0139), and
+  lets later releases add to a schema definition without a new format. **What to
+  do:** upgrade everyone who shares a graph, daemons and scripts too, before
+  anyone commits to it with 0.8.0. A plain
   `acetone migrate`, which used to change no hash in a sound repository, now
   brings a history in format 1 to format 2, so its commits get new hashes: run it
   only if you want that. Library: `FORMAT_VERSION` is 2, and
@@ -430,6 +431,21 @@ fine.)
   3 ms. Without an `ORDER BY`, a node that bears the label as a secondary one
   now comes after the others. Library: new `Snapshot::nodes_bearing`,
   `Snapshot::nodes_of_label` and `NodeRecord::decode_secondary_labels`.
+
+- **A match on a label reads only the nodes that bear it** (acetone-5ji3.5,
+  ADR-0139). Finding those that bear it beside their primary label used to pass
+  over every node: to find three of 8,000 now reads 6 chunks, not 227. Each
+  version now has a map from secondary label to node, kept by every write,
+  checked by `fsck` and rebuilt by `reindex`. A graph with no secondary labels
+  is stored as before. **What to do:** nothing. A graph that 0.7.0 wrote gets
+  the map with its first change, which reads every node once; versions before
+  that are read as they were. A node's key and a secondary label may take up to
+  1 MiB together. Format impact: a new field, `secondary_labels`, in the
+  manifest of format 2. Library: `Manifest::secondary_labels` and `LabelMap`;
+  `Manifest::is_same_graph`, to use in place of `==`, since a version of format
+  1 does not have the map; `graph_keys::LabelEntry` and `label_entry_prefix`;
+  `acetone_prolly::Cursor`; `MapId::SecondaryLabels`,
+  `FindingKind::LabelInconsistency` and `LargeEntry::SecondaryLabel`.
 
 - **Looking up a key that no node has no longer scans the label** (ADR-0120,
   acetone-yljb.7). On 200,000 nodes one such lookup took 0.52 s and now takes

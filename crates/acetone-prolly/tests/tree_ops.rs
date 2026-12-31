@@ -6,9 +6,9 @@ mod common;
 use std::ops::Bound;
 
 use acetone_prolly::{
-    BatchOp, ChunkParams, Root, apply_batch, bulk_load, empty, get, scan, scan_rev,
+    BatchOp, ChunkParams, Cursor, Root, apply_batch, bulk_load, empty, get, scan, scan_rev,
 };
-use common::{Map, MemStore, bulk_entries};
+use common::{Map, MemStore, bulk_entries, params_and_size};
 
 fn build(store: &MemStore, map: &Map) -> Root {
     bulk_load(store, ChunkParams::default(), map.clone()).expect("bulk_load")
@@ -94,6 +94,38 @@ fn point_get_touches_only_one_path() {
         u64::from(root.height()),
         "a point get reads exactly one chunk per level"
     );
+}
+
+/// Lookups in key order read each chunk they need once, and no other.
+#[test]
+fn a_cursor_in_key_order_reads_only_the_chunks_it_needs_and_each_once() {
+    let store = MemStore::new();
+    let map = bulk_entries(20_000, 7);
+    let root = build(&store, &map);
+    assert!(root.height() >= 3);
+    let all = store.len() as u64;
+
+    let mut every = Cursor::new(&store, &root);
+    store.reset_counters();
+    for (key, value) in &map {
+        let got = every.get(key).expect("get");
+        assert_eq!(got.as_deref(), Some(value.as_slice()));
+    }
+    assert_eq!(store.reads(), all);
+
+    // Neighbours are in one leaf or two, so a few keys cost a path or so.
+    let mut some = Cursor::new(&store, &root);
+    store.reset_counters();
+    for key in map.keys().skip(9_000).take(4) {
+        assert!(some.get(key).expect("get").is_some());
+    }
+    assert!(store.reads() <= u64::from(root.height()) + 1);
+    // The same key again reads nothing, and nor does one past the last.
+    let before = store.reads();
+    let last = map.keys().nth(9_003).expect("key");
+    assert!(some.get(last).expect("get").is_some());
+    assert_eq!(some.get(b"\xff").expect("get"), None);
+    assert_eq!(store.reads(), before);
 }
 
 #[test]
@@ -402,6 +434,38 @@ fn resolve_bound(b: &GenBound, map: &Map) -> Bound<Vec<u8>> {
 
 proptest! {
     #![proptest_config(acetone_testkit::cases(64))]
+
+    /// A cursor gives what `get` gives, whatever the order of the keys: stored
+    /// ones, ones that repeat, and ones between, before and after them.
+    #[test]
+    fn a_cursor_agrees_with_get(
+        (params, n) in params_and_size(),
+        seed in any::<u64>(),
+        asked in proptest::collection::vec(
+            (any::<prop::sample::Index>(), 0u8..4),
+            1..60,
+        ),
+    ) {
+        let store = MemStore::new();
+        let map = bulk_entries(n, seed);
+        let root = bulk_load(&store, params, map.clone()).expect("bulk_load");
+        let keys: Vec<&Vec<u8>> = map.keys().collect();
+        let mut cursor = Cursor::new(&store, &root);
+        for (at, kind) in asked {
+            let mut key = match keys.len() {
+                0 => Vec::new(),
+                len => keys[at.index(len)].clone(),
+            };
+            match kind {
+                0 => {}
+                1 => key.push(0),
+                2 => drop(key.pop()),
+                _ => key.insert(0, if at.index(2) == 0 { 0 } else { 0xff }),
+            }
+            let want = get(&store, &root, &key).expect("get");
+            prop_assert_eq!(cursor.get(&key).expect("cursor"), want);
+        }
+    }
 
     /// For arbitrary bounds — inside, between and outside the key space,
     /// inclusive/exclusive/unbounded, including inverted ranges — the

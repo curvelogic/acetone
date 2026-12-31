@@ -16,7 +16,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 
 use acetone_prolly::{
-    BatchOp, ChunkParams, Hash, ProllyError, Root, apply_batch, bulk_load, diff, get,
+    BatchOp, ChunkParams, Cursor, Hash, ProllyError, Root, apply_batch, bulk_load, diff, get,
     reachable_chunks, scan, scan_rev,
 };
 use common::{Map, MemStore, bulk_entries};
@@ -73,6 +73,15 @@ fn exercise(f: &Fixture) -> Result<(), ProllyError> {
             Err(e) => return Err(e),
         }
     }
+    let mut cursor = Cursor::new(&f.store, &f.root);
+    for (k, v) in &f.map {
+        let got = cursor.get(k)?;
+        assert_eq!(
+            got.as_deref(),
+            Some(v.as_slice()),
+            "a cursor read wrong data"
+        );
+    }
     // Full scans, both directions.
     let expected: Vec<(Vec<u8>, Vec<u8>)> = f.map.clone().into_iter().collect();
     let forward: Result<Vec<_>, _> = scan(&f.store, &f.root, ..)?
@@ -123,6 +132,37 @@ fn pristine_fixture_exercises_clean() {
 // ---------------------------------------------------------------------------
 // Targeted structural mutations
 // ---------------------------------------------------------------------------
+
+/// A cursor reports damage, and reports it again rather than an absent key.
+#[test]
+fn a_cursor_over_a_missing_chunk_keeps_failing() {
+    let f = fixture();
+    let (key, value) = f.map.iter().nth(10_000).expect("entry");
+    let leaf = f
+        .leaves
+        .iter()
+        .find(|leaf| {
+            let (first, last) = leaf_key_span(&f.store.raw(leaf).expect("stored"));
+            first <= *key && *key <= last
+        })
+        .expect("a leaf");
+    let bytes = f.store.raw(leaf).expect("stored");
+    let mut cursor = Cursor::new(&f.store, &f.root);
+    f.store.remove(leaf);
+    for _ in 0..2 {
+        let read = cursor.get(key);
+        assert!(
+            matches!(read, Err(ProllyError::MissingChunk { .. })),
+            "{read:?}"
+        );
+    }
+    let first = f.map.iter().next().expect("entry");
+    let read = cursor.get(first.0).expect("elsewhere");
+    assert_eq!(read.as_deref(), Some(first.1.as_slice()));
+    f.store.corrupt(leaf, bytes.to_vec());
+    let read = cursor.get(key).expect("whole again");
+    assert_eq!(read.as_deref(), Some(value.as_slice()));
+}
 
 #[test]
 fn level_tag_mutations_are_detected() {

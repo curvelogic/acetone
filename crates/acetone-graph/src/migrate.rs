@@ -99,7 +99,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_prolly::{ChunkParams, bulk_load, scan};
 use acetone_store::{
     ChunkStore, CommitStore, GitStore, Hash, MAX_TAG_PEEL_DEPTH, RefStore, RefSwing, RewriteCommit,
@@ -184,6 +184,7 @@ impl FormatTransform for Rechunk {
                 nodes: rechunk(&old.nodes)?,
                 edges_fwd: rechunk(&old.edges_fwd)?,
                 edges_rev: old.edges_rev,
+                secondary_labels: LabelMap::Unrecorded,
                 indexes: BTreeMap::new(),
                 conflicts: old.conflicts.as_ref().map(rechunk).transpose()?,
             },
@@ -630,9 +631,14 @@ fn rewrite_locked(
             GraphError::Migrate(format!("reachable commit {old_id} vanished mid-rewrite"))
         })?;
         let old_manifest = Manifest::decode(&commit.manifest)?;
-        let new_manifest = transform.transform(store, &old_manifest).map_err(|e| {
-            GraphError::Migrate(format!("commit {old_id} cannot be rewritten: {e}"))
-        })?;
+        // Recording the labels is what makes a version-1 manifest version 2, and
+        // a transform need not have done it.
+        let new_manifest = transform
+            .transform(store, &old_manifest)
+            .and_then(|manifest| crate::secondary::recorded(store, manifest, None))
+            .map_err(|e| {
+                GraphError::Migrate(format!("commit {old_id} cannot be rewritten: {e}"))
+            })?;
         let manifest_bytes = new_manifest.encode();
         let anchors = manifest_chunk_set(store, &new_manifest)?;
         for chunk in &anchors {

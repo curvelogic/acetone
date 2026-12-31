@@ -5,19 +5,19 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::common::{host, link};
+use crate::common::{host, link, set_workspace as save};
 use acetone_graph::GraphError;
 use acetone_graph::conflicts::build_conflicts_map;
 use acetone_graph::fsck::{self, Finding, FindingKind, MapId};
 use acetone_graph::merge::{CellConflict, ConflictMap, MergeConflict};
-use acetone_graph::repo::{InitOptions, Repository, Snapshot, WORKTREE_WORKSPACE_REF};
+use acetone_graph::repo::{InitOptions, Repository, Snapshot};
 use acetone_model::Value;
-use acetone_model::graph_keys::NodeKey;
+use acetone_model::graph_keys::{LabelEntry, NodeKey};
 use acetone_model::keys::encode_key;
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
+use acetone_prolly::{BatchOp, apply_batch};
 
 const INDEX: &str = "host_region";
 
@@ -76,31 +76,6 @@ fn with_entries(
     MapRoot::from_root(&apply_batch(store, &base, ops).expect("apply_batch"))
 }
 
-/// Make `manifest` the workspace, with every chunk anchored.
-fn save(repo: &Repository, manifest: &Manifest) {
-    let mut anchors = Vec::new();
-    for root in [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ]
-    .into_iter()
-    .chain(manifest.indexes.values())
-    .chain(&manifest.conflicts)
-    {
-        let root = root.to_root(manifest.chunk_params).expect("root");
-        anchors.extend(reachable_chunks(repo.store(), &root).expect("reachable"));
-    }
-    let tree = repo
-        .store()
-        .write_workspace_tree(&manifest.encode(), &anchors)
-        .expect("tree");
-    repo.store()
-        .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
-        .expect("ref");
-}
-
 fn errors(repo: &Repository) -> Vec<Finding> {
     fsck::check(repo).expect("fsck").errors().cloned().collect()
 }
@@ -141,6 +116,10 @@ fn damaged(repo: &Repository, mut manifest: Manifest, id: &MapId, bad_value: boo
             let root = put(Some(&base.indexes[name]), (value, vec![]));
             manifest.indexes.insert(name.clone(), root);
         }
+        MapId::SecondaryLabels => {
+            let root = put(base.secondary_labels.root(), (value, vec![]));
+            manifest.secondary_labels = LabelMap::Stored(root);
+        }
         MapId::Conflicts => {
             manifest.conflicts = Some(put(base.conflicts.as_ref(), (value, vec![])));
         }
@@ -166,6 +145,11 @@ fn an_undecodable_entry_in_any_map_is_one_error_naming_the_map() {
             MapId::Index(INDEX.into()),
             false,
             "index entry 0xff206e6f74",
+        ),
+        (
+            MapId::SecondaryLabels,
+            false,
+            "secondary label entry 0xff206e6f74",
         ),
         (MapId::Conflicts, false, "conflict entry 0xff206e6f74"),
     ];
@@ -300,7 +284,7 @@ fn many_undecodable_entries_are_named_up_to_a_limit_and_counted() {
 /// A check that needs a damaged map is named as not done, for each map.
 #[test]
 fn what_damage_keeps_from_being_checked_is_named() {
-    let nodes = "relationship end nodes, indexes, node constraints and keys";
+    let nodes = "relationship end nodes, indexes, secondary labels, node constraints and keys";
     let schema = "indexes, node constraints and keys, relationship types";
     let edges = "reverse edges, relationship end nodes, relationship types";
     let index = format!("index {INDEX:?}");
@@ -310,6 +294,7 @@ fn what_damage_keeps_from_being_checked_is_named() {
         (MapId::EdgesFwd, Some(edges)),
         (MapId::EdgesRev, Some("reverse edges")),
         (MapId::Index(INDEX.into()), Some(&index)),
+        (MapId::SecondaryLabels, Some("secondary labels")),
         // Nothing else reads the conflicts.
         (MapId::Conflicts, None),
     ];
@@ -375,8 +360,11 @@ fn unreadable_past_its_labels(labels: &[&str]) -> Vec<u8> {
 
 /// How many nodes a read decodes, counted by spoiling the properties of each in
 /// turn: the read fails for those it decodes and for no others. `host` declares
-/// the label `Host` anew.
+/// the label `Host` anew. In storage format 2 (`mapped`) a map says which nodes
+/// bear a label, and nothing of a spoiled record can be read; in version 1 the
+/// labels in it still can.
 fn nodes_decoded(
+    mapped: bool,
     host: Option<LabelDef>,
     nodes: &[(NodeKey, Vec<&str>)],
     read: impl Fn(&Repository, &Snapshot<'_>) -> Result<(), GraphError>,
@@ -397,6 +385,16 @@ fn nodes_decoded(
         whole.schema = with_entries(&repo, &manifest, Some(&manifest.schema), vec![entry]);
     }
     whole.nodes = with_entries(&repo, &manifest, Some(&manifest.nodes), entries.collect());
+    let labelled = nodes.iter().flat_map(|(key, labels)| {
+        let entries = labels.iter().map(|l| LabelEntry::new(*l, key.clone()));
+        entries.map(|entry| (entry.encode().expect("entry"), Vec::new()))
+    });
+    let labels = with_entries(&repo, &manifest, None, labelled.collect());
+    whole.secondary_labels = match mapped {
+        true if nodes.iter().any(|(_, l)| !l.is_empty()) => LabelMap::Stored(labels),
+        true => LabelMap::Empty,
+        false => LabelMap::Unrecorded,
+    };
     save(&repo, &whole);
     read(&repo, &repo.workspace_snapshot().expect("snapshot")).expect("every node is sound");
 
@@ -405,7 +403,11 @@ fn nodes_decoded(
         .filter(|(key, labels)| {
             let spoiled = (
                 key.encode().expect("key"),
-                unreadable_past_its_labels(labels),
+                if mapped {
+                    GARBAGE.to_vec()
+                } else {
+                    unreadable_past_its_labels(labels)
+                },
             );
             let mut manifest = whole.clone();
             manifest.nodes = with_entries(&repo, &whole, Some(&whole.nodes), vec![spoiled]);
@@ -416,7 +418,7 @@ fn nodes_decoded(
 }
 
 /// Reading a label decodes the nodes that bear it and no others
-/// (acetone-yljb.2, ADR-0115).
+/// (acetone-yljb.2, ADR-0115, ADR-0139).
 #[test]
 fn reading_a_label_decodes_only_the_nodes_that_bear_it() {
     let node = |label: &str, id| NodeKey::new(label, vec![Value::Int(id)]).expect("key");
@@ -430,25 +432,27 @@ fn reading_a_label_decodes_only_the_nodes_that_bear_it() {
         (node("Z", 1), vec!["A", "M"]),
         (node("Z", 2), vec!["A"]),
     ];
-    let bearing = |labels: &[&str], most: usize| {
-        let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
-        nodes_decoded(None, &nodes, move |_, snapshot| {
-            for node in snapshot.nodes_bearing(&labels)?.take(most) {
-                node?;
-            }
-            Ok(())
-        })
-    };
-    assert_eq!(bearing(&["M"], usize::MAX), 4);
-    assert_eq!(bearing(&["Missing"], usize::MAX), 0);
-    assert_eq!(bearing(&[], usize::MAX), nodes.len());
-    // Those with the label as their primary one come first.
-    assert_eq!(bearing(&["M"], 2), 2);
+    for mapped in [true, false] {
+        let bearing = |labels: &[&str], most: usize| {
+            let labels: Vec<String> = labels.iter().map(|l| (*l).to_owned()).collect();
+            nodes_decoded(mapped, None, &nodes, move |_, snapshot| {
+                for node in snapshot.nodes_bearing(&labels)?.take(most) {
+                    node?;
+                }
+                Ok(())
+            })
+        };
+        assert_eq!(bearing(&["M"], usize::MAX), 4);
+        assert_eq!(bearing(&["Missing"], usize::MAX), 0);
+        assert_eq!(bearing(&[], usize::MAX), nodes.len());
+        // Those with the label as their primary one come first.
+        assert_eq!(bearing(&["M"], 2), 2);
 
-    let of_label = nodes_decoded(None, &nodes, |_, snapshot| {
-        snapshot.nodes_of_label("M")?.try_for_each(|n| n.map(drop))
-    });
-    assert_eq!(of_label, 2);
+        let of_label = nodes_decoded(mapped, None, &nodes, |_, snapshot| {
+            snapshot.nodes_of_label("M")?.try_for_each(|n| n.map(drop))
+        });
+        assert_eq!(of_label, 2);
+    }
 }
 
 /// Whether a node has its required and typed properties is asked of that node
@@ -479,6 +483,6 @@ fn checking_one_write_reads_other_nodes_only_for_unique() {
             tx.put_node(&host(11), &record)?;
             tx.save().map(drop)
         };
-        assert_eq!(nodes_decoded(Some(def), &nodes, read), decoded);
+        assert_eq!(nodes_decoded(false, Some(def), &nodes, read), decoded);
     }
 }

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::common::{host, link};
+use crate::common::{host, link, map_chunks as chunks};
 use acetone_graph::fsck::{self, FindingKind};
 use acetone_graph::repo::{InitOptions, Repository, ResolveSide, WORKTREE_WORKSPACE_REF};
 use acetone_graph::{Rechunk, rewrite_history};
@@ -12,15 +12,17 @@ use acetone_model::Value;
 use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use acetone_prolly::{ChunkParams, reachable_chunks};
+use acetone_prolly::ChunkParams;
 use acetone_store::{
     AnchorCache, CommitStore, Hash, NewCommit, RefStore, WorkspaceAnchors, WorkspaceStart,
 };
 
-/// `a` and `b` are equal, so the two indexes over them differ only in name.
+/// `a` and `b` are equal, so the two indexes over them differ only in name. Most
+/// nodes bear a secondary label.
 fn record(value: i64) -> NodeRecord {
     let props = ["a", "b"].map(|name| (name.to_owned(), Value::Int(value)));
-    NodeRecord::new([], BTreeMap::from(props))
+    let labels = (value % 3 != 0).then(|| "Extra".to_owned());
+    NodeRecord::new(labels, BTreeMap::from(props))
 }
 
 fn index(name: &str, property: &str) -> SchemaEntry {
@@ -52,23 +54,6 @@ fn init(dir: &std::path::Path) -> Repository {
     .expect("declare relationship type");
     tx.save().expect("save");
     repo
-}
-
-fn chunks(repo: &Repository, manifest: &Manifest) -> BTreeSet<Hash> {
-    let maps = [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ];
-    maps.into_iter()
-        .chain(manifest.indexes.values())
-        .chain(&manifest.conflicts)
-        .flat_map(|map| {
-            let root = map.to_root(manifest.chunk_params).expect("root");
-            reachable_chunks(repo.store(), &root).expect("chunks")
-        })
-        .collect()
 }
 
 fn workspace(repo: &Repository) -> Option<Hash> {

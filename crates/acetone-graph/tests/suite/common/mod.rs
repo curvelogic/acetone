@@ -11,14 +11,16 @@ pub use fixtures::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use acetone_graph::fsck::FindingKind;
-use acetone_graph::repo::Repository;
+use acetone_graph::repo::{Repository, WORKTREE_WORKSPACE_REF};
 use acetone_model::Value;
 use acetone_model::display::format_node_key;
-use acetone_model::graph_keys::{EdgeKey, GraphKeyError, IndexEntry, NodeKey};
+use acetone_model::graph_keys::{EdgeKey, GraphKeyError, IndexEntry, LabelEntry, NodeKey};
 use acetone_model::keys::KeyEncodeError;
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{IndexDef, SchemaEntry};
+use acetone_prolly::reachable_chunks;
+use acetone_store::Hash;
 
 /// Assert that fsck finds nothing wrong and the derived maps are right.
 #[track_caller]
@@ -89,6 +91,25 @@ pub fn assert_derived_maps_of(repo: &Repository, manifest: &Manifest) {
         reverse,
         shown,
     );
+
+    let bearers: BTreeSet<Vec<u8>> = nodes
+        .iter()
+        .flat_map(|(key, record)| {
+            let labels = record.secondary_labels().iter();
+            labels.map(|label| LabelEntry::new(label, key.clone()))
+        })
+        .map(|entry| entry.encode().expect("label entry"))
+        .collect();
+    let shown = |key: &[u8]| format!("{:?}", LabelEntry::decode(key));
+    match &manifest.secondary_labels {
+        // Storage format 1 has no such map.
+        LabelMap::Unrecorded => {}
+        LabelMap::Empty => assert!(bearers.is_empty(), "no map for {bearers:?}"),
+        LabelMap::Stored(root) => {
+            assert!(!bearers.is_empty(), "an empty map is not stored");
+            assert_map(repo, manifest, "secondary_labels", root, bearers, shown);
+        }
+    }
 
     let stored: Vec<_> = manifest.indexes.keys().collect();
     let declared: Vec<_> = indexes.keys().collect();
@@ -186,4 +207,43 @@ fn assert_map(
         MapRoot::from_root(&rebuilt),
         "{name} has the right keys, but with values or in a tree of another shape"
     );
+}
+
+/// The root of every map `manifest` has.
+pub fn map_roots(manifest: &Manifest) -> Vec<MapRoot> {
+    let maps = [
+        &manifest.schema,
+        &manifest.nodes,
+        &manifest.edges_fwd,
+        &manifest.edges_rev,
+    ];
+    maps.into_iter()
+        .chain(manifest.indexes.values())
+        .chain(&manifest.conflicts)
+        .chain(manifest.secondary_labels.root())
+        .copied()
+        .collect()
+}
+
+/// Every chunk of every map `manifest` has, each once.
+pub fn map_chunks(repo: &Repository, manifest: &Manifest) -> BTreeSet<Hash> {
+    let roots = map_roots(manifest).into_iter();
+    roots
+        .flat_map(|root| {
+            let root = root.to_root(manifest.chunk_params).expect("root");
+            reachable_chunks(repo.store(), &root).expect("chunks")
+        })
+        .collect()
+}
+
+/// Make `manifest` the workspace, with every chunk of its maps anchored.
+pub fn set_workspace(repo: &Repository, manifest: &Manifest) {
+    let anchors: Vec<Hash> = map_chunks(repo, manifest).into_iter().collect();
+    let store = repo.store();
+    let tree = store
+        .write_workspace_tree(&manifest.encode(), &anchors)
+        .expect("workspace tree");
+    store
+        .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
+        .expect("workspace ref");
 }
