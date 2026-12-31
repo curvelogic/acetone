@@ -15,6 +15,10 @@ use acetone_graph::repo::Repository;
 use acetone_model::records::NodeRecord;
 use acetone_store::{CommitStore, Hash, RefStore, Signature, StoreError};
 
+/// The neutral identity, spelt out: `Signature::default()` would agree with a
+/// library that took it from its surroundings.
+const NEUTRAL: (&str, &str) = ("acetone", "acetone@acetone.invalid");
+
 fn commit_node(repo: &Repository, id: u8, author: Option<Signature>) -> Hash {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(&node(id), &v_record(1)).expect("put");
@@ -40,9 +44,8 @@ fn forged() -> Signature {
 
 fn assert_neutral_committer(repo: &Repository, id: &Hash) {
     let commit = repo.store().read_commit(id).expect("read").expect("commit");
-    let neutral = Signature::default();
-    assert_eq!(commit.committer.name, neutral.name);
-    assert_eq!(commit.committer.email, neutral.email);
+    assert_eq!(commit.committer.name, NEUTRAL.0);
+    assert_eq!(commit.committer.email, NEUTRAL.1);
 }
 
 #[test]
@@ -70,8 +73,38 @@ fn commit_without_an_author_is_neutral() {
         .read_commit(&id)
         .expect("read")
         .expect("commit");
-    assert_eq!(commit.author.name, Signature::default().name);
-    assert_eq!(commit.author.email, Signature::default().email);
+    assert_eq!(commit.author.name, NEUTRAL.0);
+    assert_eq!(commit.author.email, NEUTRAL.1);
+    assert_neutral_committer(&repo, &id);
+}
+
+/// The library never reads an ambient identity. The two tests that expect the
+/// neutral signature run again in a process whose environment and git
+/// configuration name someone else.
+#[test]
+fn an_ambient_identity_is_never_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("gitconfig");
+    std::fs::write(
+        &config,
+        "[user]\n\tname = Ambient\n\temail = ambient@example.com\n",
+    )
+    .expect("write");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
+    child
+        .args(["--exact", "--test-threads=1"])
+        .arg("authorship::commit_without_an_author_is_neutral")
+        .arg("authorship::plain_merge_stays_neutral")
+        .env("GIT_CONFIG_GLOBAL", &config);
+    for who in ["GIT_AUTHOR", "GIT_COMMITTER"] {
+        child
+            .env(format!("{who}_NAME"), "Ambient")
+            .env(format!("{who}_EMAIL"), "ambient@example.com");
+    }
+    let out = child.output().expect("run");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("2 passed"), "both tests ran: {text}");
 }
 
 #[test]
@@ -137,7 +170,7 @@ fn plain_merge_stays_neutral() {
         panic!("expected Merged");
     };
     let commit = repo.store().read_commit(&merged).expect("r").expect("c");
-    assert_eq!(commit.author.name, Signature::default().name);
+    assert_eq!(commit.author.name, NEUTRAL.0);
 }
 
 #[test]

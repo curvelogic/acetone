@@ -69,10 +69,12 @@ fn the_flag_coins_the_type_and_it_round_trips() {
         &[
             "query",
             "MATCH (:Entity {id: 1})-[:MENTORS]->(b) RETURN b.id",
+            "--format",
+            "csv",
         ],
     );
     assert!(read.status.success(), "{}", stderr(&read));
-    assert!(stdout(&read).contains('2'), "{}", stdout(&read));
+    assert_eq!(stdout(&read), "b.id\n2\n");
 }
 
 /// A coining write that stages no data must say so honestly — the

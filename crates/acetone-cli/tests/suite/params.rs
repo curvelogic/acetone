@@ -83,7 +83,7 @@ fn params_affect_match_results() {
             "csv",
         ],
     ));
-    assert!(s.contains('2'), "billing has 2 replicas: {s}");
+    assert_eq!(s, "s.replicas\n2\n", "billing has 2 replicas");
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn params_work_with_at_time_travel() {
             "csv",
         ],
     ));
-    assert!(s.contains('9'), "head sees the update: {s}");
+    assert_eq!(s, "s.replicas\n9\n", "head sees the update");
 
     // …and at the seed commit (main's parent) it sees the original.
     let log = ok(&acetone(dir.path(), &["log"]));
@@ -238,8 +238,7 @@ fn params_work_with_at_time_travel() {
             "csv",
         ],
     ));
-    assert!(s.contains('2'), "the past is unchanged: {s}");
-    assert!(!s.contains('9'), "the past is unchanged: {s}");
+    assert_eq!(s, "s.replicas\n2\n", "the past is unchanged");
 }
 
 #[test]
@@ -260,7 +259,7 @@ fn shell_param_binds_lists_and_clears() {
         s.contains("$name = billing"),
         "bare :param lists the binding: {s}"
     );
-    assert!(s.contains('2'), "the bound query ran: {s}");
+    assert!(s.contains("│ 2 │"), "the bound query ran: {s}");
     assert!(
         s.contains("(no parameters)"),
         ":param-clear removed it: {s}"

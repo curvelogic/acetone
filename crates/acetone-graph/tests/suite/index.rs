@@ -853,7 +853,7 @@ fn index_scan_returns_the_node_keys_for_an_equality_prefix() {
 }
 
 #[test]
-fn out_and_in_edges_are_degree_bounded_and_agree_with_a_full_scan() {
+fn out_and_in_edges_return_the_edges_of_one_node() {
     use acetone_model::graph_keys::EdgeKey;
     use acetone_model::records::EdgeRecord;
 
@@ -885,7 +885,7 @@ fn out_and_in_edges_are_degree_bounded_and_agree_with_a_full_scan() {
 
     let snap = repo.workspace_snapshot().expect("snap");
 
-    // out_edges(a) = {a->b, a->c}; matches the forward map filtered to src == a.
+    // out_edges(a) = {a->b, a->c}.
     let mut out: Vec<String> = snap
         .out_edges(&named_node("Host", "a"))
         .expect("out")
@@ -905,7 +905,7 @@ fn out_and_in_edges_are_degree_bounded_and_agree_with_a_full_scan() {
     into.sort();
     assert_eq!(into, vec!["a".to_string(), "b".to_string()]);
 
-    // A node with no out-edges reads back empty (degree-bounded, no whole-map load).
+    // A node with no out-edges reads back empty.
     assert!(
         snap.out_edges(&named_node("Host", "c"))
             .expect("out")

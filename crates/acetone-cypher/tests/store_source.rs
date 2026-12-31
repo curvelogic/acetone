@@ -1607,6 +1607,9 @@ fn a_truncated_walk_is_never_mistaken_for_a_complete_one() {
         txn.save().expect("save");
     }
     let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let estimate = snapshot.estimate_nodes().expect("estimate");
+    let cap = acetone_cypher::exec::store_source::candidate_cap(estimate);
+    assert!(rows as usize > cap, "the fixture must exceed the cap {cap}");
     let schema = snapshot.schema_entries().expect("schema");
     let source = StoreBackedSource::new(&snapshot, &schema);
 

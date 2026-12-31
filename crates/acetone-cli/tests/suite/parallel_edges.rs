@@ -40,9 +40,14 @@ fn discriminated_type_parallel_edges_through_the_binary() {
     }
     let count = ok(&acetone(
         &repo,
-        &["query", "MATCH ()-[r:CITES]->() RETURN count(r)"],
+        &[
+            "query",
+            "MATCH ()-[r:CITES]->() RETURN count(r) AS c",
+            "--format",
+            "csv",
+        ],
     ));
-    assert!(count.contains('2'), "two parallel edges: {count}");
+    assert_eq!(count, "c\n2\n", "two parallel edges");
     let sel = ok(&acetone(
         &repo,
         &[
@@ -429,10 +434,10 @@ fn put_edge_takes_the_discriminator_its_type_declares() {
             "query",
             "MATCH ()-[r:CITES]->() RETURN count(r) AS c",
             "--format",
-            "json",
+            "csv",
         ],
     ));
-    assert!(count.contains('2'), "{count}");
+    assert_eq!(count, "c\n2\n");
     let out = ok(&put("PLAIN", &[]));
     assert_eq!(out, "put edge \"Doc\" [1] -\"PLAIN\"-> \"Doc\" [2]\n");
     assert!(ok(&acetone(&repo, &["fsck"])).contains("clean"));
@@ -552,12 +557,11 @@ fn fsck_gives_a_discriminator_that_only_the_record_holds() {
         &[
             "query",
             "MATCH ()-[r:CITES]->() WHERE r.run IS NULL RETURN count(r) AS nulls",
+            "--format",
+            "csv",
         ],
     ));
-    assert!(
-        shown.contains("2 "),
-        "a query cannot see the value: {shown}"
-    );
+    assert_eq!(shown, "nulls\n2\n", "a query cannot see the value");
     let with_value = "\"Doc\" [1] -\"CITES\"-> \"Doc\" [2] has no value for \"run\", the \
                       discriminator its type declares (it holds \"kept \\u{202e}\" as a \
                       property, which a query shows as null); ";

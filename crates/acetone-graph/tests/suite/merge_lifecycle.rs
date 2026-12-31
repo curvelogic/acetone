@@ -211,9 +211,9 @@ fn completion_re_validation_catches_a_merge_that_drops_a_required_property() {
         MergeOutcome::Conflicts(_) => {}
         other => panic!("expected a cell conflict on v, got {other:?}"),
     }
-    // Resolve the v conflict to ours (keeps email=a@x, v=1)... but the merge
-    // already auto-removed email (one-sided delete by theirs), so the merged
-    // node lacks the required property regardless of the v pick.
+    // Resolve the v conflict to theirs. The merge already removed email
+    // (deleted on their side only), so the merged node lacks the required
+    // property whichever v is picked.
     repo.resolve_all(acetone_graph::repo::ResolveSide::Theirs)
         .expect("resolve");
     let txn = repo.begin_write().expect("begin");

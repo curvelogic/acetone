@@ -41,10 +41,10 @@ fn attach_makes_a_cloned_graph_readable_and_is_idempotent() {
     let (_dir, clone) = cloned_co_tenant();
 
     // Before attach: the graph is invisible (no marker in the clone).
-    assert!(
-        Repository::open_graph(&clone, "g").is_err(),
-        "a fresh clone has no local graph state"
-    );
+    match Repository::open_graph(&clone, "g") {
+        Err(GraphError::NoSuchGraph { name, .. }) => assert_eq!(name, "g"),
+        other => panic!("a fresh clone has no local graph state, got {other:?}"),
+    }
 
     // Discovery: with no name given, the sole candidate attaches.
     let outcome = Repository::attach_co_tenant(&clone, None).expect("attach");

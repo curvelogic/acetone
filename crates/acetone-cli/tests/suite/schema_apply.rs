@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::common::{acetone, acetone_with_stdin, conflicted_merge, init, ok, stderr};
+use crate::common::{acetone, acetone_with_stdin, conflicted_merge, init, ok, refused, stderr};
 
 /// Build a schema with every feature the document carries. The surrogate
 /// label goes in via `apply` itself — the CLI has no imperative surrogate
@@ -220,7 +220,8 @@ fn unknown_fields_and_types_are_refused() {
     )
     .expect("write");
     let out = acetone(&repo, &["schema", "apply", doc_path.to_str().unwrap()]);
-    assert!(!out.status.success(), "unknown property type must refuse");
+    let why = refused(&out);
+    assert!(why.contains("unknown property type \"integer\""), "{why}");
 }
 
 #[test]
@@ -282,13 +283,14 @@ fn apply_refuses_what_declare_label_refuses() {
             "serial",
         ],
     );
-    assert!(!direct.status.success());
+    let breach = "UNIQUE \"Host\".\"serial\" value \"S1\" shared by 2 nodes";
+    assert!(refused(&direct).contains(breach), "{}", stderr(&direct));
 
     // ...and apply must refuse identically, landing nothing.
     let out = acetone(&repo, &["schema", "apply", doc_path.to_str().unwrap()]);
-    assert!(!out.status.success(), "the unique breach must refuse");
+    let why = refused(&out);
     assert!(
-        stderr(&out).contains("nothing was applied"),
+        why.contains("nothing was applied") && why.contains(breach),
         "{}",
         stderr(&out)
     );
@@ -364,7 +366,11 @@ fn export_flags_are_refused_with_apply() {
         args.extend(flags.iter().copied());
         args.extend(["apply", doc_path.to_str().unwrap()]);
         let out = acetone(&repo, &args);
-        assert!(!out.status.success(), "{args:?} must refuse");
+        let why = refused(&out);
+        assert!(
+            why.contains("--at/--json apply to `schema` (export), not `schema apply`"),
+            "{args:?}: {why}"
+        );
     }
 }
 
@@ -409,7 +415,7 @@ fn apply_refuses_while_a_merge_is_unresolved() {
     let out = acetone(&repo, &["schema", "apply", doc_path.to_str().unwrap()]);
     assert!(!out.status.success(), "apply must refuse mid-merge");
     assert!(
-        stderr(&out).contains("merge"),
+        stderr(&out).contains("workspace is in a merge"),
         "the refusal must name the merge: {}",
         stderr(&out)
     );
