@@ -4463,12 +4463,11 @@ impl<'r> Transaction<'r> {
                 &deleted_node_keys,
             )?;
         }
-        // What passed the check above contradicts no declared type, so a list of
-        // the labels that do can only shrink (ADR-0141). Only taking a side is
-        // let through with a type that the schema now contradicts.
+        // What passed the check above contradicts no declared type, taking a side
+        // included, so a list of the labels that do can only shrink (ADR-0141).
         let changed =
             manifest.nodes != self.manifest.nodes || manifest.schema != self.manifest.schema;
-        if changed && (self.takes_a_side || !manifest.mistyped_labels.is_empty()) {
+        if changed && !manifest.mistyped_labels.is_empty() {
             manifest = crate::mistyped::judged(store, manifest, self.deadline)?;
         }
         self.persist_manifest(manifest)
@@ -4489,14 +4488,24 @@ impl<'r> Transaction<'r> {
         // version: a save that changes nothing must write nothing.
         let base_bytes = manifest_chunk(store, &self.base_hash)?;
         let base = Manifest::decode(&base_bytes)?;
-        let (manifest, manifest_bytes, new_manifest_hash) = if base.is_same_graph(&manifest) {
-            (base, base_bytes, self.base_hash)
-        } else {
-            let manifest = crate::secondary::recorded(store, manifest, self.deadline)?;
-            let bytes = Bytes::from(manifest.encode());
-            let hash = store.put(&bytes)?;
-            (manifest, bytes, hash)
-        };
+        if base.is_same_graph(&manifest) {
+            return self.advance_workspace(base, base_bytes, self.base_hash);
+        }
+        let manifest = crate::secondary::recorded(store, manifest, self.deadline)?;
+        let bytes = Bytes::from(manifest.encode());
+        let hash = store.put(&bytes)?;
+        self.advance_workspace(manifest, bytes, hash)
+    }
+
+    /// The advance of [`persist_manifest`](Self::persist_manifest), to this very
+    /// manifest, which is stored.
+    fn advance_workspace(
+        &mut self,
+        manifest: Manifest,
+        manifest_bytes: Bytes,
+        new_manifest_hash: Hash,
+    ) -> Result<(), GraphError> {
+        let store = &self.repo.store;
         // Advance the per-worktree ref to a fresh workspace tree that
         // anchors the new manifest's chunk set (huo). Skip only when the
         // manifest is unchanged *and* the ref already exists as a tree
@@ -4531,7 +4540,9 @@ impl<'r> Transaction<'r> {
         if self.repo.workspace_snapshot()?.merge_in_progress() {
             return Err(GraphError::MergeInProgress);
         }
-        let manifest = crate::index::rebuild_derived(&self.repo.store, self.manifest.clone())?;
+        let store = &self.repo.store;
+        let manifest = crate::index::rebuild_derived(store, self.manifest.clone())?;
+        let manifest = crate::mistyped::judged(store, manifest, None)?;
         self.persist_manifest(manifest)?;
         self.rebuild_anchors()
     }
@@ -4773,19 +4784,22 @@ impl<'r> Transaction<'r> {
         }
 
         // Every new commit is in the current format version, which records the
-        // secondary labels and those that a node contradicts. A workspace of the same graph can stay as it is.
+        // secondary labels and those that a node contradicts. The workspace
+        // moves to it too, or its readers would go on working both out.
         let manifest =
             crate::secondary::recorded(&repo.store, self.manifest.clone(), self.deadline)?;
+        if manifest != self.manifest {
+            let bytes = Bytes::from(manifest.encode());
+            let hash = repo.store.put(&bytes)?;
+            self.advance_workspace(manifest, bytes, hash)?;
+        }
+        let manifest = &self.manifest;
         let manifest_bytes = manifest.encode();
-        let manifest_hash = if manifest == self.manifest {
-            self.base_hash
-        } else {
-            repo.store.chunk_hasher().put(&manifest_bytes)?
-        };
+        let manifest_hash = self.base_hash;
         // The workspace mostly anchors this very manifest, unless there is none
         // yet and the workspace is the branch tip.
         let base = self.base_ref_value.as_ref().or(parent.as_ref());
-        let anchors = anchor_tree_for(&repo.store, &manifest_hash, &manifest, base)?;
+        let anchors = anchor_tree_for(&repo.store, &manifest_hash, manifest, base)?;
         // `ours` (the branch tip) first; a completing merge adds `theirs`.
         let mut parents: Vec<Hash> = parent.into_iter().collect();
         if let Some(theirs) = merge_head {

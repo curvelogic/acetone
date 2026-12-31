@@ -1,6 +1,6 @@
 # ADR-0141: A version names the labels that a node contradicts
 
-*Status: accepted (Phase 14, `acetone-7qw.16`) · Date: 2026-12-31 · Amends: ADR-0066, ADR-0132 (points 1 and 4), ADR-0139 (points 5 and 6)*
+*Status: accepted (Phase 14, `acetone-7qw.16`) · Date: 2026-12-31 · Amends: ADR-0066, ADR-0120, ADR-0132 (points 1 and 4), ADR-0139 (points 5 and 6)*
 
 ## Context
 
@@ -26,8 +26,9 @@ does not find. Something must be known of all the nodes. Format 2 may gain field
    sound graph keeps the manifest it had, byte for byte.
 3. **The list is derived from `nodes` and `schema`** (Invariant 5). A save lets
    nothing new contradict a type, so one that starts with no list ends with none
-   and reads nothing for it. One that starts with a list, or takes a side of a
-   conflict, passes over the nodes again. A merge and `reindex` make the list
+   and reads nothing for it. That holds of taking a side of a conflict too, since
+   types are judged there. One that starts with a list passes over the nodes
+   again. A merge and `reindex` make the list
    afresh. So does `migrate`, after whatever transform it runs. `fsck` compares it
    with the nodes, and a difference is an error.
 4. **A lookup of a text value relies on the declared types of a label only if the
@@ -37,7 +38,8 @@ does not find. Something must be known of all the nodes. Format 2 may gain field
    query works the list out, passing over every node once, and the rest of the
    query uses it. If the query's time runs out first, or a read fails, the scan
    reports it. The first change to such a graph records the list, with the map of
-   secondary labels, and so does an empty commit.
+   secondary labels. So does any commit of one, an empty one too, and it brings
+   the workspace to version 2 with it: that is what a plain query reads.
 6. **Damage stops nothing.** A record that does not decode is judged by its key
    alone, and a schema entry that does not declares nothing. `fsck` reports them.
 
@@ -60,12 +62,17 @@ does not find. Something must be known of all the nodes. Format 2 may gain field
   change.** At 200,000 nodes each query that has one takes 0.23 s longer, where
   the lookup took under 1 ms. The first change takes 0.4 s, once. Older commits,
   read with `--at` or `AT`, keep the cost unless `migrate` rewrites them.
-- A graph with a fault stays usable. Its first lookup of text no longer misses
-  rows. Each change to it passes over the nodes until the fault is mended.
+- A graph with a fault stays usable, and a lookup of text no longer misses rows
+  for a value of another type. Each change to it passes over the nodes until the fault is mended.
 - `fsck` still lists the nodes at fault, as advisories: the list is right, and the
   data is not.
 - A graph made by a build of format 2 from before this decision, if it has such a
   node, lacks the list. None was released. `fsck` reports it, and `reindex` and
   `migrate` mend it.
 - An acetone that does not know the field refuses a graph that has it, by name.
+- A lookup can still miss a node of an earlier version whose record gives its key
+  property another value than the key it is stored under (ADR-0094). That breaks
+  no type, and is left to `acetone-ujss.13`. `fsck` lists such nodes.
+- `reindex` of a sound version-1 graph still writes nothing, so it does not make
+  lookups fast.
 - While a merge is unfinished no declared type is relied on, as before (ADR-0066).

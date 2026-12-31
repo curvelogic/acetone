@@ -371,7 +371,7 @@ A graph written by 0.7.0 or earlier does not record which labels these are, so a
 query that looks up a text value there first reads every node: about a quarter of
 a second at 200,000. The first change you make with this version records it, and
 lookups cost nothing extra from then on. If you have nothing to change, an empty
-commit does it:
+commit does it (`acetone reindex` does not):
 
 ```console
 $ acetone commit --allow-empty -m "Record storage format 2"

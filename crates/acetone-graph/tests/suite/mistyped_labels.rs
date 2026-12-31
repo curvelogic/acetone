@@ -157,6 +157,11 @@ fn a_version_1_graph_is_judged_when_read_and_at_its_first_write() {
     let tx = other.begin_write().expect("begin");
     tx.commit_allow_empty("empty", &[], None).expect("commit");
     assert_eq!(manifest_at(&other, "main"), workspace_manifest(&repo));
+    // What a query reads is the workspace, so that has it as well.
+    assert_eq!(workspace_manifest(&other), workspace_manifest(&repo));
+    assert!(!other.is_dirty().expect("dirty"));
+    let snapshot = other.workspace_snapshot().expect("snapshot");
+    assert_eq!(snapshot.mistyped_labels(passed).expect("recorded").len(), 2);
 }
 
 /// Each remedy that the manual gives takes a label off the list, and it goes only
@@ -435,6 +440,7 @@ proptest! {
         base in prop::collection::vec(op(), 0..10),
         ours in prop::collection::vec(op(), 0..6),
         theirs in prop::collection::vec(op(), 0..6),
+        after in prop::collection::vec(op(), 0..4),
         side in prop_oneof![Just(ResolveSide::Ours), Just(ResolveSide::Theirs)],
     ) {
         let (_dir, repo) = temp_repo();
@@ -453,10 +459,20 @@ proptest! {
         if let MergeOutcome::Conflicts(conflicts) = repo.merge("theirs", "merge").expect("merge") {
             assert_derived_maps_match(&repo);
             if conflicts.iter().any(|c| matches!(c, MergeConflict::Cell(_))) {
-                repo.resolve_all(side).expect("resolve");
+                // A side that contradicts the merged schema is refused.
+                let taken = repo.resolve_all(side);
+                prop_assert!(
+                    matches!(taken, Ok(_) | Err(GraphError::Constraints(_))),
+                    "{taken:?}"
+                );
                 assert_derived_maps_match(&repo);
             }
+            let tx = repo.begin_write().expect("begin");
+            if tx.commit("merged", &[], None).is_err() {
+                repo.abort_merge().expect("abort");
+            }
         }
-        assert_derived_maps_match(&repo);
+        assert_judged(&repo);
+        run(&repo, &after);
     }
 }

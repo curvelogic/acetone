@@ -78,9 +78,9 @@ fine.)
   acetone 0.7.0 and earlier cannot read a commit or a workspace that 0.8.0 has
   written: they stop with `unsupported format version 2`. Existing commits are
   read as they are and keep their hashes, and nothing needs migrating. Format 2
-  has the contents of format 1, a map of secondary labels (ADR-0139) and a list of
-  labels that a node contradicts (ADR-0141), and lets later releases add to a schema definition without a new format. **What to
-  do:** upgrade everyone who shares a graph, daemons and scripts too, before
+  has the contents of format 1, a map of secondary labels (ADR-0139) and a list
+  of labels that a node contradicts (ADR-0141), and lets later releases add to a
+  schema definition without a new format. **What to do:** upgrade everyone who shares a graph, daemons and scripts too, before
   anyone commits to it with 0.8.0. A plain
   `acetone migrate`, which used to change no hash in a sound repository, now
   brings a history in format 1 to format 2, so its commits get new hashes: run it
@@ -982,7 +982,7 @@ fine.)
   scan or diff refuses some damaged trees it used to read. Format impact:
   none. Library: new `GraphError::Unindexable`.
 
-- **A lookup no longer misses rows in a graph from before types were enforced**
+- **A lookup no longer misses a value of another type than its label declares**
   (acetone-7qw.16, ADR-0141). Until 0.4.0 the library could declare a type over
   values that contradicted it. In such a graph a match on a text key or an
   indexed text property could give fewer rows than there are, and only `fsck`
@@ -990,8 +990,8 @@ fine.)
   scanned for in those. **What to do:** nothing, if you made your graph with
   `acetone` commands or with 0.4.0 or later; but in a graph that 0.7.0 or earlier
   wrote, each query that looks up a text value first reads every node (0.23 s at
-  200,000), until you make a change with this version. `acetone commit
-  --allow-empty` is enough. If `fsck` lists a value of another type than its
+  200,000), until you make a change or a commit with this version. `acetone
+  commit --allow-empty` is enough. If `fsck` lists a value of another type than its
   label declares, correct it or redeclare the type, to have fast lookups there
   again. Format impact: a new field, `mistyped_labels`, in the manifest of format
   2, which only such a graph has. Library: `Manifest::mistyped_labels`,

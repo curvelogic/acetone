@@ -1,6 +1,6 @@
 # ADR-0139: A map of the nodes that bear each secondary label
 
-*Status: accepted (Phase 14, `acetone-5ji3.5`) · Date: 2026-12-31 · Amends: ADR-0115 (points 1 and 2), ADR-0132 (points 1, 2 and 4), ADR-0137 (point 2) · Amended by: ADR-0141 (format 1 lacks the list of mistyped labels too)*
+*Status: accepted (Phase 14, `acetone-5ji3.5`) · Date: 2026-12-31 · Amends: ADR-0115 (points 1 and 2), ADR-0132 (points 1, 2 and 4), ADR-0137 (point 2) · Amended by: ADR-0141 (format 1 lacks the list of mistyped labels too; a commit brings the workspace to version 2)*
 
 ## Context
 

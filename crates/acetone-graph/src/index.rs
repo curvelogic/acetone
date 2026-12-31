@@ -211,8 +211,8 @@ pub(crate) fn build_full<S: ChunkStore>(
 
 /// `manifest` with every derived map rebuilt from its source: each declared
 /// index and the map of secondary labels from `nodes`, and `edges_rev` from
-/// `edges_fwd` (Invariant #5). So is the list of mistyped labels, from `nodes`
-/// and `schema`. The incoming derived data is not read.
+/// `edges_fwd` (Invariant #5). The incoming derived data is not read. The list of
+/// mistyped labels is the caller's to make ([`crate::mistyped::judged`]).
 pub(crate) fn rebuild_derived<S: ChunkStore>(
     store: &S,
     manifest: Manifest,
@@ -221,13 +221,12 @@ pub(crate) fn rebuild_derived<S: ChunkStore>(
     let entries = crate::merge::schema_entries(store, &manifest.schema.to_root(params)?)?;
     let edges_rev =
         crate::merge::rebuild_reverse(store, &manifest.edges_fwd.to_root(params)?, params)?;
-    let rebuilt = Manifest {
+    Ok(Manifest {
         indexes: rebuild_all(store, &manifest, &entries, None)?,
         edges_rev: MapRoot::from_root(&edges_rev),
         secondary_labels: crate::secondary::rebuild(store, params, &manifest.nodes, None)?,
         ..manifest
-    };
-    crate::mistyped::judged(store, rebuilt, None)
+    })
 }
 
 /// Rebuild every declared index map for `manifest` from its `nodes` map.
