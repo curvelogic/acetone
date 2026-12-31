@@ -14,6 +14,7 @@ mod empty_cells;
 mod error_messages;
 mod exit_codes;
 mod export;
+mod help_promises;
 mod help_snapshots;
 mod hostile_text;
 mod import;
