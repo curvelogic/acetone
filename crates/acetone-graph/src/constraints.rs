@@ -105,11 +105,10 @@ pub enum ConstraintViolation {
     },
 }
 
-/// How many characters of one key or value a message shows.
+/// How many characters of one name, key or value a message shows.
 const TEXT_LIMIT: usize = 1_000;
 
-/// `text`, or its first [`TEXT_LIMIT`] characters. A key or a value can be of
-/// any length, and a message must fit in one of the daemon's replies.
+/// `text`, or its first [`TEXT_LIMIT`] characters. Each can be of any length, and a message must fit in one of the daemon's replies.
 fn cut(mut text: String) -> String {
     if let Some((end, _)) = text.char_indices().nth(TEXT_LIMIT) {
         text.truncate(end);
@@ -125,7 +124,7 @@ impl fmt::Display for ConstraintViolation {
                 f,
                 "node {} is missing required property {}",
                 cut(format_node_key(node)),
-                format_label(property)
+                cut(format_label(property))
             ),
             ConstraintViolation::WrongType {
                 node,
@@ -136,7 +135,7 @@ impl fmt::Display for ConstraintViolation {
                 f,
                 "node {} property {} is declared {} but holds a {} value",
                 cut(format_node_key(node)),
-                format_label(property),
+                cut(format_label(property)),
                 declared.as_str(),
                 actual.as_str()
             ),
@@ -149,7 +148,7 @@ impl fmt::Display for ConstraintViolation {
                 f,
                 "relationship {} property {} is declared {} but holds a {} value",
                 cut(format_edge_key(edge)),
-                format_label(property),
+                cut(format_label(property)),
                 declared.as_str(),
                 actual.as_str()
             ),
@@ -157,7 +156,7 @@ impl fmt::Display for ConstraintViolation {
                 f,
                 "relationship {} has no value for {}, the discriminator its type declares",
                 cut(format_edge_key(edge)),
-                format_label(property)
+                cut(format_label(property))
             ),
             ConstraintViolation::Unique {
                 label,
@@ -170,8 +169,8 @@ impl fmt::Display for ConstraintViolation {
                 write!(
                     f,
                     "UNIQUE {}.{} value {} shared by {} nodes: {}",
-                    format_label(label),
-                    format_label(property),
+                    cut(format_label(label)),
+                    cut(format_label(property)),
                     cut(format_value(value)),
                     nodes.len(),
                     keys.join(", ")
@@ -970,29 +969,73 @@ mod tests {
     }
 
     #[test]
-    fn one_violation_is_bounded_however_many_nodes_and_however_long_its_text() {
+    fn a_violation_is_bounded_however_many_nodes_and_however_long_its_text() {
+        let long = || "é".repeat(5_000);
         let node = |i: usize| {
-            let key = Value::String(format!("{i}{}", "é".repeat(5_000)));
-            NodeKey::new("Host", vec![key]).expect("key")
+            NodeKey::new(long(), vec![Value::String(format!("{i}{}", long()))]).expect("key")
         };
         let unique = |n: usize| ConstraintViolation::Unique {
             label: "Host".into(),
             property: "ip".into(),
-            value: Value::String("é".repeat(5_000)),
-            nodes: (0..n).map(node).collect(),
+            value: Value::Int(1),
+            nodes: (0..n)
+                .map(|i| NodeKey::new("Host", vec![Value::Int(i as i64)]).expect("key"))
+                .collect(),
         };
         let some = unique(REPORT_LIMIT).to_string();
-        assert!(!some.contains("more"), "{some}");
-        assert_eq!(some.matches("\"Host\" [").count(), REPORT_LIMIT);
+        assert!(some.ends_with("\"Host\" [19]"), "{some}");
         let many = unique(500).to_string();
         assert!(many.contains("shared by 500 nodes: "), "{many}");
-        assert!(many.ends_with(", … and 480 more"), "{many}");
-        assert_eq!(many.matches("\"Host\" [").count(), REPORT_LIMIT);
-        let missing = ConstraintViolation::MissingRequired {
-            node: node(1),
-            property: "tier".into(),
-        };
-        for (text, parts) in [(many, REPORT_LIMIT + 1), (missing.to_string(), 1)] {
+        assert!(many.ends_with("\"Host\" [19], … and 480 more"), "{many}");
+
+        let edge = || EdgeKey::new(node(1), long(), node(2), Value::Null).expect("edge");
+        let (property, declared, actual) = (long(), PropertyType::Int, PropertyType::Bool);
+        // Each with how many names, keys and values it shows.
+        for (violation, parts) in [
+            (
+                ConstraintViolation::MissingRequired {
+                    node: node(1),
+                    property: property.clone(),
+                },
+                2,
+            ),
+            (
+                ConstraintViolation::WrongType {
+                    node: node(1),
+                    property: property.clone(),
+                    declared,
+                    actual,
+                },
+                2,
+            ),
+            (
+                ConstraintViolation::RelWrongType {
+                    edge: edge(),
+                    property: property.clone(),
+                    declared,
+                    actual,
+                },
+                2,
+            ),
+            (
+                ConstraintViolation::MissingDiscriminator {
+                    edge: edge(),
+                    property: property.clone(),
+                },
+                2,
+            ),
+            (
+                ConstraintViolation::Unique {
+                    label: long(),
+                    property,
+                    value: Value::String(long()),
+                    nodes: vec![node(1), node(2)],
+                },
+                5,
+            ),
+        ] {
+            let text = violation.to_string();
+            assert_eq!(text.matches('…').count(), parts, "{text}");
             assert!(
                 text.chars().count() < parts * (TEXT_LIMIT + 3) + 100,
                 "{text}"
