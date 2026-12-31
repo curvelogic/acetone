@@ -1,6 +1,6 @@
 # ADR-0096: A merged key change is a conflict
 
-*Status: accepted (Phase 14, `acetone-dxhx.7`) · Date: 2026-12-29 · Extends: ADR-0082 · Amends: ADR-0094*
+*Status: accepted (Phase 14, `acetone-dxhx.7`) · Date: 2026-12-29 · Extends: ADR-0082 · Amends: ADR-0094 · Amended by: ADR-0133 (a label may have no key)*
 
 ## Context
 
