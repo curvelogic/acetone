@@ -13,7 +13,7 @@ use acetone_graph::repo::Repository;
 use acetone_graph::{GraphError, Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::manifest::MapRoot;
+use acetone_model::manifest::{LabelMap, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_prolly::{BatchOp, ChunkParams, Hash, apply_batch, empty, reachable_chunks};
 use acetone_store::{ChunkStore, CommitStore, NewCommit, RefStore};
@@ -1811,7 +1811,7 @@ fn a_root_one_level_too_tall_is_reported_and_repaired() {
 }
 
 /// Put `nodes` in the workspace's nodes map without the checks of a save, as a
-/// version before ADR-0094 could.
+/// version before ADR-0094 could, in the storage format it had.
 fn save_unchecked(repo: &Repository, nodes: &[(NodeKey, NodeRecord)]) {
     let mut manifest = repo.workspace_manifest().expect("manifest");
     let params = manifest.chunk_params;
@@ -1824,6 +1824,7 @@ fn save_unchecked(repo: &Repository, nodes: &[(NodeKey, NodeRecord)]) {
         .collect();
     let root = apply_batch(repo.store(), &root, ops).expect("apply");
     manifest.nodes = MapRoot::from_root(&root);
+    manifest.secondary_labels = LabelMap::Unrecorded;
     write_anchored_workspace(repo, &manifest, WORKTREE_WORKSPACE_REF_NAME);
 }
 

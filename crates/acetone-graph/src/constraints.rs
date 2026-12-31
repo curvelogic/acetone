@@ -376,7 +376,9 @@ fn type_violations(
     out
 }
 
-/// The labels a node bears that declare a type it contradicts (ADR-0141).
+/// The labels that a node contradicts: each it bears that declares a type it
+/// contradicts (ADR-0141), and its primary label if it contradicts that one's
+/// key (ADR-0142).
 pub(crate) fn contradicted_labels<'a>(
     labels: &'a BTreeMap<String, LabelDef>,
     key: &'a NodeKey,
@@ -384,9 +386,11 @@ pub(crate) fn contradicted_labels<'a>(
 ) -> impl Iterator<Item = &'a str> {
     let primary = labels.get(key.label());
     labels_borne(key, record).filter(move |label| {
-        labels
-            .get(*label)
-            .is_some_and(|def| !type_violations(key, record, primary, def).is_empty())
+        labels.get(*label).is_some_and(|def| {
+            let own = *label == key.label();
+            (own && key_contradiction(key, record, def).is_some())
+                || !type_violations(key, record, primary, def).is_empty()
+        })
     })
 }
 

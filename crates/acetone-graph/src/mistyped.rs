@@ -1,9 +1,10 @@
-//! Which labels have a node that contradicts a type they declare (ADR-0141): the
-//! manifest's `mistyped_labels`.
+//! Which labels have a node that contradicts a type they declare (ADR-0141), or
+//! their key (ADR-0142): the manifest's `mistyped_labels`.
 //!
 //! A lookup of a text value trusts the declared type to say that no other value
-//! reads as that text (ADR-0066). No save or merge lets a node contradict its
-//! declared types, but acetone before 0.4.0 did, and a
+//! reads as that text (ADR-0066), and every lookup that a node reads as having
+//! the key it is stored under (ADR-0094). No save or completed merge lets a node
+//! contradict either, but earlier versions of acetone did, and a
 //! [`FormatTransform`](crate::migrate::FormatTransform) can. So each version
 //! says which of its labels that is true of, and a reader does not trust those.
 //!
@@ -44,11 +45,7 @@ pub(crate) fn judge<S: ChunkStore>(
     }
     let mut found = BTreeSet::new();
     // The labels still to be judged.
-    let mut open: BTreeSet<String> = labels
-        .iter()
-        .filter(|(_, def)| !def.types().is_empty())
-        .map(|(name, _)| name.clone())
-        .collect();
+    let mut open: BTreeSet<String> = labels.keys().cloned().collect();
     if open.is_empty() {
         return Ok(found);
     }

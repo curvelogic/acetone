@@ -179,8 +179,9 @@ pub struct Manifest {
     /// Root of the `conflicts` map — present only in a merge-in-progress
     /// workspace (spec §6).
     pub conflicts: Option<MapRoot>,
-    /// The labels with a node that contradicts a type they declare (ADR-0141).
-    /// A reader must not rely on the declared types of these. It is derived from
+    /// The labels with a node that contradicts a type they declare (ADR-0141), or
+    /// that is stored under them and contradicts their key (ADR-0142). A reader
+    /// must not rely on the declared types of these, nor on their stored keys. It is derived from
     /// `nodes` and `schema`. Version 1 does not record it: while
     /// [`secondary_labels`](Self::secondary_labels) is
     /// [`LabelMap::Unrecorded`], this is empty and says nothing.

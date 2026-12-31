@@ -33,7 +33,7 @@
 //! 6. **Secondary labels** (error): the `secondary_labels` map is exactly the
 //!    one `nodes` implies (ADR-0139).
 //! 7. **Mistyped labels** (error): the manifest's list of the labels that a node
-//!    contradicts is the one `nodes` and `schema` imply (ADR-0141).
+//!    contradicts is the one `nodes` and `schema` imply (ADR-0141, ADR-0142).
 //!
 //!    Checks 4 to 6 work out the root the source map implies, in memory, and
 //!    compare roots, so a missing entry, a wrong value and a tree that is not
@@ -177,7 +177,8 @@ pub enum FindingKind {
     /// names them without failing, because the data is structurally intact.
     ///
     /// A declared-type breach on a node costs speed too: a lookup of a text value
-    /// scans the label until the breach is mended (ADR-0141).
+    /// scans the label until the breach is mended (ADR-0141). So does a key that
+    /// is contradicted, for every lookup by it (ADR-0142).
     ConstraintViolation,
 }
 
@@ -2604,7 +2605,8 @@ fn check_secondary_labels(
 }
 
 /// The list of labels that a node contradicts must be the one `nodes` and
-/// `schema` imply (ADR-0141): a reader relies on the declared types of the rest.
+/// `schema` imply (ADR-0141, ADR-0142): a reader relies on the declared types and the
+/// stored keys of the rest.
 fn check_mistyped_labels(
     origin: &Origin,
     manifest: &Manifest,

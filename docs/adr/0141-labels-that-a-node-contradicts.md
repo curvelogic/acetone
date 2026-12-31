@@ -1,6 +1,6 @@
 # ADR-0141: A version names the labels that a node contradicts
 
-*Status: accepted (Phase 14, `acetone-7qw.16`) · Date: 2026-12-31 · Amends: ADR-0066, ADR-0120, ADR-0132 (points 1 and 4), ADR-0139 (points 5 and 6)*
+*Status: accepted (Phase 14, `acetone-7qw.16`) · Date: 2026-12-31 · Amends: ADR-0066, ADR-0120, ADR-0132 (points 1 and 4), ADR-0139 (points 5 and 6) · Amended by: ADR-0142 (the list names labels that a node contradicts by its key, and every lookup by key asks it)*
 
 ## Context
 

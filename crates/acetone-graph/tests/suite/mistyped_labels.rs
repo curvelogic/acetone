@@ -1,12 +1,14 @@
-//! The labels that a node contradicts (ADR-0141): every way of making a version
-//! records them, so that a lookup knows which declared types to rely on.
+//! The labels that a node contradicts, by a type they declare (ADR-0141) or by
+//! their key (ADR-0142): every way of making a version records them, so that a
+//! lookup knows which declared types and stored keys to rely on.
 //!
 //! No transaction stores such a node, so the tests put them in the map
-//! themselves, as acetone before 0.4.0 could.
+//! themselves, as earlier versions could.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use crate::common::stored_schema::store_schema_as_0_7_0;
 use crate::common::{
     assert_derived_maps_match, labelled_record, manifest_at, set_workspace, temp_repo,
     workspace_manifest,
@@ -192,6 +194,52 @@ fn a_label_is_named_until_the_last_node_that_contradicts_it_is_mended() {
     assert!(workspace_manifest(&repo).mistyped_labels.is_empty());
 }
 
+/// A node may not say otherwise than its key: with a value beside it, a null, or
+/// a key of another length. That is so of its primary label alone, whether or not
+/// the label declares a type.
+#[test]
+fn a_label_is_named_for_a_node_that_contradicts_its_key() {
+    let two = NodeKey::new("A", vec![text("k"), text("k")]).expect("key");
+    let one = |label| key(label, text("k"));
+    let beside = |other: &[&str], id| labelled_record(other, &[("id", id)]);
+    for (node, want) in [
+        ((one("A"), beside(&["B"], text("other"))), &["A"][..]),
+        ((one("A"), beside(&[], Value::Null)), &["A"]),
+        ((two, labelled_record(&["B"], &[])), &["A"]),
+        ((one("U"), beside(&[], Value::Int(1))), &["U"]),
+        ((one("A"), beside(&["B"], text("k"))), &[]),
+        ((one("Undeclared"), beside(&["B"], text("other"))), &[]),
+    ] {
+        let (_dir, repo) = temp_repo();
+        write(&repo, |tx| {
+            for name in ["A", "B"] {
+                tx.put_schema(&label(name, &[])).expect("declare");
+            }
+        })
+        .expect("save");
+        let untyped = LabelDef::new(vec!["id".into()], [].into(), [], []).expect("label");
+        store_schema_as_0_7_0(
+            &repo,
+            &[SchemaEntry::Label {
+                name: "U".into(),
+                def: untyped,
+            }],
+        );
+        put_nodes_raw(&repo, std::slice::from_ref(&node));
+        assert_eq!(mistyped(&repo), want, "{node:?}");
+        let new = (key("B", text("new")), labelled_record(&[], &[]));
+        write(&repo, |tx| tx.put_node(&new.0, &new.1).expect("put")).expect("save");
+        assert_eq!(mistyped(&repo), want, "{node:?}");
+        assert_derived_maps_match(&repo);
+        let report = fsck::check(&repo).expect("fsck");
+        assert!(!report.has_errors(), "{:?}", report.findings);
+
+        write(&repo, |tx| tx.delete_node(&node.0).expect("delete")).expect("mend");
+        assert_eq!(mistyped(&repo), [""; 0], "{node:?}");
+        assert_derived_maps_match(&repo);
+    }
+}
+
 #[test]
 fn judging_the_nodes_again_keeps_to_the_deadline() {
     let (_dir, repo) = graph();
@@ -321,7 +369,7 @@ fn a_wrong_list_is_an_error_that_reindex_repairs() {
 enum Op {
     /// Store a node as it is, in storage format 1.
     Raw(Node),
-    /// Write a node, which a save refuses if it contradicts a type.
+    /// Write a node, which a save refuses if it contradicts a type or its key.
     Put(Node),
     Delete(u8, u8),
     /// Declare a label, with or without a type for `p`: text or bytes.
@@ -331,36 +379,46 @@ enum Op {
     Commit,
 }
 
-/// Its label, its key, `p`, and its secondary label.
-type Node = (u8, u8, Option<bool>, Option<u8>);
+/// Its label, its key, `p`, its secondary label, and a key beside its own.
+type Node = (u8, u8, Option<bool>, Option<u8>, Option<u8>);
 
 const LABELS: [&str; 3] = ["A", "B", "Cc"];
 
-/// Of the four keys, the last is not text.
-fn node_key(label: u8, id: u8) -> NodeKey {
-    let id = match id {
+fn id(id: u8) -> Value {
+    match id {
         3 => bytes(3),
         id => text(&id.to_string()),
-    };
-    key(LABELS[usize::from(label)], id)
+    }
 }
 
-fn node((label, id, p, other): Node) -> (NodeKey, NodeRecord) {
+/// Of the five keys, one is not text, and the last has a value too many.
+fn node_key(label: u8, at: u8) -> NodeKey {
+    let values = match at {
+        4 => vec![id(0), id(1)],
+        at => vec![id(at)],
+    };
+    NodeKey::new(LABELS[usize::from(label)], values).expect("key")
+}
+
+fn node((label, at, p, other, beside): Node) -> (NodeKey, NodeRecord) {
     let p = p.map(|as_text| ("p", if as_text { text("x") } else { bytes(0xab) }));
+    let beside = beside.map(|at| ("id", id(at)));
     let other = other.map(|label| LABELS[usize::from(label)]);
-    let record = labelled_record(other.as_slice(), p.as_slice());
-    (node_key(label, id), record)
+    let properties: Vec<_> = p.into_iter().chain(beside).collect();
+    let record = labelled_record(other.as_slice(), &properties);
+    (node_key(label, at), record)
 }
 
 fn op() -> impl Strategy<Value = Op> {
     let node = || {
         let p = prop::option::of(any::<bool>());
-        (0u8..3, 0u8..4, p, prop::option::of(0u8..3))
+        let beside = prop::option::weighted(0.3, 0u8..4);
+        (0u8..3, 0u8..5, p, prop::option::of(0u8..3), beside)
     };
     prop_oneof![
         3 => node().prop_map(Op::Raw),
         4 => node().prop_map(Op::Put),
-        3 => (0u8..3, 0u8..4).prop_map(|(label, id)| Op::Delete(label, id)),
+        3 => (0u8..3, 0u8..5).prop_map(|(label, id)| Op::Delete(label, id)),
         3 => (0u8..3, prop::option::of(any::<bool>())).prop_map(|(l, p)| Op::Declare(l, p)),
         1 => Just(Op::Version1),
         1 => Just(Op::Commit),
@@ -403,7 +461,10 @@ fn run(repo: &Repository, ops: &[Op]) {
             }
         };
         assert!(
-            matches!(done, Ok(()) | Err(GraphError::Constraints(_))),
+            matches!(
+                done,
+                Ok(()) | Err(GraphError::Constraints(_) | GraphError::NodeContradictsKey(_))
+            ),
             "{op:?}: {done:?}"
         );
         assert_judged(repo);
@@ -462,7 +523,10 @@ proptest! {
                 // A side that contradicts the merged schema is refused.
                 let taken = repo.resolve_all(side);
                 prop_assert!(
-                    matches!(taken, Ok(_) | Err(GraphError::Constraints(_))),
+                    matches!(
+                        taken,
+                        Ok(_) | Err(GraphError::Constraints(_) | GraphError::NodeContradictsKey(_))
+                    ),
                     "{taken:?}"
                 );
                 assert_derived_maps_match(&repo);

@@ -1,6 +1,6 @@
 # ADR-0140: A key lookup sees every label
 
-*Status: accepted (Phase 14, `acetone-ujss.11`) · Date: 2026-12-31 · Amends: ADR-0120, ADR-0123, ADR-0128*
+*Status: accepted (Phase 14, `acetone-ujss.11`) · Date: 2026-12-31 · Amends: ADR-0120, ADR-0123, ADR-0128 · Amended by: ADR-0142 (points 1 and 6: a node that contradicts its key is found, and an index lookup too)*
 
 ## Context
 

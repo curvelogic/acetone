@@ -49,7 +49,8 @@ triage is just querying.
 
 **derived map** — a map exactly reproducible from its sources: `edges_rev`
 (from the forward edge map), and every index and the map of secondary labels
-(from the nodes map). The manifest's list of mistyped labels is derived too. `acetone reindex` rebuilds them and must reproduce identical roots — a load-bearing
+(from the nodes map). The manifest's list of mistyped labels, those that a node contradicts by a type or by
+its key, is derived too. `acetone reindex` rebuilds them and must reproduce identical roots — a load-bearing
 invariant.
 
 **discriminator** — the fourth component of a relationship's identity

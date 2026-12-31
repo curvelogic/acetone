@@ -4172,7 +4172,7 @@ impl<'r> Transaction<'r> {
     /// Give up a save, with [`GraphError::DeadlinePassed`], if `deadline`
     /// passes while it compares the writes with the stored graph, or while it
     /// or a commit makes the map of secondary labels that a version-1 graph
-    /// lacks, or judges every node against its declared types (ADR-0141).
+    /// lacks, or judges every node against its declared types and key (ADR-0141).
     pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.deadline = deadline;
     }
@@ -4463,8 +4463,9 @@ impl<'r> Transaction<'r> {
                 &deleted_node_keys,
             )?;
         }
-        // What passed the check above contradicts no declared type, taking a side
-        // included, so a list of the labels that do can only shrink (ADR-0141).
+        // What passed the checks above contradicts no declared type and no key,
+        // taking a side included, so a list of the labels that a node contradicts
+        // can only shrink (ADR-0141, ADR-0142).
         let changed =
             manifest.nodes != self.manifest.nodes || manifest.schema != self.manifest.schema;
         if changed && !manifest.mistyped_labels.is_empty() {
@@ -5205,8 +5206,10 @@ impl<'s> Snapshot<'s> {
         }
     }
 
-    /// The labels with a node that contradicts a type they declare, whose
-    /// declared types a reader must not rely on (ADR-0141).
+    /// The labels with a node that contradicts a type they declare (ADR-0141), or
+    /// that is stored under them and contradicts their key (ADR-0142). A reader
+    /// must not rely on their declared types, nor on their nodes having the keys
+    /// they are stored under.
     ///
     /// A version in storage format 1 does not record them, so there every node
     /// is read, and this gives up with [`GraphError::DeadlinePassed`] if

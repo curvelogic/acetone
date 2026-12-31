@@ -991,6 +991,19 @@ fine.)
   2, which only such a graph has. Library: `Manifest::mistyped_labels`,
   `Snapshot::mistyped_labels` and `FindingKind::MistypedInconsistency`.
 
+- **A lookup no longer misses a node that contradicts its key** (acetone-ujss.13,
+  acetone-ujss.14, ADR-0142). Up to 0.7.0, `put-node` and then `declare-label` could
+  leave a node that held a key property a second time, with another value. A match
+  on that value left the node out where another node had the key, or where an index
+  served the match. While a merge was unfinished, a match by an index could do the
+  same with a node stored under the key that only one branch declared. Such labels
+  are now scanned. **What to do:** nothing, but a query, or a `SET` or `DELETE`, may now
+  reach a node that it left out. `fsck` lists the nodes; mend them to have fast
+  lookups by key there again. In a graph that 0.7.0 or earlier wrote, each query that
+  looks up a key, or a key property by an index, first passes over every node (up to 0.07 s
+  more at 200,000), until you make a change or a commit with this version. Format
+  impact: `mistyped_labels`, new in format 2, names these labels too.
+
 - **A value over 16 MiB can be read back** (acetone-yljb.17). A node or
   relationship may take up to 64 MiB, but one over 16 MiB was saved and then
   stopped every query, `fsck` and `gc` that read it ("the object exceeds the
