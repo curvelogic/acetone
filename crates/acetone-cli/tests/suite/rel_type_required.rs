@@ -2,7 +2,7 @@
 //! comes in, and one that an earlier version stored is shown for what it is
 //! (ADR-0121).
 
-#[path = "../../../acetone-graph/tests/common/stored_schema.rs"]
+#[path = "../../../acetone-graph/tests/suite/common/stored_schema.rs"]
 mod stored_schema;
 
 use std::collections::BTreeMap;

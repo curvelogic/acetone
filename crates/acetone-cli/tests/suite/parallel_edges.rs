@@ -2,7 +2,7 @@
 //! (`acetone-z093.5`): declare a discriminated type via `schema apply`,
 //! create parallel edges through Cypher, read them back, survive fsck.
 
-use crate::common::{acetone, init, ok, stderr, stdout};
+use crate::common::{acetone, conflicted_merge, init, ok, stderr, stdout};
 
 #[test]
 fn discriminated_type_parallel_edges_through_the_binary() {
@@ -65,42 +65,27 @@ fn a_merged_discriminator_over_the_other_branchs_edges_is_a_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
-    ok(&acetone(&repo, &["declare-rel-type", "CITES"]));
-    for id in ["1", "2"] {
-        ok(&acetone(&repo, &["put-node", "Doc", id]));
-    }
-    ok(&acetone(&repo, &["commit", "-m", "base"]));
-    ok(&acetone(&repo, &["branch", "disc"]));
-    // main: an edge under the undiscriminated declaration (a Null key).
-    ok(&acetone(
-        &repo,
-        &[
-            "query",
-            "MATCH (a:Doc {id: 1}), (b:Doc {id: 2}) CREATE (a)-[:CITES {run: 'r1'}]->(b)",
-        ],
-    ));
-    ok(&acetone(&repo, &["commit", "-m", "edge"]));
-    // disc: no CITES edges here, so declaring the discriminator is legal.
-    ok(&acetone(&repo, &["checkout", "disc"]));
     let doc_path = dir.path().join("schema.json");
     std::fs::write(
         &doc_path,
         r#"{"relationship_types": [{"name": "CITES", "discriminator": "run"}]}"#,
     )
     .expect("write doc");
-    ok(&acetone(
+    conflicted_merge(
         &repo,
-        &["schema", "apply", doc_path.to_str().unwrap()],
-    ));
-    ok(&acetone(&repo, &["commit", "-m", "declare disc"]));
-    ok(&acetone(&repo, &["checkout", "main"]));
-    let merge = acetone(&repo, &["merge", "disc", "-m", "merge"]);
-    assert!(
-        !merge.status.success(),
-        "the merge must not land cleanly: {}{}",
-        stdout(&merge),
-        stderr(&merge)
+        &[
+            &["declare-label", "Doc", "--key", "id"],
+            &["declare-rel-type", "CITES"],
+            &["put-node", "Doc", "1"],
+            &["put-node", "Doc", "2"],
+        ],
+        // An edge under the undiscriminated declaration (a Null key).
+        &[&[
+            "query",
+            "MATCH (a:Doc {id: 1}), (b:Doc {id: 2}) CREATE (a)-[:CITES {run: 'r1'}]->(b)",
+        ]],
+        // No CITES edges here, so declaring the discriminator is legal.
+        &[&["schema", "apply", doc_path.to_str().unwrap()]],
     );
 
     let rows = ok(&acetone(
@@ -144,41 +129,43 @@ fn a_relationship_conflict_carries_its_three_values() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    let query = |cypher: &str| ok(&acetone(&repo, &["query", cypher]));
-    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
     let schema = dir.path().join("schema.json");
     std::fs::write(
         &schema,
         r#"{"relationship_types": [{"name": "CITES", "discriminator": "run"}]}"#,
     )
     .expect("write");
-    ok(&acetone(
+    let set = |run: &str, what: &str| format!("MATCH ()-[r:CITES {{run: '{run}'}}]->() {what}");
+    conflicted_merge(
         &repo,
-        &["schema", "apply", schema.to_str().unwrap()],
-    ));
-    query(
-        "CREATE (a:Doc {id: 1}), (b:Doc {id: 2}), \
-         (a)-[:CITES {run: 'r1', rate: 2.0, page: 1}]->(b), \
-         (a)-[:CITES {run: 'r2', rate: 7.0}]->(b), \
-         (a)-[:CITES {run: 'r3', page: 1}]->(b)",
+        &[
+            &["declare-label", "Doc", "--key", "id"],
+            &["schema", "apply", schema.to_str().unwrap()],
+            &[
+                "query",
+                "CREATE (a:Doc {id: 1}), (b:Doc {id: 2}), \
+                 (a)-[:CITES {run: 'r1', rate: 2.0, page: 1}]->(b), \
+                 (a)-[:CITES {run: 'r2', rate: 7.0}]->(b), \
+                 (a)-[:CITES {run: 'r3', page: 1}]->(b)",
+            ],
+        ],
+        &[
+            &[
+                "query",
+                &set("r1", "SET r.rate = 1.0 / 0.0, r.page = 5, r.note = 'here'"),
+            ],
+            &["query", &set("r3", "DELETE r")],
+        ],
+        &[
+            &[
+                "query",
+                &set("r1", "SET r.rate = 3.0, r.note = 'there' REMOVE r.page"),
+            ],
+            &["query", &set("r3", "SET r.page = 3")],
+        ],
     );
-    ok(&acetone(&repo, &["commit", "-m", "base"]));
-    ok(&acetone(&repo, &["branch", "side"]));
-    let set = |run: &str, what: &str| {
-        let cypher = format!("MATCH ()-[r:CITES {{run: '{run}'}}]->() {what}");
-        query(&cypher)
-    };
-    set("r1", "SET r.rate = 1.0 / 0.0, r.page = 5, r.note = 'here'");
-    set("r3", "DELETE r");
-    ok(&acetone(&repo, &["commit", "-m", "ours"]));
-    ok(&acetone(&repo, &["checkout", "side"]));
-    set("r1", "SET r.rate = 3.0, r.note = 'there' REMOVE r.page");
-    set("r3", "SET r.page = 3");
-    ok(&acetone(&repo, &["commit", "-m", "theirs"]));
-    ok(&acetone(&repo, &["checkout", "main"]));
-    assert!(!acetone(&repo, &["merge", "side"]).status.success());
 
-    let out = ok(&acetone(&repo, &["report", "main", "side", "--json"]));
+    let out = ok(&acetone(&repo, &["report", "main", "other", "--json"]));
     let report: serde_json::Value = serde_json::from_str(&out).expect("json");
     let null = serde_json::Value::Null;
     let infinity = serde_json::json!({"$type": "float", "value": "Infinity"});
@@ -233,7 +220,7 @@ fn a_relationship_conflict_carries_its_three_values() {
         ],
     ));
     assert_eq!(rows.lines().nth(1), Some("r1,2.0,Infinity,3.0"), "{rows}");
-    let markdown = ok(&acetone(&repo, &["report", "main", "side"]));
+    let markdown = ok(&acetone(&repo, &["report", "main", "other"]));
     let conflicts = markdown.split("onflicts").last().expect("a section");
     for value in ["2.0", "Infinity", "3.0"] {
         assert!(conflicts.contains(value), "{value}: {markdown}");
