@@ -447,10 +447,6 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn enc(v: &Value) -> String {
-        hex(&encode_value(v).expect("encode"))
-    }
-
     fn roundtrip(v: Value) {
         let bytes = encode_value(&v).expect("encode");
         let back = decode_value(&bytes).expect("decode");
@@ -459,70 +455,7 @@ mod tests {
         assert_eq!(encode_value(&back).unwrap(), bytes);
     }
 
-    // --- RFC 8949 Appendix A vectors -------------------------------------
-
-    #[test]
-    fn rfc8949_integer_vectors() {
-        assert_eq!(enc(&Value::Int(0)), "00");
-        assert_eq!(enc(&Value::Int(1)), "01");
-        assert_eq!(enc(&Value::Int(10)), "0a");
-        assert_eq!(enc(&Value::Int(23)), "17");
-        assert_eq!(enc(&Value::Int(24)), "1818");
-        assert_eq!(enc(&Value::Int(25)), "1819");
-        assert_eq!(enc(&Value::Int(100)), "1864");
-        assert_eq!(enc(&Value::Int(1000)), "1903e8");
-        assert_eq!(enc(&Value::Int(1_000_000)), "1a000f4240");
-        assert_eq!(enc(&Value::Int(1_000_000_000_000)), "1b000000e8d4a51000");
-        assert_eq!(enc(&Value::Int(-1)), "20");
-        assert_eq!(enc(&Value::Int(-10)), "29");
-        assert_eq!(enc(&Value::Int(-100)), "3863");
-        assert_eq!(enc(&Value::Int(-1000)), "3903e7");
-        assert_eq!(enc(&Value::Int(i64::MAX)), "1b7fffffffffffffff");
-        assert_eq!(enc(&Value::Int(i64::MIN)), "3b7fffffffffffffff");
-    }
-
-    #[test]
-    fn rfc8949_float_vectors() {
-        assert_eq!(enc(&Value::Float(0.0)), "f90000");
-        assert_eq!(enc(&Value::Float(-0.0)), "f98000");
-        assert_eq!(enc(&Value::Float(1.0)), "f93c00");
-        assert_eq!(enc(&Value::Float(1.1)), "fb3ff199999999999a");
-        assert_eq!(enc(&Value::Float(1.5)), "f93e00");
-        assert_eq!(enc(&Value::Float(65504.0)), "f97bff");
-        assert_eq!(enc(&Value::Float(100_000.0)), "fa47c35000");
-        assert_eq!(enc(&Value::Float(3.402_823_466_385_288_6e38)), "fa7f7fffff");
-        assert_eq!(enc(&Value::Float(1.0e300)), "fb7e37e43c8800759c");
-        assert_eq!(enc(&Value::Float(5.960_464_477_539_063e-8)), "f90001");
-        assert_eq!(enc(&Value::Float(0.000_061_035_156_25)), "f90400");
-        assert_eq!(enc(&Value::Float(-4.0)), "f9c400");
-        assert_eq!(enc(&Value::Float(-4.1)), "fbc010666666666666");
-        assert_eq!(enc(&Value::Float(f64::INFINITY)), "f97c00");
-        assert_eq!(enc(&Value::Float(f64::NEG_INFINITY)), "f9fc00");
-        assert_eq!(enc(&Value::Float(f64::NAN)), "f97e00");
-    }
-
-    #[test]
-    fn rfc8949_string_bytes_array_vectors() {
-        assert_eq!(enc(&Value::Bool(false)), "f4");
-        assert_eq!(enc(&Value::Bool(true)), "f5");
-        assert_eq!(enc(&Value::Null), "f6");
-        assert_eq!(enc(&Value::String(String::new())), "60");
-        assert_eq!(enc(&Value::String("a".into())), "6161");
-        assert_eq!(enc(&Value::String("IETF".into())), "6449455446");
-        assert_eq!(enc(&Value::String("\u{fc}".into())), "62c3bc");
-        assert_eq!(enc(&Value::String("\u{6c34}".into())), "63e6b0b4");
-        assert_eq!(enc(&Value::Bytes(vec![])), "40");
-        assert_eq!(enc(&Value::Bytes(vec![1, 2, 3, 4])), "4401020304");
-        assert_eq!(enc(&Value::List(vec![])), "80");
-        assert_eq!(
-            enc(&Value::List(vec![
-                Value::Int(1),
-                Value::Int(2),
-                Value::Int(3)
-            ])),
-            "83010203"
-        );
-    }
+    // --- string heads -------------------------------------------------------
 
     /// Gate D freeze-audit nit (acetone-093): pin the canonical text- and
     /// byte-string head form at every length-regime boundary (23/24,

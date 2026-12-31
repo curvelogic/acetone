@@ -19,6 +19,15 @@
 //! - and the **root hash** of each — a content address that transitively
 //!   fixes every byte of every reachable node plus the chunker boundaries.
 //!
+//! A chunk is cut for one of three reasons, and each has its golden:
+//!
+//! - it has reached `max_bytes`: every leaf but the last of the two inner-node
+//!   goldens. Their entries all end in the same bytes, so the rolling hash is
+//!   the same at the end of each, and never asks for a cut;
+//! - the rolling hash asks for a cut: every node but the last of each level of
+//!   the tree of height three, whose root is at level 2;
+//! - it has two entries, each so large that the first alone would have done.
+//!
 //! The two profiles (ADR-0045, acetone-7bn.18):
 //!
 //! - **`ChunkParams::default()`** = `(1024, 12, 16384)` — the Phase-0
@@ -47,6 +56,7 @@
 mod common;
 
 use acetone_prolly::{BatchOp, ChunkParams, Root, apply_batch, empty};
+use acetone_store::Hash;
 use common::MemStore;
 
 fn hex(bytes: &[u8]) -> String {
@@ -77,6 +87,48 @@ fn build(store: &MemStore, entries: &[(Vec<u8>, Vec<u8>)]) -> Root {
     build_with(store, entries, ChunkParams::default())
 }
 
+/// The bytes of entries in each node at each level, from the root down. Read
+/// from the stored nodes by the framing the goldens below pin.
+fn node_sizes(store: &MemStore, root: &Root) -> Vec<Vec<usize>> {
+    let mut level = vec![root.hash()];
+    let mut sizes = Vec::new();
+    while !level.is_empty() {
+        let nodes: Vec<_> = level
+            .iter()
+            .map(|hash| store.raw(hash).expect("chunk present"))
+            .collect();
+        // Less the header, a level tag and a count.
+        sizes.push(nodes.iter().map(|node| node.len() - 5).collect());
+        level = nodes.iter().flat_map(|node| children(node)).collect();
+    }
+    sizes
+}
+
+/// The child hashes an inner node holds; none for a leaf.
+fn children(node: &[u8]) -> Vec<Hash> {
+    let mut hashes = Vec::new();
+    let mut rest = if node[0] == 0 { &[] } else { &node[5..] };
+    while !rest.is_empty() {
+        let key = u32::from_be_bytes(rest[..4].try_into().expect("four bytes")) as usize;
+        let hash = 4 + key + 1;
+        let end = hash + usize::from(rest[hash - 1]);
+        hashes.push(Hash::from_bytes(&rest[hash..end]).expect("a hash"));
+        rest = &rest[end..];
+    }
+    hashes
+}
+
+/// Assert that the root's children are leaves, and that every one but the last
+/// was cut because it had reached the size limit.
+#[track_caller]
+fn assert_leaves_cut_at_the_limit(store: &MemStore, root: &Root, params: ChunkParams) {
+    let sizes = node_sizes(store, root);
+    let (_, cut) = sizes[1].split_last().expect("leaves");
+    assert!(cut.len() >= 2, "{sizes:?}");
+    let limit = params.max_bytes() as usize;
+    assert!(cut.iter().all(|size| *size >= limit), "{sizes:?}");
+}
+
 /// The default-profile single-leaf root hash (pinned in
 /// `golden_leaf_node_and_root_hash`). A sub-ceiling map chunks the same under
 /// both profiles, so the shipped-profile leaf test asserts against this.
@@ -103,7 +155,7 @@ fn golden_leaf_node_and_root_hash() {
     );
     assert_eq!(
         root.hash().to_hex(),
-        "c0df7111303ecded3ed7d1aee17379c3e8eca559",
+        DEFAULT_LEAF_ROOT_HASH,
         "leaf-map root hash (format_version 1 and 2)"
     );
 }
@@ -147,6 +199,7 @@ fn golden_inner_node_and_root_hash() {
         2,
         "inner-map tree height (format_version 1 and 2)"
     );
+    assert_leaves_cut_at_the_limit(&store, &root, ChunkParams::default());
 }
 
 /// A sub-ceiling map chunks identically under both profiles — `max_bytes`
@@ -212,5 +265,66 @@ fn golden_shipped_profile_inner_node_and_root_hash() {
         root.height(),
         2,
         "shipped-profile inner-map tree height (format_version 1 and 2)"
+    );
+    assert_leaves_cut_at_the_limit(&store, &root, shipped_chunk_params());
+}
+
+/// A tree of height three under the shipped profile, all of whose cuts the
+/// rolling hash made. The root hash fixes where every one of them fell, in the
+/// leaves and in the inner nodes at level 1.
+#[test]
+fn golden_height_three_tree_cut_by_content() {
+    let store = MemStore::new();
+    // Entries of many lengths, whose last bytes differ.
+    let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..12_000usize)
+        .map(|i| {
+            let key = format!("node/{i:06}").into_bytes();
+            let value = format!("{}-{i:06}", "x".repeat(i % 60)).into_bytes();
+            (key, value)
+        })
+        .collect();
+    let root = build_with(&store, &entries, shipped_chunk_params());
+    assert_eq!(root.height(), 3);
+    assert_eq!(
+        hex(&store.raw(&root.hash()).expect("root chunk present")),
+        "0200000002\
+         0000000b6e6f64652f303035373835144b0b13c779c834eff06eec58c6d62e25cd6f0eb4\
+         0000000b6e6f64652f30313139393914088bfb8deccfe79a9872e7d37e1bf8b4bbeb66aa",
+        "root node at level 2 (format_version 1 and 2)"
+    );
+    assert_eq!(
+        root.hash().to_hex(),
+        "e3a064643c27044905221332e535d72da8315188",
+        "root hash of a tree of height three (format_version 1 and 2)"
+    );
+
+    let sizes = node_sizes(&store, &root);
+    let counts: Vec<usize> = sizes.iter().map(Vec::len).collect();
+    assert_eq!(counts, [1, 2, 125]);
+    let limit = shipped_chunk_params().max_bytes() as usize;
+    assert!(sizes.iter().flatten().all(|size| *size < limit));
+}
+
+/// Values larger than the size limit. A chunk never ends at its first entry,
+/// so each holds two of them.
+#[test]
+fn golden_values_past_the_size_limit() {
+    let store = MemStore::new();
+    let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..5u8)
+        .map(|i| (format!("key{i}").into_bytes(), vec![b'a' + i; 70_000]))
+        .collect();
+    let root = build_with(&store, &entries, shipped_chunk_params());
+    assert_eq!(
+        hex(&store.raw(&root.hash()).expect("root chunk present")),
+        "0100000003\
+         000000046b6579311491ee268c0ce7fba326de73d7dd6a184b893458db\
+         000000046b6579331462fab149c71aa4a0b5140f7cf4d431b7780878b2\
+         000000046b65793414e7c441ee09ce878e45d66e413f3602383f330533",
+        "inner node over leaves of two entries (format_version 1 and 2)"
+    );
+    assert_eq!(
+        root.hash().to_hex(),
+        "f893b11d6aa0eff84edb7420a2762b1182334ff8",
+        "root hash over leaves of two entries (format_version 1 and 2)"
     );
 }
