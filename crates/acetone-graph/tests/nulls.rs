@@ -221,6 +221,7 @@ fn a_null_does_not_satisfy_require_in_an_import() {
             violations.0,
             [ConstraintViolation::MissingRequired {
                 node: node(1),
+                label: "N".to_owned(),
                 property: "tier".to_owned(),
             }]
         ),
@@ -303,6 +304,7 @@ fn requiring_a_property_lists_the_nodes_that_store_a_null_for_it() {
     store_as_0_7_0(&repo, &stored, &[]);
     let missing = |id| ConstraintViolation::MissingRequired {
         node: node(id),
+        label: "N".to_owned(),
         property: "tier".to_owned(),
     };
     let def = label(&["tier"], &[]);

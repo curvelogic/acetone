@@ -125,6 +125,7 @@ fn expected(
         if requires && !unchecked && !props.contains_key("a") {
             found.push(ConstraintViolation::MissingRequired {
                 node: node(*id),
+                label: "N".to_owned(),
                 property: "a".to_owned(),
             });
         }
@@ -133,6 +134,7 @@ fn expected(
             if actual != declared && (wrote || before.t != after.t) {
                 found.push(ConstraintViolation::WrongType {
                     node: node(*id),
+                    label: "N".to_owned(),
                     property: "t".to_owned(),
                     declared,
                     actual,
@@ -338,32 +340,6 @@ fn a_commit_judges_what_it_saves() {
     assert!(
         matches!(&found.0[..], [ConstraintViolation::Unique { nodes, .. }] if nodes.len() == 3)
     );
-}
-
-/// UNIQUE is about the nodes whose primary label declares it. The index holds
-/// those that bear it as a secondary one as well.
-#[test]
-fn a_node_with_the_label_as_a_secondary_one_does_not_collide() {
-    for indexed in [false, true] {
-        let (_dir, repo) = repo();
-        let other = NodeKey::new("O", vec![Value::Int(1)]).expect("key");
-        save(&repo, |tx| {
-            tx.put_schema(&label(UNIQUE))?;
-            if indexed {
-                tx.put_schema(&index_on_u())?;
-            }
-            let bearing = NodeRecord::new(["N".to_owned()], props(&[("u", Value::Int(1))]));
-            tx.put_node(&other, &bearing)
-        })
-        .expect("save");
-        let put = |id| {
-            save(&repo, |tx| {
-                tx.put_node(&node(id), &record(&[("u", Value::Int(1))]))
-            })
-        };
-        assert_eq!(refused(put(1)), [], "indexed: {indexed}");
-        assert_eq!(refused(put(2)).len(), 1, "indexed: {indexed}");
-    }
 }
 
 #[test]

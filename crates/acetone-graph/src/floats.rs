@@ -4,8 +4,12 @@
 //! came, so a graph may hold one still, in a property or in a key. A write that
 //! names such a node or relationship by either number reaches the one stored,
 //! and does not make a second beside it.
+//!
+//! For a property of a node, every label the node bears has a say (ADR-0130).
+//! For a value in its key only the primary label does, since a relationship
+//! names the node by that label and key alone.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use acetone_model::Value;
 use acetone_model::coerce::{CoercionError, equal_number};
@@ -15,6 +19,7 @@ use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_prolly::BatchOp;
 
+use crate::constraints::labels_borne;
 use crate::error::GraphError;
 
 type Types = BTreeMap<String, PropertyType>;
@@ -24,9 +29,9 @@ type Types = BTreeMap<String, PropertyType>;
 /// floats, and as all integers.
 const MIXED_COLUMNS: usize = 4;
 
-/// `value` as `property` stores it.
-fn stored_form(types: &Types, property: &str, value: Value) -> Result<Value, CoercionError> {
-    match types.get(property) {
+/// `value` as a property of type `declared` stores it.
+fn stored_form(declared: Option<PropertyType>, value: Value) -> Result<Value, CoercionError> {
+    match declared {
         Some(declared) => declared.stored_form(value),
         None => Ok(value),
     }
@@ -96,7 +101,7 @@ pub(crate) fn edge_spellings(key: &EdgeKey, def: &RelTypeDef) -> Result<Vec<Edge
 pub(crate) fn new_node_key(key: &NodeKey, def: &LabelDef) -> Result<NodeKey, GraphError> {
     let mut values = key.key().to_vec();
     for (name, value) in def.key().iter().zip(&mut values) {
-        *value = stored_form(def.types(), name, value.clone())
+        *value = stored_form(def.types().get(name).copied(), value.clone())
             .map_err(|reason| refusal(format!("node {}", format_node_key(key)), name, reason))?;
     }
     Ok(NodeKey::new(key.label(), values)?)
@@ -110,24 +115,28 @@ fn refusal(place: String, property: &str, reason: CoercionError) -> GraphError {
     }
 }
 
-/// Put `properties` in the form they are stored in.
+/// Put `properties` in the form they are stored in, by the type `declared` for
+/// each.
 fn settle_properties(
-    types: &Types,
+    declared: impl Fn(&str) -> Option<PropertyType>,
     properties: &mut BTreeMap<String, Value>,
     place: impl Fn() -> String,
 ) -> Result<(), GraphError> {
     for (name, value) in properties {
         if matches!(value, Value::Int(_)) {
-            *value = stored_form(types, name, value.clone())
+            *value = stored_form(declared(name), value.clone())
                 .map_err(|reason| refusal(place(), name, reason))?;
         }
     }
     Ok(())
 }
 
-/// The definitions that declare a float.
+/// The definitions of a schema that declares a float.
 pub(crate) struct Declared {
     labels: BTreeMap<String, LabelDef>,
+    /// The labels that declare a float.
+    float_labels: BTreeSet<String>,
+    /// The relationship types that declare a float.
     rel_types: BTreeMap<String, RelTypeDef>,
 }
 
@@ -137,11 +146,15 @@ impl Declared {
         let has = |types: &Types| types.values().any(|ty| *ty == PropertyType::Float);
         let mut declared = Declared {
             labels: BTreeMap::new(),
+            float_labels: BTreeSet::new(),
             rel_types: BTreeMap::new(),
         };
         for entry in schema {
             match entry {
-                SchemaEntry::Label { name, def } if has(def.types()) => {
+                SchemaEntry::Label { name, def } => {
+                    if has(def.types()) {
+                        declared.float_labels.insert(name.clone());
+                    }
                     declared.labels.insert(name, def);
                 }
                 SchemaEntry::RelType { name, def } if has(def.types()) => {
@@ -150,7 +163,14 @@ impl Declared {
                 _ => {}
             }
         }
-        (!declared.labels.is_empty() || !declared.rel_types.is_empty()).then_some(declared)
+        (!declared.float_labels.is_empty() || !declared.rel_types.is_empty()).then_some(declared)
+    }
+
+    /// The definition of `label` if it declares a float.
+    fn float_label(&self, label: &str) -> Option<&LabelDef> {
+        self.labels
+            .get(label)
+            .filter(|_| self.float_labels.contains(label))
     }
 }
 
@@ -203,6 +223,17 @@ impl<'a> Staged<'a> {
 /// Keys that were changed, from the bytes staged to the bytes to write.
 pub(crate) type Renamed = HashMap<Vec<u8>, Vec<u8>>;
 
+/// The type that the labels a node bears agree on for one of its properties.
+pub(crate) fn agreed_type(
+    labels: &BTreeMap<String, LabelDef>,
+    key: &NodeKey,
+    record: &NodeRecord,
+    property: &str,
+) -> Option<PropertyType> {
+    let defs = labels_borne(key, record).filter_map(|label| labels.get(label));
+    LabelDef::agreed_type(defs, property)
+}
+
 /// Put the staged node operations in the form they are stored in.
 pub(crate) fn settle_nodes(
     declared: &Declared,
@@ -210,7 +241,7 @@ pub(crate) fn settle_nodes(
     ops: &mut [BatchOp],
 ) -> Result<Renamed, GraphError> {
     let mut renamed = Renamed::new();
-    if declared.labels.is_empty() {
+    if declared.float_labels.is_empty() {
         return Ok(renamed);
     }
     let mut staged = Staged::new(stored, ops);
@@ -219,36 +250,49 @@ pub(crate) fn settle_nodes(
             BatchOp::Put(key, _) | BatchOp::Delete(key) => key,
         };
         let given = NodeKey::decode(bytes)?;
-        if let Some(def) = declared.labels.get(given.label()) {
-            let deletes = matches!(op, BatchOp::Delete(_));
-            let key = settle_node_key(&staged, def, &given, deletes)?;
-            if let BatchOp::Put(_, record) = op {
-                let decoded = NodeRecord::decode(record)?;
-                let mut properties = decoded.properties().clone();
-                // A record may repeat a key property (ADR-0094): it follows
-                // the key.
-                for (name, value) in def.key().iter().zip(key.key()) {
-                    if is_float(def.types(), name)
-                        && let Some(held) = properties.get_mut(name)
-                        && equal_number(held).as_ref() == Some(value)
-                    {
-                        *held = value.clone();
-                    }
-                }
-                let of_key: Vec<(String, Value)> = def
-                    .key()
+        let own = declared.float_label(given.label());
+        let key = match own {
+            Some(def) => settle_node_key(&staged, def, &given, matches!(op, BatchOp::Delete(_)))?,
+            None => given,
+        };
+        if let BatchOp::Put(_, record) = op
+            && (own.is_some()
+                || NodeRecord::decode_secondary_labels(record)?
                     .iter()
-                    .filter_map(|name| properties.remove_entry(name))
-                    .collect();
-                settle_properties(def.types(), &mut properties, || {
-                    format!("node {}", format_node_key(&key))
-                })?;
-                properties.extend(of_key);
-                if properties != *decoded.properties() {
-                    let labels = decoded.secondary_labels().iter().cloned();
-                    *record = NodeRecord::new(labels, properties).encode()?;
+                    .any(|label| declared.float_labels.contains(label)))
+        {
+            let decoded = NodeRecord::decode(record)?;
+            let mut properties = decoded.properties().clone();
+            let names = declared
+                .labels
+                .get(key.label())
+                .map_or(&[][..], |d| d.key());
+            // A record may repeat a key property (ADR-0094): it follows the
+            // key.
+            for (name, value) in names.iter().zip(key.key()) {
+                if own.is_some_and(|def| is_float(def.types(), name))
+                    && let Some(held) = properties.get_mut(name)
+                    && equal_number(held).as_ref() == Some(value)
+                {
+                    *held = value.clone();
                 }
             }
+            let of_key: Vec<(String, Value)> = names
+                .iter()
+                .filter_map(|name| properties.remove_entry(name))
+                .collect();
+            settle_properties(
+                |name| agreed_type(&declared.labels, &key, &decoded, name),
+                &mut properties,
+                || format!("node {}", format_node_key(&key)),
+            )?;
+            properties.extend(of_key);
+            if properties != *decoded.properties() {
+                let labels = decoded.secondary_labels().iter().cloned();
+                *record = NodeRecord::new(labels, properties).encode()?;
+            }
+        }
+        if own.is_some() {
             let (BatchOp::Put(bytes, _) | BatchOp::Delete(bytes)) = op;
             let encoded = key.encode()?;
             if encoded != *bytes {
@@ -318,9 +362,11 @@ pub(crate) fn settle_edges(
         if let (BatchOp::Put(_, record), Some(def)) = (&mut *op, def) {
             let decoded = EdgeRecord::decode(record)?;
             let mut properties = decoded.properties().clone();
-            settle_properties(def.types(), &mut properties, || {
-                format!("relationship {}", format_edge_key(&key))
-            })?;
+            settle_properties(
+                |name| def.types().get(name).copied(),
+                &mut properties,
+                || format!("relationship {}", format_edge_key(&key)),
+            )?;
             if properties != *decoded.properties() {
                 *record = EdgeRecord::new(properties).encode()?;
             }
@@ -343,7 +389,7 @@ fn settle_end(
     nodes: &NodeThere<'_>,
     key: &NodeKey,
 ) -> Result<NodeKey, GraphError> {
-    if let Some(def) = declared.labels.get(key.label()) {
+    if let Some(def) = declared.float_label(key.label()) {
         let spellings = node_spellings(key, def)?;
         for there in [nodes.after, nodes.before] {
             for spelling in &spellings {
@@ -380,25 +426,31 @@ fn settle_disc(
     if deletes {
         return Ok(own);
     }
-    let disc = stored_form(def.types(), name, given.disc().clone())
+    let disc = stored_form(def.types().get(name).copied(), given.disc().clone())
         .map_err(|e| refusal(format!("relationship {}", format_edge_key(&own)), name, e))?;
     Ok(with(disc)?)
 }
 
-/// The integers a node holds where its label declares a float: each property
+/// The integers a node holds where a write would store a float: each property
 /// with its value, and whether it is of the key.
 pub(crate) fn integers_in_node(
     key: &NodeKey,
     record: &NodeRecord,
-    def: &LabelDef,
+    labels: &BTreeMap<String, LabelDef>,
 ) -> Vec<(String, i64, bool)> {
-    let of_key = def.key().iter().zip(key.key()).map(|(n, v)| (n, v, true));
+    let primary = labels.get(key.label());
+    let names = primary.map_or(&[][..], |def| def.key());
+    let of_key = names.iter().zip(key.key()).map(|(n, v)| (n, v, true));
     let of_record = record
         .properties()
         .iter()
-        .filter(|(name, _)| !def.key().contains(name))
+        .filter(|(name, _)| !names.contains(name))
         .map(|(n, v)| (n, v, false));
-    integers(def.types(), of_key.chain(of_record))
+    let declared = |name: &str, of_key: bool| match of_key {
+        true => primary.and_then(|def| def.types().get(name).copied()),
+        false => agreed_type(labels, key, record, name),
+    };
+    integers(declared, of_key.chain(of_record))
 }
 
 /// As [`integers_in_node`], for a relationship and its discriminator.
@@ -414,17 +466,19 @@ pub(crate) fn integers_in_edge(
         .iter()
         .filter(|(other, _)| name.as_ref() != Some(other))
         .map(|(n, v)| (n, v, false));
-    integers(def.types(), of_key.chain(of_record))
+    let declared = |name: &str, _| def.types().get(name).copied();
+    integers(declared, of_key.chain(of_record))
 }
 
 fn integers<'a>(
-    types: &Types,
+    declared: impl Fn(&str, bool) -> Option<PropertyType>,
     held: impl Iterator<Item = (&'a String, &'a Value, bool)>,
 ) -> Vec<(String, i64, bool)> {
-    held.filter(|(name, ..)| is_float(types, name))
-        .filter_map(|(name, value, of_key)| match value {
-            Value::Int(i) => Some((name.clone(), *i, of_key)),
-            _ => None,
-        })
-        .collect()
+    held.filter_map(|(name, value, of_key)| match value {
+        Value::Int(i) if declared(name, of_key) == Some(PropertyType::Float) => {
+            Some((name.clone(), *i, of_key))
+        }
+        _ => None,
+    })
+    .collect()
 }

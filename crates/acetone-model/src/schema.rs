@@ -372,6 +372,24 @@ impl LabelDef {
         &self.types
     }
 
+    /// The type that a property is given on a node that bears all the labels
+    /// `defs` define: the one they declare for it, or `None` if none does or
+    /// they differ (ADR-0130). `int` with `float` is `int`, which both take.
+    pub fn agreed_type<'a>(
+        defs: impl IntoIterator<Item = &'a LabelDef>,
+        property: &str,
+    ) -> Option<PropertyType> {
+        use PropertyType::{Float, Int};
+        let mut declared = defs
+            .into_iter()
+            .filter_map(|def| def.types().get(property).copied());
+        let first = declared.next()?;
+        declared.try_fold(first, |agreed, next| match (agreed, next) {
+            (Int, Float) | (Float, Int) => Some(Int),
+            _ => (agreed == next).then_some(agreed),
+        })
+    }
+
     /// Existence-constrained properties (sorted).
     pub fn exists(&self) -> &[String] {
         &self.exists

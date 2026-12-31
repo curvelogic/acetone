@@ -39,7 +39,7 @@ use acetone_model::display::{format_key_tuple, format_label, format_labels, form
 use acetone_model::graph_keys::{EdgeKey, GraphKeyError, NodeKey};
 use acetone_model::keys::equality_key;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, PropertyType};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType};
 
 use crate::bind::Catalogue;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -281,7 +281,12 @@ pub(crate) fn persist_changes_within(
         // The record, and then its encoding, which replaces it.
         governor.hold(node.held_bytes())?;
         records_held = records_held.saturating_add(node.held_bytes());
-        let (key, record) = node_key_and_record(node, decoded_id.as_ref().ok(), catalogue)?;
+        let stored = decoded_id.as_ref().ok();
+        let primary = match stored {
+            Some(stored) => stored_primary(node, stored, base, catalogue)?,
+            None => None,
+        };
+        let (key, record) = node_key_and_record(node, stored, primary, catalogue)?;
 
         match &decoded_id {
             Err(_) => {
@@ -563,7 +568,8 @@ fn check_exact_rel(
         if let Some(value) = record.properties().get(property)
             && def.discriminator() != Some(property.as_str())
         {
-            check_exact(def.types(), property, value, ("relationship", edge.rtype()))?;
+            let declared = def.types().get(property).copied();
+            check_exact(declared, property, value, ("relationship", edge.rtype()))?;
         }
     }
     Ok(())
@@ -634,12 +640,12 @@ fn same_key_value(declared: Option<&PropertyType>, a: &ModelValue, b: &ModelValu
 /// `value` as it is stored for `property` of the `what` named `name`
 /// (ADR-0116).
 fn stored_form(
-    types: &BTreeMap<String, PropertyType>,
+    declared: Option<PropertyType>,
     property: &str,
     value: ModelValue,
     (what, name): (&str, &str),
 ) -> Result<ModelValue, PersistError> {
-    let Some(declared) = types.get(property) else {
+    let Some(declared) = declared else {
         return Ok(value);
     };
     declared.stored_form(value).map_err(|reason| {
@@ -654,13 +660,13 @@ fn stored_form(
 /// Refuse an integer that the declared `float` cannot hold. The save would
 /// too, but could not say where the query wrote it.
 fn check_exact(
-    types: &BTreeMap<String, PropertyType>,
+    declared: Option<PropertyType>,
     property: &str,
     value: &ModelValue,
     what: (&str, &str),
 ) -> Result<(), PersistError> {
     if matches!(value, ModelValue::Int(_)) {
-        stored_form(types, property, value.clone(), what)?;
+        stored_form(declared, property, value.clone(), what)?;
     }
     Ok(())
 }
@@ -682,18 +688,48 @@ fn stored_edge_keys(
     }
 }
 
+/// The primary label of a node that is `stored` with other labels that declare
+/// a key, as import can store it: the one it is stored under (ADR-0130). `None`
+/// if there is one such label at most, or if the query adds one, which would
+/// leave its identity in doubt.
+fn stored_primary<'a>(
+    node: &'a NodeValue,
+    stored: &NodeKey,
+    base: &Snapshot<'_>,
+    catalogue: &Catalogue,
+) -> Result<Option<&'a String>, GraphError> {
+    let keyed = |label: &&String| catalogue.label(label).is_some();
+    let Some(primary) = node.labels.iter().find(|label| *label == stored.label()) else {
+        return Ok(None);
+    };
+    let mut others = node.labels.iter().filter(|l| *l != primary).filter(keyed);
+    if !keyed(&primary) || others.clone().next().is_none() {
+        return Ok(None);
+    }
+    let Some(record) = base.get_node(stored)? else {
+        return Ok(None);
+    };
+    let known = others.all(|label| record.secondary_labels().contains(label));
+    Ok(known.then_some(primary))
+}
+
 /// Derive `(NodeKey, NodeRecord)` from a runtime node, using the schema to
-/// find the primary label and its key properties. Exactly one label must
-/// declare a key: none is unidentifiable, two is ambiguous (Invariant #3).
+/// find the primary label and its key properties, unless `primary` says which
+/// label that is. Exactly one label must otherwise declare a key: none is
+/// unidentifiable, two is ambiguous (Invariant #3).
 /// Numbers take the form they are stored in, but the key of a node that is
 /// `stored` stays as it is.
 fn node_key_and_record(
     node: &NodeValue,
     stored: Option<&NodeKey>,
+    primary: Option<&String>,
     catalogue: &Catalogue,
 ) -> Result<(NodeKey, NodeRecord), Refusal> {
     // Primary label: the one that declares a (non-empty) key.
     let mut keyed = node.labels.iter().filter(|label| {
+        if let Some(primary) = primary {
+            return *label == primary;
+        }
         catalogue
             .label(label)
             .is_some_and(|def| !def.key().is_empty())
@@ -766,7 +802,12 @@ fn node_key_and_record(
             Some(before) if same_key_value(def.types().get(name), &converted, before) => {
                 before.clone()
             }
-            _ => stored_form(def.types(), name, converted, ("node", primary))?,
+            _ => stored_form(
+                def.types().get(name).copied(),
+                name,
+                converted,
+                ("node", primary),
+            )?,
         });
     }
     let node_key = NodeKey::new(primary.clone(), key_values)?;
@@ -794,6 +835,19 @@ fn node_key_and_record(
     Ok((node_key, NodeRecord::new(secondary, properties)))
 }
 
+/// The definitions of the labels a node bears, all of which it answers to
+/// (ADR-0130).
+fn definitions<'a>(
+    catalogue: &'a Catalogue,
+    key: &'a NodeKey,
+    record: &'a NodeRecord,
+) -> impl Iterator<Item = &'a LabelDef> + Clone {
+    let others = record.secondary_labels().iter().map(String::as_str);
+    std::iter::once(key.label())
+        .chain(others.filter(|label| *label != key.label()))
+        .filter_map(|label| catalogue.label(label))
+}
+
 /// Count what the save keeps to compare the UNIQUE values of a node with
 /// others: the value, its equality key, and the node's key twice.
 fn hold_unique_values(
@@ -802,32 +856,38 @@ fn hold_unique_values(
     record: &NodeRecord,
     governor: &Governor,
 ) -> Result<(), PersistError> {
-    let Some(def) = catalogue.label(key.label()) else {
-        return Ok(());
-    };
-    for property in def.unique() {
-        if let Some(same) = record.properties().get(property).and_then(equality_key) {
-            let of_node = key_bytes(&key.encode()?);
-            governor.hold(key_bytes(&same).saturating_add(of_node).saturating_mul(2))?;
+    let primary = catalogue
+        .label(key.label())
+        .map_or(&[][..], |def| def.key());
+    for def in definitions(catalogue, key, record) {
+        for property in def.unique() {
+            let value = match primary.iter().position(|name| name == property) {
+                Some(at) => key.key().get(at),
+                None => record.properties().get(property),
+            };
+            if let Some(same) = value.and_then(equality_key) {
+                let of_node = key_bytes(&key.encode()?);
+                governor.hold(key_bytes(&same).saturating_add(of_node).saturating_mul(2))?;
+            }
         }
     }
     Ok(())
 }
 
-/// Refuse an integer that a property of the node, declared `float`, cannot
-/// hold. Its key was checked as it was made, or is as it was stored.
+/// Refuse an integer that a property of the node, which its labels declare
+/// `float`, cannot hold. Its key was checked as it was made, or is as it was stored.
 fn check_exact_node(
     catalogue: &Catalogue,
     key: &NodeKey,
     record: &NodeRecord,
 ) -> Result<(), PersistError> {
-    let Some(def) = catalogue.label(key.label()) else {
+    let defs = definitions(catalogue, key, record);
+    if defs.clone().all(|def| def.types().is_empty()) {
         return Ok(());
-    };
-    for property in def.types().keys() {
-        if let Some(value) = record.properties().get(property) {
-            check_exact(def.types(), property, value, ("node", key.label()))?;
-        }
+    }
+    for (property, value) in record.properties() {
+        let declared = LabelDef::agreed_type(defs.clone(), property);
+        check_exact(declared, property, value, ("node", key.label()))?;
     }
     Ok(())
 }
@@ -901,6 +961,7 @@ impl Persisted {
             ConstraintViolation::MissingRequired {
                 node: key,
                 property,
+                ..
             }
             | ConstraintViolation::WrongType {
                 node: key,
@@ -993,12 +1054,11 @@ fn created_edge_key(
             rtype = base.rtype(),
         ))));
     };
-    let types = catalogue
+    let declared = catalogue
         .rel_type(base.rtype())
-        .expect("a type with a discriminator is declared")
-        .types();
+        .and_then(|def| def.types().get(name).copied());
     let disc = stored_form(
-        types,
+        declared,
         name,
         convert_value(value).map_err(about_property(name))?,
         ("relationship", base.rtype()),
@@ -1149,7 +1209,7 @@ mod tests {
     }
     use super::*;
     use acetone_model::DateTime;
-    use acetone_model::schema::{LabelDef, SchemaEntry};
+    use acetone_model::schema::SchemaEntry;
     use std::collections::BTreeMap;
 
     fn node_key_and_record(
@@ -1157,7 +1217,7 @@ mod tests {
         stored: Option<&NodeKey>,
         catalogue: &Catalogue,
     ) -> Result<(NodeKey, NodeRecord), PersistError> {
-        super::node_key_and_record(node, stored, catalogue).map_err(|refusal| *refusal.error)
+        super::node_key_and_record(node, stored, None, catalogue).map_err(|refusal| *refusal.error)
     }
 
     /// A catalogue with a single label `L` keyed on `id`.
@@ -1463,7 +1523,7 @@ mod time_limit_tests {
     use super::*;
     use crate::exec::catalogue_from_schema;
     use acetone_graph::repo::{InitOptions, Repository};
-    use acetone_model::schema::{LabelDef, SchemaEntry};
+    use acetone_model::schema::SchemaEntry;
 
     /// Working out what to save is held to the time limit by itself, not only
     /// by the checks before and after it.
@@ -1513,7 +1573,7 @@ mod held_bytes_tests {
     use super::*;
     use crate::exec::catalogue_from_schema;
     use acetone_graph::repo::{InitOptions, Repository};
-    use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+    use acetone_model::schema::{RelTypeDef, SchemaEntry};
 
     const LONG: usize = 160_000;
 
@@ -1701,7 +1761,7 @@ mod held_bytes_tests {
         let catalogue = catalogue_from_schema(vec![label, index]);
         let snapshot = repo.workspace_snapshot().expect("snapshot");
         let mut entries = IndexEntries::new(&catalogue);
-        let (_, record) = node_key_and_record(&corrected, None, &catalogue).expect("record");
+        let (_, record) = node_key_and_record(&corrected, None, None, &catalogue).expect("record");
         entries
             .add(&snapshot, &key, Some(&record))
             .expect("corrected");
