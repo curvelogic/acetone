@@ -478,7 +478,7 @@ impl Expr {
 
     /// The **allocated size** of this subtree: expression nodes plus the
     /// pattern structure hanging off them (path steps, labels, relationship
-    /// types, var-length bounds). Structure must be counted, not just
+    /// types). Structure must be counted, not just
     /// expressions: the chained-comparison desugar clones whole
     /// `PathPattern`s, so a pattern with thousands of steps is a free
     /// multiplier if only `Expr` nodes are counted — a 100 KB query reached
@@ -489,43 +489,116 @@ impl Expr {
         let mut n = 0usize;
         while let Some(expr) = stack.pop() {
             n = n.saturating_add(1);
-            n = n.saturating_add(match expr {
-                Expr::PatternPredicate { pattern, .. } => pattern_size(pattern),
-                Expr::PatternComprehension { pattern, .. } => pattern_size(pattern),
-                _ => 0,
-            });
             // Payload bytes, not just node count: a node holding a long
             // string or identifier costs its bytes on every clone, so
             // counting it as 1 left a ~780x gap between this bound and the
             // real allocation — a 4MB query transiently reached 3.1GB
             // inside the cap (acetone-7qw.8). String-bearing fields weigh
             // their byte lengths; unit-sized nodes stay 1.
+            //
+            // Every variant and every field is named, with neither a
+            // wildcard arm nor `..`, so a new one does not compile until it
+            // is weighed here. `_` marks a field that is a child expression
+            // (weighed when the loop reaches it) or of fixed size.
             n = n.saturating_add(match expr {
-                Expr::Literal {
-                    value: Literal::String(s),
-                    ..
-                } => s.len(),
-                Expr::Variable { name, .. } | Expr::Parameter { name, .. } => name.len(),
+                Expr::Literal { value, span: _ } => match value {
+                    Literal::String(s) => s.len(),
+                    Literal::Null
+                    | Literal::Boolean(_)
+                    | Literal::Integer(_)
+                    | Literal::Float(_) => 0,
+                },
+                Expr::Variable { name, span: _ } | Expr::Parameter { name, span: _ } => name.len(),
                 // Binder-position identifiers are unbounded and cloned by
                 // the chain desugar exactly like literals — missing them
                 // left the amplifier open through reduce/quantifier/
                 // comprehension variables (PR #242 review blocker 1).
-                Expr::ListComprehension { variable, .. } | Expr::Quantifier { variable, .. } => {
-                    variable.len()
+                Expr::ListComprehension {
+                    variable,
+                    list: _,
+                    where_clause: _,
+                    map: _,
+                    span: _,
                 }
+                | Expr::Quantifier {
+                    kind: _,
+                    variable,
+                    list: _,
+                    predicate: _,
+                    span: _,
+                } => variable.len(),
                 Expr::Reduce {
                     accumulator,
+                    init: _,
                     variable,
-                    ..
+                    list: _,
+                    expr: _,
+                    span: _,
                 } => accumulator.len().saturating_add(variable.len()),
-                Expr::FunctionCall { name, .. } => name.iter().map(String::len).sum(),
-                Expr::Property { key, .. } => key.len(),
+                Expr::FunctionCall {
+                    name,
+                    distinct: _,
+                    args: _,
+                    star: _,
+                    span: _,
+                } => name.iter().map(String::len).sum(),
+                Expr::Property {
+                    base: _,
+                    key,
+                    span: _,
+                } => key.len(),
                 // Collection items (map keys, labels) weigh 1 + bytes:
                 // they had no unit of their own before, and the floor
                 // keeps a zero-length name from costing nothing.
-                Expr::MapLiteral { entries, .. } => entries.iter().map(|(k, _)| 1 + k.len()).sum(),
-                Expr::HasLabels { labels, .. } => labels.iter().map(|l| 1 + l.len()).sum(),
-                _ => 0,
+                Expr::MapLiteral { entries, span: _ } => {
+                    entries.iter().map(|(k, _)| 1 + k.len()).sum()
+                }
+                Expr::HasLabels {
+                    subject: _,
+                    labels,
+                    span: _,
+                } => labels.iter().map(|l| 1 + l.len()).sum(),
+                Expr::PatternPredicate { pattern, span: _ }
+                | Expr::PatternComprehension {
+                    pattern,
+                    where_clause: _,
+                    map: _,
+                    span: _,
+                } => pattern_size(pattern),
+                Expr::Unary {
+                    op: _,
+                    operand: _,
+                    span: _,
+                }
+                | Expr::Binary {
+                    op: _,
+                    lhs: _,
+                    rhs: _,
+                    span: _,
+                }
+                | Expr::IsNull {
+                    operand: _,
+                    negated: _,
+                    span: _,
+                }
+                | Expr::Case {
+                    operand: _,
+                    whens: _,
+                    else_expr: _,
+                    span: _,
+                }
+                | Expr::ListLiteral { items: _, span: _ }
+                | Expr::Index {
+                    base: _,
+                    index: _,
+                    span: _,
+                }
+                | Expr::Slice {
+                    base: _,
+                    from: _,
+                    to: _,
+                    span: _,
+                } => 0,
             });
             stack.extend(expr.children());
         }
@@ -746,8 +819,8 @@ impl Drop for Expr {
     }
 }
 
-/// Structural size of a path pattern: every node and step, with its labels,
-/// relationship types and var-length bounds. Counted because the chain
+/// Structural size of a path pattern: every node and step, with its labels
+/// and relationship types. Counted because the chain
 /// desugar clones patterns wholesale (see [`Expr::allocated_size`]).
 fn pattern_size(pattern: &PathPattern) -> usize {
     // Labels and types weigh their byte lengths, not 1 each: a cloned
@@ -757,14 +830,37 @@ fn pattern_size(pattern: &PathPattern) -> usize {
     // Pattern variables are unbounded identifiers cloned with the pattern
     // (PR #242 review blocker 1).
     let var_bytes = |v: &Option<String>| v.as_ref().map_or(0, String::len);
+    // As in `allocated_size`, every field is named, so that a new one has to
+    // be weighed.
     let node_size = |node: &NodePattern| {
-        1 + var_bytes(&node.variable) + name_bytes(&node.labels) + node.properties.iter().count()
+        let NodePattern {
+            variable,
+            labels,
+            properties,
+            span: _,
+        } = node;
+        1 + var_bytes(variable) + name_bytes(labels) + properties.iter().count()
     };
-    let mut n = node_size(&pattern.start).saturating_add(var_bytes(&pattern.variable));
-    for (rel, node) in &pattern.steps {
-        n = n.saturating_add(
-            1 + var_bytes(&rel.variable) + name_bytes(&rel.types) + rel.properties.iter().count(),
-        );
+    let rel_size = |rel: &RelPattern| {
+        let RelPattern {
+            variable,
+            types,
+            direction: _,
+            var_length: _,
+            properties,
+            span: _,
+        } = rel;
+        1 + var_bytes(variable) + name_bytes(types) + properties.iter().count()
+    };
+    let PathPattern {
+        variable,
+        start,
+        steps,
+        span: _,
+    } = pattern;
+    let mut n = node_size(start).saturating_add(var_bytes(variable));
+    for (rel, node) in steps {
+        n = n.saturating_add(rel_size(rel));
         n = n.saturating_add(node_size(node));
     }
     n

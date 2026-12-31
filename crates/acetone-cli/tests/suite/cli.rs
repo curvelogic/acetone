@@ -1766,6 +1766,37 @@ fn merge_conflict_resolve_and_complete() {
 }
 
 #[test]
+fn a_write_with_at_is_refused_and_says_where_writes_go() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    init(&repo);
+    for args in [
+        &["declare-label", "N", "--key", "id"][..],
+        &["commit", "-m", "base"],
+    ] {
+        let out = acetone(&repo, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    }
+    let out = acetone(&repo, &["query", "CREATE (:N {id: 1})", "--at", "main"]);
+    assert!(!out.status.success());
+    assert_eq!(stdout(&out), "");
+    assert_eq!(
+        stderr(&out).trim_end(),
+        "error: cannot write with --at: writes target the workspace, not a past version"
+    );
+    let count = acetone(
+        &repo,
+        &[
+            "query",
+            "MATCH (n:N) RETURN count(n) AS n",
+            "--format",
+            "csv",
+        ],
+    );
+    assert_eq!(stdout(&count), "n\n0\n");
+}
+
+#[test]
 fn call_conflicts_exposes_the_merge_conflicts() {
     // acetone-14c.4b: CALL acetone.conflicts() yields the conflicting entities
     // and the _Conflict virtual subgraph during a merge in progress.

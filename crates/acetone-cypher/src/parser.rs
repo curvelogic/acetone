@@ -2337,12 +2337,28 @@ mod tests {
             format!("RETURN 1 < size([{id} IN [1] | 0]) < 3"),
             // Pattern variable inside a pattern comprehension.
             format!("RETURN 1 < size([({id})-->() | 1]) < 3"),
+            // Every other name in a pattern: path, relationship, types, labels.
+            format!("RETURN 1 < size([{id} = ()-->() | 1]) < 3"),
+            format!("RETURN 1 < size([()-[{id}]->() | 1]) < 3"),
+            format!("RETURN 1 < size([()-[:{id}]->() | 1]) < 3"),
+            format!("RETURN 1 < size([(:{id})-->() | 1]) < 3"),
+            format!("RETURN 1 < size([()-->(:{id}) | 1]) < 3"),
+            format!("MATCH (n) WHERE 1 < (n)-[:{id}]->() < 3 RETURN n"),
+            // And in an expression.
+            format!("RETURN 1 < {id} < 3"),
+            format!("RETURN 1 < ${id} < 3"),
+            format!("RETURN 1 < {id}(1) < 3"),
+            format!("RETURN 1 < n.{id} < 3"),
+            format!("RETURN 1 < {{{id}: 1}} < 3"),
+            format!("RETURN 1 < (n:{id}) < 3"),
         ] {
             assert!(
                 matches!(parse(&q), Err(ParseError::QueryStructure { .. })),
                 "an 8KB identifier duplicated by a chain must refuse: {}",
-                &q[..60]
+                q.replace(&id, "ID")
             );
+            // It is the long name that is refused, not the query's shape.
+            parse(&q.replace(&id, "v")).expect("the same query with a short name parses");
         }
         // Positive control: the same positions un-duplicated are fine.
         let q = format!("RETURN reduce({id} = 0, y IN [1] | 0)");
