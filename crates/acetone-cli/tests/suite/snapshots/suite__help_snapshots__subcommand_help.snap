@@ -14,8 +14,52 @@ Options:
       --object-format <OBJECT_FORMAT>  Object format (hash function) for the new repository [default: sha1] [possible values: sha1, sha256]
       --repo <REPO>                    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --co-tenant <GRAPH>              Create the graph as a **co-tenant** of an existing git repository, on its own ref namespace (`refs/heads/acetone/<GRAPH>/*`) alongside the code, instead of a standalone repository. GRAPH names the graph. Refused where that graph's branches are here already, as in a clone: use `attach`
-      --graph <GRAPH>                  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --graph <GRAPH>                  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
   -h, --help                           Print help
+
+========== acetone attach --help ==========
+Reattach a cloned co-tenant graph.
+
+A `git clone` does not transfer a co-tenant graph's local-only state (its marker, its HEAD pointer, local branches). `attach` recreates them from the remote-tracking refs, or adopts the local branches of a bare or mirror clone — idempotent, safe to re-run — so `clone` + `attach` is the whole dance. This is also the blessed alternative to running `init` in a clone. With several attachable graphs, pick one with the global `--graph` flag.
+
+Usage: acetone attach [OPTIONS]
+
+Options:
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone graph --help ==========
+Inspect the co-tenant graphs this repository hosts
+
+Usage: acetone graph [OPTIONS] <COMMAND>
+
+Commands:
+  list  List the co-tenant graph names this repository hosts, one per line (sorted). Empty for a standalone repository or one with no graph
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+  -h, --help           Print help
+
+========== acetone graph list --help ==========
+List the co-tenant graph names this repository hosts, one per line (sorted). Empty for a standalone repository or one with no graph
+
+Usage: acetone graph list [OPTIONS]
+
+Options:
+      --json           Emit a JSON array of names instead of one per line
+      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+  -h, --help           Print help
 
 ========== acetone status --help ==========
 Show the current branch, head commit and workspace state
@@ -25,7 +69,7 @@ Usage: acetone status [OPTIONS]
 Options:
       --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
-      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
   -h, --help           Print help
 
 ========== acetone commit --help ==========
@@ -45,7 +89,7 @@ Options:
           [default: .]
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
       --trailer <TRAILER>
           A `KEY=VALUE` commit trailer; may be repeated
@@ -58,6 +102,28 @@ Options:
 
       --json
           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone discard --help ==========
+Discard the workspace's uncommitted changes.
+
+Resets the workspace to the checked-out commit (the empty graph on a branch with no commits yet). The workspace is shared, so this throws away every writer's staged changes, including a running daemon's. Refused while a merge is in progress: use `acetone merge --abort` to back out of a merge.
+
+Usage: acetone discard [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -h, --help
           Print help (see a summary with '-h')
@@ -79,10 +145,42 @@ Options:
           [default: .]
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
       --oneline
           One line per commit: the full hash and the subject, without trailers or (under `--all`) merge parents. The hash is in full because a shorter one can come to begin a second commit's too
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone blame --help ==========
+Show which commits made a node what it is — "why is this fact here".
+
+Walks the current branch's first-parent chain and lists, newest first, every commit that introduced, changed or deleted the node, rendered as `log` renders: hash and subject, then any trailers (import provenance) indented beneath. A change merged in through a two-parent merge is attributed to the merge commit, as `git blame --first-parent` would.
+
+Usage: acetone blame [OPTIONS] <LABEL> <KEY>
+
+Arguments:
+  <LABEL>
+          The node's primary label
+
+  <KEY>
+          The node's key, written as for `put-node`
+
+Options:
+      --oneline
+          One line per commit: the full hash and the subject, without trailers
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
       --json
           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
@@ -103,7 +201,7 @@ Options:
   -d, --delete <NAME>  Delete branch NAME instead. Only the ref goes at once: commits that nothing else reaches can still be read by hash until `acetone gc` deletes them, 14 days or more after a gc first finds them unreachable. Refuses a branch with such commits unless `--force` is given, and one that this or another worktree has checked out
       --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
       --force          With `--delete`, delete the branch even if that leaves commits that no other branch or tag reaches
-      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
       --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
   -h, --help           Print help
 
@@ -134,7 +232,7 @@ Options:
           The tagger, as `'Name <email>'`. Defaults to `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` (not `GIT_COMMITTER_*`) when both are set, else acetone's neutral identity
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -d, --delete <NAME>
           Delete tag NAME instead. Only the ref goes at once: a tagged commit that nothing else reaches can still be read by hash until `acetone gc` deletes it, 14 days or more after a gc first finds it unreachable
@@ -166,314 +264,7 @@ Options:
           [default: .]
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone merge --help ==========
-Merge another version into the current branch.
-
-Merges another version (spec §7). The workspace must be clean and a branch checked out; fast-forwards when possible, otherwise a clean three-way merge writes a two-parent merge commit. Conflicts — cell-level (a key edited incompatibly) or graph-level (a dangling edge or broken schema constraint) — enter a merge-in-progress state: resolve cell conflicts with `acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each conflicted property, repair graph violations by editing the graph, then `acetone commit` to complete (it re-validates first). `merge --abort` discards the merge and restores the pre-merge branch tip. Exits 3 when the merge stops on conflicts.
-
-Usage: acetone merge [OPTIONS] [REF]
-
-Arguments:
-  [REF]
-          The version to merge in (a branch or tag short name, full ref name or commit hash, optionally with git ancestry suffixes such as `feature~1`). Omit only with `--abort`
-
-Options:
-  -m, --message <MESSAGE>
-          Commit message for the merge commit (default: `Merge <ref>`)
-
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --author <AUTHOR>
-          The merge commit's author, as `'Name <email>'`. Defaults to `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` when both are set, else acetone's neutral identity. A merge that stops on conflicts is completed by `commit`, which takes its own `--author`
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --abort
-          Abandon a merge in progress, restoring the pre-merge branch tip
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone declare-label --help ==========
-Declare a label's key, property types and constraints (schema).
-
-Declares the ordered key property names that give nodes of this label their identity. Required before Cypher `CREATE`/`MERGE` can persist nodes of the label (Invariant #3). With `--no-key`, declares a label that a node can bear beside the one that identifies it.
-
-Usage: acetone declare-label [OPTIONS] <--key <KEY>|--no-key> <LABEL>
-
-Arguments:
-  <LABEL>
-          The label
-
-Options:
-      --key <KEY>
-          A key property name; repeat for a composite key, in order
-
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --no-key
-          Declare a label with no key, which nodes bear beside another
-
-      --type <PROPERTY:TYPE>
-          Declare a property's type as `<property>:<type>`; repeat.
-          
-          Every property of the key needs one (ADR-0136). Types: bool, int, float, string, bytes, date, time, datetime, duration, list. A declared type is enforced on write and checked against existing data at declare time (ADR-0066), and it is what lets an index seek serve a string equality pin: without it such a query declines to a scan.
-
-      --require <REQUIRE>
-          A property that must be present (existence constraint); repeat
-
-      --unique <UNIQUE>
-          A non-key property that must be unique across nodes of this label (UNIQUE constraint); repeat
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone declare-rel-type --help ==========
-Declare a relationship type (schema).
-
-Required before Cypher can create relationships of this type under a declared schema.
-
-Usage: acetone declare-rel-type [OPTIONS] <RTYPE>
-
-Arguments:
-  <RTYPE>
-          The relationship type
-
-Options:
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --type <PROPERTY:TYPE>
-          Declare a property's type as `<property>:<type>`; repeat.
-          
-          Types: bool, int, float, string, bytes, date, time, datetime, duration, list. Enforced on write and checked against existing relationships at declare time, exactly as node property types are (spec §2, acetone-7qw.12); unlike node types, no seek relies on them (indexes are node-only), so this guards honesty, not query results. Declared types do not close the shape (ADR-0070).
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone declare-index --help ==========
-Declare a property index over `(label, properties)`.
-
-Declares a property index `idx/<name>` (spec §3.3). The index is built from the current nodes and maintained transactionally thereafter; it accelerates equality lookups. Repeat `--property` for a **composite** index — its key is the ordered tuple of those property values. Indexes are null- and NaN-blind.
-
-Usage: acetone declare-index [OPTIONS] --label <LABEL> --property <PROPERTY> <NAME>
-
-Arguments:
-  <NAME>
-          The index name (the `idx/<name>` map)
-
-Options:
-  -l, --label <LABEL>
-          The indexed primary label
-
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --property <PROPERTY>
-          An indexed property; repeat, in order, for a composite index
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone reindex --help ==========
-Rebuild every index and other derived map.
-
-Rebuilds the workspace's derived maps from their sources (spec §3.3): every declared index and the map of secondary labels from the nodes, and the reverse edge map from the forward one. A no-op when they are already right. Repairs any of them that `fsck` reports in the workspace; commit the result. Also anchors the workspace's chunks afresh, for one that `fsck` reports as not anchored. For any of these in a committed version, run `migrate`, which repairs them throughout history. Refused during a merge.
-
-Usage: acetone reindex [OPTIONS]
-
-Options:
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone schema --help ==========
-Show the declared schema — labels and keys, relationship types and indexes.
-
-Prints the repository's declared schema, grouped into labels (with their ordered key tuple and existence/unique constraints), relationship types, and property indexes. Read-only. `--at <ref>` inspects any version — a branch or tag short name, full ref name or commit hash, optionally with git ancestry suffixes (`main~1`, `HEAD^`) — without checking it out; with no `--at`, the current workspace's schema is shown.
-
-Usage: acetone schema [OPTIONS] [COMMAND]
-
-Commands:
-  apply  Apply a declarative schema document (the `schema --json` shape): diff against the current schema, stage additions and changes in one transaction, and refuse the whole document if any change fails the declare-time checks. Entries in the repository but absent from the document are left untouched — `apply` never removes
-  help   Print this message or the help of the given subcommand(s)
-
-Options:
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --at <AT>
-          Read the schema at a specific ref (branch, tag or commit hash, optionally with git ancestry suffixes such as `main~1` or `HEAD^`) instead of the current workspace state
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone export --help ==========
-Export a graph version as per-label and per-type tables.
-
-Exports node tables per label and edge tables per type (spec §7, §9). The inverse of `import`: a whole-graph export in JSON or NDJSON, imported into a fresh repo, reproduces identical map roots.
-
-Usage: acetone export [OPTIONS] --format <FORMAT>
-
-Options:
-  -f, --format <FORMAT>
-          Output format
-          
-          [possible values: csv, json, ndjson]
-
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-  -l, --label <LABEL>
-          Export only this label's nodes
-
-      --edge <EDGE>
-          Export only this relationship type's edges
-
-  -o, --out <OUT>
-          Output file (single table) or, with neither `--label` nor `--edge`, the directory to write one table per label and type into, as `nodes/<label>` and `relationships/<type>`, with the schema and a list of the tables in `acetone-export.json`: `import <dir>` reads them all back. A single table with no `--out` goes to stdout
-
-      --spreadsheet
-          With `--format csv`, write a file for a spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or `@`) gets a leading apostrophe. Open it with the comma as the only separator: at another, such as `;`, text can still split into a formula. Such a file does not import back exactly
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone put-node --help ==========
-Insert or replace a node (plumbing)
-
-Usage: acetone put-node [OPTIONS] <LABEL> <KEY>
-
-Arguments:
-  <LABEL>  Primary label; it must be declared
-  <KEY>    The key: a Cypher literal, so text is in quotes: 7, '"web1"'. For a key of several properties, a list with a value for each: '["a", 1]'. A value is then read as the type the schema declares, if it does
-
-Options:
-      --prop <PROP>    A `KEY=VALUE` non-key property, whose VALUE is a literal too ('os="linux"'); null leaves it out. May be repeated
-      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
-      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-  -h, --help           Print help
-
-========== acetone rekey --help ==========
-Change a node's key.
-
-A key change is modelled as delete-plus-create in one commit (Invariant #3); incident edges are rewritten onto the new key. `SET` cannot change a key. Refused while the workspace has uncommitted changes or a merge is in progress.
-
-Usage: acetone rekey [OPTIONS] --message <MESSAGE> <LABEL> <OLD_KEY> <NEW_KEY>
-
-Arguments:
-  <LABEL>
-          The node's primary label
-
-  <OLD_KEY>
-          The current key, written as for `put-node`
-
-  <NEW_KEY>
-          The new key
-
-Options:
-  -m, --message <MESSAGE>
-          Commit message
-
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-========== acetone resolve --help ==========
-Resolve a merge in progress by taking one whole side.
-
-Resolves the cell conflicts of a merge in progress by taking every conflicted value from one side, then `commit` to complete the merge (spec §6). Cell conflicts only — graph-level violations (a dangling edge or constraint breach) are repaired by editing the graph, and `commit` re-validates before completing.
-
-Usage: acetone resolve [OPTIONS]
-
-Options:
-      --all-ours
-          For every conflict, take the value on the branch the merge began on
-
-      --repo <REPO>
-          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
-          
-          [default: .]
-
-      --all-theirs
-          Take the merged-in version's value for every conflict
-
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -h, --help
           Print help (see a summary with '-h')
@@ -502,82 +293,215 @@ Options:
           [default: .]
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -h, --help
           Print help (see a summary with '-h')
 
-========== acetone get-node --help ==========
-Look up a node by label and key
+========== acetone report --help ==========
+Produce a change report between two versions — the PR-style artefact.
 
-Usage: acetone get-node [OPTIONS] <LABEL> <KEY>
+Where `diff` lists what changed, `report` says how: property-level before/after per node and relationship, commit metadata on both endpoints, and — while a merge is in progress — the workspace's conflicts with their three-way values. Renders as markdown by default (paste it into a review); `--json` emits the structured document a curation surface consumes. Each version is a branch or tag short name, full ref name or commit hash, optionally with git ancestry suffixes (`main~1`, `HEAD^`).
 
-Arguments:
-  <LABEL>  Primary label
-  <KEY>    The node's key, written as for `put-node`
-
-Options:
-      --json           Emit machine-readable JSON (the node object, or `null` on a miss with a non-zero exit). The JSON shape is unstable pre-1.0 and may change at any minor release
-      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
-      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-  -h, --help           Print help
-
-========== acetone put-edge --help ==========
-Insert or replace an edge (plumbing; no properties)
-
-Usage: acetone put-edge [OPTIONS] <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY>
+Usage: acetone report [OPTIONS] <FROM> <TO>
 
 Arguments:
-  <SRC_LABEL>  Source node's primary label
-  <SRC_KEY>    Source node's key, written as for `put-node`
-  <RTYPE>      Relationship type; it must be declared
-  <DST_LABEL>  Destination node's primary label
-  <DST_KEY>    Destination node's key, written as for `put-node`
+  <FROM>
+          The base version
+
+  <TO>
+          The target version
 
 Options:
-      --disc <VALUE>   The value of the discriminator, for a relationship type that declares one, a literal as for a key. Such a type needs it, and any other type refuses it
-      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
-      --autodeclare    Declare the relationship type too, if the schema lacks it (ADR-0060). Off by default
-      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-  -h, --help           Print help
+      --json
+          Emit the structured JSON document instead of markdown. The JSON shape is unstable pre-1.0 and may change at any minor release
 
-========== acetone list-nodes --help ==========
-List nodes, in key order
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
 
-Usage: acetone list-nodes [OPTIONS]
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
-Options:
-  -l, --label <LABEL>  Restrict to one primary label
-      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
-      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
-  -h, --help           Print help
+  -h, --help
+          Print help (see a summary with '-h')
 
-========== acetone query --help ==========
-Run an openCypher read query against the graph
+========== acetone merge --help ==========
+Merge another version into the current branch.
 
-Usage: acetone query [OPTIONS] <CYPHER>
+The workspace must be clean and a branch checked out; fast-forwards when possible, otherwise a clean three-way merge writes a two-parent merge commit. Conflicts — cell-level (a key edited incompatibly) or graph-level (a dangling edge or broken schema constraint) — enter a merge-in-progress state: resolve cell conflicts with `acetone resolve --all-ours|--all-theirs` or by a `SET` or `REMOVE` of each conflicted property, repair graph violations by editing the graph, then `acetone commit` to complete (it re-validates first). `merge --abort` discards the merge and restores the pre-merge branch tip. Exits 3 when the merge stops on conflicts.
+
+Usage: acetone merge [OPTIONS] [REF]
 
 Arguments:
-  <CYPHER>  The query text
+  [REF]
+          The version to merge in (a branch or tag short name, full ref name or commit hash, optionally with git ancestry suffixes such as `feature~1`). Omit only with `--abort`
 
 Options:
-      --at <AT>            Read at a specific ref (branch, tag or commit hash, optionally with git ancestry suffixes such as `main~1` or `HEAD^`) instead of the current workspace state — whole-query time travel
-      --repo <REPO>        Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
-  -f, --format <FORMAT>    Output format [default: table] [possible values: table, json, csv]
-      --graph <GRAPH>      Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-      --param <KEY=VALUE>  Bind a query parameter (repeatable): `--param KEY=VALUE`, where VALUE is a Cypher literal — a number, quoted string, true/false, null, or a list/map of literals. Quote strings through the shell: `--param 'name="billing"'`. The query reads it as `$KEY`
-      --timeout <SECONDS>  Wall-clock budget in seconds (0 disables). The deterministic work caps still apply either way; this bounds how long they may take to be reached on a store-backed graph (ADR-0069) [default: 60]
-      --autodeclare        Opt in to relationship-type autodeclare (ADR-0060): a write may coin an unknown relationship type in CREATE/MERGE position, appending it to the schema in the same transaction as the data. Off by default; reads never coin a type
-  -h, --help               Print help
+  -m, --message <MESSAGE>
+          Commit message for the merge commit (default: `Merge <ref>`)
 
-========== acetone fsck --help ==========
-Verify repository integrity.
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
 
-Checks manifest decode, chunk reachability and prolly-tree structure for every version reachable from workspaces, branches and tags; that the reverse edge map, every index and the map of secondary labels are exactly what the edges and nodes imply (repair with `reindex`); and that the node, edge, reverse edge and index maps are stored in canonical form. Breaches of a declared constraint are advisories. Exits 4 when any error-severity finding exists.
+      --author <AUTHOR>
+          The merge commit's author, as `'Name <email>'`. Defaults to `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` when both are set, else acetone's neutral identity. A merge that stops on conflicts is completed by `commit`, which takes its own `--author`
 
-Usage: acetone fsck [OPTIONS]
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --abort
+          Abandon a merge in progress, restoring the pre-merge branch tip
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone resolve --help ==========
+Resolve a merge in progress by taking one whole side.
+
+Resolves the cell conflicts of a merge in progress by taking every conflicted value from one side, then `commit` to complete it. Cell conflicts only — graph-level violations (a dangling edge or constraint breach) are repaired by editing the graph, and `commit` re-validates before completing.
+
+Usage: acetone resolve [OPTIONS]
+
+Options:
+      --all-ours
+          For every conflict, take the value on the branch the merge began on
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --all-theirs
+          Take the merged-in version's value for every conflict
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone declare-label --help ==========
+Declare a label's key, property types and constraints (schema).
+
+Declares the ordered key property names that give nodes of this label their identity. Needed before a query, `import` or `put-node` can make a node of the label. With `--no-key`, declares a label that a node can bear beside the one that identifies it.
+
+Usage: acetone declare-label [OPTIONS] <--key <KEY>|--no-key> <LABEL>
+
+Arguments:
+  <LABEL>
+          The label
+
+Options:
+      --key <KEY>
+          A key property name; repeat for a composite key, in order
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --no-key
+          Declare a label with no key, which nodes bear beside another
+
+      --type <PROPERTY:TYPE>
+          Declare a property's type as `<property>:<type>`; repeat.
+          
+          Every property of the key needs one. Types: bool, int, float, string, bytes, date, time, datetime, duration, list. A declared type is enforced on write and checked against existing data at declare time. A query that looks a string up by equality uses an index only if the property's type is declared.
+
+      --require <REQUIRE>
+          A property that must be present (existence constraint); repeat
+
+      --unique <UNIQUE>
+          A non-key property that must be unique across nodes of this label (UNIQUE constraint); repeat
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone declare-rel-type --help ==========
+Declare a relationship type (schema).
+
+Needed before a query, `import` or `put-edge` can make a relationship of the type, unless that command is given `--autodeclare`.
+
+Usage: acetone declare-rel-type [OPTIONS] <RTYPE>
+
+Arguments:
+  <RTYPE>
+          The relationship type
+
+Options:
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --type <PROPERTY:TYPE>
+          Declare a property's type as `<property>:<type>`; repeat.
+          
+          Types: bool, int, float, string, bytes, date, time, datetime, duration, list. A declared type is enforced on write and checked against existing relationships at declare time. A property that no type is declared for is allowed.
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone declare-index --help ==========
+Declare a property index over `(label, properties)`.
+
+The index is built from the current nodes, and every later write keeps it up to date; it speeds up equality lookups. Repeat `--property` for a **composite** index — its key is the ordered tuple of those property values. Indexes have no entry for a node whose value is null or NaN.
+
+Usage: acetone declare-index [OPTIONS] --label <LABEL> --property <PROPERTY> <NAME>
+
+Arguments:
+  <NAME>
+          The index name
+
+Options:
+  -l, --label <LABEL>
+          The label. A node that bears it as a secondary label is indexed too
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --property <PROPERTY>
+          An indexed property; repeat, in order, for a composite index
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone reindex --help ==========
+Rebuild every index and other derived map.
+
+Rebuilds the workspace's derived maps from their sources: every declared index and the map of secondary labels from the nodes, and the reverse edge map from the forward one. A no-op when they are already right. Repairs any of them that `fsck` reports in the workspace; commit the result. Also anchors the workspace's chunks afresh, for one that `fsck` reports as not anchored. For any of these in a committed version, run `migrate`, which repairs them throughout history. Refused during a merge.
+
+Usage: acetone reindex [OPTIONS]
 
 Options:
       --json
@@ -589,36 +513,33 @@ Options:
           [default: .]
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -h, --help
           Print help (see a summary with '-h')
 
-========== acetone gc --help ==========
-Consolidate the object store into a packfile.
+========== acetone schema --help ==========
+Show the declared schema — labels and keys, relationship types and indexes.
 
-Packs the object store into a self-contained packfile (spec §3.1, ADR-0011): delta rewritten chunks against their predecessors and prune the loose copies and earlier packs it replaces. Every object still in use is preserved exactly. An object of acetone's that nothing reaches is deleted once a run has seen it unreachable and the grace period has passed. Run periodically after churn to reclaim space.
+Prints the repository's declared schema, grouped into labels (with their ordered key tuple and existence/unique constraints), relationship types, and property indexes. Read-only. `--at <ref>` inspects any version — a branch or tag short name, full ref name or commit hash, optionally with git ancestry suffixes (`main~1`, `HEAD^`) — without checking it out; with no `--at`, the current workspace's schema is shown.
 
-Usage: acetone gc [OPTIONS]
+Usage: acetone schema [OPTIONS] [COMMAND]
+
+Commands:
+  apply  Apply a declarative schema document (the `schema --json` shape)
+  help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --grace-days <DAYS>
-          Days to keep an unreachable object after a run first sees it.
-          
-          0 deletes unreachable objects at once: use it only while nothing else reads or writes the repository.
-          
-          [default: 14]
-
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
           
           [default: .]
 
-      --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --at <AT>
+          Read the schema at a specific ref (branch, tag or commit hash, optionally with git ancestry suffixes such as `main~1` or `HEAD^`) instead of the current workspace state
 
-      --keep-unreachable
-          Delete no unreachable objects
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
       --json
           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
@@ -626,16 +547,20 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 
-========== acetone migrate --help ==========
-Rewrite all history under new chunk parameters.
+========== acetone schema apply --help ==========
+Apply a declarative schema document (the `schema --json` shape).
 
-Produces new hashes (ADR-0025). Re-encodes every version in the current storage format, version 2 (ADR-0132), and rebuilds the commit graph, preserving each commit's message, author and committer (identity and timestamp). Older commits are read as they are, so there is no need to run this after an upgrade. Requires a clean, non-merging workspace, which it resets to the rewritten head, and no other worktree with a workspace. The branches and tags it moves are kept under `refs/acetone/migrate-backups/`. Each chunk-parameter flag defaults to the repo's current value, so a no-flag `migrate` re-chunks under the same parameters (a repair: hashes come out unchanged by history-independence, except where a commit or one before it is in an earlier storage format, a map was not stored in canonical form, a derived map was wrong, or a commit did not anchor all its chunks); override a subset to re-chunk.
+Diffs it against the current schema, stages additions and changes in one transaction, and refuses the whole document if any change fails the declare-time checks. Entries in the repository but absent from the document are left untouched — `apply` never removes.
 
-Usage: acetone migrate [OPTIONS]
+Usage: acetone schema apply [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>
+          Path to the JSON document (`-` reads stdin)
 
 Options:
-      --min-bytes <MIN_BYTES>
-          Target minimum chunk size in bytes (default: the repo's current value)
+      --dry-run
+          Print the plan without applying anything
 
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
@@ -643,16 +568,7 @@ Options:
           [default: .]
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
-
-      --mask-bits <MASK_BITS>
-          Target rolling-hash mask bits, mean chunk size ≈ 2^mask_bits (default: the repo's current value)
-
-      --max-bytes <MAX_BYTES>
-          Target maximum chunk size in bytes (default: the repo's current value)
-
-      --json
-          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -h, --help
           Print help (see a summary with '-h')
@@ -660,7 +576,7 @@ Options:
 ========== acetone import --help ==========
 Import a source file into the graph.
 
-Imports a source file, recording provenance trailers (`Acetone-Source`/`-Extractor`/`-Source-Hash`) and detecting a no-op when the source is unchanged (spec §7). Node mode (`--label`) maps each row to a node; edge mode (`--edge`) maps each row to a relationship. Requires a clean workspace — declare and `commit` the target label's schema (and any relationship type) before importing.
+Imports a source file, recording provenance trailers (`Acetone-Source`/`-Extractor`/`-Source-Hash`) and detecting a no-op when the source is unchanged. Node mode (`--label`) maps each row to a node; edge mode (`--edge`) maps each row to a relationship. Requires a clean workspace — declare and `commit` the target label's schema (and any relationship type) before importing.
 
 Usage: acetone import [OPTIONS] <SOURCE>
 
@@ -680,7 +596,7 @@ Options:
           [default: .]
 
       --graph <GRAPH>
-          Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
 
   -l, --label <LABEL>
           Node mode: the primary label for every imported row. The label's declared key selects which fields form the node key
@@ -710,10 +626,368 @@ Options:
           The import commit's author, as `'Name <email>'`. Defaults to `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` when both are set, else acetone's neutral identity
 
       --batch-size <BATCH_SIZE>
-          Records staged per transaction batch (memory tuning, ADR-0062); the final graph is batch-size independent
+          How many rows to write to the store at a time. It does not change the result. CSV and NDJSON are read in such batches too; a JSON file is read whole
 
       --autodeclare
-          Declare a relationship type that the source uses and the schema lacks, in the import's own commit (ADR-0060). Off by default: such a type fails the import
+          Declare a relationship type that the source uses and the schema lacks, in the import's own commit. Off by default: such a type fails the import
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone export --help ==========
+Export a graph version as per-label and per-type tables.
+
+Exports node tables per label and edge tables per type. The inverse of `import`: a whole-graph export in JSON or NDJSON, imported into a fresh repo, reproduces identical map roots.
+
+Usage: acetone export [OPTIONS] --format <FORMAT>
+
+Options:
+  -f, --format <FORMAT>
+          Output format
+          
+          [possible values: csv, json, ndjson]
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+  -l, --label <LABEL>
+          Export only this label's nodes
+
+      --edge <EDGE>
+          Export only this relationship type's edges
+
+  -o, --out <OUT>
+          Output file (single table) or, with neither `--label` nor `--edge`, the directory to write one table per label and type into, as `nodes/<label>` and `relationships/<type>`, with the schema and a list of the tables in `acetone-export.json`: `import <dir>` reads them all back. A single table with no `--out` goes to stdout
+
+      --spreadsheet
+          With `--format csv`, write a file for a spreadsheet: text that would run as a formula (it starts with `=`, `+`, `-` or `@`) gets a leading apostrophe. Open it with the comma as the only separator: at another, such as `;`, text can still split into a formula. Such a file does not import back exactly
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone query --help ==========
+Run an openCypher query, read or write, against the graph.
+
+A write changes the workspace; `acetone commit` records it.
+
+Usage: acetone query [OPTIONS] <CYPHER>
+
+Arguments:
+  <CYPHER>
+          The query text
+
+Options:
+      --at <AT>
+          Read at a specific ref (branch, tag or commit hash, optionally with git ancestry suffixes such as `main~1` or `HEAD^`) instead of the current workspace state — whole-query time travel
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+  -f, --format <FORMAT>
+          Output format
+          
+          [default: table]
+          [possible values: table, json, csv]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --param <KEY=VALUE>
+          Bind a query parameter (repeatable): `--param KEY=VALUE`, where VALUE is a Cypher literal — a number, quoted string, true/false, null, or a list/map of literals. Quote strings through the shell: `--param 'name="billing"'`. The query reads it as `$KEY`
+
+      --timeout <SECONDS>
+          Wall-clock budget in seconds (0 disables). A query that runs over it fails, and a write it cuts off changes nothing. The limits on work and memory apply either way
+          
+          [default: 60]
+
+      --autodeclare
+          Declare a relationship type that a CREATE or MERGE uses and the schema lacks, in the same transaction as the data. Off by default; a read never declares a type
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone serve --help ==========
+Serve this repository to other programs over a local unix socket.
+
+The daemon answers length-prefixed JSON frames. Verbs: query (read and write, streamed rows), status, schema, schema-apply, import, commit, discard, branch, checkout, merge, resolve, report, export and fsck. The socket is created with mode 0600, and that is the only access control: the daemon trusts whoever can connect. SIGTERM lets requests in progress finish, then stops it.
+
+Usage: acetone serve [OPTIONS]
+
+Options:
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --socket <SOCKET>
+          Socket path to create. A dead daemon's leftover socket there is replaced; anything else is refused
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --stdio
+          Speak the frame protocol over stdin/stdout instead of a socket (the LSP child-process pattern): the host spawns the daemon and owns the pipe; stdout carries nothing but frames; closing stdin is the graceful shutdown
+
+      --max-concurrent <MAX_CONCURRENT>
+          Maximum concurrently executing queries (per-query budgets still apply to each; this bounds their sum)
+          
+          [default: 4]
+
+      --timeout <SECONDS>
+          Per-query wall-clock budget in seconds (0 disables)
+          
+          [default: 60]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone shell --help ==========
+Start an interactive Cypher shell (readline REPL).
+
+Enter queries — read or write — to run them against the current workspace state; a write changes the workspace (commit it with `:commit` or `acetone commit`). `:help` lists the shell's own commands.
+
+Usage: acetone shell [OPTIONS]
+
+Options:
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --timeout <SECONDS>
+          Wall-clock budget per query in seconds (0 disables), as for `acetone query --timeout`
+          
+          [default: 60]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone fsck --help ==========
+Verify repository integrity.
+
+Checks manifest decode, chunk reachability and prolly-tree structure for every version reachable from workspaces, branches and tags; that the reverse edge map, every index and the map of secondary labels are exactly what the edges and nodes imply (`reindex` repairs the workspace, `migrate` the commits); and that the node, edge, reverse edge and index maps are stored in canonical form. Breaches of a declared constraint are advisories. Exits 4 when any error-severity finding exists.
+
+Usage: acetone fsck [OPTIONS]
+
+Options:
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone gc --help ==========
+Consolidate the object store into a packfile.
+
+Packs the object store into a self-contained packfile: delta rewritten chunks against their predecessors and prune the loose copies and earlier packs it replaces. Every object still in use is preserved exactly. An object of acetone's that nothing reaches is deleted once a run has seen it unreachable and the grace period has passed. Run periodically after churn to reclaim space.
+
+Usage: acetone gc [OPTIONS]
+
+Options:
+      --grace-days <DAYS>
+          Days to keep an unreachable object after a run first sees it.
+          
+          0 deletes unreachable objects at once: use it only while nothing else reads or writes the repository.
+          
+          [default: 14]
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --keep-unreachable
+          Delete no unreachable objects
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone migrate --help ==========
+Rewrite all history under new chunk parameters.
+
+Produces new hashes. Re-encodes every version in the current storage format, version 2, and rebuilds the commit graph, preserving each commit's message, author and committer (identity and timestamp). Older commits are read as they are, so there is no need to run this after an upgrade. Requires a clean, non-merging workspace, which it resets to the rewritten head, and no other worktree with a workspace. The branches and tags it moves are kept under `refs/acetone/migrate-backups/`. Each chunk-parameter flag defaults to the repo's current value, so a no-flag `migrate` re-chunks under the same parameters (a repair: hashes come out unchanged by history-independence, except where a commit or one before it is in an earlier storage format, a map was not stored in canonical form, a derived map was wrong, or a commit did not anchor all its chunks); override a subset to re-chunk.
+
+Usage: acetone migrate [OPTIONS]
+
+Options:
+      --min-bytes <MIN_BYTES>
+          Target minimum chunk size in bytes (default: the repo's current value)
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --mask-bits <MASK_BITS>
+          Target rolling-hash mask bits, mean chunk size ≈ 2^mask_bits (default: the repo's current value)
+
+      --max-bytes <MAX_BYTES>
+          Target maximum chunk size in bytes (default: the repo's current value)
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone put-node --help ==========
+Insert or replace a node (plumbing)
+
+Usage: acetone put-node [OPTIONS] <LABEL> <KEY>
+
+Arguments:
+  <LABEL>  Primary label; it must be declared
+  <KEY>    The key: a Cypher literal, so text is in quotes: `7`, `'"web1"'`. For a key of several properties, a list with a value for each: `'["a", 1]'`. A value is then read as the type the schema declares, if it does
+
+Options:
+      --prop <PROP>    A `KEY=VALUE` non-key property, whose VALUE is a literal too (`'os="linux"'`); null leaves it out. May be repeated
+      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+  -h, --help           Print help
+
+========== acetone get-node --help ==========
+Look up a node by label and key
+
+Usage: acetone get-node [OPTIONS] <LABEL> <KEY>
+
+Arguments:
+  <LABEL>  Primary label
+  <KEY>    The node's key, written as for `put-node`
+
+Options:
+      --json           Emit machine-readable JSON (the node object, or `null` on a miss with a non-zero exit). The JSON shape is unstable pre-1.0 and may change at any minor release
+      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+  -h, --help           Print help
+
+========== acetone put-edge --help ==========
+Insert or replace an edge with no properties (plumbing)
+
+Usage: acetone put-edge [OPTIONS] <SRC_LABEL> <SRC_KEY> <RTYPE> <DST_LABEL> <DST_KEY>
+
+Arguments:
+  <SRC_LABEL>  Source node's primary label
+  <SRC_KEY>    Source node's key, written as for `put-node`
+  <RTYPE>      Relationship type; it must be declared
+  <DST_LABEL>  Destination node's primary label
+  <DST_KEY>    Destination node's key, written as for `put-node`
+
+Options:
+      --disc <VALUE>   The value of the discriminator, for a relationship type that declares one, a literal as for a key. Such a type needs it, and any other type refuses it
+      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --autodeclare    Declare the relationship type too, if the schema lacks it. Off by default
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+  -h, --help           Print help
+
+========== acetone list-nodes --help ==========
+List nodes, in key order
+
+Usage: acetone list-nodes [OPTIONS]
+
+Options:
+  -l, --label <LABEL>  Restrict to one primary label
+      --repo <REPO>    Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument [default: .]
+      --graph <GRAPH>  Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+      --json           Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+  -h, --help           Print help
+
+========== acetone rekey --help ==========
+Change a node's key.
+
+Makes one commit, in which the node of the old key is deleted and one with the new key and the same properties created; incident edges are rewritten onto the new key. `SET` cannot change a key. Refused while the workspace has uncommitted changes or a merge is in progress.
+
+Usage: acetone rekey [OPTIONS] --message <MESSAGE> <LABEL> <OLD_KEY> <NEW_KEY>
+
+Arguments:
+  <LABEL>
+          The node's primary label
+
+  <OLD_KEY>
+          The current key, written as for `put-node`
+
+  <NEW_KEY>
+          The new key
+
+Options:
+  -m, --message <MESSAGE>
+          Commit message
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+========== acetone rename-rel-type --help ==========
+Rename a relationship type.
+
+Heals the near-duplicate types that autodeclare accumulates. Rewrites every edge of OLD to NEW in one commit and moves its schema declaration. If NEW already exists, edges that would collide onto an identical key are refused unless `--merge` is given (which unions their properties, still refusing a property the two edges disagree on). Refused while the workspace has uncommitted changes or a merge is in progress.
+
+Usage: acetone rename-rel-type [OPTIONS] <OLD> <NEW>
+
+Arguments:
+  <OLD>
+          The current relationship type
+
+  <NEW>
+          The new relationship type
+
+Options:
+      --merge
+          Merge colliding edges into the existing target type instead of refusing
+
+      --repo <REPO>
+          Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
+          
+          [default: .]
+
+      --graph <GRAPH>
+          Which co-tenant graph to operate on, when the repository hosts more than one. Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+  -m, --message <MESSAGE>
+          Commit message
+          
+          [default: "rename relationship type"]
+
+      --json
+          Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and may change at any minor release
 
   -h, --help
           Print help (see a summary with '-h')

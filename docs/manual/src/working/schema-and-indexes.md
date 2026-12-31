@@ -114,7 +114,7 @@ This idempotence is what makes re-imports clean diffs — the
 
 Some things have no natural key: a note, a sighting, a comment. For those, a
 label can be declared with a **surrogate key**, through
-[`schema apply`](../reference/cli.md#acetone-schema-apply-file---dry-run):
+[`schema apply`](../reference/cli.md#acetone-schema-apply):
 
 ```json
 {"labels": [{"name": "Note", "surrogate": true}]}
