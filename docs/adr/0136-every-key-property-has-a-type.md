@@ -26,7 +26,8 @@ settled this for a key declared `float`, and left a key with no type as it was.
    or `resolve` writes what a branch had.
 4. **`fsck` lists each such label as an advisory**, with the command that types
    its key. It looks at each workspace and at the tip of each branch, and not at
-   older commits or tags, which cannot be repaired.
+   older commits or tags, which cannot be repaired. Where several hold the same
+   graph it names one, and the next once that is repaired.
 5. **A key property cannot be declared `float` over two nodes that this would
    make one**, such as `1` and `1.0`. The refusal names them.
 6. **No stored form changes.** The rule is kept when a transaction is saved, not

@@ -94,7 +94,8 @@ fine.)
   when its declaration next changes. **What to do:** add the types to scripts and
   schema documents that declare a key; the error suggests each from what is stored.
   Then run `fsck`, which lists the labels in your workspace and branches that have
-  none, with the command to run for each. A key cannot be declared `float` while
+  none, with the command to run for each. It names branches that hold the same
+  graph once, so run it again after a repair. A key cannot be declared `float` while
   nodes `1` and `1.0` both exist; the error names them. Format impact: none.
   Library: `put_schema` takes such a label, and saving refuses it with
   `GraphError::UntypedKey` or `KeysBecomeEqual`; `Snapshot::check_key_types` asks

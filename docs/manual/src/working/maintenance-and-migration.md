@@ -44,7 +44,7 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   [contradict their label's key](schema-and-indexes.md#a-node-that-contradicts-its-key)
   are named, per version, and labels whose key has
   [no type](schema-and-indexes.md#a-key-has-a-type), for each workspace and
-  branch as it is now.
+  branch as it is now, once where several hold the same graph.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
 exit status is 4. That includes a wrong index or reverse edge map,

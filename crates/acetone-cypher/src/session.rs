@@ -410,7 +410,7 @@ fn undeclared_label_advisories(
     vec![format!(
         "note: {plural} {names} not declared and matched no nodes in this schema-free \
          repository — 0 rows. Declare a label with `acetone declare-label <label> \
-         --key <property>`, or check for a typo."
+         --key <property> --type <property>:<type>`, or check for a typo."
     )]
 }
 

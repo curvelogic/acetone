@@ -2,6 +2,8 @@
 //! declared or changed must give one, a label that an earlier version stored
 //! works as it did, and `fsck` says how to repair it.
 
+use std::collections::BTreeSet;
+
 use crate::common::stored_schema::store_schema_as_0_7_0;
 use crate::common::{assert_sound, git, init, record, temp_repo, text};
 use acetone_graph::GraphError;
@@ -374,6 +376,34 @@ fn a_merge_may_bring_two_equal_keys_together() {
     declare(&repo, &changed).expect("changed");
 }
 
+/// An integer that no float equals is no float's twin, however near.
+#[test]
+fn a_float_near_an_integer_is_another_node() {
+    let near = 1i64 << 53;
+    let (_dir, repo) = old_graph(&[int(near + 1), float(near as f64)]);
+    let declared = declare(&repo, &label(&["k"], &[("k", PropertyType::Float)], &[]));
+    assert!(declared.is_ok(), "{declared:?}");
+}
+
+/// Nodes that a merge left equal in a float property do not stop another from
+/// becoming float; nodes that the change makes equal do.
+#[test]
+fn only_what_the_change_makes_equal_is_refused() {
+    let types = [("a", PropertyType::Float), ("b", PropertyType::Float)];
+    for (b, one) in [(int(2), false), (float(2.0), true)] {
+        let (_dir, repo) = temp_repo();
+        store_schema_as_0_7_0(&repo, &[label(&["a", "b"], &[], &[])]);
+        save(&repo, |tx| {
+            tx.put_node(&node(&[int(1), int(2)]), &record(&[]))?;
+            tx.put_node(&node(&[float(1.0), b.clone()]), &record(&[]))
+        })
+        .expect("nodes");
+        store_schema_as_0_7_0(&repo, &[label(&["a", "b"], &types[..1], &[])]);
+        let declared = declare(&repo, &label(&["a", "b"], &types, &[]));
+        assert_eq!(declared.is_err(), one, "{b:?}: {declared:?}");
+    }
+}
+
 #[test]
 fn fsck_names_an_untyped_key_where_it_can_be_repaired() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -429,6 +459,11 @@ fn fsck_names_an_untyped_key_where_it_can_be_repaired() {
     declare(&repo, &label(&["a", "b"], &types, &["u"])).expect("typed");
     commit(&repo, "typed there");
     assert_eq!(untyped_keys(&repo), []);
+
+    // A detached HEAD is no branch to repair.
+    let graph = dir.path().join("graph.git");
+    git(&graph, &["update-ref", "--no-deref", "HEAD", "then"]);
+    assert_eq!(untyped_keys(&repo), []);
 }
 
 #[test]
@@ -456,6 +491,46 @@ fn fsck_says_what_else_an_untyped_key_needs() {
         "{:?}",
         details(&repo)
     );
+}
+
+proptest! {
+    #![proptest_config(acetone_testkit::cases(64))]
+
+    /// A long key is refused exactly when two nodes would have one key, however
+    /// the integers and floats are spread over it.
+    #[test]
+    fn a_long_key_is_judged_whole(
+        keys in prop::collection::vec(prop::collection::vec(0usize..3, 6), 1..4),
+        flips in prop::collection::vec(0usize..3, 6),
+    ) {
+        let (_dir, repo) = temp_repo();
+        let names = ["a", "b", "c", "d", "e", "f"];
+        store_schema_as_0_7_0(&repo, &[label(&names, &[], &[])]);
+        // 1, 1.0 and 2, and one node more with other numbers of the same worth.
+        let value = |pick: &usize| [int(1), float(1.0), int(2)][*pick].clone();
+        let worth = |key: &Vec<usize>| key.iter().map(|pick| *pick / 2).collect::<Vec<_>>();
+        let mut stored: BTreeSet<Vec<usize>> = keys.iter().cloned().collect();
+        let first = keys[0].iter().zip(&flips);
+        stored.insert(first.map(|(pick, flip)| if *pick < 2 && *flip < 2 { *flip } else { *pick }).collect());
+        save(&repo, |tx| {
+            stored.iter().try_for_each(|key| {
+                let key: Vec<Value> = key.iter().map(value).collect();
+                tx.put_node(&node(&key), &record(&[]))
+            })
+        })
+        .expect("nodes");
+        let worths: BTreeSet<_> = stored.iter().map(worth).collect();
+        let types = names.map(|name| (name, PropertyType::Float));
+        match declare(&repo, &label(&names, &types, &[])) {
+            Ok(()) => prop_assert_eq!(worths.len(), stored.len()),
+            Err(GraphError::KeysBecomeEqual { nodes, .. }) => {
+                prop_assert!(worths.len() < stored.len());
+                let extra: usize = nodes.iter().map(|same| same.len() - 1).sum();
+                prop_assert_eq!(extra, stored.len() - worths.len());
+            }
+            Err(other) => panic!("{other}"),
+        }
+    }
 }
 
 fn number() -> impl Strategy<Value = Value> {

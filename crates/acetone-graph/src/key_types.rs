@@ -129,30 +129,36 @@ pub(crate) fn check_one_identity(
     if newly.is_empty() {
         return Ok(());
     }
-    let mut found: BTreeMap<Vec<u8>, Vec<NodeKey>> = BTreeMap::new();
+    // Each node by the key it would have. All are held, not looked up by the
+    // other ways to write a key, which are too many to try in a long key.
+    let mut seen: BTreeMap<Vec<u8>, Vec<NodeKey>> = BTreeMap::new();
     for node in version.nodes_of_label(label)? {
         let (key, _) = node?;
-        let integer = |at: &usize| matches!(key.key().get(*at), Some(Value::Int(_)));
-        if !newly.iter().any(integer) {
-            continue;
-        }
-        let same = version.stored_node_keys(&key, def)?;
-        if same.len() > 1 {
-            // Whichever of them is met, the smallest encoding stands for all.
-            let encoded = same.iter().map(NodeKey::encode);
-            let encoded = encoded.collect::<Result<Vec<_>, _>>()?;
-            if let Some(first) = encoded.into_iter().min() {
-                found.entry(first).or_insert(same);
+        let mut values = key.key().to_vec();
+        for (name, value) in def.key().iter().zip(&mut values) {
+            if is_float(def, name)
+                && matches!(value, Value::Int(_))
+                && let Some(float) = equal_number(value)
+            {
+                *value = float;
             }
         }
+        let float_key = NodeKey::new(label, values)?.encode()?;
+        seen.entry(float_key).or_default().push(key);
     }
+    // Nodes that differ only in what was float before are equal already.
+    let made_equal = |same: &Vec<NodeKey>| {
+        let differs = |at: &usize| same.iter().any(|key| key.key()[*at] != same[0].key()[*at]);
+        newly.iter().any(differs)
+    };
+    let found: Vec<Vec<NodeKey>> = seen.into_values().filter(made_equal).collect();
     if found.is_empty() {
         return Ok(());
     }
     Err(GraphError::KeysBecomeEqual {
         label: label.to_owned(),
         total: found.len(),
-        nodes: found.into_values().take(REPORT_LIMIT).collect(),
+        nodes: found.into_iter().take(REPORT_LIMIT).collect(),
     })
 }
 

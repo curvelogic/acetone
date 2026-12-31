@@ -375,7 +375,8 @@ branches merges as distinct nodes. See
 the document *wholly replaces* the repository's definition, so omitting
 `types`, `required` or `unique` for an existing label **drops them** —
 the plan names what a change drops (`change (drops unique ("serial"))`)
-so a `--dry-run` shows it before anything lands. The entry-level rule
+so a `--dry-run` shows it before anything lands. A key property must keep its
+type, so omitting that is refused. The entry-level rule
 is the opposite: entries absent from the document are never touched.
 
 `schema apply` can also express what the imperative commands cannot: a
@@ -395,9 +396,10 @@ such a type with `declare-rel-type` would drop the discriminator, and is
 refused while relationships of the type exist. The [Parallel relationships](../working/parallel-relationships.md)
 guide works through the feature task by task.
 
-`--dry-run` prints the plan and applies nothing. It diffs only — the
-declare-time data checks (type backfill, require/unique violations) run
-at apply, so a clean dry run is a plan preview, not a promise the apply
+`--dry-run` prints the plan and applies nothing. It refuses what the document
+alone shows to be wrong, such as a key property with no type, but the
+declare-time data checks (type backfill, require/unique violations, two keys
+that `float` would make equal) run at apply, so a clean dry run is a plan preview, not a promise the apply
 will be accepted.
 
 ### `acetone declare-index <NAME> --label <LABEL> --property <PROPERTY>...`
@@ -644,7 +646,8 @@ their type declares are advisories, and so are
 [relationship types that nothing declares](../working/schema-and-indexes.md#a-relationship-type-that-nothing-declares)
 and [integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property).
 So is a [key property with no type](../working/schema-and-indexes.md#a-key-has-a-type),
-for each workspace and branch as it is now. A check that damage elsewhere
+for each workspace and branch as it is now, once where several hold the same
+graph. A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1

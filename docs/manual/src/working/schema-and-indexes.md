@@ -397,14 +397,17 @@ $ acetone fsck
 fsck: 0 error(s), 1 advisory(ies)
 ```
 
-Run it, then commit. This changes the schema and no node, so no key and no older
+Run it, then commit. Branches that hold the same graph are named once, so run
+`fsck` again afterwards: it names the next one that needs it. This changes the schema and no node, so no key and no older
 commit is rewritten. Two cases need a step first:
 
 - **The key holds values of several types**, such as text and numbers: the advisory
   says which. Commit, `acetone rekey` the nodes of one type, then declare.
 - **The key is to be a float and there are nodes `1` and `1.0`**: they would become
-  one, so the declaration is refused and names them. Copy what you need from one
-  to the other and delete it.
+  one, so the declaration is refused and names them. A match on `{id: 1}` finds
+  both, and so does `WHERE n.id = 1.0`. Copy what you need from the integer's node
+  to the other, then delete it by its text:
+  `MATCH (n:Sensor) WHERE toString(n.id) = '1' DETACH DELETE n`.
 
 ### Integers in a float property
 

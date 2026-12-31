@@ -641,6 +641,10 @@ fn undeclared_label_match_in_a_schema_free_repo_advises_on_stderr() {
     assert!(err.contains("Nope"), "advisory must name the label: {err}");
     assert!(err.contains("not declared"), "stderr: {err}");
     assert!(
+        err.contains("--key <property> --type <property>:<type>`"),
+        "{err}"
+    );
+    assert!(
         !stdout(&out).contains("Nope"),
         "advisory must not pollute stdout: {}",
         stdout(&out)

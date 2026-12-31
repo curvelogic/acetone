@@ -152,7 +152,7 @@ pub enum FindingKind {
     /// Advisory: a label gives a key property no type (ADR-0136), so `1` and
     /// `1.0` name two nodes there. Versions up to 0.7.0 allowed it. Named for
     /// each workspace and branch as it is now, since an old commit cannot be
-    /// repaired.
+    /// repaired; once where several hold the same graph.
     UntypedKey,
     /// Advisory: a node breaches a declared schema constraint (existence,
     /// declared property type, or UNIQUE, spec §2), or contradicts the key its
@@ -1355,7 +1355,11 @@ fn check_commit_tips(
     tips.extend(also);
     let mut seen = BTreeSet::new();
     for (reference, tip) in tips {
-        if !is_tag && let Ok(Some(commit)) = store.read_commit(&tip) {
+        // A detached HEAD is not a branch to repair, and its workspace is checked.
+        if !is_tag
+            && reference.starts_with(prefix)
+            && let Ok(Some(commit)) = store.read_commit(&tip)
+        {
             let origin = Origin::Commit {
                 reference: reference.clone(),
                 commit: tip,
