@@ -277,7 +277,7 @@ each.
 the discriminator its type declares. Versions up to 0.7.0 let the last two store
 one, and `fsck` finds it:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone fsck
@@ -289,7 +289,7 @@ Between two nodes there is at most one like it: if several were written, only th
 last is left. Give it a value by making a new relationship and deleting the old
 one, in one query. Copy each property that it has:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone query "MATCH (a:Service {name: 'web'})-[r:DEPENDS_ON]->(b:Service {name: 'db'})
@@ -304,7 +304,7 @@ one, as an ordinary property. A query shows null in its place, so take the value
 from `fsck` before you delete anything. For many, `export -f json --edge
 DEPENDS_ON` gives it too, as `source`; a sound relationship has it as `disc`:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone fsck
