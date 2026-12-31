@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use crate::common::{acetone, stderr, stdout};
+use crate::common::{acetone, ok, refused, stderr, stdout};
 
 fn git(repo: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -97,9 +97,49 @@ fn init_co_tenant_rejects_a_bad_graph_name() {
     let (_dir, repo) = code_repo();
     let out = acetone(&repo, &["init", "--co-tenant", "a/b"]);
     assert!(
-        !out.status.success(),
-        "a graph name with a slash must be rejected"
+        refused(&out).contains("invalid graph name \"a/b\""),
+        "a graph name with a slash must be rejected: {}",
+        stderr(&out)
     );
+}
+
+/// Nothing a co-tenant graph writes, or is refused, touches the code
+/// repository's refs, `HEAD`, index or files.
+#[test]
+fn a_co_tenant_graph_writes_only_under_its_own_refs() {
+    let (_dir, repo) = code_repo();
+    assert!(git(&repo, &["tag", "v0"]).status.success());
+    let code = || {
+        let refs = ok(&git(&repo, &["for-each-ref"]));
+        let theirs = |line: &&str| !line.contains("/acetone/");
+        let refs: Vec<String> = refs.lines().filter(theirs).map(str::to_owned).collect();
+        let head = ok(&git(&repo, &["symbolic-ref", "HEAD"]));
+        (refs, head, ok(&git(&repo, &["status", "--porcelain"])))
+    };
+    let before = code();
+    assert_eq!(before.0.len(), 2, "{before:?}");
+
+    let run = |args: &[&str]| ok(&acetone(&repo, args));
+    run(&["init", "--co-tenant", "g"]);
+    run(&["declare-label", "N", "--key", "id"]);
+    run(&["put-node", "N", "1"]);
+    run(&["commit", "-m", "one"]);
+    run(&["branch", "side"]);
+    run(&["checkout", "side"]);
+    run(&["put-node", "N", "2"]);
+    run(&["commit", "-m", "two"]);
+    run(&["checkout", "main"]);
+    run(&["put-node", "N", "3"]);
+    run(&["commit", "-m", "three"]);
+    run(&["merge", "side"]);
+    // Names the code repository already uses.
+    run(&["tag", "v0"]);
+    run(&["branch", "-d", "side"]);
+    run(&["gc", "--grace-days", "0"]);
+    let bad = "../../../heads/evil";
+    let why = refused(&acetone(&repo, &["branch", bad]));
+    assert!(why.contains(bad), "{why}");
+    assert_eq!(code(), before);
 }
 
 #[test]
@@ -109,8 +149,9 @@ fn init_co_tenant_on_a_non_git_directory_errors_clearly() {
     std::fs::create_dir(&plain).expect("mkdir");
     let out = acetone(&plain, &["init", "--co-tenant", "assets"]);
     assert!(
-        !out.status.success(),
-        "co-tenant init needs an existing git repository"
+        refused(&out).contains("no acetone repository at"),
+        "co-tenant init needs an existing git repository: {}",
+        stderr(&out)
     );
 }
 
@@ -165,9 +206,10 @@ fn init_co_tenant_rejects_a_legacy_standalone_workspace() {
         "failed to fabricate the legacy workspace ref"
     );
     let out = acetone(&repo, &["init", "--co-tenant", "assets"]);
+    let why = refused(&out);
     assert!(
-        !out.status.success(),
-        "co-tenant init must reject a repo carrying a legacy standalone workspace"
+        why.contains("already contains a standalone acetone workspace"),
+        "{why}"
     );
 }
 
@@ -519,6 +561,9 @@ fn a_bare_clone_refuses_init_and_attaches_its_own_branches() {
     );
     let out = acetone(&bare, &["status"]);
     assert!(stdout(&out).contains("clean"), "{}", stdout(&out));
-    let out = acetone(&bare, &["query", "MATCH (n:N) RETURN n.id"]);
-    assert!(stdout(&out).contains('1'), "{}", stdout(&out));
+    let out = acetone(
+        &bare,
+        &["query", "MATCH (n:N) RETURN n.id", "--format", "csv"],
+    );
+    assert_eq!(stdout(&out), "n.id\n1\n", "{}", stderr(&out));
 }

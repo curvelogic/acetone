@@ -672,8 +672,8 @@ fn repository_merge_of_an_indexed_repo_commits_and_stays_fsck_clean() {
 #[test]
 fn resolving_a_cell_conflict_on_an_indexed_property_keeps_the_index_consistent() {
     // U9 regression, the riskiest path: a cell conflict on an *indexed* property.
-    // Mid-merge the conflicted node is absent from the (partial) merged nodes, so
-    // the rebuilt index must hold no stale entry for it; after resolution the
+    // Mid-merge the conflicted node has no region, so the rebuilt index must hold
+    // no stale entry for it; after resolution the
     // index must gain exactly the resolved entry. fsck (index-consistency,
     // Invariant #5) must be clean at both points.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -718,8 +718,22 @@ fn resolving_a_cell_conflict_on_an_indexed_property_keeps_the_index_consistent()
         other => panic!("expected a cell conflict, got {other:?}"),
     }
     assert!(repo.merge_head().expect("merge head").is_some());
-    // Mid-merge: the conflicted node is absent, so the index carries no entry
-    // for it, and fsck's index-consistency check passes over the partial graph.
+    // Mid-merge the node is there without its region, so the index carries no
+    // entry for it, and fsck's index-consistency check passes.
+    let indexed = || -> Vec<Vec<u8>> {
+        let manifest = repo.workspace_manifest().expect("manifest");
+        let root = manifest.indexes["by_region"]
+            .to_root(manifest.chunk_params)
+            .expect("root");
+        scan(repo.store(), &root, ..)
+            .expect("scan")
+            .map(|item| item.expect("entry").0.to_vec())
+            .collect()
+    };
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let conflicted = snapshot.get_node(&node(1)).expect("get").expect("present");
+    assert!(!conflicted.properties().contains_key("region"));
+    assert_eq!(indexed(), Vec::<Vec<u8>>::new());
     assert_sound(&repo);
 
     repo.resolve_all(ResolveSide::Ours).expect("resolve");
@@ -728,17 +742,7 @@ fn resolving_a_cell_conflict_on_an_indexed_property_keeps_the_index_consistent()
 
     // Post-resolution: exactly one index entry (region = eu → node 1), fsck clean.
     assert_sound(&repo);
-    let merged = repo.workspace_manifest().expect("manifest");
-    let root = merged
-        .indexes
-        .get("by_region")
-        .expect("index present")
-        .to_root(merged.chunk_params)
-        .expect("root");
-    let entries: Vec<Vec<u8>> = scan(repo.store(), &root, ..)
-        .expect("scan")
-        .map(|item| item.expect("entry").0.to_vec())
-        .collect();
+    let entries = indexed();
     assert_eq!(
         entries.len(),
         1,

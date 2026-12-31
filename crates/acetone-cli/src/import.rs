@@ -1208,8 +1208,13 @@ mod tests {
     fn endpoint_spec_parse_validates() {
         assert!(EndpointSpec::parse("Host=name").is_ok());
         assert!(EndpointSpec::parse("Host=a,b").is_ok());
-        assert!(EndpointSpec::parse("noequals").is_err());
-        assert!(EndpointSpec::parse("=name").is_err());
-        assert!(EndpointSpec::parse("Host=").is_err());
+        for (spec, why) in [
+            ("noequals", "must be LABEL=field"),
+            ("=name", "has an empty label"),
+            ("Host=", "names no key fields"),
+        ] {
+            let error = EndpointSpec::parse(spec).expect_err("refused");
+            assert!(error.to_string().contains(why), "{error}");
+        }
     }
 }

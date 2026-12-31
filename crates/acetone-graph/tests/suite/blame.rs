@@ -128,7 +128,7 @@ fn blame_rejects_wrong_key_arity_for_a_declared_label() {
     let message = repo.blame(&one).expect_err("arity mismatch").to_string();
     assert!(
         message.contains("\"Pair\"")
-            && message.contains('2')
+            && message.contains("2-column key")
             && message.contains("\"a\"")
             && message.contains("one value per key column"),
         "unhelpful message: {message}"

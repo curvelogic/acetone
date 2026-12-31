@@ -13,7 +13,7 @@ use acetone_graph::repo::{DEFAULT_BRANCH, InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
-use acetone_store::RefStore;
+use acetone_store::{RefStore, StoreError};
 
 #[test]
 fn create_tag_defaults_to_head_and_writes_an_annotated_tag() {
@@ -131,9 +131,10 @@ fn create_tag_rejects_an_invalid_name_without_leaving_debris() {
     commit_host(&repo, "a");
 
     for bad in ["", "a..b", "a b", "end/", "a\nb"] {
+        let error = repo.create_tag(bad, None, None).expect_err(bad);
         assert!(
-            repo.create_tag(bad, None, None).is_err(),
-            "tag name {bad:?} must be rejected"
+            matches!(error, GraphError::Store(StoreError::InvalidRefName { .. })),
+            "{bad:?}: {error:?}"
         );
     }
     assert_eq!(repo.tags().expect("tags"), vec![], "no tag was created");
@@ -166,7 +167,7 @@ fn tags_lists_short_names_in_order() {
 fn delete_tag_removes_the_ref_and_reports_the_former_target() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    commit_host(&repo, "a");
+    let head = commit_host(&repo, "a");
 
     repo.create_tag("v1", None, None).expect("tag");
     let ref_target = repo
@@ -186,8 +187,12 @@ fn delete_tag_removes_the_ref_and_reports_the_former_target() {
         repo.delete_tag("v1"),
         Err(GraphError::NoSuchTag { name }) if name == "v1"
     ));
-    // Ref plumbing only: the commit is still reachable by hash.
-    assert!(repo.resolve_commit("v1").is_err());
+    // Ref plumbing only: the name no longer resolves, and the commit does.
+    assert!(matches!(
+        repo.resolve_commit("v1"),
+        Err(GraphError::UnresolvedRefspec { refspec }) if refspec == "v1"
+    ));
+    assert_eq!(repo.resolve_commit(&head.to_hex()).expect("resolve"), head);
 }
 
 #[test]
@@ -244,6 +249,7 @@ fn co_tenant_tags_land_in_the_graph_namespace_not_the_code_repos() {
     assert_eq!(names, ["v1"]);
 
     // A CODE tag with the same short name neither collides nor leaks in.
+    git(&project, &["tag", "v1"]);
     git(&project, &["tag", "code-v1"]);
     let names: Vec<String> = graph
         .tags()
@@ -252,6 +258,7 @@ fn co_tenant_tags_land_in_the_graph_namespace_not_the_code_repos() {
         .map(|(n, _)| n)
         .collect();
     assert_eq!(names, ["v1"], "code tags stay invisible to the graph");
+    assert_eq!(graph.resolve_commit("v1").expect("resolve"), head);
 
     // git sees the graph tag as an ordinary (annotated) tag it can verify,
     // list and delete — the manual's "drop to git" equivalence.

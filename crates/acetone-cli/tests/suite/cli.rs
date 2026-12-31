@@ -8,7 +8,9 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::Value as Json;
 
-use crate::common::{BIN, acetone, command, conflicted_merge, init, shell, stderr, stdout};
+use crate::common::{
+    BIN, acetone, command, conflicted_merge, init, refused, shell, stderr, stdout,
+};
 
 /// Declare `label` with key `id`: `put-node` refuses an undeclared label.
 fn declare(repo: &Path, label: &str) {
@@ -17,7 +19,7 @@ fn declare(repo: &Path, label: &str) {
 }
 
 #[test]
-fn scripted_session_exercises_every_command() {
+fn a_scripted_session_runs_from_init_to_fsck() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
 
@@ -1707,7 +1709,8 @@ fn call_blame_errors_on_composite_key_arity_mismatch() {
     );
     let err = stderr(&out);
     assert!(
-        err.contains("Reading") && err.contains('2') && err.contains("one value per key column"),
+        err.contains("label \"Reading\" declares a 2-column key")
+            && err.contains("one value per key column"),
         "error must name the label, the declared arity and the fix: {err}"
     );
 }
@@ -1789,7 +1792,10 @@ fn call_conflicts_exposes_the_merge_conflicts() {
             "csv",
         ],
     );
-    assert!(stdout(&rows).contains("N"), "{}", stdout(&rows));
+    assert_eq!(
+        stdout(&rows).lines().collect::<Vec<_>>(),
+        ["label,key", r#"N,"""N"" [1]""#]
+    );
 
     // The _Conflict virtual node carries ours' value.
     let node = acetone(
@@ -1885,11 +1891,8 @@ fn branches_that_merged_each_other_are_asked_again_about_what_they_disagree_on()
     run(&["branch", "main-was", "main"]);
     for (branch, other) in [("main", "side"), ("side", "main-was")] {
         run(&["checkout", branch]);
-        assert!(
-            !acetone(&repo, &["merge", other, "-m", "x"])
-                .status
-                .success()
-        );
+        let merge = acetone(&repo, &["merge", other, "-m", "x"]);
+        assert_eq!(merge.status.code(), Some(3), "{merge:?}");
         run(&["resolve", "--all-ours"]);
         run(&["commit", "-m", "x"]);
     }
@@ -2127,7 +2130,8 @@ fn set_and_remove_resolve_only_the_properties_they_name() {
     q("MATCH (:P {id: 1})-[r:R]->() REMOVE r.a");
     assert!(status().contains("2 conflict(s)"), "{}", status());
 
-    assert!(!acetone(&repo, &["commit", "-m", "no"]).status.success());
+    let early = refused(&acetone(&repo, &["commit", "-m", "no"]));
+    assert!(early.contains("unresolved conflict"), "{early}");
     let left = acetone(
         &repo,
         &[
@@ -2304,16 +2308,22 @@ fn create_of_a_duplicate_edge_is_rejected() {
         stderr(&out)
     );
 
-    // Two parallel CREATEs in one statement collapse — also rejected.
+    // Two parallel CREATEs of a new edge in one statement collapse — also
+    // rejected, though neither is stored yet.
     let out = acetone(
         &repo,
         &[
             "query",
             "MATCH (a:Host {name:'a'}), (b:Host {name:'b'}) \
-             CREATE (a)-[:RUNS]->(b), (a)-[:RUNS]->(b)",
+             CREATE (b)-[:RUNS]->(a), (b)-[:RUNS]->(a)",
         ],
     );
-    assert!(!out.status.success(), "parallel edge CREATE must fail");
+    let why = refused(&out);
+    assert!(
+        why.contains("\"Host\" [\"b\"] -> \"Host\" [\"a\"]")
+            && why.contains("conflicts with an existing relationship"),
+        "{why}"
+    );
 
     // MERGE of the existing edge is an upsert (matches) — still works.
     let out = acetone(
@@ -2369,10 +2379,8 @@ fn create_of_a_duplicate_edge_is_rejected() {
         &repo,
         &["query", "MATCH (a:Host {name:'a'}) CREATE (a)-[:RUNS]->(a)"],
     );
-    assert!(
-        !out.status.success(),
-        "duplicate self-loop must be rejected"
-    );
+    let why = refused(&out);
+    assert!(why.contains("existing relationship"), "{why}");
 }
 
 /// acetone-do1: --version must report the real crate version, not the 0.0.1
@@ -2538,7 +2546,11 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
          refs/acetone/migrate-backups/1 | git update-ref --stdin",
     );
     let gone = acetone(&repo, &["query", "--at", backup, count]);
-    assert!(!gone.status.success(), "{}", stdout(&gone));
+    let why = crate::common::refused(&gone);
+    assert!(
+        why.contains(&format!("cannot resolve \"{backup}\"")),
+        "{why}"
+    );
 }
 
 /// A `migrate` that finishes an interrupted one says where that one kept the old
@@ -3168,7 +3180,8 @@ fn put_node_enforces_declared_constraints() {
     );
     // The refused node was not staged.
     let out = acetone(&repo, &["get-node", "Service", "'b'"]);
-    assert!(!out.status.success(), "b must not exist: {}", stdout(&out));
+    let why = refused(&out);
+    assert!(why.contains("not found"), "b must not exist: {why}");
 
     // Replacing a node with itself (same key, same unique value) is not a
     // self-collision — put-node stays an upsert.
@@ -3486,8 +3499,8 @@ fn branch_takes_a_start_point_and_supports_deletion() {
     );
 
     // --delete conflicts with the positionals (clap-level grammar).
-    let out = acetone(&repo, &["branch", "extra", "--delete", "main"]);
-    assert!(!out.status.success());
+    let why = refused(&acetone(&repo, &["branch", "extra", "--delete", "main"]));
+    assert!(why.contains("cannot be used with '--delete"), "{why}");
 
     // Head unchanged by all of the above.
     let out = acetone(&repo, &["status"]);
@@ -3628,12 +3641,13 @@ fn tag_creates_lists_and_deletes_through_the_graph_namespace() {
 
     // --delete conflicts with the positionals; -m requires a NAME
     // (clap-level grammar).
+    let why = refused(&acetone(&repo, &["tag", "extra", "--delete", "v2"]));
+    assert!(why.contains("cannot be used with '--delete"), "{why}");
+    let why = refused(&acetone(&repo, &["tag", "-m", "msg"]));
     assert!(
-        !acetone(&repo, &["tag", "extra", "--delete", "v2"])
-            .status
-            .success()
+        why.contains("required arguments") && why.contains("<NAME>"),
+        "{why}"
     );
-    assert!(!acetone(&repo, &["tag", "-m", "msg"]).status.success());
 }
 
 #[test]
@@ -3871,8 +3885,8 @@ fn report_shows_property_level_changes() {
     assert!(md.status.success(), "{}", stderr(&md));
     let text = stdout(&md);
     assert!(text.contains("base") && text.contains("update"), "{text}");
-    assert!(text.contains("~ "), "modified sign line: {text}");
-    assert!(text.contains("+ "), "added sign line: {text}");
+    assert!(text.contains("~ `N` `[1]`"), "modified sign line: {text}");
+    assert!(text.contains("+ `N` `[3]`"), "added sign line: {text}");
     assert!(
         text.contains("alice") && text.contains("bob"),
         "the before → after pair renders: {text}"
@@ -3950,7 +3964,7 @@ fn diff_accepts_ancestry_refspecs() {
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("+ node"), "{text}");
-    assert!(text.contains("2"), "{text}");
+    assert_eq!(text, "+ node \"N\" [2]\n");
 
     let same = acetone(&repo, &["diff", "HEAD^", "HEAD"]);
     assert!(same.status.success(), "{}", stderr(&same));
@@ -4023,7 +4037,7 @@ fn attach_reattaches_a_cloned_co_tenant_graph() {
         &["query", "MATCH (n:N) RETURN count(n)", "--format", "csv"],
     );
     assert!(q.status.success(), "{}", stderr(&q));
-    assert!(stdout(&q).contains('1'), "{}", stdout(&q));
+    assert_eq!(stdout(&q), "count(n)\n1\n");
 
     // Idempotent re-run narrates the no-op.
     let again = acetone(&clone, &["attach"]);
@@ -4716,7 +4730,8 @@ fn two_worktrees_cannot_undo_each_others_commits() {
     run(&two, &["branch", "rescue", &start]);
     run(&two, &["checkout", "rescue"]);
     run(&two, &["commit", "-m", "three"]);
-    assert!(!acetone(&one, &["branch", "-d", "rescue"]).status.success());
+    let why = crate::common::refused(&acetone(&one, &["branch", "-d", "rescue"]));
+    assert!(why.contains("checked out in the worktree at"), "{why}");
     run(&one, &["merge", "rescue"]);
     let rows = run(
         &one,
@@ -4755,10 +4770,15 @@ fn gc_deletes_unreachable_objects_when_told_to() {
     assert!(gone.contains("; 0 kept for now"), "{gone}");
     assert!(!gone.contains("deleted 0 "), "{gone}");
     assert!(run(&["fsck"]).contains("clean"));
-    assert!(run(&["query", "MATCH (h:Host) RETURN h.name"]).contains('a'));
+    let left = run(&["query", "MATCH (h:Host) RETURN h.name", "--format", "csv"]);
+    assert_eq!(left, "h.name\na\n");
 
     let both = acetone(&repo, &["gc", "--grace-days", "3", "--keep-unreachable"]);
-    assert!(!both.status.success());
+    let why = refused(&both);
+    assert!(
+        why.contains("'--grace-days <DAYS>' cannot be used with '--keep-unreachable'"),
+        "{why}"
+    );
 }
 
 /// acetone-dxhx.6: both commands commit only their own rewrite, and a rekey

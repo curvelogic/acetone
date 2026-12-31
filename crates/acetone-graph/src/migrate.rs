@@ -951,14 +951,22 @@ mod tests {
 
     #[test]
     fn journal_rejects_unknown_headers_and_malformed_lines() {
-        assert!(MigrateJournal::decode(b"acetone-migrate-journal v999\n").is_err());
-        assert!(MigrateJournal::decode(b"").is_err());
-        assert!(MigrateJournal::decode(b"\xff\xfe").is_err());
+        let refused = |journal: &[u8], why: &str| {
+            let error = MigrateJournal::decode(journal).expect_err("refused");
+            assert!(error.to_string().contains(why), "{error}");
+        };
+        let header = "unrecognised header";
+        refused(b"acetone-migrate-journal v999\n", header);
+        refused(b"", header);
+        refused(b"\xff\xfe", "not UTF-8");
         let unnamed = format!("{JOURNAL_HEADER}\n");
-        assert!(MigrateJournal::decode(unnamed.as_bytes()).is_err());
+        refused(unnamed.as_bytes(), "does not name its transform");
         let missing_field = format!("{JOURNAL_HEADER}\ntransform t\nonly-one-field\n");
-        assert!(MigrateJournal::decode(missing_field.as_bytes()).is_err());
+        refused(
+            missing_field.as_bytes(),
+            "malformed migration journal line \"only-one-field\"",
+        );
         let bad_hex = format!("{JOURNAL_HEADER_V1}\nzz zz refs/heads/main\n");
-        assert!(MigrateJournal::decode(bad_hex.as_bytes()).is_err());
+        refused(bad_hex.as_bytes(), "invalid hash");
     }
 }

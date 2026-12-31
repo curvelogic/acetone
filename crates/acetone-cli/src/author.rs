@@ -124,8 +124,13 @@ mod tests {
 
     #[test]
     fn half_an_identity_is_refused() {
-        assert!(resolve_with(None, env(&[("GIT_AUTHOR_NAME", "A")])).is_err());
-        assert!(resolve_with(None, env(&[("GIT_AUTHOR_EMAIL", "a@b")])).is_err());
+        for (set, why) in [
+            (("GIT_AUTHOR_NAME", "A"), "GIT_AUTHOR_EMAIL is not"),
+            (("GIT_AUTHOR_EMAIL", "a@b"), "GIT_AUTHOR_NAME is not"),
+        ] {
+            let error = resolve_with(None, env(&[set])).expect_err("refused");
+            assert!(error.to_string().contains(why), "{error}");
+        }
     }
 
     #[test]

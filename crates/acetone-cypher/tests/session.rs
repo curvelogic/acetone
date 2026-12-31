@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use acetone_cypher::exec::value::Value as RtValue;
-use acetone_cypher::exec::{QueryLimits, QueryResult};
+use acetone_cypher::exec::{ExecError, QueryLimits, QueryResult, ResourceLimit};
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
@@ -374,7 +374,16 @@ fn run_with_honours_an_explicit_governor_budget() {
     let err = Session::new(&repo)
         .run_with("MATCH (h:Host) RETURN h", &BTreeMap::new(), &tight)
         .expect_err("a 1-unit budget must be exceeded");
-    assert!(matches!(err, QueryError::Exec(_)), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            QueryError::Exec(ExecError::ResourceExceeded {
+                limit: ResourceLimit::WorkUnits,
+                ..
+            })
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]

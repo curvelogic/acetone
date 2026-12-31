@@ -447,13 +447,21 @@ proptest! {
     /// with a different prefix falls inside [prefix, successor).
     #[test]
     fn prefix_successor_bounds_extensions(prefix in proptest::collection::vec(any::<u8>(), 0..12),
-                                          ext in proptest::collection::vec(any::<u8>(), 0..12)) {
+                                          ext in proptest::collection::vec(any::<u8>(), 0..12),
+                                          near in any::<prop::sample::Index>(), step in 1u8..) {
         let mut extended = prefix.clone();
         extended.extend_from_slice(&ext);
         match prefix_successor(&prefix) {
             Some(succ) => {
                 prop_assert!(extended < succ);
                 prop_assert!(succ > prefix);
+                // A key that differs from the prefix in one byte, and one just
+                // below the end, are on the right side of it.
+                let mut other = extended.clone();
+                let i = near.index(prefix.len());
+                other[i] = other[i].wrapping_add(step);
+                prop_assert!(other < prefix || other >= succ);
+                prop_assert!(!succ.starts_with(&prefix));
             }
             None => {
                 // Unbounded: prefix is empty or all 0xff.

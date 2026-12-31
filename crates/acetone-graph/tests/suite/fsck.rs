@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::common::{annotated_tag, init, named_node, record};
 use acetone_graph::fsck::{self, FindingKind, MapId, Origin, Severity};
 use acetone_graph::repo::Repository;
-use acetone_graph::{Rechunk, rewrite_history};
+use acetone_graph::{GraphError, Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::MapRoot;
@@ -277,10 +277,8 @@ fn fsck_runs_on_a_repo_whose_default_workspace_manifest_is_damaged() {
     drop(repo);
 
     // The bug: opening a full Repository now fails-fast on the damaged manifest.
-    assert!(
-        Repository::open(&repo_path).is_err(),
-        "Repository::open fail-fasts on a damaged default workspace manifest"
-    );
+    let error = Repository::open(&repo_path).expect_err("a damaged workspace");
+    assert!(matches!(error, GraphError::Manifest(_)), "{error:?}");
 
     // The fix: fsck::check_path still runs and reports the damage as a finding.
     let report = fsck::check_path(&repo_path).expect("fsck must run on a damaged repo");

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use acetone_cypher::bind::BindError;
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
@@ -46,7 +47,7 @@ fn off_by_default_an_unknown_type_still_errors() {
     seed(&repo);
     let err = Session::new(&repo).run(COIN).unwrap_err();
     assert!(
-        matches!(err, QueryError::Bind(_)),
+        matches!(err, QueryError::Bind(BindError::UnknownRelType { .. })),
         "expected the UnknownRelType bind error, got: {err}"
     );
     // And the builder set to off is identical to the default.
@@ -54,7 +55,10 @@ fn off_by_default_an_unknown_type_still_errors() {
         .autodeclare(false)
         .run(COIN)
         .unwrap_err();
-    assert!(matches!(err, QueryError::Bind(_)));
+    assert!(matches!(
+        err,
+        QueryError::Bind(BindError::UnknownRelType { .. })
+    ));
 }
 
 #[test]
@@ -94,7 +98,7 @@ fn reads_never_coin_even_with_the_flag_on() {
         .run("MATCH ()-[r:NEVER_SEEN]->() RETURN r")
         .unwrap_err();
     assert!(
-        matches!(err, QueryError::Bind(_)),
+        matches!(err, QueryError::Bind(BindError::UnknownRelType { .. })),
         "a read-position unknown type must stay an error: {err}"
     );
 }
@@ -277,7 +281,7 @@ fn coinage_is_refused_while_a_merge_is_unresolved() {
         )
         .unwrap_err();
     assert!(
-        err.to_string().contains("merge"),
+        err.to_string().contains("a merge is in progress"),
         "the refusal must name the merge: {err}"
     );
 }

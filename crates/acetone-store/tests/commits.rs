@@ -87,7 +87,7 @@ fn parent_chain_round_trips() {
 
 #[test]
 fn anchored_commit_round_trips_and_reads_ignore_the_anchor_tree() {
-    let (_dir, store) = new_store();
+    let (dir, store) = new_store();
     let chunks: Vec<Hash> = (0..300u32)
         .map(|i| store.put(format!("chunk-{i}").as_bytes()).expect("put"))
         .collect();
@@ -95,6 +95,22 @@ fn anchored_commit_round_trips_and_reads_ignore_the_anchor_tree() {
     let mut new = NewCommit::new(manifest, "summary", "anchored commit");
     new.anchors = &chunks;
     let id = store.create_commit(&new).expect("create_commit");
+
+    // The commit names every chunk.
+    let listed = git(
+        &repo_path(&dir),
+        &[
+            "ls-tree",
+            "-r",
+            "--format=%(objectname)",
+            &format!("{id}:.acetone/chunks"),
+        ],
+    );
+    let mut listed: Vec<&str> = listed.lines().collect();
+    listed.sort_unstable();
+    let mut expected: Vec<String> = chunks.iter().map(Hash::to_hex).collect();
+    expected.sort_unstable();
+    assert_eq!(listed, expected);
 
     // read_commit returns exactly the same view as for an unanchored
     // commit: the chunks/ tree is a reachability artefact, not payload.
@@ -395,23 +411,13 @@ fn anchoring_a_non_blob_is_rejected() {
 #[test]
 fn create_commit_is_idempotent_apart_from_time() {
     // Two commits with identical inputs may differ only through the
-    // timestamp; the manifest blob and tree they share must be identical
-    // objects (content addressing all the way down).
-    let (_dir, store) = new_store();
+    // timestamp: they share one tree.
+    let (dir, store) = new_store();
     let new = NewCommit::new(b"same manifest", "same summary", "same message");
     let c1 = store.create_commit(&new).expect("c1");
     let c2 = store.create_commit(&new).expect("c2");
-    let m1 = store
-        .read_commit(&c1)
-        .expect("read")
-        .expect("present")
-        .manifest;
-    let m2 = store
-        .read_commit(&c2)
-        .expect("read")
-        .expect("present")
-        .manifest;
-    assert_eq!(m1, m2);
+    let tree = |id: Hash| git(&repo_path(&dir), &["rev-parse", &format!("{id}^{{tree}}")]);
+    assert_eq!(tree(c1), tree(c2));
 }
 
 #[test]
@@ -450,7 +456,10 @@ fn empty_message_is_rejected() {
     let (_dir, store) = new_store();
     for message in ["", "   \n\n"] {
         let result = store.create_commit(&NewCommit::new(b"m", "s", message));
-        assert!(result.is_err(), "empty message must be rejected");
+        assert!(
+            matches!(result, Err(StoreError::EmptyMessage)),
+            "{result:?}"
+        );
     }
 }
 
@@ -711,7 +720,10 @@ fn workspace_anchors_distinguishes_shapes_and_rejects_commits() {
     let commit = store
         .create_commit(&NewCommit::new(manifest, "s", "not a workspace"))
         .expect("commit");
-    assert!(store.workspace_anchors(&commit).is_err());
+    assert!(matches!(
+        store.workspace_anchors(&commit),
+        Err(StoreError::Corrupt { .. })
+    ));
 }
 
 /// A workspace tree whose `.acetone` has no `chunks/` entry is its own

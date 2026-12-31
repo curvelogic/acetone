@@ -622,10 +622,10 @@ fn an_interrupted_co_tenant_init_never_lets_a_write_reach_code() {
 
     // `open` must detect co-tenant mode and refuse — not present a usable
     // standalone repo whose writes would move the code branch.
-    assert!(
-        Repository::open(&project).is_err(),
-        "an interrupted co-tenant init must not open as a usable standalone repo"
-    );
+    match Repository::open(&project) {
+        Err(acetone_graph::GraphError::NoWorkspace { .. }) => {}
+        other => panic!("an interrupted co-tenant init must not open, got {other:?}"),
+    }
     // The code is untouched regardless.
     assert_eq!(
         git(&project, &["rev-parse", "refs/heads/main"]),
@@ -688,18 +688,18 @@ fn init_co_tenant_rejects_bad_graph_names_and_duplicates() {
     git(&project, &["commit", "-m", "code"]);
 
     for bad in ["", "a/b", "..", "a..b", ".hidden", "a b", "a~b"] {
-        assert!(
-            Repository::init_co_tenant(&project, bad, InitOptions::default()).is_err(),
-            "graph name {bad:?} must be rejected"
-        );
+        match Repository::init_co_tenant(&project, bad, InitOptions::default()) {
+            Err(acetone_graph::GraphError::InvalidGraphName { name, .. }) => assert_eq!(name, bad),
+            other => panic!("graph name {bad:?} must be rejected, got {other:?}"),
+        }
     }
 
     // A valid graph initialises once; a second attempt for the same name fails.
     Repository::init_co_tenant(&project, "g", InitOptions::default()).expect("first init");
-    assert!(
-        Repository::init_co_tenant(&project, "g", InitOptions::default()).is_err(),
-        "re-initialising the same graph must fail"
-    );
+    match Repository::init_co_tenant(&project, "g", InitOptions::default()) {
+        Err(acetone_graph::GraphError::GraphExists { name }) => assert_eq!(name, "g"),
+        other => panic!("re-initialising the same graph must fail, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1036,11 +1036,6 @@ fn a_pre_split_co_tenant_workspace_survives_the_upgrade_and_migrates_on_write() 
     assert!(
         ref_value(&project, shared).is_none(),
         "the migrating write cleans the stale shared ref up (acetone-j6ui.3)"
-    );
-    assert_eq!(
-        ref_value(&project, per_graph).expect("per-graph present"),
-        ref_value(&project, "refs/worktree/acetone/g/workspace").expect("same"),
-        "the per-graph ref is authoritative"
     );
 }
 

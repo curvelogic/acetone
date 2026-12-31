@@ -2712,6 +2712,15 @@ mod tests {
     }
 
     /// Time earned by moving much is not time to stand still.
+    /// The read or write gave up waiting, rather than fail another way.
+    #[track_caller]
+    fn assert_timed_out<T>(result: Result<T>) {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        let error = result.err().expect("an error");
+        let kind = error.downcast_ref().map(std::io::Error::kind);
+        assert!(matches!(kind, Some(TimedOut | WouldBlock)), "{error:?}");
+    }
+
     #[test]
     fn a_peer_that_stops_has_only_the_grace() {
         let (mut ours, mut theirs) = pair();
@@ -2722,7 +2731,7 @@ mod tests {
         });
         ours.read_exact(&mut vec![0; bytes]).expect("all of it");
         let start = Instant::now();
-        assert!(ours.read(&mut [0]).is_err());
+        assert_timed_out(ours.read(&mut [0]).map_err(Into::into));
         assert!(start.elapsed() < ours.grace * 3);
         drop(sender.join());
     }
@@ -2804,7 +2813,7 @@ mod tests {
             done.store(true, Ordering::Relaxed);
             (sent, took)
         });
-        assert!(sent.is_err());
+        assert_timed_out(sent);
         assert!(took < Duration::from_secs(8), "took {took:?}");
     }
 
@@ -3238,7 +3247,7 @@ mod tests {
         });
         ours.read_exact(&mut [0]).expect("in time");
         let start = Instant::now();
-        assert!(ours.read(&mut [0]).is_err());
+        assert_timed_out(ours.read(&mut [0]).map_err(Into::into));
         assert!(start.elapsed() < Duration::from_millis(200));
         drop(sender.join());
     }
@@ -3275,7 +3284,7 @@ mod tests {
         });
         let start = Instant::now();
         let read = read_payload(&mut ours, &json!(1), 1000, &bounds());
-        assert!(read.is_err());
+        assert_timed_out(read);
         assert!(start.elapsed() < Duration::from_secs(3));
         drop(ours);
         sender.join().expect("sender");
@@ -3298,7 +3307,9 @@ mod tests {
             }
             false
         });
-        assert!(read_payload(&mut ours, &json!(1), 1000, &bounds()).is_err());
+        let refused = read_payload(&mut ours, &json!(1), 1000, &bounds());
+        let why = refused.expect_err("refused").to_string();
+        assert!(why.contains("streamed payload exceeded the cap"), "{why}");
         drop(ours);
         assert!(sender.join().expect("sender"), "all of them were read");
     }
@@ -3331,25 +3342,29 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("s");
         reclaim_stale_socket(&path).expect("nothing there");
+        let refused = |path: &Path, why: &str| {
+            let error = reclaim_stale_socket(path).expect_err("refused");
+            assert!(error.to_string().contains(why), "{error}");
+        };
         std::fs::write(&path, "notes").expect("write");
-        assert!(reclaim_stale_socket(&path).is_err());
+        refused(&path, "is not a socket");
         assert_eq!(std::fs::read(&path).expect("kept"), b"notes");
         std::fs::remove_file(&path).expect("remove");
         // A link, even to a dead socket, is not a socket.
         let dead = dir.path().join("dead");
         drop(UnixListener::bind(&dead).expect("bind"));
         std::os::unix::fs::symlink(&dead, &path).expect("link");
-        assert!(reclaim_stale_socket(&path).is_err());
+        refused(&path, "is not a socket");
         assert!(std::fs::symlink_metadata(&path).is_ok());
         let live = UnixListener::bind(dir.path().join("live")).expect("bind");
-        assert!(reclaim_stale_socket(&dir.path().join("live")).is_err());
+        refused(&dir.path().join("live"), "already served by a live daemon");
         assert!(dir.path().join("live").exists());
         drop(live);
         // A socket of another type cannot be connected to, which does not
         // show that nobody uses it.
         let other = dir.path().join("other");
         let _datagram = std::os::unix::net::UnixDatagram::bind(&other).expect("bind");
-        assert!(reclaim_stale_socket(&other).is_err());
+        refused(&other, "is in use, or cannot be tested");
         assert!(other.exists());
         reclaim_stale_socket(&dead).expect("a dead one");
         assert!(!dead.exists());
@@ -3536,7 +3551,7 @@ mod tests {
         // Between a payload's frames it waits too: only a request may end.
         ours.start_message();
         ours.grace = IDLE_LOOK * 3;
-        assert!(read_frame(&mut ours, &bounds()).is_err());
+        assert_timed_out(read_frame(&mut ours, &bounds()));
         ours.grace = Duration::from_secs(20);
         ours.await_request();
         assert!(read_frame(&mut ours, &bounds()).expect("closed").is_none());
@@ -3550,7 +3565,7 @@ mod tests {
         let (mut ours, theirs) = pair();
         ours.grace = IDLE_LOOK * 3;
         let start = Instant::now();
-        assert!(read_frame(&mut ours, &bounds()).is_err());
+        assert_timed_out(read_frame(&mut ours, &bounds()));
         assert!(start.elapsed() >= ours.grace, "{:?}", start.elapsed());
         drop(theirs);
     }

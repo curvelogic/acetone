@@ -212,26 +212,38 @@ fn merge_refuses_a_dirty_workspace() {
 }
 
 #[test]
-fn merge_is_content_deterministic_across_repositories() {
-    // The same base/ours/theirs edits in two independent repositories yield
-    // the same merged manifest (Invariant #4): content, not commit identity.
-    fn merged_manifest(seed: u8) -> Vec<u8> {
+fn merge_content_does_not_depend_on_the_history_of_either_side() {
+    // Two repositories reach the same base, ours and theirs by different
+    // edits: the merged manifest is the same (Invariant #4), though the
+    // commits are not.
+    fn merged_manifest(roundabout: bool) -> Vec<u8> {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = init(dir.path());
         let base = commit_node(&repo, 1, 10, "base");
         repo.create_branch("other", Some(&base.to_hex()))
             .expect("branch");
+        // Each side adds two nodes: at once and in order, or the last one
+        // first, with a value and a node that do not stay.
+        let add = |ids: [u8; 2]| {
+            if roundabout {
+                commit_node(&repo, ids[1], 99, "add the last with another value");
+                commit_node(&repo, ids[0] + 100, 1, "add a node that goes");
+                commit_node(&repo, ids[0], ids[0].into(), "add the first");
+                delete_node(&repo, ids[0] + 100, "it goes");
+                commit_node(&repo, ids[1], ids[1].into(), "correct the last");
+            } else {
+                commit_node(&repo, ids[0], ids[0].into(), "add the first");
+                commit_node(&repo, ids[1], ids[1].into(), "add the last");
+            }
+        };
         repo.checkout_branch("other").expect("checkout");
-        commit_node(&repo, 3, 30, "add 3");
+        add([4, 5]);
         repo.checkout_branch("main").expect("checkout");
-        commit_node(&repo, 2, 20, "add 2");
-        // Vary a no-op to prove the merge ignores incidental history: a
-        // second identical repo built independently must still match.
-        let _ = seed;
+        add([2, 3]);
         match repo.merge("other", "merge other").expect("merge") {
             MergeOutcome::Merged(h) => manifest_bytes(&repo, &h.to_hex()),
             other => panic!("expected Merged, got {other:?}"),
         }
     }
-    assert_eq!(merged_manifest(0), merged_manifest(1));
+    assert_eq!(merged_manifest(false), merged_manifest(true));
 }

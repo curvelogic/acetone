@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::common::{
-    Daemon, acetone, command, diverge, hello, init, read_frame, verb, write_frame,
+    Daemon, acetone, command, diverge, hello, init, read_frame, refused, verb, write_frame,
 };
 
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -289,14 +289,12 @@ fn a_truncated_frame_does_not_wedge_the_daemon() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    let _daemon = Daemon::start(&repo, &socket, &[], &[]);
+    let timeout = [("ACETONE_SERVE_IO_TIMEOUT_SECS", "1")];
+    let _daemon = Daemon::start(&repo, &socket, &[], &timeout);
 
-    // One connection declares a body it never sends: the read timeout
-    // ends it rather than parking a thread forever. We don't wait the
-    // full timeout here — we assert a SECOND connection still works
-    // immediately, i.e. the stall didn't take the daemon down.
-    let mut stalled = UnixStream::connect(&socket).expect("connect");
-    let _ = read_frame(&mut stalled); // server hello
+    // One connection declares a body it never sends. A second is served
+    // meanwhile, and the read timeout then ends the first.
+    let mut stalled = hello(&socket);
     stalled.write_all(&100u32.to_be_bytes()).expect("len only");
     // never send the 100 bytes
 
@@ -307,6 +305,16 @@ fn a_truncated_frame_does_not_wedge_the_daemon() {
     );
     let row = read_frame(&mut s);
     assert_eq!(row["row"]["values"][0], 1, "daemon stays responsive: {row}");
+
+    // Far longer than the daemon's second, so a daemon that never closes the
+    // connection fails here instead of hanging the test.
+    stalled
+        .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .expect("timeout");
+    let mut rest = Vec::new();
+    stalled
+        .read_to_end(&mut rest)
+        .expect("the daemon closes the stalled connection");
 }
 
 /// A slow-READER peer (sends a valid query, never reads the large result)
@@ -463,16 +471,14 @@ fn concurrent_writes_do_not_deadlock() {
     );
 }
 
-/// A stale writer lock (a SIGKILLed writer's leftover) is a typed `graph`
-/// error with a manual-recovery hint, not a hang — and the daemon keeps
-/// serving reads (PR #261 review: this became load-bearing when writes
-/// shipped without the ADR-0074 §8 recovery).
+/// A writer lock another live process holds is a typed `locked` error, not a
+/// hang, and the daemon keeps serving reads.
 #[test]
 fn a_live_writer_lock_is_a_typed_error_not_a_hang() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     let socket = dir.path().join("acetone.sock");
-    // Plant a LIVE lock — naming this test process's own pid — in the repo's
+    // Plant a live lock, naming this test process's own pid, in the repo's
     // git dir. (A *stale* lock is now recovered, ADR-0074 §8, covered by
     // `the_daemon_recovers_a_stale_writer_lock_but_not_a_live_one`; a live
     // lock must still surface a typed error without wedging the daemon.)
@@ -517,6 +523,7 @@ fn a_non_rust_python_client_drives_a_full_session() {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !has_python {
+        assert!(std::env::var_os("CI").is_none(), "CI must run this test");
         eprintln!("skipping a_non_rust_python_client_drives_a_full_session: python3 not found");
         return;
     }
@@ -608,7 +615,7 @@ fn a_non_rust_python_client_drives_a_full_session() {
 #[test]
 fn the_status_verb_reports_workspace_state() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let repo = seeded_repo(&dir); // 2 Doc nodes committed
+    let repo = seeded_repo(&dir); // 2 Doc nodes, saved but not committed
     let socket = dir.path().join("acetone.sock");
     let _daemon = Daemon::start(&repo, &socket, &[], &[]);
 
@@ -743,10 +750,9 @@ fn a_write_coins_a_rel_type_only_with_autodeclare() {
         }}),
     );
     let refused = read_frame(&mut s);
-    assert!(
-        refused.get("error").is_some(),
-        "undeclared rel-type must refuse: {refused}"
-    );
+    assert_eq!(refused["error"]["kind"], "bind", "{refused}");
+    let why = refused["error"]["message"].as_str().expect("message");
+    assert!(why.contains("unknown relationship type"), "{refused}");
 
     // With autodeclare, the same write coins the type and succeeds.
     let mut s2 = hello(&socket);
@@ -1801,16 +1807,21 @@ fn ref_verbs_reject_bad_input_typed_not_panicking() {
     let _daemon = Daemon::start(&repo, &socket, &[], &[]);
     let mut s = hello(&socket);
 
+    // Before the first commit every branch is refused, whatever its name.
+    let c = verb(
+        &mut s,
+        serde_json::json!({"id": 0, "verb": "commit", "params": {"message": "base"}}),
+    );
+    assert!(c["ok"].is_object(), "{c}");
+
     // An adversarial branch name is rejected (not injected, not a panic).
     let b = verb(
         &mut s,
         serde_json::json!({"id": 1, "verb": "branch",
         "params": {"name": "../../../evil"}}),
     );
-    assert!(
-        b.get("error").is_some(),
-        "adversarial branch name rejected: {b}"
-    );
+    let why = b["error"]["message"].as_str().expect("message");
+    assert!(why.contains("../../../evil"), "{b}");
     // A non-array trailer is a typed bad-request (not silently dropped).
     let t = verb(
         &mut s,
@@ -1991,8 +2002,16 @@ fn serve_requires_exactly_one_transport() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
 
-    let both = acetone(&repo, &["serve", "--stdio", "--socket", "/tmp/x.sock"]);
-    assert!(!both.status.success(), "--stdio + --socket must refuse");
+    let socket = dir.path().join("x.sock");
+    let both = acetone(
+        &repo,
+        &["serve", "--stdio", "--socket", socket.to_str().unwrap()],
+    );
+    let why = refused(&both);
+    assert!(
+        why.contains("'--stdio' cannot be used with '--socket <SOCKET>'"),
+        "{why}"
+    );
 
     let neither = acetone(&repo, &["serve"]);
     assert!(!neither.status.success(), "a transport must be chosen");
@@ -2092,7 +2111,10 @@ fn the_report_verb_streams_the_cli_document() {
         .iter()
         .filter_map(|f| f["chunk"].as_str())
         .collect();
-    assert!(md.contains("+ "), "the markdown artefact streams: {md}");
+    assert!(
+        md.contains("+ `Doc` `[\"d3\"]`"),
+        "the markdown artefact streams: {md}"
+    );
 }
 
 /// The ADR-0077 exclusivity lock: a second daemon on the same worktree —
@@ -2111,7 +2133,7 @@ fn a_second_daemon_on_one_worktree_is_refused() {
     assert!(!out.status.success(), "a second daemon must be refused");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("daemon") || err.contains("lock"),
+        err.contains("already serving this worktree"),
         "the refusal names the conflict: {err}"
     );
 }
@@ -2134,10 +2156,8 @@ fn a_stdio_child_excludes_a_socket_daemon_and_releases_on_exit() {
 
     let socket = dir.path().join("acetone.sock");
     let out = acetone(&repo, &["serve", "--socket", socket.to_str().unwrap()]);
-    assert!(
-        !out.status.success(),
-        "a stdio child excludes a socket daemon"
-    );
+    let why = refused(&out);
+    assert!(why.contains("already serving this worktree"), "{why}");
 
     // Close stdin: the child exits and the kernel releases the lock.
     drop(child.stdin.take());
