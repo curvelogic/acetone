@@ -24,6 +24,7 @@ mod edge_symmetry;
 mod floats;
 mod format_versions;
 mod fsck;
+mod fsck_worktrees;
 mod gc;
 mod golden;
 mod import;

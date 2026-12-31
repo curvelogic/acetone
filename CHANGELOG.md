@@ -1042,6 +1042,20 @@ fine.)
   now fits the stack a thread has by default. Answers, their order and the
   limits do not change.
 
+- **`fsck` checks every worktree, and what each workspace started from**
+  (acetone-smvq.15, acetone-smvq.16, ADR-0143). Run in a linked worktree, it said
+  `clean` though the main one's uncommitted changes were damaged. Whichever
+  worktree it runs in, it now checks the workspace and the detached `HEAD` of them
+  all, and names one it cannot read, and any ref of acetone's own that it cannot
+  read. It also reports a workspace whose record of
+  the commit it started from is lost or damaged, which stopped `status` and every
+  write while `fsck` said `clean`. **What to do:** if `fsck` now fails, the
+  damage was there before; the manual's new section "A lost workspace base" says
+  how to make the record again. Format impact: none. Library:
+  new `FindingKind::WorkspaceBase`, which an exhaustive `match` must handle,
+  `GitStore::other_worktrees`, `OtherWorktree`,
+  `GitStore::list_every_ref` and `ListedRefs`.
+
 - **`fsck` names a node that contradicts its label's key** (ADR-0094,
   acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
   property a second time with another value, or have a key of another length
