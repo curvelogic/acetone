@@ -13,6 +13,8 @@ mod json;
 mod manifest;
 mod output;
 mod query;
+#[cfg(test)]
+mod reference;
 mod report;
 mod serve;
 mod value;

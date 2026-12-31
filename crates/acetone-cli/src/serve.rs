@@ -3209,6 +3209,22 @@ mod tests {
         assert!(replies[4].to_string().len() < 500, "{}", replies[4]);
     }
 
+    #[test]
+    fn the_help_names_every_verb_and_no_other() {
+        use clap::CommandFactory;
+        let cli = crate::cli::Cli::command();
+        let serve = cli.find_subcommand("serve").expect("serve");
+        let help = serve.get_long_about().expect("help").to_string();
+        let (_, verbs) = help.split_once("Verbs: ").expect("the verbs");
+        let (verbs, _) = verbs.split_once('.').expect("their end");
+        let verbs = verbs.replace(" (read and write, streamed rows)", "");
+        let mut listed: Vec<_> = verbs.split(", ").flat_map(|v| v.split(" and ")).collect();
+        let mut served: Vec<_> = VERBS.iter().map(|v| v.name).collect();
+        listed.sort_unstable();
+        served.sort_unstable();
+        assert_eq!(listed, served);
+    }
+
     /// The daemon says why before it ends a connection that it cannot follow.
     #[test]
     fn a_frame_that_cannot_be_read_is_answered_before_the_close() {
