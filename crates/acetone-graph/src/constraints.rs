@@ -177,7 +177,7 @@ impl fmt::Display for ConstraintViolation {
                     keys.join(", ")
                 )?;
                 if nodes.len() > REPORT_LIMIT {
-                    write!(f, " and {} more", nodes.len() - REPORT_LIMIT)?;
+                    write!(f, ", … and {} more", nodes.len() - REPORT_LIMIT)?;
                 }
                 Ok(())
             }
@@ -986,7 +986,7 @@ mod tests {
         assert_eq!(some.matches("\"Host\" [").count(), REPORT_LIMIT);
         let many = unique(500).to_string();
         assert!(many.contains("shared by 500 nodes: "), "{many}");
-        assert!(many.ends_with("… and 480 more"), "{many}");
+        assert!(many.ends_with(", … and 480 more"), "{many}");
         assert_eq!(many.matches("\"Host\" [").count(), REPORT_LIMIT);
         let missing = ConstraintViolation::MissingRequired {
             node: node(1),

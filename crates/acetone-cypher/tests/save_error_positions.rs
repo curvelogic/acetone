@@ -244,5 +244,5 @@ fn a_value_that_many_nodes_share_is_refused_in_few_words() {
     let error = Session::new(&repo).run(query).expect_err("one value");
     let error = error.to_string();
     assert!(error.contains("shared by 2000 nodes"), "{error}");
-    assert!(error.ends_with("… and 1980 more"), "{error}");
+    assert!(error.ends_with(", … and 1980 more"), "{error}");
 }
