@@ -62,6 +62,18 @@ fine.)
   `GitStore::commit_summary`, and `AnchorTree` with the `GitStore` methods that
   make one.
 
+- **Breaking: new commits have storage format 2** (acetone-5ji3.1, ADR-0132).
+  acetone 0.7.0 and earlier cannot read a commit or a workspace that 0.8.0 has
+  written: they stop with `unsupported format version 2`. Existing commits are
+  read as they are and keep their hashes, and nothing needs migrating. Format 2
+  has the contents of format 1, and lets later releases add to a schema
+  definition without a new format. **What to do:** upgrade everyone who shares a
+  graph, daemons and scripts too, before anyone commits to it with 0.8.0. A plain
+  `acetone migrate`, which used to change no hash in a sound repository, now
+  brings a history in format 1 to format 2, so its commits get new hashes: run it
+  only if you want that. Library: `FORMAT_VERSION` is 2, and
+  `ManifestDecodeError` and `SchemaError` gain `UnknownField`.
+
 - **Breaking: null is no value** (acetone-h7j3, ADR-0061, ADR-0112). `CREATE`,
   `MERGE`, import and the library's `put_node` and `put_edge` now leave out a
   property given as null, as `SET` did; they used to store the null. `REQUIRE`

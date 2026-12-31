@@ -680,20 +680,20 @@ pub enum Command {
     },
     /// Rewrite all history under new chunk parameters.
     ///
-    /// Produces new hashes (ADR-0025). A version-preserving re-chunk —
-    /// `format_version` is unchanged (chunk parameters are manifest data) —
-    /// that re-encodes every version and rebuilds the commit graph, preserving
-    /// each commit's message, author and committer (identity and timestamp).
-    /// This is the generic history-rewrite engine; a future `format_version`
-    /// bump plugs into the same command. Requires a clean, non-merging
+    /// Produces new hashes (ADR-0025). Re-encodes every version in the current
+    /// storage format, version 2 (ADR-0132), and rebuilds the commit graph,
+    /// preserving each commit's message, author and committer (identity and
+    /// timestamp). Older commits are read as they are, so there is no need to
+    /// run this after an upgrade. Requires a clean, non-merging
     /// workspace, which it resets to the rewritten head, and no other worktree
     /// with a workspace. The branches and tags it moves are kept under
     /// `refs/acetone/migrate-backups/`. Each chunk-parameter
     /// flag defaults to the repo's current value, so a no-flag `migrate`
     /// re-chunks under the same parameters (a repair: hashes come out
-    /// unchanged by history-independence, except where a map was not stored
-    /// in canonical form, an index or reverse edge map was wrong, or a commit
-    /// did not anchor all its chunks);
+    /// unchanged by history-independence, except where a commit or one before
+    /// it is in an earlier storage format, a map was not stored in canonical
+    /// form, an index or reverse edge map was wrong, or a commit did not anchor
+    /// all its chunks);
     /// override a subset to re-chunk.
     Migrate {
         /// Target minimum chunk size in bytes (default: the repo's current value).

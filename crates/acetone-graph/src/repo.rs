@@ -63,8 +63,8 @@ use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
 use acetone_prolly::{BatchOp, ChunkParams, Root, chunk_set_change, collect_reachable_chunks};
 use acetone_store::{
-    AnchorTree, ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats, GitStore,
-    GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
+    AnchorTree, Bytes, ChunkStore, Commit, CommitStore, ConsolidateOptions, ConsolidateStats,
+    GitStore, GitStoreOptions, Hash, NewCommit, ObjectFormat, RefStore, Signature, StoreError,
     WorkspaceStart,
 };
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
@@ -700,9 +700,12 @@ impl Repository {
         let manifest = read_manifest_chunk(&self.store, manifest_hash)?;
         let base = start_commit(start);
         let anchors = anchor_tree_for(&self.store, manifest_hash, &manifest, base)?;
+        // The blob as it is, not encoded again: one of an earlier format version
+        // would come out as another (ADR-0132).
+        let bytes = manifest_chunk(&self.store, manifest_hash)?;
         Ok(self
             .store
-            .write_workspace_tree_over(&manifest.encode(), anchors, start)?)
+            .write_workspace_tree_over(&bytes, anchors, start)?)
     }
 
     /// The workspace's manifest blob and what it started from (ADR-0089).
@@ -723,7 +726,13 @@ impl Repository {
         };
         let manifest_hash = self.store.workspace_manifest_hash(&target)?;
         let start = match self.head_commit()? {
-            Some(tip) if self.commit_manifest_hash(&tip)? == manifest_hash => {
+            Some(tip)
+                if same_graph(
+                    &self.store,
+                    &self.commit_manifest_hash(&tip)?,
+                    &manifest_hash,
+                ) =>
+            {
                 let merging = match self.merge_head()? {
                     Some(theirs) => !self.is_merge_committed(&theirs)?,
                     None => false,
@@ -977,8 +986,8 @@ impl Repository {
                 Ok(!is_blank(&self.store, &manifest)?)
             }
             Some(head) => {
-                let head_manifest_hash = self.commit_manifest_hash(&head)?;
-                Ok(workspace != head_manifest_hash)
+                let committed = self.commit_manifest_hash(&head)?;
+                Ok(!same_graph(&self.store, &workspace, &committed))
             }
         }
     }
@@ -1301,7 +1310,9 @@ impl Repository {
         };
         if let Some(target) = &target {
             let manifest_hash = self.commit_manifest_hash(target)?;
-            if current == Some(manifest_hash) {
+            if let Some(current) = current
+                && same_graph(&self.store, &current, &manifest_hash)
+            {
                 self.delete_merge_head()?;
                 self.store.set_head(self.namespace.head_ref(), &full)?;
                 self.restart_workspace_at(target);
@@ -1367,7 +1378,7 @@ impl Repository {
         }
         // The record does not keep the commit alive, so it may be gone.
         Ok(match self.store.commit_manifest_id(&commit) {
-            Ok(Some(held)) if held == manifest_hash => Some(commit),
+            Ok(Some(held)) if same_graph(&self.store, &held, &manifest_hash) => Some(commit),
             _ => None,
         })
     }
@@ -1417,8 +1428,11 @@ impl Repository {
             return Ok(false);
         };
         Ok(commit.parents == [ours, *theirs]
-            && self.commit_manifest_hash(&head)?
-                == self.store.workspace_manifest_hash(&workspace)?)
+            && same_graph(
+                &self.store,
+                &self.commit_manifest_hash(&head)?,
+                &self.store.workspace_manifest_hash(&workspace)?,
+            ))
     }
 
     /// Refuse an operation that rewrites the graph and commits, unless a commit
@@ -1917,8 +1931,7 @@ impl Repository {
         // 3. Reset the workspace to the branch tip's manifest (its
         //    `conflicts` is `None`, so the partial merge and its conflicts
         //    map are dropped). This is the "merge over" signal.
-        let ours_manifest = self.manifest_at_commit(&ours)?;
-        let manifest_hash = self.store.put(&ours_manifest.encode())?;
+        let manifest_hash = self.commit_manifest_hash(&ours)?;
         let start = WorkspaceStart::Commit(ours);
         let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         let expected = self.workspace_ref_value()?;
@@ -1985,14 +1998,14 @@ impl Repository {
     fn reset_workspace_to_head_locked(&self) -> Result<(), GraphError> {
         let head = self.head_commit()?;
         let start = head.map_or(WorkspaceStart::Unborn, WorkspaceStart::Commit);
-        let manifest = match head {
-            Some(head) => self.manifest_at_commit(&head)?,
+        let manifest_hash = match head {
+            Some(head) => self.commit_manifest_hash(&head)?,
             None => {
                 // Unborn branch: back to the init blank, preserving the
                 // workspace's chunk parameters.
                 let params = self.workspace_manifest()?.chunk_params;
                 let empty = acetone_prolly::empty(&self.store, params)?;
-                Manifest {
+                let blank = Manifest {
                     chunk_params: params,
                     schema: MapRoot::from_root(&empty),
                     nodes: MapRoot::from_root(&empty),
@@ -2000,10 +2013,10 @@ impl Repository {
                     edges_rev: MapRoot::from_root(&empty),
                     indexes: Default::default(),
                     conflicts: None,
-                }
+                };
+                self.store.put(&blank.encode())?
             }
         };
-        let manifest_hash = self.store.put(&manifest.encode())?;
         let tree = self.workspace_tree_for(&manifest_hash, Some(&start))?;
         let expected = self.workspace_ref_value()?;
         self.cas_workspace(expected.as_ref(), &tree)
@@ -2719,8 +2732,8 @@ impl Repository {
     /// DAG, or `None` when they share no ancestor (unrelated histories).
     ///
     /// Two branches that have merged each other (a criss-cross history) can
-    /// have several. This is then the one with the smallest manifest address:
-    /// a choice made on content, because a commit's hash holds the time
+    /// have several. This is then the one with the smallest manifest address,
+    /// as the current format writes it: a choice made on content, because a commit's hash holds the time
     /// (ADR-0106). It is a graph that was committed, so what a merge breaks is
     /// judged against it. It is *not* what a merge of such branches compares
     /// its sides with: that is all of the ancestors, merged (ADR-0107,
@@ -3599,10 +3612,27 @@ fn render_chunk_params(params: ChunkParams) -> String {
 }
 
 pub(crate) fn read_manifest_chunk(store: &GitStore, hash: &Hash) -> Result<Manifest, GraphError> {
+    Ok(Manifest::decode(&manifest_chunk(store, hash)?)?)
+}
+
+/// The bytes of the manifest `hash` names.
+fn manifest_chunk(store: &GitStore, hash: &Hash) -> Result<Bytes, GraphError> {
     let bytes = store.get(hash)?.ok_or_else(|| StoreError::InvalidHash {
         reason: format!("workspace manifest chunk {hash} is missing"),
     })?;
-    Ok(Manifest::decode(&bytes)?)
+    Ok(bytes)
+}
+
+/// Whether two manifest blobs are of the same graph. Equal hashes are, and so
+/// are two that differ only in the format version they were written in
+/// (ADR-0132), which is why no hash comparison will do. One that cannot be read
+/// is the same only as itself.
+fn same_graph(store: &GitStore, a: &Hash, b: &Hash) -> bool {
+    a == b
+        || matches!(
+            (read_manifest_chunk(store, a), read_manifest_chunk(store, b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// The span of node keys whose primary label is `label`: from its prefix up to,
@@ -4269,8 +4299,16 @@ impl<'r> Transaction<'r> {
     /// (acetone-3gy).
     fn persist_manifest(&mut self, manifest: Manifest) -> Result<(), GraphError> {
         let store = &self.repo.store;
-        let manifest_bytes = manifest.encode();
-        let new_manifest_hash = store.put(&manifest_bytes)?;
+        // An unchanged graph keeps the manifest it has, of whatever format
+        // version: a save that changes nothing must write nothing.
+        let base_bytes = manifest_chunk(store, &self.base_hash)?;
+        let (manifest_bytes, new_manifest_hash) = if Manifest::decode(&base_bytes)? == manifest {
+            (base_bytes, self.base_hash)
+        } else {
+            let bytes = Bytes::from(manifest.encode());
+            let hash = store.put(&bytes)?;
+            (bytes, hash)
+        };
         // Advance the per-worktree ref to a fresh workspace tree that
         // anchors the new manifest's chunk set (huo). Skip only when the
         // manifest is unchanged *and* the ref already exists as a tree
@@ -4316,7 +4354,7 @@ impl<'r> Transaction<'r> {
         let store = &self.repo.store;
         let anchors = store.write_anchor_tree(&manifest_chunk_set(store, &self.manifest)?)?;
         let tree = store.write_workspace_tree_over(
-            &self.manifest.encode(),
+            &manifest_chunk(store, &self.base_hash)?,
             anchors,
             self.start.as_ref(),
         )?;
@@ -4534,7 +4572,11 @@ impl<'r> Transaction<'r> {
         // (merge_head above) are exempt: they record two-parent history.
         if !allow_empty && merge_head.is_none() {
             let unchanged = match &parent {
-                Some(tip) => repo.commit_manifest_hash(tip)? == self.base_hash,
+                Some(tip) => same_graph(
+                    &repo.store,
+                    &repo.commit_manifest_hash(tip)?,
+                    &self.base_hash,
+                ),
                 None => is_blank(&repo.store, &self.manifest)?,
             };
             if unchanged {

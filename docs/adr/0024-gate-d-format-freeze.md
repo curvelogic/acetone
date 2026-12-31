@@ -1,6 +1,6 @@
 # ADR-0024: Gate D — freeze the on-disk format at `format_version = 1`
 
-*Status: accepted — ratified by Greg at the Phase 6 boundary (2026-07-09) · Date: 2026-07-09 · Bead: acetone-cbl.1*
+*Status: amended by ADR-0132, which makes version 2 current · accepted — ratified by Greg at the Phase 6 boundary (2026-07-09) · Date: 2026-07-09 · Bead: acetone-cbl.1*
 
 > **Phase 6 boundary outcome (2026-07-09).** The freeze is accepted. The one
 > flagged decision — the schema index entry frozen as `{label, property}` — was

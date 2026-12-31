@@ -44,8 +44,8 @@ nothing in this surface.
   commitment, not a courtesy. Pin your acetone version if you script against
   exact field names or nesting; the daemon (`acetone serve`, Phase 11) is the
   planned stable machine interface.
-- **The on-disk format.** That is frozen separately at `format_version 1`
-  (Gate D, ADR-0024) and guarded by the prolly/model golden pins.
+- **The on-disk format.** That is versioned separately, by `format_version`,
+  now 2 (ADR-0024, ADR-0132), and guarded by the prolly/model golden pins.
 
 ## How it is enforced
 

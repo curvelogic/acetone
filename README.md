@@ -9,9 +9,9 @@ Branch, diff, merge and time-travel a property graph the way you branch, diff,
 merge and time-travel code — history is a git commit graph, push/pull/clone are
 git push/pull/clone, and a remote need not know acetone exists.
 
-> Status: pre-0.1, hardening. The on-disk format is frozen at
-> `format_version = 1` (see [ADR-0024](docs/adr/0024-gate-d-format-freeze.md));
-> `acetone migrate` rewrites history across a future format change.
+> Status: pre-0.1, hardening. New commits have
+> storage format 2 (see [ADR-0132](docs/adr/0132-storage-format-2.md)); those in
+> format 1 stay readable, and no history is rewritten.
 
 ## Use it
 

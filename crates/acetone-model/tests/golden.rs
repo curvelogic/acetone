@@ -406,9 +406,9 @@ fn golden_manifest() {
         indexes: [("host_os".to_owned(), root(0x55, 1))].into(),
         conflicts: None,
     };
-    // [1, {"nodes": …, "schema": …, "indexes": {…}, "edges_fwd": …,
+    // [2, {"nodes": …, "schema": …, "indexes": {…}, "edges_fwd": …,
     //      "edges_rev": …, "chunk_params": [1024, 12, 65536]}]
-    let expected = "8201a6\
+    let expected = "8202a6\
         656e6f6465738254222222222222222222222222222222222222222202\
         66736368656d618254111111111111111111111111111111111111111101\
         67696e6465786573a167686f73745f6f738254555555555555555555555555555555555555555501\
@@ -423,6 +423,12 @@ fn golden_manifest() {
         "manifest encoding changed — this is a format_version bump"
     );
     assert_eq!(Manifest::decode(&bytes).expect("decode"), manifest);
+    let version_1 = expected.replacen("8202", "8201", 1);
+    assert_eq!(
+        Manifest::decode(&unhex(&version_1)).expect("decode version 1"),
+        manifest,
+        "a manifest that 0.7.0 or earlier wrote must stay readable"
+    );
 
     // Mid-merge variant carries a "conflicts" root between "indexes" and
     // "edges_fwd" (canonical key order).
@@ -430,7 +436,7 @@ fn golden_manifest() {
         conflicts: Some(root(0x66, 1)),
         ..manifest
     };
-    let expected_merging = "8201a7\
+    let expected_merging = "8202a7\
         656e6f6465738254222222222222222222222222222222222222222202\
         66736368656d618254111111111111111111111111111111111111111101\
         67696e6465786573a167686f73745f6f738254555555555555555555555555555555555555555501\
@@ -442,4 +448,9 @@ fn golden_manifest() {
     let bytes = merging.encode();
     assert_eq!(hex(&bytes), expected_merging);
     assert_eq!(Manifest::decode(&bytes).expect("decode"), merging);
+    let version_1 = expected_merging.replacen("8202", "8201", 1);
+    assert_eq!(
+        Manifest::decode(&unhex(&version_1)).expect("decode version 1"),
+        merging
+    );
 }

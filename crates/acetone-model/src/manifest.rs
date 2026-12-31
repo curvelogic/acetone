@@ -12,8 +12,8 @@
 //! `[format_version, body]`, so any reader — including one from a
 //! different format era — can read the version *first* and stop. That
 //! outer shape is stable across format bumps; everything inside `body`
-//! is version-`FORMAT_VERSION` territory. `body` is a canonical
-//! text-keyed map:
+//! belongs to the version. In versions 1 and 2 `body` is a canonical text-keyed
+//! map with the same fields:
 //!
 //! | field          | contents                                        |
 //! |----------------|-------------------------------------------------|
@@ -29,14 +29,21 @@
 //! opaque byte strings ([`Hash::as_bytes`]); their width follows the
 //! repository's object format and is validated, not assumed. The decoder
 //! is strict and total: exactly the canonical bytes, every height and
-//! parameter validated, never a panic on untrusted input. Any change is
-//! a `format_version` bump (spec §10).
+//! parameter validated, never a panic on untrusted input.
+//!
+//! **What changed in version 2 (ADR-0132).** Version 1 fixes the fields of this
+//! body and of every schema entry, so any new one needs a bump. From version 2
+//! a new field may arrive without one, as long as it is left out where it would
+//! hold its default, and refused where it is stored with it. What does not use
+//! a new field then keeps its bytes, and equal contents have equal bytes. A
+//! decoder that meets a field it does not know refuses it by name
+//! ([`ManifestDecodeError::UnknownField`]): it cannot tell what ignoring it
+//! would break. Any other change is still a `format_version` bump (spec §10).
 //!
 //! **Read-old-write-new (ADR-0048, ADR-0052).** Because the version is
 //! read before the body, [`Manifest::decode`] *dispatches* on it rather
 //! than demanding the current version: [`Manifest::DECODERS`] holds one
-//! retained body reader per format acetone has ever shipped (today just
-//! version 1). New writes always emit `FORMAT_VERSION`; older commits are
+//! retained body reader per format acetone has ever shipped. New writes always emit `FORMAT_VERSION`; older commits are
 //! read through their era's decoder; nothing is rewritten, so a single
 //! repository may hold commits at several versions side by side. A version
 //! with no retained decoder — a repository from a *newer* build — is
@@ -52,10 +59,11 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-/// The current storage format version (spec §10). Any change to key
-/// encoding, value encoding, chunking parameters, map layouts or the
-/// manifest schema increments it.
-pub const FORMAT_VERSION: u32 = 1;
+/// The current storage format version (spec §10), which every new manifest
+/// has. Any change to key encoding, value encoding, chunking parameters, map
+/// layouts or the manifest schema increments it, but for a new optional field
+/// (module docs).
+pub const FORMAT_VERSION: u32 = 2;
 
 /// A retained body decoder for one format version: reads `body` from a
 /// reader positioned just after the outer `[format_version, _]` head.
@@ -70,12 +78,18 @@ pub enum ManifestDecodeError {
     #[error(transparent)]
     Cbor(#[from] ValueDecodeError),
     /// The manifest declares a format version this build cannot read.
-    #[error("unsupported format version {0} (this build reads {FORMAT_VERSION})")]
+    #[error(
+        "unsupported format version {0}: this acetone reads versions 1 to {FORMAT_VERSION}; \
+         use a newer one"
+    )]
     UnsupportedVersion(u64),
     /// The outer structure was not `[format_version, body]`.
     #[error("unexpected manifest shape: {0}")]
     Shape(&'static str),
-    /// Body fields missing, unknown, duplicated or out of order.
+    /// A body field this build does not know: a newer acetone wrote it.
+    #[error("the manifest has a field that this acetone does not know, {0:?}; use a newer one")]
+    UnknownField(String),
+    /// Body fields missing, duplicated or out of order.
     #[error("manifest body not canonical: {0}")]
     NotCanonical(&'static str),
     /// A chunk hash of unsupported width.
@@ -153,10 +167,8 @@ impl Manifest {
         out
     }
 
-    /// Write the version-`FORMAT_VERSION` body map (everything inside the
-    /// outer `[format_version, body]` envelope). Factored out so the
-    /// envelope and the body have separate, testable seams — mirroring the
-    /// decode side, where [`Self::read_body_current`] reads exactly this.
+    /// Write the version-`FORMAT_VERSION` body map: everything inside the
+    /// outer `[format_version, body]` envelope.
     fn write_body(&self, out: &mut Vec<u8>) {
         let fields = 6 + u64::from(self.conflicts.is_some());
         write_head(out, MAJOR_MAP, fields);
@@ -206,11 +218,11 @@ impl Manifest {
     ///
     /// Read-old-write-new (ADR-0048, ADR-0052): the outer envelope is the
     /// stable `[format_version, body]`, so decode reads the version *first*
-    /// and dispatches to the retained decoder for that version. Today
-    /// [`Self::DECODERS`] holds exactly the current format; a future format
-    /// bump adds a row and keeps the older reader, so a repository may hold
-    /// commits at several versions side by side and old commits stay
-    /// readable with no history rewrite. A version with no retained decoder
+    /// and dispatches to the retained decoder for that version, so a
+    /// repository may hold commits at several versions side by side and old
+    /// commits stay readable with no history rewrite. The result does not say
+    /// which version it was: two manifests that decode equal are the same
+    /// graph, though their bytes and hashes differ. A version with no retained decoder
     /// (a repository written by a *newer* build) is rejected with
     /// [`ManifestDecodeError::UnsupportedVersion`] rather than misread.
     pub fn decode(bytes: &[u8]) -> Result<Self, ManifestDecodeError> {
@@ -222,7 +234,8 @@ impl Manifest {
     /// `FORMAT_VERSION`; this table only ever *grows* (a format bump adds a
     /// row and never removes one), so every version acetone has shipped
     /// stays readable. See ADR-0048.
-    const DECODERS: &'static [(u32, BodyDecoder)] = &[(FORMAT_VERSION, Manifest::decode_v1_body)];
+    const DECODERS: &'static [(u32, BodyDecoder)] =
+        &[(1, Manifest::decode_v1_body), (2, Manifest::decode_v2_body)];
 
     /// Read the `[format_version, body]` envelope and dispatch `body` to the
     /// matching decoder in `decoders`. Shared by [`Self::decode`] (which
@@ -251,32 +264,29 @@ impl Manifest {
         }
     }
 
-    /// Decode a version-1 (current-format) body, positioned just after the
-    /// outer `[format_version, _]` head. Strict and total: exactly the bytes
-    /// [`Self::write_body`] produces, no trailing bytes.
+    /// Decode a version-1 body, positioned just after the outer
+    /// `[format_version, _]` head. Its fields are fixed.
     fn decode_v1_body(reader: &mut Reader) -> Result<Self, ManifestDecodeError> {
-        let manifest = Self::read_body_current(reader)?;
-        if reader.remaining() != 0 {
-            return Err(ManifestDecodeError::Cbor(ValueDecodeError::TrailingBytes));
+        let fields = reader.read_head(MAJOR_MAP)?;
+        if !(6..=7).contains(&fields) {
+            return Err(ManifestDecodeError::Shape(
+                "manifest body must have six fields (seven mid-merge)",
+            ));
         }
-        Ok(manifest)
+        Self::read_fields(reader, fields)
     }
 
-    /// Read exactly the current-format body map, leaving the reader
-    /// positioned immediately after it (no trailing-bytes check — the caller
-    /// owns end-of-input policy, so a future body that *extends* this one can
-    /// reuse it). Its inverse is [`Self::write_body`].
-    fn read_body_current(reader: &mut Reader) -> Result<Self, ManifestDecodeError> {
+    /// Decode a version-2 body: version 1's, to which a later acetone may have
+    /// added fields. This one knows of none.
+    fn decode_v2_body(reader: &mut Reader) -> Result<Self, ManifestDecodeError> {
         let fields = reader.read_head(MAJOR_MAP)?;
-        let conflicts_present = match fields {
-            6 => false,
-            7 => true,
-            _ => {
-                return Err(ManifestDecodeError::Shape(
-                    "manifest body must have six fields (seven mid-merge)",
-                ));
-            }
-        };
+        Self::read_fields(reader, fields)
+    }
+
+    /// Read the fields that versions 1 and 2 share, of a body that has `fields`
+    /// of them, and the end of the input. Strict and total: exactly the bytes
+    /// [`Self::write_body`] produces.
+    fn read_fields(reader: &mut Reader, fields: u64) -> Result<Self, ManifestDecodeError> {
         expect_field(reader, "nodes")?;
         let nodes = read_map_root(reader)?;
         expect_field(reader, "schema")?;
@@ -307,13 +317,14 @@ impl Manifest {
             previous = Some(name.clone());
             indexes.insert(name, root);
         }
-        let conflicts = if conflicts_present {
-            expect_field(reader, "conflicts")?;
-            Some(read_map_root(reader)?)
-        } else {
-            None
-        };
-        expect_field(reader, "edges_fwd")?;
+        // Only a merge in progress has `conflicts`.
+        let mut name = reader.read_text()?;
+        let mut conflicts = None;
+        if name == "conflicts" {
+            conflicts = Some(read_map_root(reader)?);
+            name = reader.read_text()?;
+        }
+        check_field(&name, "edges_fwd")?;
         let edges_fwd = read_map_root(reader)?;
         expect_field(reader, "edges_rev")?;
         let edges_rev = read_map_root(reader)?;
@@ -329,6 +340,16 @@ impl Manifest {
         let max_bytes = read_u32(reader)?;
         let chunk_params = ChunkParams::new(min_bytes, mask_bits, max_bytes)
             .map_err(|e| ManifestDecodeError::InvalidParams(e.to_string()))?;
+        let known = 6 + u64::from(conflicts.is_some());
+        if fields > known {
+            check_field(&reader.read_text()?, "")?;
+        }
+        if fields != known {
+            return Err(ManifestDecodeError::Shape("wrong number of body fields"));
+        }
+        if reader.remaining() != 0 {
+            return Err(ManifestDecodeError::Cbor(ValueDecodeError::TrailingBytes));
+        }
         Ok(Manifest {
             chunk_params,
             schema,
@@ -371,13 +392,32 @@ fn read_map_root(reader: &mut Reader) -> Result<MapRoot, ManifestDecodeError> {
 }
 
 fn expect_field(reader: &mut Reader, name: &'static str) -> Result<(), ManifestDecodeError> {
-    let got = reader.read_text()?;
-    if got != name {
-        return Err(ManifestDecodeError::NotCanonical(
+    check_field(&reader.read_text()?, name)
+}
+
+/// The fields of a manifest body, in canonical order.
+const BODY_FIELDS: [&str; 7] = [
+    "nodes",
+    "schema",
+    "indexes",
+    "conflicts",
+    "edges_fwd",
+    "edges_rev",
+    "chunk_params",
+];
+
+/// Check that a field is the one that comes next, and if it is not, whether it
+/// is out of place or new.
+fn check_field(got: &str, expected: &str) -> Result<(), ManifestDecodeError> {
+    if got == expected {
+        Ok(())
+    } else if BODY_FIELDS.contains(&got) {
+        Err(ManifestDecodeError::NotCanonical(
             "unexpected field name or order",
-        ));
+        ))
+    } else {
+        Err(ManifestDecodeError::UnknownField(got.to_owned()))
     }
-    Ok(())
 }
 
 fn read_u32(reader: &mut Reader) -> Result<u32, ManifestDecodeError> {
@@ -439,15 +479,7 @@ mod tests {
 
     #[test]
     fn body_field_order_is_canonical() {
-        let fields = [
-            "nodes",
-            "schema",
-            "indexes",
-            "conflicts",
-            "edges_fwd",
-            "edges_rev",
-            "chunk_params",
-        ];
+        let fields = BODY_FIELDS;
         let mut sorted = fields;
         sorted.sort_by(|a, b| canonical_str_cmp(a, b));
         assert_eq!(fields, sorted, "encoder writes fields in canonical order");
@@ -471,11 +503,13 @@ mod tests {
 
     #[test]
     fn version_is_checked_first() {
-        // [2, {}] — future version with a body this build can't parse.
-        let bytes = vec![0x82, 0x02, 0xa0];
+        // [3, {}] — future version with a body this build can't parse.
+        let bytes = vec![0x82, 0x03, 0xa0];
+        let error = Manifest::decode(&bytes).unwrap_err();
+        assert_eq!(error, ManifestDecodeError::UnsupportedVersion(3));
         assert_eq!(
-            Manifest::decode(&bytes),
-            Err(ManifestDecodeError::UnsupportedVersion(2))
+            error.to_string(),
+            "unsupported format version 3: this acetone reads versions 1 to 2; use a newer one"
         );
     }
 
@@ -527,126 +561,89 @@ mod tests {
         assert_eq!(MapRoot::from_root(&root), m.nodes);
     }
 
-    // -------------------------------------------------------------------
-    // Read-old-write-new (acetone-5yr, ADR-0048/ADR-0052).
-    //
-    // A *synthetic* format_version 2 exists only here, to prove the
-    // dispatch machinery: its body is the current body map wrapped in a
-    // two-element array `[body_map, minor]`, a shape the shipped v1
-    // decoder rejects and a v2 decoder accepts. No v2 ships in the binary.
-    // -------------------------------------------------------------------
-
-    /// Encode `m` as a synthetic `format_version = 2` manifest:
-    /// `[2, [<current body map>, minor]]`.
-    fn encode_v2(m: &Manifest, minor: u32) -> Vec<u8> {
-        let mut out = Vec::new();
-        write_head(&mut out, MAJOR_ARRAY, 2);
-        write_head(&mut out, MAJOR_UNSIGNED, 2);
-        write_head(&mut out, MAJOR_ARRAY, 2);
-        m.write_body(&mut out);
-        write_head(&mut out, MAJOR_UNSIGNED, u64::from(minor));
-        out
+    /// The version-1 bytes of a manifest: versions 1 and 2 have the same
+    /// fields, so only the version differs.
+    fn as_v1(m: &Manifest) -> Vec<u8> {
+        let mut bytes = m.encode();
+        assert_eq!(bytes[..2], [0x82, 2]);
+        bytes[1] = 1;
+        bytes
     }
 
-    /// A retained decoder for the synthetic v2: reads the current body map
-    /// (reusing the shipped reader) plus the v2-only `minor` field.
-    fn decode_v2(reader: &mut Reader) -> Result<Manifest, ManifestDecodeError> {
-        let arity = reader.read_head(MAJOR_ARRAY)?;
-        if arity != 2 {
-            return Err(ManifestDecodeError::Shape("v2 body must be [body, minor]"));
+    /// `m` with another field in its body, given as its encoded name and value.
+    fn with_field(m: &Manifest, version: u8, before: &str, name: &str) -> Vec<u8> {
+        let mut bytes = m.encode();
+        bytes[1] = version;
+        bytes[2] += 1;
+        let mut next = Vec::new();
+        write_text(&mut next, before);
+        let at = match before {
+            "" => bytes.len(),
+            _ => {
+                let mut windows = bytes.windows(next.len());
+                windows.position(|w| w == next).expect("the field")
+            }
+        };
+        let mut field = Vec::new();
+        write_text(&mut field, name);
+        write_head(&mut field, MAJOR_UNSIGNED, 1);
+        bytes.splice(at..at, field);
+        bytes
+    }
+
+    #[test]
+    fn a_version_1_manifest_reads_as_the_same_graph() {
+        for conflicts in [false, true] {
+            let m = manifest(conflicts);
+            let old = as_v1(&m);
+            assert_eq!(Manifest::decode(&old).expect("version 1"), m);
+            assert_ne!(old, m.encode(), "what is written is version 2");
+            for len in 0..old.len() {
+                assert!(Manifest::decode(&old[..len]).is_err());
+            }
         }
-        let manifest = Manifest::read_body_current(reader)?;
-        let _minor = reader.read_head(MAJOR_UNSIGNED)?;
-        if reader.remaining() != 0 {
-            return Err(ManifestDecodeError::Cbor(ValueDecodeError::TrailingBytes));
+    }
+
+    /// A field that a later acetone adds is named wherever it falls in the
+    /// order, and version 1 never has one.
+    #[test]
+    fn a_field_from_a_later_acetone_is_refused_by_name() {
+        for conflicts in [false, true] {
+            let m = manifest(conflicts);
+            for (before, name) in [
+                ("nodes", "flag"),
+                ("indexes", "wsize"),
+                ("edges_fwd", "deferred1"),
+                ("", "types_enforced"),
+            ] {
+                let error = Manifest::decode(&with_field(&m, 2, before, name)).unwrap_err();
+                assert_eq!(error, ManifestDecodeError::UnknownField(name.into()));
+                assert!(error.to_string().contains("use a newer one"), "{error}");
+                let error = Manifest::decode(&with_field(&m, 1, before, name)).unwrap_err();
+                if conflicts {
+                    assert!(matches!(error, ManifestDecodeError::Shape(_)), "{error}");
+                }
+            }
         }
-        Ok(manifest)
-    }
-
-    /// Git-blob content address, exactly as `GitStore` would compute it, so
-    /// the coexistence test reasons about real object identities.
-    fn blob_hash(bytes: &[u8]) -> Hash {
-        let oid = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, bytes)
-            .expect("SHA-1 blob hashing is infallible for in-memory data");
-        Hash::from_bytes(oid.as_bytes()).expect("git digest is a valid hash width")
     }
 
     #[test]
-    fn decode_dispatches_to_the_matching_version() {
-        let decoders: &[(u32, BodyDecoder)] =
-            &[(FORMAT_VERSION, Manifest::decode_v1_body), (2, decode_v2)];
-        let m = manifest(false);
-        // v1 bytes route to the v1 decoder; v2 bytes to the v2 decoder;
-        // both reconstruct the same manifest.
-        assert_eq!(Manifest::decode_with(&m.encode(), decoders).unwrap(), m);
-        assert_eq!(
-            Manifest::decode_with(&encode_v2(&m, 1), decoders).unwrap(),
-            m
-        );
-        // A version present in neither table row is still rejected.
-        let mut v9 = Vec::new();
-        write_head(&mut v9, MAJOR_ARRAY, 2);
-        write_head(&mut v9, MAJOR_UNSIGNED, 9);
-        write_head(&mut v9, MAJOR_MAP, 0);
-        assert_eq!(
-            Manifest::decode_with(&v9, decoders),
-            Err(ManifestDecodeError::UnsupportedVersion(9))
-        );
-    }
-
-    #[test]
-    fn read_old_write_new_coexistence() {
-        // The read-old-write-new proof: one content-addressed store holds a
-        // v1 commit's manifest and a v2 commit's manifest together; both
-        // read, the v1 object is untouched by the v2 write, and re-writing
-        // still emits current-format bytes at the same address.
-        let decoders: &[(u32, BodyDecoder)] =
-            &[(FORMAT_VERSION, Manifest::decode_v1_body), (2, decode_v2)];
-        let m = manifest(true);
-        let v1_bytes = m.encode();
-        let v2_bytes = encode_v2(&m, 7);
-
-        let mut store: BTreeMap<Hash, Vec<u8>> = BTreeMap::new();
-        let v1_hash = blob_hash(&v1_bytes);
-        let v2_hash = blob_hash(&v2_bytes);
-        store.insert(v1_hash, v1_bytes.clone());
-        // Writing the v2 object is purely additive: distinct address, and
-        // the v1 object's bytes/address are unchanged (no rewrite).
-        store.insert(v2_hash, v2_bytes);
-        assert_ne!(v1_hash, v2_hash, "distinct versions are distinct objects");
-        assert_eq!(
-            store.get(&v1_hash),
-            Some(&v1_bytes),
-            "v1 object unchanged by the v2 write"
-        );
-
-        // Both decode, through their retained decoder, to the same manifest.
-        let d1 = Manifest::decode_with(store.get(&v1_hash).unwrap(), decoders).expect("v1 decodes");
-        let d2 = Manifest::decode_with(store.get(&v2_hash).unwrap(), decoders).expect("v2 decodes");
-        assert_eq!(d1, m);
-        assert_eq!(d2, m);
-
-        // Write-new: re-encoding emits current-format (v1) bytes, so the v1
-        // object address is stable across the upgrade — no force-push.
-        assert_eq!(d1.encode(), v1_bytes);
-        assert_eq!(blob_hash(&d1.encode()), v1_hash);
-    }
-
-    #[test]
-    fn production_build_reads_only_current_format() {
-        // The shipped DECODERS table has exactly the current format: a v2
-        // (future) manifest is rejected, never guessed at.
-        let m = manifest(false);
-        assert_eq!(
-            Manifest::decode(&encode_v2(&m, 1)),
-            Err(ManifestDecodeError::UnsupportedVersion(2))
-        );
-        // The v1 body reader cannot read v2's array-shaped body even if it
-        // were (wrongly) registered for version 2 — the formats are genuinely
-        // distinct, not merely version-tagged.
-        assert!(
-            Manifest::decode_with(&encode_v2(&m, 1), &[(2, Manifest::decode_v1_body)]).is_err()
-        );
+    fn a_wrong_field_count_or_order_is_refused() {
+        for version in [1, 2] {
+            for (conflicts, count) in [(false, 5), (false, 7), (true, 6), (true, 8), (false, 0)] {
+                let mut bytes = manifest(conflicts).encode();
+                bytes[1] = version;
+                bytes[2] = 0xa0 | count;
+                assert!(Manifest::decode(&bytes).is_err(), "{version} {count}");
+            }
+            // A known field where another belongs.
+            let mut twice = with_field(&manifest(false), 2, "schema", "nodes");
+            twice[1] = version;
+            assert!(matches!(
+                Manifest::decode(&twice),
+                Err(ManifestDecodeError::NotCanonical(_) | ManifestDecodeError::Shape(_))
+            ));
+        }
     }
 
     #[test]

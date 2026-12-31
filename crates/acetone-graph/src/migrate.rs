@@ -2,19 +2,15 @@
 //! version under a format transform and rebuild the commit graph, producing
 //! new hashes.
 //!
-//! This is the Gate D (ADR-0024) escape hatch that makes the format freeze
-//! safe: when a future `format_version` bump changes an encoding, `migrate`
-//! walks all history, re-encodes each version, and rewrites the commit graph
-//! so a repository can be brought forward (new hashes are expected and
-//! accepted pre-1.0). See ADR-0025.
+//! This is the opt-in way across a format change (ADR-0025, ADR-0048): every
+//! commit of the result has the current `format_version`, whatever each had
+//! before. A commit in an earlier one gets a new hash, and so does everything
+//! after it.
 //!
-//! The engine here is generic over a [`FormatTransform`]. Per the Gate D
-//! decision ("engine now, demo at 0.2"), the only transform shipped today is
-//! [`Rechunk`] — a **version-preserving** rebuild under new chunk parameters
-//! (chunk parameters are manifest data, so the encoding and `format_version`
-//! are unchanged) that nonetheless rewrites every root and commit hash, which
-//! is exactly what exercises the engine end to end. A real cross-version
-//! transform slots into the same engine at the first 0.2 format change.
+//! The engine here is generic over a [`FormatTransform`]. The one that acetone
+//! has is [`Rechunk`], a rebuild under new chunk parameters. Version 2 has the
+//! maps of version 1 (ADR-0132), so there is nothing else for a transform to
+//! change: the engine writes each manifest in the current version.
 //!
 //! **Fidelity.** Each commit is rebuilt with its message, `README.md`, author and
 //! committer — identity *and* timestamp — preserved verbatim
@@ -131,11 +127,10 @@ pub trait FormatTransform {
     fn describe(&self) -> String;
 }
 
-/// Rebuild every map under new chunk parameters. Version-preserving — the key
-/// and value encodings are unchanged and `format_version` stays the same,
-/// because chunk parameters are manifest data — yet it rewrites every prolly
-/// root (spec §3.2: changing the chunking changes every hash). A real
-/// operation (retuning chunk size) and the vehicle that exercises the engine.
+/// Rebuild every map under new chunk parameters, which rewrites every prolly
+/// root (spec §3.2: changing the chunking changes every hash). The key and
+/// value encodings stay the same. Under the parameters a map has already, its
+/// root stays the same too.
 pub struct Rechunk {
     params: ChunkParams,
 }
