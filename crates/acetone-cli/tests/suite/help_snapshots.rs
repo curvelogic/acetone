@@ -1,42 +1,18 @@
 //! Snapshot corpus for the CLI's user-facing text: `--help` output and the
-//! stderr of common failure paths. Reuses the crate's existing subprocess
-//! harness (`env!("CARGO_BIN_EXE_acetone")` + `Command`) rather than adding a
-//! CLI-driver dependency.
+//! stderr of common failure paths.
 //!
 //! These baselines deliberately capture today's output — the paragraph-long
 //! command descriptions, the ungrouped command list, the `[String("…")]` key
 //! leaks — so the 0.1.1 help and error-message beads land as reviewed
 //! `cargo insta review` diffs rather than silent changes.
 
-use std::path::Path;
 use std::process::{Command, Output};
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("utf8")
-}
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
-}
+use crate::common::{BIN, acetone, init, stderr, stdout};
 
 /// Run `<bin> <args…>` with no `--repo` prefix (for top-level `--help`).
 fn raw(args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin).args(args).output().expect("run acetone")
+    Command::new(BIN).args(args).output().expect("run acetone")
 }
 
 /// Every subcommand whose `--help` we pin. `help` and `shell` are excluded:
@@ -96,7 +72,7 @@ fn subcommand_help_snapshot() {
 fn failure_output_snapshot() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path();
-    assert!(init(repo).status.success(), "init");
+    init(repo);
 
     // A schema for the duplicate-key case: declare a keyed label and commit it.
     assert!(
@@ -229,7 +205,7 @@ fn failure_output_snapshot() {
     {
         let schemaless_dir = tempfile::tempdir().expect("tmp");
         let schemaless = schemaless_dir.path();
-        assert!(init(schemaless).status.success(), "init schemaless");
+        init(schemaless);
         let args: &[&str] = &["query", "CREATE (:Solo {x: 1});"];
         let out = acetone(schemaless, args);
         combined.push_str("### labelled-no-key\n");

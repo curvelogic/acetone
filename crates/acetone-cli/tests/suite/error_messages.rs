@@ -4,39 +4,14 @@
 //! not a re-discovered annoyance.
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full_args = vec!["--repo", repo.to_str().unwrap()];
-    full_args.extend_from_slice(args);
-    Command::new(bin)
-        .args(&full_args)
-        .output()
-        .expect("failed to run acetone binary")
-}
-
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).expect("stdout is not UTF-8")
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).expect("stderr is not UTF-8")
-}
+use crate::common::{BIN, acetone, init, stderr, stdout};
 
 /// A repository with one declared, committed label (`Company`, key `name`).
 fn repo_with_schema(dir: &Path) -> std::path::PathBuf {
     let repo = dir.join("repo");
-    let out = init(&repo);
-    assert!(out.status.success(), "init: {}", stderr(&out));
+    init(&repo);
     let out = acetone(&repo, &["declare-label", "Company", "--key", "name"]);
     assert!(out.status.success(), "declare-label: {}", stderr(&out));
     repo
@@ -208,8 +183,7 @@ fn init_refusal_on_a_non_empty_directory_prints_the_cause_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("stuff.txt"), "x").expect("write");
 
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let out = Command::new(bin)
+    let out = Command::new(BIN)
         .args(["init", dir.path().to_str().unwrap()])
         .output()
         .expect("run init");
@@ -223,22 +197,17 @@ fn init_refusal_on_a_non_empty_directory_prints_the_cause_once() {
 }
 
 #[test]
-#[cfg(unix)]
 fn lock_file_io_error_prints_its_cause_exactly_once() {
     // GraphError::LockIo keeps its I/O cause out of its own Display (it is
     // exposed through source() instead — the variant sits on acetone-core's
     // frozen surface); the rendering paths must therefore append the chain,
-    // or the cause is silently lost. An unwritable git dir makes the writer
-    // lock's create fail with EACCES.
-    use std::os::unix::fs::PermissionsExt;
+    // or the cause is silently lost. A directory where the daemon's lock file
+    // goes cannot be opened for writing by any user, root included.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = repo_with_schema(dir.path());
+    std::fs::create_dir(repo.join("acetone-daemon.lock")).expect("mkdir");
 
-    std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o555))
-        .expect("make repo dir unwritable");
-    let out = acetone(&repo, &["query", "CREATE (:Company {name: 'Acme'})"]);
-    std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o755))
-        .expect("restore permissions");
+    let out = acetone(&repo, &["serve", "--stdio"]);
     assert!(!out.status.success());
     let text = stderr(&out);
     assert!(
@@ -246,7 +215,7 @@ fn lock_file_io_error_prints_its_cause_exactly_once() {
         "the lock I/O failure is reported: {text}"
     );
     assert_eq!(
-        occurrences(&text, "ermission denied"),
+        occurrences(&text, "s a directory"),
         1,
         "the I/O cause must appear exactly once: {text}"
     );
