@@ -315,7 +315,7 @@ fn stored_under_no_key(schema: &[SchemaEntry], nodes: &[NodeKey]) -> bool {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     /// Invariants 3 and 4: whatever the branches declare and write, no save and
     /// no clean merge leaves a node stored under a label with no key, and a
