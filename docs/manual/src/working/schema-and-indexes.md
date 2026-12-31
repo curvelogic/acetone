@@ -151,7 +151,8 @@ interface*, and which carries two shape constraints besides: every interface
 must record an MTU, and MAC addresses must be unique:
 
 ```console
-$ acetone declare-label Interface --key host --key name --require mtu --unique mac
+$ acetone declare-label Interface --key host --key name \
+    --type host:string --type name:string --require mtu --unique mac
 declared label "Interface" key ["host", "name"]
 ```
 
@@ -259,7 +260,8 @@ It takes `<property>:<type>`, repeats, and accepts `bool`, `int`, `float`,
 
 ```console
 $ acetone declare-label Interface --key host --key name \
-    --type mtu:int --type mac:string --require mtu --unique mac
+    --type host:string --type name:string --type mtu:int --type mac:string \
+    --require mtu --unique mac
 declared label "Interface" key ["host", "name"]
 ```
 
@@ -268,7 +270,7 @@ declared label "Interface" key ["host", "name"]
 ```console
 $ acetone schema
 Labels
-  "Interface"  key ("host", "name")  types ("mac": string, "mtu": int)  required ("mtu")  unique ("mac")
+  "Interface"  key ("host", "name")  types ("host": string, "mac": string, "mtu": int, "name": string)  required ("mtu")  unique ("mac")
 ```
 
 Types are enforced at write time, like the other constraints. An MTU that
@@ -372,6 +374,37 @@ This only ever applied to graphs built through the **library**: the CLI could
 not declare a property type at all until the same release that added
 enforcement, so a graph you built with `acetone` commands has never been able
 to reach this state. Neither can any graph written since, whatever built it.
+
+### A key has a type
+
+Every property of a key needs a type. Without one, `1`, `1.0` and `"1"` would name
+three nodes, though a query takes the first two for one value:
+
+```console
+$ acetone declare-label Rack --key id
+error: saving workspace: label "Rack" needs a type for every property of its key: declare what "id" holds (`--type 'id:<type>'`, or "types" in a schema document; types are bool, int, float, string, bytes, date, time, datetime, duration, list)
+```
+
+Up to 0.7.0 a key could be declared without one. Such a label still reads and
+takes writes as it did, and an export that has it still imports. It needs its type
+when you next change its declaration, and the error then names the type that
+takes what is stored. `fsck` lists the ones you have, in the workspace and on
+each branch, with the command to run:
+
+```console
+$ acetone fsck
+[advisory] workspace refs/worktree/acetone/workspace / schema: label "Host" gives no type to "name" in its key; declare it with `acetone declare-label Host --key name --type name:string`
+fsck: 0 error(s), 1 advisory(ies)
+```
+
+Run it, then commit. This changes the schema and no node, so no key and no older
+commit is rewritten. Two cases need a step first:
+
+- **The key holds values of several types**, such as text and numbers: the advisory
+  says which. Commit, `acetone rekey` the nodes of one type, then declare.
+- **The key is to be a float and there are nodes `1` and `1.0`**: they would become
+  one, so the declaration is refused and names them. Copy what you need from one
+  to the other and delete it.
 
 ### Integers in a float property
 
@@ -492,7 +525,7 @@ exists.
 label level too:
 
 ```console
-$ acetone declare-label Host --key serial
+$ acetone declare-label Host --key serial --type serial:string
 error: saving workspace: cannot change the key of label "Host": nodes already exist under its current key (node identity is immutable — redeclare before adding data, or use migrate)
 ```
 
@@ -524,7 +557,7 @@ detonates on the next unrelated write. Watch what happens when we require a
 `slack` property of teams that do not have one:
 
 ```console
-$ acetone declare-label Team --key name --require slack
+$ acetone declare-label Team --key name --type name:string --require slack
 error: cannot declare label "Team": existing data violates the declared constraints — 3 constraint violations:
   node "Team" ["payments"] is missing required property "slack"
   node "Team" ["platform"] is missing required property "slack"
@@ -538,7 +571,7 @@ after**. Supply the property, and the same declaration is accepted:
 ```console
 $ acetone query 'MATCH (t:Team) SET t.slack = t.oncall'
 3 properties set
-$ acetone declare-label Team --key name --require slack
+$ acetone declare-label Team --key name --type name:string --require slack
 declared label "Team" key ["name"]
 ```
 
@@ -548,7 +581,7 @@ experiment, which also demonstrates rule 2 — restating the label without
 `--require slack` removes the constraint:
 
 ```console
-$ acetone declare-label Team --key name
+$ acetone declare-label Team --key name --type name:string
 declared label "Team" key ["name"]
 ```
 

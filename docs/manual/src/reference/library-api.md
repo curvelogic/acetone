@@ -107,8 +107,8 @@ modules is **not** covered by the stability guarantee and may change in any
 release, including a patch release.
 
 The example above uses the seam honestly: declaring schema currently requires
-`acetone_core::model::schema::{LabelDef, SchemaEntry}` from the deep-access
-surface (the CLI's `declare-label` does exactly the same). Reach into the
-modules when you need to, but treat every such import as a marker of code
+`acetone_core::model::schema::{LabelDef, PropertyType, SchemaEntry}` from the
+deep-access surface (the CLI's `declare-label` does exactly the same). Reach into
+the modules when you need to, but treat every such import as a marker of code
 that may need attention on upgrade — and depend on the flat crate-root
 re-exports everywhere you can.

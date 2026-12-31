@@ -86,6 +86,20 @@ fine.)
   only if you want that. Library: `FORMAT_VERSION` is 2, and
   `ManifestDecodeError` and `SchemaError` gain `UnknownField`.
 
+- **Breaking: every property of a key needs a type** (acetone-5ji3.3, ADR-0136).
+  `declare-label Sensor --key id` is refused: say `--type id:int`, or give `types`
+  in a schema document. Without a type, `1` and `1.0` were two nodes, though a
+  query takes them for one value. Nothing stored changes: a label declared without
+  one still reads and takes writes, and old exports still import. It needs its type
+  when its declaration next changes. **What to do:** add the types to scripts and
+  schema documents that declare a key; the error suggests each from what is stored.
+  Then run `fsck`, which lists the labels in your workspace and branches that have
+  none, with the command to run for each. A key cannot be declared `float` while
+  nodes `1` and `1.0` both exist; the error names them. Format impact: none.
+  Library: `put_schema` takes such a label, and saving refuses it with
+  `GraphError::UntypedKey` or `KeysBecomeEqual`; `Snapshot::check_key_types` asks
+  in advance, and `FindingKind` gains `UntypedKey`.
+
 - **Breaking: null is no value** (acetone-h7j3, ADR-0061, ADR-0112). `CREATE`,
   `MERGE`, import and the library's `put_node` and `put_edge` now leave out a
   property given as null, as `SET` did; they used to store the null. `REQUIRE`

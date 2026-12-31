@@ -42,7 +42,9 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   and [integers stored where a float is declared](schema-and-indexes.md#integers-in-a-float-property);
 - **declared keys** — nodes that
   [contradict their label's key](schema-and-indexes.md#a-node-that-contradicts-its-key)
-  are named, per version.
+  are named, per version, and labels whose key has
+  [no type](schema-and-indexes.md#a-key-has-a-type), for each workspace and
+  branch as it is now.
 
 Findings come in two severities. **Errors** mean integrity is broken and the
 exit status is 4. That includes a wrong index or reverse edge map,

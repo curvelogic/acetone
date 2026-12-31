@@ -17,7 +17,7 @@ run() { echo "+ acetone $*"; $ACETONE --repo "$REPO" "$@"; echo; }
 
 echo "== 1. Initialise the registry and declare its schema =="
 $ACETONE init "$REPO"
-run declare-label Host --key name
+run declare-label Host --key name --type name:string
 run declare-index host_os --label Host --property os
 run commit -m "schema: Host(name) + index on os"
 
