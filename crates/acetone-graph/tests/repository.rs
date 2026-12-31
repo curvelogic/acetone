@@ -959,8 +959,7 @@ fn lock_file_lives_in_the_per_worktree_git_dir() {
     assert!(lock.path().starts_with(repo.store().git_dir()));
 }
 
-/// Run a git command in `dir`; return whether it succeeded (worktree tests
-/// skip gracefully where `git worktree` is unavailable).
+/// Run a git command in `dir`; return whether it succeeded.
 fn git_ok(dir: &Path, args: &[&str]) -> bool {
     std::process::Command::new("git")
         .current_dir(dir)
