@@ -173,6 +173,16 @@ fn a_save_that_changes_nothing_writes_nothing() {
     ));
 }
 
+#[test]
+fn a_reindex_that_changes_nothing_keeps_the_version() {
+    let (_dir, repo) = graph();
+    store_as_version_1(&repo, |_| true);
+    let tx = repo.begin_write().expect("begin");
+    tx.reindex().expect("reindex");
+    assert_eq!(workspace_version(&repo), 1);
+    assert_sound(&repo);
+}
+
 /// Changed and changed back, the workspace is of the graph it started from, but
 /// in version 2.
 #[test]

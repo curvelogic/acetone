@@ -321,8 +321,7 @@ fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
                     // merges; `minted` is a function of the sides, so it
                     // adds nothing. A marker only, like every graph entry:
                     // older readers see `KIND_GRAPH` and never decode the
-                    // tag, so it needs no new
-                    // `format_version`.
+                    // tag, so it needs no new `format_version`.
                     key.push(5);
                     match declared {
                         Some(name) => {
@@ -336,8 +335,7 @@ fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
                 GraphViolation::StaleKey { node, declared, .. } => {
                     // 6: a node written under a different key declaration
                     // from the merged one (ADR-0096). Shaped like tag 5, and
-                    // a marker only, so it needs no new
-                    // `format_version`.
+                    // a marker only, so it needs no new `format_version`.
                     key.push(6);
                     match declared {
                         Some(names) => {

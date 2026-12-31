@@ -2734,10 +2734,10 @@ impl Repository {
     /// Two branches that have merged each other (a criss-cross history) can
     /// have several. This is then the one with the smallest manifest address,
     /// as the current format writes it: a choice made on content, because a
-    /// commit's hash holds the time (ADR-0106). It is a graph that was committed, so what a merge breaks is
-    /// judged against it. It is *not* what a merge of such branches compares
-    /// its sides with: that is all of the ancestors, merged (ADR-0107,
-    /// [`conflict_base`](Self::conflict_base)).
+    /// commit's hash holds the time (ADR-0106). It is a graph that was
+    /// committed, so what a merge breaks is judged against it. It is *not*
+    /// what a merge of such branches compares its sides with: that is all of
+    /// the ancestors, merged (ADR-0107, [`conflict_base`](Self::conflict_base)).
     pub fn merge_base(&self, a: &Hash, b: &Hash) -> Result<Option<Hash>, GraphError> {
         Ok(History::of(self).merge_bases(&[*a], b)?.first().copied())
     }

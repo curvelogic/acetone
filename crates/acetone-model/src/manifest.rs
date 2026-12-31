@@ -45,9 +45,9 @@
 //! than demanding the current version: [`Manifest::DECODERS`] holds one
 //! retained body reader per format acetone has ever shipped. New writes
 //! always emit `FORMAT_VERSION`; older commits are read through their era's
-//! decoder; nothing is rewritten, so a single repository may hold commits at several versions side by side. A version
-//! with no retained decoder — a repository from a *newer* build — is
-//! rejected, not guessed at.
+//! decoder; nothing is rewritten, so a single repository may hold commits
+//! at several versions side by side. A version with no retained decoder — a
+//! repository from a *newer* build — is rejected, not guessed at.
 
 use crate::cbor::{
     MAJOR_ARRAY, MAJOR_BYTES, MAJOR_MAP, MAJOR_UNSIGNED, Reader, canonical_str_cmp, write_head,
