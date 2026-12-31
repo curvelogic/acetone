@@ -49,7 +49,7 @@ use std::ops::ControlFlow;
 use acetone_graph::GraphError;
 use acetone_graph::repo::Snapshot;
 use acetone_model::Value as ModelValue;
-use acetone_model::graph_keys::{NodeKey, index_value_prefix, node_label_prefix, prefix_successor};
+use acetone_model::graph_keys::{NodeKey, index_value_prefix, prefix_successor};
 use acetone_model::manifest::LabelMap;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{PropertyType, SchemaEntry};
@@ -111,6 +111,8 @@ struct IndexInfo {
 /// A [`GraphSource`] that reads lazily from a stored [`Snapshot`].
 pub struct StoreBackedSource<'s> {
     snapshot: &'s Snapshot<'s>,
+    /// Whether a merge was unfinished when the query began.
+    merge_in_progress: bool,
     /// label → key property names (to re-expose key values as properties).
     key_names: HashMap<String, Vec<String>>,
     /// Relationship type -> its declared discriminator property name, for
@@ -175,7 +177,8 @@ impl<'s> StoreBackedSource<'s> {
         // and it would still have to answer "what if the merge is resolved
         // mid-query". A conflicted workspace is when a user queries to decide
         // how to RESOLVE, and a short answer there is worse than a slow one.
-        let trust_declarations = !snapshot.merge_in_progress();
+        let merge_in_progress = snapshot.merge_in_progress();
+        let trust_declarations = !merge_in_progress;
         let mut key_names: HashMap<String, Vec<String>> = HashMap::new();
         let mut disc_names: HashMap<String, String> = HashMap::new();
         let mut key_types: HashMap<String, Vec<Option<PropertyType>>> = HashMap::new();
@@ -232,6 +235,7 @@ impl<'s> StoreBackedSource<'s> {
             .map(|label| (label.clone(), OnceCell::new()));
         StoreBackedSource {
             snapshot,
+            merge_in_progress,
             borne: borne.collect(),
             borne_bytes: Cell::new(0),
             key_names,
@@ -394,13 +398,11 @@ impl<'s> StoreBackedSource<'s> {
             Box<dyn Iterator<Item = Result<Option<(NodeKey, NodeRecord)>, GraphError>> + 'a>;
         let nodes: Nodes<'_> = if self.snapshot.manifest().secondary_labels == LabelMap::Unrecorded
         {
-            let own = node_label_prefix(label);
-            Box::new(self.snapshot.scan_nodes()?.map(move |node| {
+            Box::new(self.snapshot.scan_nodes_outside(label).map(move |node| {
                 let (key, record) = node?;
-                let borne = !key.starts_with(&own)
-                    && NodeRecord::decode_secondary_labels(&record)?
-                        .iter()
-                        .any(|borne| borne == label);
+                let borne = NodeRecord::decode_secondary_labels(&record)?
+                    .iter()
+                    .any(|borne| borne == label);
                 if !borne {
                     return Ok(None);
                 }
@@ -864,7 +866,7 @@ impl StoreBackedSource<'_> {
         // Until a merge is finished, nodes of the label may be stored under
         // the key that one side declared, and the lookup would give only those
         // under the other's.
-        if self.snapshot.merge_in_progress() && !self.keys_are_as_declared(label) {
+        if self.merge_in_progress && !self.keys_are_as_declared(label) {
             return None;
         }
         let mut per_component: Vec<Vec<ModelValue>> = Vec::with_capacity(key_values.len());
@@ -1176,13 +1178,13 @@ mod tests {
     }
 
     /// Sixty nodes `P` with the label `N`: `v` is 0 in all but one, and `w` is
-    /// each one's own. `N` is keyed by `v`, and `O` by `w`.
+    /// each one's own. `N` is keyed by `v`, and `O` by `w`. One `Q` is alone.
     #[test]
     fn what_cannot_be_kept_or_is_too_much_to_read_is_scanned_for() {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo =
             Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
-        let schema = [("P", "p"), ("N", "v"), ("O", "w")].map(|(name, key)| {
+        let schema = [("P", "p"), ("N", "v"), ("O", "w"), ("Q", "q")].map(|(name, key)| {
             let types = [(key.to_owned(), PropertyType::Int)].into();
             let def = LabelDef::new(vec![key.into()], types, [], []).expect("label");
             let name = name.to_owned();
@@ -1199,6 +1201,9 @@ mod tests {
             let record = NodeRecord::new(["N".to_owned(), "O".to_owned()], properties.into());
             txn.put_node(&key, &record).expect("node");
         }
+        let alone = NodeKey::new("Q", vec![ModelValue::Int(1)]).expect("key");
+        let record = NodeRecord::new([], BTreeMap::new());
+        txn.put_node(&alone, &record).expect("node");
         txn.save().expect("save");
         let snapshot = repo.workspace_snapshot().expect("snapshot");
         let find = |source: &StoreBackedSource, label: &str, value| {
@@ -1248,21 +1253,21 @@ mod tests {
         // Where every node must be passed over, that takes time though none
         // bears the label.
         assert_eq!(
-            late.nodes_by_key("P", &[Value::Int(1)]).map(|n| n.len()),
+            late.nodes_by_key("Q", &[Value::Int(1)]).map(|n| n.len()),
             Some(1)
         );
         as_version_1(&repo);
         let snapshot = repo.workspace_snapshot().expect("snapshot");
-        let find_p = |limits| {
+        let find_q = |limits| {
             let source = StoreBackedSource::new(&snapshot, &schema).with_limits(limits);
-            source.nodes_by_key("P", &[Value::Int(1)]).map(|n| n.len())
+            source.nodes_by_key("Q", &[Value::Int(1)]).map(|n| n.len())
         };
         let late = ReadLimits {
             deadline: Some(Instant::now()),
             ..ReadLimits::default()
         };
         assert_eq!(
-            (find_p(late), find_p(ReadLimits::default())),
+            (find_q(late), find_q(ReadLimits::default())),
             (None, Some(1))
         );
     }

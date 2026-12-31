@@ -2679,6 +2679,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::nodes_of_secondary_label<'a>(&'a self,
 pub fn acetone_graph::repo::Snapshot<'s>::out_edges(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::reverse_edge_keys(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::EdgeKey>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes_outside(&self, &str) -> impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entries(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::schema::SchemaEntry>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entry_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::stored_edge_keys(&self, &acetone_model::graph_keys::EdgeKey, &acetone_model::schema::RelTypeDef) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::EdgeKey>, acetone_graph::error::GraphError>
@@ -4137,6 +4138,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::nodes_of_secondary_label<'a>(&'a self,
 pub fn acetone_graph::repo::Snapshot<'s>::out_edges(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::reverse_edge_keys(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::EdgeKey>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes(&self) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Snapshot<'s>::scan_nodes_outside(&self, &str) -> impl core::iter::traits::iterator::Iterator<Item = core::result::Result<(bytes::bytes::Bytes, bytes::bytes::Bytes), acetone_graph::error::GraphError>> + '_
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entries(&self) -> core::result::Result<alloc::vec::Vec<acetone_model::schema::SchemaEntry>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::schema_entry_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::stored_edge_keys(&self, &acetone_model::graph_keys::EdgeKey, &acetone_model::schema::RelTypeDef) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::EdgeKey>, acetone_graph::error::GraphError>

@@ -1005,14 +1005,14 @@ fine.)
 - **A match by key finds nodes that bear the label as a secondary one**
   (acetone-ujss.11, ADR-0140). `import --labels` and the library can write such
   a node, and `MATCH (n:L {k: 1})` left it out where another node was stored
-  under that key, though a scan found both. So it did, while a merge was unfinished,
-  with a node stored under the key that only one branch declared. **What to
-  do:** nothing, but if you have such nodes, a query by key may now return rows
-  that it left out. Without
-  secondary labels a lookup takes as long as it did. In a version that 0.7.0 or
-  earlier wrote, the first lookup of a label in a query passes over the nodes of
-  other labels: 12 ms for 100,000. The first change to the graph ends that, but
-  for its older versions. Library: new `Snapshot::nodes_of_secondary_label`.
+  under that key, though a scan found both. So it did, while a merge was
+  unfinished, with a node stored under the key that only one branch declared.
+  **What to do:** nothing, but if you have such nodes, a query by key may now
+  return rows that it left out. Without secondary labels a lookup takes as long
+  as it did. In a version that 0.7.0 or earlier wrote, the first lookup of a
+  label in a query passes over the nodes of other labels: 12 ms for 100,000. The
+  first change to the graph ends that, but for its older versions. Library: new
+  `Snapshot::nodes_of_secondary_label` and `Snapshot::scan_nodes_outside`.
   Format impact: none.
 
 - **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).

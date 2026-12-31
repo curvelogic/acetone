@@ -5415,6 +5415,32 @@ impl<'s> Snapshot<'s> {
         }))
     }
 
+    /// Stream the raw node-map entries, as [`Self::scan_nodes`] does, but for
+    /// those whose primary label is `label`, which are not read.
+    pub fn scan_nodes_outside(
+        &self,
+        label: &str,
+    ) -> impl Iterator<Item = Result<(acetone_prolly::Bytes, acetone_prolly::Bytes), GraphError>> + '_
+    {
+        let (from, to) = label_range(label);
+        let before = match from {
+            Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from))),
+            _ => None,
+        };
+        let after = match to {
+            Bound::Excluded(to) => Some((Bound::Included(to), Bound::Unbounded)),
+            _ => None,
+        };
+        // The second part is opened only when the first has been read.
+        before.into_iter().chain(after).flat_map(move |range| {
+            let (entries, failed) = match self.raw_nodes(range) {
+                Ok(entries) => (Some(entries), None),
+                Err(e) => (None, Some(Err(e))),
+            };
+            failed.into_iter().chain(entries.into_iter().flatten())
+        })
+    }
+
     /// The nodes that bear `label` only as a secondary one, in key order, each
     /// read as it is asked for: with [`Self::nodes_of_label`], all that bear
     /// it. What is read is as [`Self::nodes_bearing`] says.
@@ -5427,28 +5453,9 @@ impl<'s> Snapshot<'s> {
             LabelMap::Stored(root) => Some(self.raw_nodes_by_secondary(label, *root)?),
             LabelMap::Empty | LabelMap::Unrecorded => None,
         };
-        let (from, to) = label_range(label);
-        let before = match from {
-            Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from))),
-            _ => None,
-        };
-        let after = match to {
-            Bound::Excluded(to) => Some((Bound::Included(to), Bound::Unbounded)),
-            _ => None,
-        };
         let pass_over = self.manifest.secondary_labels == LabelMap::Unrecorded;
-        let passed_over = before
-            .into_iter()
-            .chain(after)
-            .filter(move |_| pass_over)
-            // Opened only when the part before it has been read.
-            .flat_map(move |range| {
-                let (entries, failed) = match self.raw_nodes(range) {
-                    Ok(entries) => (Some(entries), None),
-                    Err(e) => (None, Some(Err(e))),
-                };
-                failed.into_iter().chain(entries.into_iter().flatten())
-            });
+        let passed_over = pass_over.then(|| self.scan_nodes_outside(label));
+        let passed_over = passed_over.into_iter().flatten();
         let nodes = listed.into_iter().flatten().chain(passed_over);
         Ok(nodes.filter_map(move |item| {
             let read = |(key, value): (acetone_prolly::Bytes, acetone_prolly::Bytes)| {
