@@ -27,8 +27,9 @@ what the pack grew by, and the smaller the commits, the larger the share.
    repository has where a shard should be, because a delta is read back as an
    object of its base's kind.
 4. **The trees held as bases take at most 64 MiB**, the last version of each
-   place and no more. That does for a graph of about a million chunks. Shards
-   that find no room are stored whole.
+   place and no more. That does for a graph of about a million chunks, or 650,000
+   with SHA-256. A tree that finds no room is not held, so the next version of it
+   is stored whole.
 
 ## Alternatives
 

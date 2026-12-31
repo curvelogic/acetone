@@ -49,8 +49,9 @@ use crate::pack::{self, Base, Chain, PackEntry, PackWriter};
 const MAX_CHAIN: usize = 32;
 
 /// How many bytes of anchor trees a run holds as delta bases. An anchor tree is
-/// about 66 bytes a chunk, so this does for a graph of a million chunks; what
-/// does not fit is stored whole.
+/// about 66 bytes a chunk (102 for SHA-256), so this does for a graph of a million
+/// chunks (650,000). A tree that does not fit is not held, and the next version of
+/// it has no base.
 const MAX_HELD_ANCHORS: usize = 64 * 1024 * 1024;
 
 /// Sidecar file (under the common git dir) recording `(new, base)` predecessor
@@ -1557,7 +1558,7 @@ mod tests {
     }
 
     /// What is held for the next version stays within the limit, whatever a
-    /// graph's size. The place that found no room is stored whole.
+    /// graph's size. A tree that found no room is a base for nothing.
     #[test]
     fn anchor_trees_held_as_bases_are_limited() {
         let mut anchors = LastAnchors::new(100);

@@ -6,7 +6,8 @@
 //! size correlation with their predecessor — never find the near-identical
 //! prior version to delta against, and history barely compresses (Phase 0,
 //! scenario 6). Acetone *knows* each rewritten chunk's predecessor at write
-//! time; [`crate::GitStore::consolidate`] feeds those pairings here, and this
+//! time, and finds each anchor tree's from the history (ADR-0138);
+//! [`crate::GitStore::consolidate`] feeds those pairings here, and this
 //! module writes a pack in which each object is stored as a REF_DELTA against
 //! its chosen base whenever the delta pays for itself.
 //!
