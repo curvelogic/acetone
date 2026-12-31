@@ -225,6 +225,12 @@ fn the_generated_merges_cover_every_outcome() {
         if merges_a_record(ConflictMap::Edges, [&b.edges, &o.edges, &t.edges]) {
             kinds.insert("merged edge");
         }
+        if adds_a_record_twice([&b.nodes, &o.nodes, &t.nodes]) {
+            kinds.insert("node added twice");
+        }
+        if adds_a_record_twice([&b.edges, &o.edges, &t.edges]) {
+            kinds.insert("edge added twice");
+        }
         for kind in kinds {
             *seen.entry(kind).or_default() += 1;
         }
@@ -238,6 +244,8 @@ fn the_generated_merges_cover_every_outcome() {
         "whole edge",
         "merged node",
         "merged edge",
+        "node added twice",
+        "edge added twice",
     ] {
         let times = seen.get(kind).copied().unwrap_or(0);
         assert!(times >= 20, "{kind}: {seen:?}");
@@ -256,6 +264,13 @@ fn merges_a_record(map: ConflictMap, [base, ours, theirs]: [&Records; 3]) -> boo
         let mut conflicts = Vec::new();
         merge_records(map, [&only(record), &only(&o), &only(&t)], &mut conflicts);
         o != t && conflicts.is_empty()
+    })
+}
+
+/// Whether both sides added a record under one key, each its own.
+fn adds_a_record_twice([base, ours, theirs]: [&Records; 3]) -> bool {
+    ours.iter().any(|(key, record)| {
+        !base.contains_key(key) && theirs.get(key).is_some_and(|other| other != record)
     })
 }
 

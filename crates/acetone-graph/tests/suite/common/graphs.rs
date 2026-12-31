@@ -32,19 +32,18 @@ const HOT_EDGES: usize = 2;
 static UNIVERSE: LazyLock<Vec<NodeKey>> = LazyLock::new(|| {
     let text = |s: &str| Value::String(s.into());
     let mut keys: Vec<(&str, Vec<Value>)> = vec![
-        // Equal to a query and yet two nodes.
+        // The first five are edited the most. 1 and 1.0 are equal to a query
+        // and yet two keys, and one label's name begins with the other's.
         ("N", vec![Value::Int(1)]),
         ("N", vec![Value::Float(1.0)]),
-        // Strings that begin alike, and one that ends in the padding byte.
-        ("N", vec![text("a")]),
-        ("N", vec![text("ab")]),
-        ("N", vec![text("a\0")]),
-        // The other label's name begins with this one's.
         ("NB", vec![text("a"), Value::Int(1)]),
         ("NB", vec![text("a"), Value::Float(1.0)]),
+        ("N", vec![text("a")]),
+        // Strings that begin alike, and one that ends in the padding byte.
+        ("N", vec![text("ab")]),
+        ("N", vec![text("a\0")]),
         ("NB", vec![text("ab"), Value::Int(1)]),
-        // The rest are edited less. Key strings are stored in groups of eight
-        // bytes.
+        // Key strings are stored in groups of eight bytes.
         ("N", vec![text("abcdefgh")]),
         ("N", vec![text("abcdefghi")]),
         ("N", vec![text("")]),
@@ -220,16 +219,25 @@ pub fn edits() -> impl Strategy<Value = Vec<Edit>> {
     prop::collection::vec(edit, 0..16)
 }
 
-/// The edits of two sides. Now and then one deletes nodes and the other adds
-/// edges, as an edge left without an end is only looked for where nothing else
-/// conflicts, and so is rare by chance.
+/// The edits of two sides. Two cases that are rare by chance have a share of
+/// their own: one side deletes nodes and the other adds edges, which can leave
+/// an edge without an end; and both write the same nodes and edges, of which
+/// the base has only some.
 pub fn sides() -> impl Strategy<Value = (Vec<Edit>, Vec<Edit>)> {
     let deletes = prop::collection::vec(place().prop_map(Edit::DeleteNode), 1..3);
     let put = (edge_id(), edge()).prop_map(|(id, edge)| Edit::PutEdge(id, edge));
     let puts = prop::collection::vec(put, 1..5);
     let apart =
         (deletes, puts, any::<bool>()).prop_map(|(a, b, swap)| if swap { (b, a) } else { (a, b) });
-    prop_oneof![4 => (edits(), edits()), 1 => apart]
+    let nodes = prop::collection::vec((place(), node(), node()), 1..4);
+    let edges = prop::collection::vec((edge_id(), edge(), edge()), 1..4);
+    let same = (nodes, edges).prop_map(|(nodes, edges)| {
+        let node = |(i, a, b)| (Edit::PutNode(i, a), Edit::PutNode(i, b));
+        let edge = |(id, a, b)| (Edit::PutEdge(id, a), Edit::PutEdge(id, b));
+        let nodes = nodes.into_iter().map(node);
+        nodes.chain(edges.into_iter().map(edge)).unzip()
+    });
+    prop_oneof![6 => (edits(), edits()), 2 => apart, 1 => same]
 }
 
 impl Graph {
