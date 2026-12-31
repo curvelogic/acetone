@@ -2295,7 +2295,8 @@ fn migrate(
     // Each unspecified parameter defaults to the repo's current value, so a
     // no-flag `migrate` re-chunks under the same parameters — a repair that
     // leaves every hash unchanged (history-independence) unless a map was
-    // not stored in canonical form, never a silent profile change.
+    // not stored in canonical form or a commit is in an earlier format,
+    // never a silent profile change.
     let current = repo
         .workspace_manifest()
         .context("reading the current chunk parameters")?
@@ -2507,8 +2508,9 @@ fn put_node(
     if def.is_none() {
         bail!(
             "unknown label {} (not declared in the schema): declare it and its key first, \
-             with `acetone declare-label`",
-            format_label(label)
+             with `{}`",
+            format_label(label),
+            acetone_core::model::display::format_declare_label(label)
         );
     }
     let mut txn = repo.begin_write()?;
@@ -2747,9 +2749,10 @@ fn put_edge(
         }
         if !autodeclare {
             bail!(
-                "unknown relationship type {0} (not declared in the schema): declare it \
-                 first, with `acetone declare-rel-type {0}`, or give --autodeclare",
-                format_label(rtype)
+                "unknown relationship type {} (not declared in the schema): declare it \
+                 first, with `{}`, or give --autodeclare",
+                format_label(rtype),
+                acetone_core::model::display::format_declare_rel_type(rtype)
             );
         }
         let def = RelTypeDef::new(None, BTreeMap::new(), [])?;

@@ -172,15 +172,15 @@ error:  line 1, column 7: unknown label "Hst" (not declared in the schema) — d
 
 ### bind/unknown-label-nonsense (strict)
 input:  MATCH (n:Zzzzzz) RETURN n
-error:  line 1, column 7: unknown label "Zzzzzz" (not declared in the schema) — declare it first, e.g. `acetone declare-label "Zzzzzz" --key <property>`
+error:  line 1, column 7: unknown label "Zzzzzz" (not declared in the schema) — declare it first, e.g. `acetone declare-label Zzzzzz --key <property>`
 
 ### bind/unknown-rel-type-typo (strict)
 input:  MATCH (h:Host)-[:RUNZ]->(x:Host) RETURN h
-error:  line 1, column 15: unknown relationship type "RUNZ" — declare it first with `acetone declare-rel-type "RUNZ"` — did you mean "RUNS"?
+error:  line 1, column 15: unknown relationship type "RUNZ" — declare it first with `acetone declare-rel-type RUNZ` — did you mean "RUNS"?
 
 ### bind/unknown-rel-type-nonsense (strict)
 input:  MATCH (h:Host)-[:ZZZZZZ]->(x:Host) RETURN h
-error:  line 1, column 15: unknown relationship type "ZZZZZZ" — declare it first with `acetone declare-rel-type "ZZZZZZ"`
+error:  line 1, column 15: unknown relationship type "ZZZZZZ" — declare it first with `acetone declare-rel-type ZZZZZZ`
 
 ### bind/ambiguous-aggregation (acetone-1qj) (strict)
 input:  MATCH (n)--(m) RETURN n.x + count(m)

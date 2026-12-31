@@ -1,6 +1,6 @@
 # ADR-0126: `import` and `put-edge` refuse an undeclared relationship type
 
-*Status: accepted (Phase 14, `acetone-3r0z.3`) · Date: 2026-12-30 · Amends: ADR-0060*
+*Status: accepted (Phase 14, `acetone-3r0z.3`) · Date: 2026-12-30 · Amends: ADR-0060 · Amended by: ADR-0131*
 
 ## Context
 

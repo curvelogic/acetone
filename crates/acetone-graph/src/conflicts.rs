@@ -321,7 +321,7 @@ fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
                     // merges; `minted` is a function of the sides, so it
                     // adds nothing. A marker only, like every graph entry:
                     // older readers see `KIND_GRAPH` and never decode the
-                    // tag, so `format_version` stays 1.
+                    // tag, so it needs no new `format_version`.
                     key.push(5);
                     match declared {
                         Some(name) => {
@@ -335,7 +335,7 @@ fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
                 GraphViolation::StaleKey { node, declared, .. } => {
                     // 6: a node written under a different key declaration
                     // from the merged one (ADR-0096). Shaped like tag 5, and
-                    // a marker only: `format_version` stays 1.
+                    // a marker only, so it needs no new `format_version`.
                     key.push(6);
                     match declared {
                         Some(names) => {
@@ -348,6 +348,12 @@ fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
                         None => key.push(0),
                     }
                     push_field(&mut key, node)?;
+                }
+                GraphViolation::UndeclaredType { edge } => {
+                    // 7: a relationship whose type the merge left undeclared
+                    // (ADR-0131). A marker only: `format_version` is unchanged.
+                    key.push(7);
+                    push_field(&mut key, edge)?;
                 }
                 GraphViolation::UniqueViolation {
                     label,
@@ -523,6 +529,14 @@ mod tests {
             property: "name".into(),
         });
         assert_ne!(entry_key(&a), entry_key(&b));
+
+        // One relationship can be stale and undeclared across two merges, so
+        // the tags must differ.
+        let undeclared = MergeConflict::Graph(GraphViolation::UndeclaredType {
+            edge: vec![1, 2, 3],
+        });
+        let undeclared = entry_key(&undeclared);
+        assert_eq!(undeclared, [KIND_GRAPH, 7, 0, 0, 0, 3, 1, 2, 3]);
 
         // Stale keys differ by the declared key, however its names split.
         let stale = |declared: Option<&[&str]>| {

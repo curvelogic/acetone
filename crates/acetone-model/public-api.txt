@@ -62,6 +62,8 @@ pub type acetone_model::coerce::CoercionError::Output = T
 pub fn acetone_model::coerce::equal_number(&acetone_model::Value) -> core::option::Option<acetone_model::Value>
 pub fn acetone_model::coerce::parse_integer(&str) -> core::option::Option<core::result::Result<i64, acetone_model::coerce::CoercionError>>
 pub mod acetone_model::display
+pub fn acetone_model::display::format_declare_label(&str) -> alloc::string::String
+pub fn acetone_model::display::format_declare_rel_type(&str) -> alloc::string::String
 pub fn acetone_model::display::format_edge_key(&acetone_model::graph_keys::EdgeKey) -> alloc::string::String
 pub fn acetone_model::display::format_float(f64) -> alloc::string::String
 pub fn acetone_model::display::format_key_tuple(&[acetone_model::Value]) -> alloc::string::String
@@ -69,6 +71,7 @@ pub fn acetone_model::display::format_label(&str) -> alloc::string::String
 pub fn acetone_model::display::format_labels(&[alloc::string::String]) -> alloc::string::String
 pub fn acetone_model::display::format_node_identity(&str, &[acetone_model::Value]) -> alloc::string::String
 pub fn acetone_model::display::format_node_key(&acetone_model::graph_keys::NodeKey) -> alloc::string::String
+pub fn acetone_model::display::format_shell_word(&str) -> core::option::Option<alloc::string::String>
 pub fn acetone_model::display::format_value(&acetone_model::Value) -> alloc::string::String
 pub mod acetone_model::graph_keys
 pub enum acetone_model::graph_keys::GraphKeyError
@@ -475,6 +478,7 @@ pub acetone_model::manifest::ManifestDecodeError::InvalidHeight(u64)
 pub acetone_model::manifest::ManifestDecodeError::InvalidParams(alloc::string::String)
 pub acetone_model::manifest::ManifestDecodeError::NotCanonical(&'static str)
 pub acetone_model::manifest::ManifestDecodeError::Shape(&'static str)
+pub acetone_model::manifest::ManifestDecodeError::UnknownField(alloc::string::String)
 pub acetone_model::manifest::ManifestDecodeError::UnsupportedVersion(u64)
 impl core::clone::Clone for acetone_model::manifest::ManifestDecodeError
 pub fn acetone_model::manifest::ManifestDecodeError::clone(&self) -> acetone_model::manifest::ManifestDecodeError
@@ -969,6 +973,9 @@ pub acetone_model::schema::SchemaError::InvalidKey(&'static str)
 pub acetone_model::schema::SchemaError::KeyDecode(acetone_model::keys::KeyDecodeError)
 pub acetone_model::schema::SchemaError::NotCanonical(&'static str)
 pub acetone_model::schema::SchemaError::Shape(&'static str)
+pub acetone_model::schema::SchemaError::UnknownField
+pub acetone_model::schema::SchemaError::UnknownField::field: alloc::string::String
+pub acetone_model::schema::SchemaError::UnknownField::what: &'static str
 pub acetone_model::schema::SchemaError::UnknownKind(alloc::string::String)
 pub acetone_model::schema::SchemaError::UnknownType(alloc::string::String)
 impl core::clone::Clone for acetone_model::schema::SchemaError

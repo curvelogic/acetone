@@ -248,10 +248,9 @@ Nothing removes this file for you, `acetone serve` included; the runbook covers
 
 Every manifest records a `format_version` — the version of acetone's key and
 value encodings, chunker format and manifest schema. It is read first on
-every decode; the current format is **version 1**, frozen for the 0.x
-releases. One day a release will introduce version 2, and how a repository
-crosses that boundary was settled deliberately (ADR-0048). There are two
-strategies, and the default is the non-destructive one.
+every decode. The current format is **version 2**, which acetone 0.8.0
+introduced. Releases up to 0.7.0 wrote version 1. There are two ways across
+that boundary (ADR-0048), and the default changes no commit you have.
 
 ### The default: read old, write new
 
@@ -264,9 +263,22 @@ defect awaiting cleanup. This matters most for a graph sharing its
 repository with code and collaborators: adopting a new acetone build never
 rewrites hashes anyone has fetched, so there is nothing to force-push.
 
-The one hard edge: a repository written by a *newer* build than yours (a
-version your build has no decoder for) is rejected with a clear error rather
-than misread. The fix is to upgrade acetone, never the repository.
+So nothing needs doing when you upgrade: the next commit is in version 2, and
+those before it keep their hashes. `diff`, `merge`, time travel and the rest work
+across the two, with the same results as if all were in one.
+
+The one hard edge is the other way round. A repository written by a *newer* build
+than yours is refused, not misread:
+
+```text
+unsupported format version 2 (this build reads 1)
+```
+
+That is 0.7.0 on a commit that 0.8.0 wrote. **Upgrade everyone who shares a graph
+before anyone commits or writes to it with 0.8.0.** From version 2, a newer
+acetone may also add to a schema definition something that an older one does not
+know. It says so by name: `the label definition has a field that this acetone does
+not know`. The fix for each is to upgrade acetone, never the repository.
 
 ### The opt-in: rewriting history
 
@@ -277,7 +289,7 @@ commit graph — preserving each commit's message, author and committer
 for every commit**. Sharing the result means a force-push. It exists for the
 standalone repository that *is* the graph — no code co-tenant, no fetched
 clones to diverge — and wants a single-format history, or wants to retune
-storage. It refuses a dirty or mid-merge workspace, and it refuses while
+storage. A plain `acetone migrate` brings every commit to version 2. It refuses a dirty or mid-merge workspace, and it refuses while
 [another worktree](history-branch-merge.md#several-worktrees) has a workspace,
 which it could not move to the new history. The refusal names the worktree and
 the ref that holds the workspace. Commit or discard the changes there, then
@@ -317,16 +329,18 @@ created tag "attested-2026-07" at 38c6730b2a1f09e6f2f8f35c2ea52a0e6f1d9c44
 ```
 
 The transform it applies today is **re-chunking**: rebuilding every map under
-new chunk-size parameters (a future format-version bump plugs into the same
-engine). Run with no flags it re-chunks under the repository's *current*
-parameters — and here the history-independence invariant makes a quietly
-spectacular guarantee: rebuilding every tree from scratch reproduces
-byte-identical roots, so every commit hash comes out **unchanged**. (The
+new chunk-size parameters. Each commit it writes is in the current storage
+format, so **a commit made by acetone 0.7.0 or earlier gets a new hash, and so
+does every commit after it**, whatever the flags. Run with no flags it re-chunks
+under the repository's *current* parameters — and here the history-independence
+invariant makes a quietly spectacular guarantee: rebuilding every tree from
+scratch reproduces byte-identical roots, so in a history that is all in format 2
+every commit hash comes out **unchanged**. (The
 exceptions are what the repair is for, and `fsck` reports each as an error: a map
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
 [a wrong index or reverse edge map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
 and a commit that does not anchor all its chunks.)
-A no-flag migrate is therefore a safe
+On such a history a no-flag migrate is therefore a safe
 repair pass:
 
 ```console
@@ -408,9 +422,8 @@ the same there, and to go back, set each branch and tag from its backup with
 
 ### Which do you need?
 
-Almost always: **neither, yet**. The registry is at format 1 like every
-current repository. When a format bump arrives, the default path asks
-nothing of you — old commits keep reading, new commits use the new format.
+Almost always the default, which asks nothing of you: commits in format 1 stay
+readable, and new ones are in format 2.
 Reach for `migrate` only when you positively want a rewritten history:
 retuned chunking, or a standalone repository you prefer format-uniform, and
 you accept new hashes as the price.

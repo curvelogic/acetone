@@ -66,6 +66,18 @@ fine.)
   `GitStore::commit_summary`, and `AnchorTree` with the `GitStore` methods that
   make one.
 
+- **Breaking: new commits have storage format 2** (acetone-5ji3.1, ADR-0132).
+  acetone 0.7.0 and earlier cannot read a commit or a workspace that 0.8.0 has
+  written: they stop with `unsupported format version 2`. Existing commits are
+  read as they are and keep their hashes, and nothing needs migrating. Format 2
+  has the contents of format 1, and lets later releases add to a schema
+  definition without a new format. **What to do:** upgrade everyone who shares a
+  graph, daemons and scripts too, before anyone commits to it with 0.8.0. A plain
+  `acetone migrate`, which used to change no hash in a sound repository, now
+  brings a history in format 1 to format 2, so its commits get new hashes: run it
+  only if you want that. Library: `FORMAT_VERSION` is 2, and
+  `ManifestDecodeError` and `SchemaError` gain `UnknownField`.
+
 - **Breaking: null is no value** (acetone-h7j3, ADR-0061, ADR-0112). `CREATE`,
   `MERGE`, import and the library's `put_node` and `put_edge` now leave out a
   property given as null, as `SET` did; they used to store the null. `REQUIRE`
@@ -691,6 +703,23 @@ fine.)
   query already reads them under the new key; delete the node, commit the
   merge, then create it again under the new key. Format impact: none. Library: `GraphViolation` gains a `StaleKey`
   variant, which breaks an exhaustive match.
+
+- **Breaking: a merge no longer leaves a relationship of an undeclared type**
+  (acetone-3r0z.7, ADR-0131). One branch could rename a relationship type while
+  another added a relationship of the old one. The merge was clean, and no pattern
+  could then name that relationship's type. It is now a conflict: a new
+  `rel-undeclared-type` kind in `CALL acetone.conflicts()` (the type in `label`),
+  the report and the daemon's `merge` reply. **What to do:** run `acetone
+  declare-rel-type` with the old name, commit the merge, then rename the type
+  again; or delete the relationship, with `MATCH ()-[r]->() WHERE type(r) = 'OLD'
+  DELETE r`. Format impact: none. Library: `GraphViolation` gains an `UndeclaredType` variant, which breaks an exhaustive
+  match.
+
+- **A command that a message suggests can be pasted as it is** (acetone-3r0z.8).
+  `declare-label` and `declare-rel-type` came with the name in double quotes,
+  inside which a shell expands `$` and backticks, so an unusual name could reach
+  acetone as another. The name is now quoted for the shell, and only when it must
+  be.
 
 - **Breaking: a query can no longer read or change what it has deleted**
   (acetone-2w0). `MATCH (n:P {id: 9}) DETACH DELETE n SET n.v = 5 RETURN n.v`

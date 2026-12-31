@@ -471,6 +471,31 @@ proptest! {
     }
 }
 
+proptest! {
+    /// Whatever bytes a schema entry decodes from are the ones it encodes to:
+    /// a definition has one stored form (Invariants #1 and #2). The faults are
+    /// a changed field count, and bytes changed or added, among them the short
+    /// texts that a field name could be.
+    #[test]
+    fn a_schema_entry_has_one_stored_form(
+        entry in schema_entry(),
+        more_fields in 0u8..8,
+        edits in proptest::collection::vec((any::<proptest::sample::Index>(), any::<u8>()), 0..2),
+        tail in proptest::collection::vec(prop_oneof![Just(0x60u8), any::<u8>()], 0..3),
+    ) {
+        let mut bytes = entry.encode_value();
+        bytes[0] += more_fields;
+        for (at, byte) in edits {
+            let at = at.index(bytes.len());
+            bytes[at] = byte;
+        }
+        bytes.extend(tail);
+        if let Ok(back) = SchemaEntry::decode(&entry.map_key(), &bytes) {
+            prop_assert_eq!(back.encode_value(), bytes);
+        }
+    }
+}
+
 /// The version gate: a manifest from a future format is rejected by
 /// version, before any body parsing.
 #[test]

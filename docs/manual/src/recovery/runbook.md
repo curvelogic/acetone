@@ -366,7 +366,10 @@ fsck: clean
 
 `migrate` gives new hashes to the commits that held such a tree and to
 every commit after them, so treat it like any other history rewrite if you
-have pushed the branch. The rest of history keeps its hashes.
+have pushed the branch. So it does to commits that acetone 0.7.0 or earlier
+made, which it brings to
+[storage format 2](../working/maintenance-and-migration.md#format-versions-and-acetone-migrate).
+The rest of history keeps its hashes.
 
 ## A record that does not decode
 
@@ -432,7 +435,8 @@ $ acetone commit -m "Rebuild the derived maps"
 
 `fsck` still reports any commit that holds the wrong map. To repair those,
 rebuild history from a clean workspace. This gives new hashes to those
-commits and every commit after them:
+commits, to any that acetone 0.7.0 or earlier made, and to every commit after
+them:
 
 ```console
 $ acetone migrate

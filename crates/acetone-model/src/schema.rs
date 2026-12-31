@@ -6,14 +6,21 @@
 //! [`KIND_LABEL`], [`KIND_RTYPE`], [`KIND_INDEX`] — so enumerating all
 //! labels (or types, or indexes) is a prefix scan. Values are canonical
 //! CBOR **text-keyed maps** (cold path — clarity over compactness,
-//! ADR-0008), with map keys in canonical order and a fixed field set per
-//! kind.
+//! ADR-0008), with map keys in canonical order and a set of fields per kind.
+//!
+//! From `format_version` 2 a kind may gain a field without another bump
+//! (ADR-0132). The writer leaves such a field out where it would hold its
+//! default, and the decoder refuses one stored with it, so a definition that
+//! does not use it has the same row in both versions, and equal definitions
+//! always have equal rows. A decoder that meets a field it does not know
+//! refuses the entry by that name ([`SchemaError::UnknownField`]): what it says
+//! may be a constraint, and dropping it on the next write would lose it.
 //!
 //! Constructors validate the spec §2 declaration rules (non-empty key
 //! tuples, surrogate shape, UNIQUE only on non-key properties) and
 //! normalise set-valued fields, so a definition in existence encodes
 //! deterministically. Decoders are strict: exactly the canonical bytes.
-//! Any change here is a `format_version` bump (spec §10).
+//! Any other change here is a `format_version` bump (spec §10).
 
 use crate::Value;
 use crate::cbor::{
@@ -97,6 +104,14 @@ pub enum SchemaError {
     /// Well-formed bytes whose shape is not a schema entry.
     #[error("unexpected schema entry shape: {0}")]
     Shape(&'static str),
+    /// A field that this build does not know: a newer acetone wrote it.
+    #[error("the {what} has a field that this acetone does not know, {field:?}; use a newer one")]
+    UnknownField {
+        /// The kind of entry.
+        what: &'static str,
+        /// The field's name.
+        field: String,
+    },
     /// Field order or set order not canonical.
     #[error("schema entry not canonical: {0}")]
     NotCanonical(&'static str),
@@ -620,17 +635,18 @@ impl SchemaEntry {
         let mut reader = Reader::new(value);
         let entry = match kind.as_str() {
             KIND_LABEL => {
-                expect_map(&mut reader, 5, "label definition")?;
-                expect_field(&mut reader, "key")?;
+                let mut fields = Fields::open(&mut reader, &LABEL_FIELDS, "label definition")?;
+                fields.next(&mut reader, "key")?;
                 let key_tuple = read_name_array(&mut reader, false)?;
-                expect_field(&mut reader, "types")?;
+                fields.next(&mut reader, "types")?;
                 let types = read_types(&mut reader)?;
-                expect_field(&mut reader, "exists")?;
+                fields.next(&mut reader, "exists")?;
                 let exists = read_name_array(&mut reader, true)?;
-                expect_field(&mut reader, "unique")?;
+                fields.next(&mut reader, "unique")?;
                 let unique = read_name_array(&mut reader, true)?;
-                expect_field(&mut reader, "surrogate")?;
+                fields.next(&mut reader, "surrogate")?;
                 let surrogate = read_bool(&mut reader)?;
+                fields.close(&mut reader)?;
                 let def = LabelDef::build(key_tuple, surrogate, types, exists, unique)?;
                 SchemaEntry::Label {
                     name: name.clone(),
@@ -638,13 +654,15 @@ impl SchemaEntry {
                 }
             }
             KIND_RTYPE => {
-                expect_map(&mut reader, 3, "relationship-type definition")?;
-                expect_field(&mut reader, "disc")?;
+                let mut fields =
+                    Fields::open(&mut reader, &RTYPE_FIELDS, "relationship-type definition")?;
+                fields.next(&mut reader, "disc")?;
                 let discriminator = read_optional_text(&mut reader)?;
-                expect_field(&mut reader, "types")?;
+                fields.next(&mut reader, "types")?;
                 let types = read_types(&mut reader)?;
-                expect_field(&mut reader, "exists")?;
+                fields.next(&mut reader, "exists")?;
                 let exists = read_name_array(&mut reader, true)?;
+                fields.close(&mut reader)?;
                 let def = RelTypeDef::new(discriminator, types, exists)?;
                 SchemaEntry::RelType {
                     name: name.clone(),
@@ -652,10 +670,10 @@ impl SchemaEntry {
                 }
             }
             KIND_INDEX => {
-                expect_map(&mut reader, 2, "index declaration")?;
-                expect_field(&mut reader, "label")?;
+                let mut fields = Fields::open(&mut reader, &INDEX_FIELDS, "index declaration")?;
+                fields.next(&mut reader, "label")?;
                 let label = reader.read_text()?;
-                expect_field(&mut reader, "properties")?;
+                fields.next(&mut reader, "properties")?;
                 let count = reader.read_head(MAJOR_ARRAY)?;
                 let count =
                     usize::try_from(count).map_err(|_| SchemaError::EmptyName("index property"))?;
@@ -667,6 +685,7 @@ impl SchemaEntry {
                 for _ in 0..count {
                     properties.push(reader.read_text()?);
                 }
+                fields.close(&mut reader)?;
                 let def = IndexDef::new(label, properties)?;
                 SchemaEntry::Index {
                     name: name.clone(),
@@ -699,20 +718,63 @@ fn write_types(out: &mut Vec<u8>, types: &BTreeMap<String, PropertyType>) {
     }
 }
 
-fn expect_map(reader: &mut Reader, fields: u64, what: &'static str) -> Result<(), SchemaError> {
-    let count = reader.read_head(MAJOR_MAP)?;
-    if count != fields {
-        return Err(SchemaError::Shape(what));
-    }
-    Ok(())
+/// The fields of each kind of entry, in canonical order.
+const LABEL_FIELDS: [&str; 5] = ["key", "types", "exists", "unique", "surrogate"];
+const RTYPE_FIELDS: [&str; 3] = ["disc", "types", "exists"];
+const INDEX_FIELDS: [&str; 2] = ["label", "properties"];
+
+/// The field names of one entry as they are read, held against those this build
+/// knows.
+struct Fields {
+    known: &'static [&'static str],
+    what: &'static str,
+    left: u64,
 }
 
-fn expect_field(reader: &mut Reader, name: &'static str) -> Result<(), SchemaError> {
-    let got = reader.read_text()?;
-    if got != name {
-        return Err(SchemaError::NotCanonical("unexpected field name or order"));
+impl Fields {
+    fn open(
+        reader: &mut Reader,
+        known: &'static [&'static str],
+        what: &'static str,
+    ) -> Result<Self, SchemaError> {
+        let left = reader.read_head(MAJOR_MAP)?;
+        if left < known.len() as u64 {
+            return Err(SchemaError::Shape(what));
+        }
+        Ok(Fields { known, what, left })
     }
-    Ok(())
+
+    /// Read the name of the next field, which must be `name`.
+    fn next(&mut self, reader: &mut Reader, name: &'static str) -> Result<(), SchemaError> {
+        let got = reader.read_text()?;
+        if got == name {
+            self.left -= 1;
+            Ok(())
+        } else if self.known.contains(&got.as_str()) {
+            Err(SchemaError::NotCanonical("unexpected field name or order"))
+        } else {
+            Err(SchemaError::UnknownField {
+                what: self.what,
+                field: got,
+            })
+        }
+    }
+
+    /// Check that no field is left. One that is comes after every field this
+    /// build knows, whatever its name, so it is not one of them in its place.
+    fn close(self, reader: &mut Reader) -> Result<(), SchemaError> {
+        if self.left == 0 {
+            return Ok(());
+        }
+        let field = reader.read_text()?;
+        if self.known.contains(&field.as_str()) {
+            return Err(SchemaError::NotCanonical("unexpected field name or order"));
+        }
+        Err(SchemaError::UnknownField {
+            what: self.what,
+            field,
+        })
+    }
 }
 
 fn read_bool(reader: &mut Reader) -> Result<bool, SchemaError> {
@@ -847,15 +909,15 @@ mod tests {
 
     #[test]
     fn label_field_order_is_canonical() {
-        let fields = ["key", "types", "exists", "unique", "surrogate"];
+        let fields = LABEL_FIELDS;
         let mut sorted = fields;
         sorted.sort_by(|a, b| canonical_str_cmp(a, b));
         assert_eq!(fields, sorted, "encoder writes fields in canonical order");
-        let rel_fields = ["disc", "types", "exists"];
+        let rel_fields = RTYPE_FIELDS;
         let mut rel_sorted = rel_fields;
         rel_sorted.sort_by(|a, b| canonical_str_cmp(a, b));
         assert_eq!(rel_fields, rel_sorted);
-        let idx_fields = ["label", "property"];
+        let idx_fields = INDEX_FIELDS;
         let mut idx_sorted = idx_fields;
         idx_sorted.sort_by(|a, b| canonical_str_cmp(a, b));
         assert_eq!(idx_fields, idx_sorted);
@@ -949,6 +1011,71 @@ mod tests {
             SchemaEntry::decode(&entry.map_key(), &value),
             Err(SchemaError::Cbor(ValueDecodeError::TrailingBytes))
         ));
+    }
+
+    /// A field that a later acetone adds is named wherever it falls in the
+    /// order, on each kind of entry.
+    #[test]
+    fn a_field_from_a_later_acetone_is_refused_by_name() {
+        let rel_type = SchemaEntry::RelType {
+            name: "DEPENDS_ON".into(),
+            def: RelTypeDef::new(Some("port".into()), BTreeMap::new(), []).expect("valid"),
+        };
+        let index = SchemaEntry::Index {
+            name: "host_os".into(),
+            def: IndexDef::new("Host", vec!["os".into()]).expect("valid"),
+        };
+        for entry in [label_entry(), rel_type, index] {
+            let good = entry.encode_value();
+            let known: &[&str] = match &entry {
+                SchemaEntry::Label { .. } => &LABEL_FIELDS,
+                SchemaEntry::RelType { .. } => &RTYPE_FIELDS,
+                SchemaEntry::Index { .. } => &INDEX_FIELDS,
+            };
+            let splice = |at: usize, name: &str| {
+                let mut value = good.clone();
+                value[0] += 1;
+                let mut field = Vec::new();
+                write_text(&mut field, name);
+                field.push(SIMPLE_TRUE);
+                value.splice(at..at, field);
+                SchemaEntry::decode(&entry.map_key(), &value).unwrap_err()
+            };
+            for (i, name) in known.iter().enumerate() {
+                let mut next = Vec::new();
+                write_text(&mut next, name);
+                let mut windows = good.windows(next.len());
+                let at = windows.position(|w| w == next).expect("the field");
+                let error = splice(at, "new");
+                assert!(
+                    matches!(&error, SchemaError::UnknownField { field, .. } if field == "new"),
+                    "{name}: {error}"
+                );
+                // A field it knows, where another belongs.
+                let other = known[(i + 1) % known.len()];
+                assert!(matches!(splice(at, other), SchemaError::NotCanonical(_)));
+            }
+            let error = splice(good.len(), "inheritance").to_string();
+            assert!(
+                error.ends_with(
+                    "has a field that this acetone does not know, \"inheritance\"; use a newer one"
+                ),
+                "{error}"
+            );
+            // Any other name at the end, the empty one too, and with no value.
+            for (name, count) in [("", 1), ("", 7), ("key", 1), ("label", 1), ("disc", 1)] {
+                let mut value = good.clone();
+                value[0] += count;
+                write_text(&mut value, name);
+                assert!(SchemaEntry::decode(&entry.map_key(), &value).is_err());
+            }
+            // One field short, and one more promised than there is.
+            for count in [good[0] - 1, good[0] + 1] {
+                let mut value = good.clone();
+                value[0] = count;
+                assert!(SchemaEntry::decode(&entry.map_key(), &value).is_err());
+            }
+        }
     }
 
     /// Every variant, so a new one cannot be added without appearing here.
