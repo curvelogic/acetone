@@ -11,7 +11,7 @@
 //! something the seek guard may rely on, and the reachability corollary: the
 //! whole path exercised through the binary, not the library.
 
-use crate::common::{acetone, init, shell, stderr, stdout};
+use crate::common::{acetone, conflicted_merge, init, ok, shell, stderr, stdout};
 
 /// A repository with `Host` declared, keyed on `hostname`.
 fn repo_with_host(dir: &tempfile::TempDir, types: &[&str]) -> std::path::PathBuf {
@@ -527,47 +527,21 @@ fn fsck_reports_a_declared_type_violation() {
     // and the node's branch has no type declared. Only the merge breaches.
     let dir = tempfile::tempdir().expect("tmp");
     let repo = repo_with_host(&dir, &[]);
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "retype"]).status.success());
-
-    // The retyping side: declare os:int over an empty graph.
-    assert!(acetone(&repo, &["checkout", "retype"]).status.success());
-    assert!(
-        acetone(
-            &repo,
-            &[
-                "declare-label",
-                "Host",
-                "--key",
-                "hostname",
-                "--type",
-                "os:int"
-            ],
-        )
-        .status
-        .success(),
-        "declaring os:int on the branch (no nodes here contradict it yet)"
-    );
-    assert!(acetone(&repo, &["commit", "-m", "retype"]).status.success());
-
-    // The data side: a string `os`, legal under the untyped base schema.
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-    assert!(
-        acetone(
-            &repo,
-            &["query", "CREATE (h:Host {hostname:'h1', os:'debian'})"]
-        )
-        .status
-        .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "data"]).status.success());
-
+    ok(&acetone(&repo, &["commit", "-m", "base"]));
+    let typed: &[&str] = &[
+        "declare-label",
+        "Host",
+        "--key",
+        "hostname",
+        "--type",
+        "os:int",
+    ];
+    let data: &[&str] = &["query", "CREATE (h:Host {hostname:'h1', os:'debian'})"];
     // The merge reports the breach as a conflict...
-    let merged = acetone(&repo, &["merge", "retype", "-m", "merge"]);
-    let merge_text = format!("{}{}", stdout(&merged), stderr(&merged));
+    let merged = conflicted_merge(&repo, &[], &[data], &[typed]);
     assert!(
-        merge_text.contains("declared int"),
-        "the merge must report the type breach, got:\n{merge_text}"
+        merged.contains("declared int"),
+        "the merge must report the type breach, got:\n{merged}"
     );
 
     // ...and fsck must not call the resulting workspace clean.

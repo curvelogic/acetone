@@ -76,7 +76,7 @@ workflow, not enforced by the store.
   new format or import surface: curation is preserved as a non-conflicting merge
   or surfaced as conflict-as-data, never silently lost — provided the mirror
   stays one-directional.
-- Evidence: `crates/acetone-graph/tests/import_curation_merge.rs` drives the flow
+- Evidence: `crates/acetone-graph/tests/suite/import_curation_merge.rs` drives the flow
   end-to-end — a human annotation preserved across a re-import, stability across
   six re-import cycles, and a same-property clash surfacing as a conflict that
   resolves and completes.
