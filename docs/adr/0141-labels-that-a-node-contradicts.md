@@ -72,7 +72,7 @@ does not find. Something must be known of all the nodes. Format 2 may gain field
 - An acetone that does not know the field refuses a graph that has it, by name.
 - A lookup can still miss a node of an earlier version whose record gives its key
   property another value than the key it is stored under (ADR-0094). That breaks
-  no type, and is left to `acetone-ujss.13`. `fsck` lists such nodes.
+  no type, and is left to `acetone-ujss.14`. `fsck` lists such nodes.
 - `reindex` of a sound version-1 graph still writes nothing, so it does not make
   lookups fast.
 - While a merge is unfinished no declared type is relied on, as before (ADR-0066).
