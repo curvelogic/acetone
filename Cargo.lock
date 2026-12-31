@@ -123,6 +123,8 @@ name = "acetone-tck"
 version = "0.7.0"
 dependencies = [
  "acetone-cypher",
+ "acetone-graph",
+ "acetone-model",
  "gherkin",
  "serde",
  "serde_json",

@@ -102,7 +102,13 @@ pub trait GraphSource {
     }
 
     /// Relationships incident to `node` in `direction`, filtered to
-    /// `types` when non-empty. Each result is (relationship, neighbour).
+    /// `types` when non-empty. Each result is (relationship, neighbour), and a
+    /// loop comes once, whatever the direction.
+    ///
+    /// A source gives them in the same order each time, but the order is its
+    /// own: a stored graph lists incoming relationships by type and then by
+    /// where they start, and a loaded one the other way round. So a query
+    /// that needs an order has to ask for it with `ORDER BY`.
     fn expand(
         &self,
         node: &EntityId,
