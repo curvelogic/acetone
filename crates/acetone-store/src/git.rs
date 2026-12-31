@@ -178,6 +178,9 @@ pub struct GitStore {
     /// The handle that reads objects too large for `repo`, once there is one;
     /// see [`GitStore::large_objects`].
     large: std::cell::OnceCell<gix::Repository>,
+    /// See [`GitStore::chunks_read`] and [`GitStore::chunks_written`].
+    chunks_read: std::cell::Cell<u64>,
+    chunks_written: std::cell::Cell<u64>,
 }
 
 impl std::fmt::Debug for GitStore {
@@ -292,6 +295,8 @@ impl GitStore {
             packs: Default::default(),
             settled: Default::default(),
             large: Default::default(),
+            chunks_read: Default::default(),
+            chunks_written: Default::default(),
         })
     }
 
@@ -313,6 +318,8 @@ impl GitStore {
             packs: Default::default(),
             settled: Default::default(),
             large: Default::default(),
+            chunks_read: Default::default(),
+            chunks_written: Default::default(),
         }
     }
 
@@ -325,6 +332,23 @@ impl GitStore {
     pub fn remembering_reads(mut self, bytes: usize) -> Self {
         self.read_cache = Some(RefCell::new(ReadCache::new(bytes)));
         self
+    }
+
+    /// How many chunks this handle has fetched from the repository. A chunk it
+    /// still remembered is not counted (see [`GitStore::remembering_reads`]),
+    /// and nor are commits and trees. A manifest read through
+    /// [`ChunkStore::get`] is.
+    ///
+    /// With [`GitStore::chunks_written`], a measure of an operation's cost that
+    /// is the same on every machine.
+    pub fn chunks_read(&self) -> u64 {
+        self.chunks_read.get()
+    }
+
+    /// How many chunks this handle has been given to store, one that the
+    /// repository already had included.
+    pub fn chunks_written(&self) -> u64 {
+        self.chunks_written.get()
     }
 
     /// Open the git repository that **encloses** `path`, discovering it by
@@ -2200,6 +2224,7 @@ impl GitStore {
 
 impl ChunkStore for GitStore {
     fn put(&self, data: &[u8]) -> Result<Hash, StoreError> {
+        self.chunks_written.set(self.chunks_written.get() + 1);
         self.write_blob_capped(data, "writing chunk")
     }
 
@@ -2212,6 +2237,7 @@ impl ChunkStore for GitStore {
         let Some(data) = self.read_blob(hash)? else {
             return Ok(None);
         };
+        self.chunks_read.set(self.chunks_read.get() + 1);
         // A buffer that gix resolved a delta in has room for the base and the
         // deltas too, and `Bytes` would keep all of it.
         let data = Bytes::from(data.into_boxed_slice());

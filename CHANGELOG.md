@@ -48,6 +48,10 @@ fine.)
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
   `SET (n).name = 'x'`.
 
+- **A store counts its chunks** (acetone-1qw, ADR-0134). Library:
+  `GitStore::chunks_read` and `GitStore::chunks_written` give how many a handle
+  has fetched and stored, a measure of cost that is the same on every machine.
+
 ### Changed
 
 - **Saving or committing one change no longer slows down as the graph grows**

@@ -6,6 +6,10 @@ version = 4
 name = "acetone-bench"
 version = "0.7.0"
 dependencies = [
+ "acetone-cypher",
+ "acetone-graph",
+ "acetone-lab",
+ "acetone-model",
  "acetone-prolly",
  "acetone-store",
  "tempfile",

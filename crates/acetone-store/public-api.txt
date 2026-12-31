@@ -559,6 +559,8 @@ pub struct acetone_store::GitStore
 impl acetone_store::GitStore
 pub fn acetone_store::GitStore::any_worktree_has_ref(&self, &[&str]) -> core::result::Result<bool, acetone_store::StoreError>
 pub fn acetone_store::GitStore::change_anchor_tree(&self, acetone_store::AnchorTree, &[acetone_store::Hash], &[acetone_store::Hash]) -> core::result::Result<core::option::Option<acetone_store::AnchorTree>, acetone_store::StoreError>
+pub fn acetone_store::GitStore::chunks_read(&self) -> u64
+pub fn acetone_store::GitStore::chunks_written(&self) -> u64
 pub fn acetone_store::GitStore::commit_anchors(&self, &acetone_store::Hash, &mut acetone_store::AnchorCache) -> core::result::Result<core::option::Option<acetone_store::AnchorSet>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::commit_manifest_id(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::commit_summary(&self, &acetone_store::Hash) -> core::result::Result<core::option::Option<alloc::string::String>, acetone_store::StoreError>
