@@ -155,7 +155,7 @@ fn a_discriminated_type_keeps_its_own_conflict() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(acetone_testkit::cases(24))]
 
     /// Exactly the relationships that the other branch added under the old name
     /// are reported, in key order, each once. Those of the base were moved, and
