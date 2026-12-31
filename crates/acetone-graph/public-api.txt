@@ -660,6 +660,7 @@ pub acetone_graph::error::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::error::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::error::GraphError::TagExists
 pub acetone_graph::error::GraphError::TagExists::name: alloc::string::String
+pub acetone_graph::error::GraphError::TooLarge(alloc::boxed::Box<acetone_graph::TooLarge>)
 pub acetone_graph::error::GraphError::Unindexable
 pub acetone_graph::error::GraphError::Unindexable::node: alloc::string::String
 pub acetone_graph::error::GraphError::Unindexable::properties: alloc::vec::Vec<alloc::string::String>
@@ -674,6 +675,8 @@ pub acetone_graph::error::GraphError::WorkspaceConflict
 pub acetone_graph::error::GraphError::WorkspaceConflict::name: alloc::string::String
 pub acetone_graph::error::GraphError::WorktreeAnchorUnnameable
 pub acetone_graph::error::GraphError::WorktreeAnchorUnnameable::id: alloc::string::String
+impl core::convert::From<acetone_graph::TooLarge> for acetone_graph::error::GraphError
+pub fn acetone_graph::error::GraphError::from(acetone_graph::TooLarge) -> Self
 impl core::convert::From<acetone_graph::import::ImportError> for acetone_graph::error::GraphError
 pub fn acetone_graph::error::GraphError::from(acetone_graph::import::ImportError) -> Self
 impl core::convert::From<acetone_graph::projection::ProjectionError> for acetone_graph::error::GraphError
@@ -3028,6 +3031,7 @@ pub acetone_graph::GraphError::Schema(acetone_model::schema::SchemaError)
 pub acetone_graph::GraphError::Store(acetone_store::error::StoreError)
 pub acetone_graph::GraphError::TagExists
 pub acetone_graph::GraphError::TagExists::name: alloc::string::String
+pub acetone_graph::GraphError::TooLarge(alloc::boxed::Box<acetone_graph::TooLarge>)
 pub acetone_graph::GraphError::Unindexable
 pub acetone_graph::GraphError::Unindexable::node: alloc::string::String
 pub acetone_graph::GraphError::Unindexable::properties: alloc::vec::Vec<alloc::string::String>
@@ -3042,6 +3046,8 @@ pub acetone_graph::GraphError::WorkspaceConflict
 pub acetone_graph::GraphError::WorkspaceConflict::name: alloc::string::String
 pub acetone_graph::GraphError::WorktreeAnchorUnnameable
 pub acetone_graph::GraphError::WorktreeAnchorUnnameable::id: alloc::string::String
+impl core::convert::From<acetone_graph::TooLarge> for acetone_graph::error::GraphError
+pub fn acetone_graph::error::GraphError::from(acetone_graph::TooLarge) -> Self
 impl core::convert::From<acetone_graph::import::ImportError> for acetone_graph::error::GraphError
 pub fn acetone_graph::error::GraphError::from(acetone_graph::import::ImportError) -> Self
 impl core::convert::From<acetone_graph::projection::ProjectionError> for acetone_graph::error::GraphError
@@ -3238,6 +3244,54 @@ impl<T> core::convert::From<T> for acetone_graph::import::ImportRecord
 pub fn acetone_graph::import::ImportRecord::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::import::ImportRecord
 pub type acetone_graph::import::ImportRecord::Output = T
+#[non_exhaustive] pub enum acetone_graph::LargeEntry
+pub acetone_graph::LargeEntry::Declaration(alloc::string::String)
+pub acetone_graph::LargeEntry::DeclaredName(alloc::string::String)
+pub acetone_graph::LargeEntry::IndexEntry
+pub acetone_graph::LargeEntry::IndexEntry::index: alloc::string::String
+pub acetone_graph::LargeEntry::IndexEntry::node: acetone_model::graph_keys::NodeKey
+pub acetone_graph::LargeEntry::Node(acetone_model::graph_keys::NodeKey)
+pub acetone_graph::LargeEntry::NodeKey(acetone_model::graph_keys::NodeKey)
+pub acetone_graph::LargeEntry::Relationship(acetone_model::graph_keys::EdgeKey)
+pub acetone_graph::LargeEntry::RelationshipKey(acetone_model::graph_keys::EdgeKey)
+impl core::clone::Clone for acetone_graph::LargeEntry
+pub fn acetone_graph::LargeEntry::clone(&self) -> acetone_graph::LargeEntry
+impl core::cmp::PartialEq for acetone_graph::LargeEntry
+pub fn acetone_graph::LargeEntry::eq(&self, &acetone_graph::LargeEntry) -> bool
+impl core::fmt::Debug for acetone_graph::LargeEntry
+pub fn acetone_graph::LargeEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::LargeEntry
+impl core::marker::Freeze for acetone_graph::LargeEntry
+impl core::marker::Send for acetone_graph::LargeEntry
+impl core::marker::Sync for acetone_graph::LargeEntry
+impl core::marker::Unpin for acetone_graph::LargeEntry
+impl core::marker::UnsafeUnpin for acetone_graph::LargeEntry
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::LargeEntry
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::LargeEntry
+impl<T, U> core::convert::Into<U> for acetone_graph::LargeEntry where U: core::convert::From<T>
+pub fn acetone_graph::LargeEntry::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::LargeEntry where U: core::convert::Into<T>
+pub type acetone_graph::LargeEntry::Error = core::convert::Infallible
+pub fn acetone_graph::LargeEntry::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::LargeEntry where U: core::convert::TryFrom<T>
+pub type acetone_graph::LargeEntry::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::LargeEntry::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::LargeEntry where T: core::clone::Clone
+pub type acetone_graph::LargeEntry::Owned = T
+pub fn acetone_graph::LargeEntry::clone_into(&self, &mut T)
+pub fn acetone_graph::LargeEntry::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::LargeEntry where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::LargeEntry::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::LargeEntry where T: ?core::marker::Sized
+pub fn acetone_graph::LargeEntry::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::LargeEntry where T: ?core::marker::Sized
+pub fn acetone_graph::LargeEntry::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::LargeEntry where T: core::clone::Clone
+pub unsafe fn acetone_graph::LargeEntry::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::LargeEntry
+pub fn acetone_graph::LargeEntry::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::LargeEntry
+pub type acetone_graph::LargeEntry::Output = T
 pub enum acetone_graph::MapId
 pub acetone_graph::MapId::Conflicts
 pub acetone_graph::MapId::EdgesFwd
@@ -4103,6 +4157,55 @@ impl<T> core::convert::From<T> for acetone_graph::repo::Snapshot<'s>
 pub fn acetone_graph::repo::Snapshot<'s>::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::repo::Snapshot<'s>
 pub type acetone_graph::repo::Snapshot<'s>::Output = T
+#[non_exhaustive] pub struct acetone_graph::TooLarge
+pub acetone_graph::TooLarge::entry: acetone_graph::LargeEntry
+pub acetone_graph::TooLarge::limit: usize
+pub acetone_graph::TooLarge::property: core::option::Option<alloc::string::String>
+pub acetone_graph::TooLarge::size: usize
+impl core::clone::Clone for acetone_graph::TooLarge
+pub fn acetone_graph::TooLarge::clone(&self) -> acetone_graph::TooLarge
+impl core::cmp::PartialEq for acetone_graph::TooLarge
+pub fn acetone_graph::TooLarge::eq(&self, &acetone_graph::TooLarge) -> bool
+impl core::convert::From<acetone_graph::TooLarge> for acetone_graph::error::GraphError
+pub fn acetone_graph::error::GraphError::from(acetone_graph::TooLarge) -> Self
+impl core::fmt::Debug for acetone_graph::TooLarge
+pub fn acetone_graph::TooLarge::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for acetone_graph::TooLarge
+pub fn acetone_graph::TooLarge::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::TooLarge
+impl core::marker::Freeze for acetone_graph::TooLarge
+impl core::marker::Send for acetone_graph::TooLarge
+impl core::marker::Sync for acetone_graph::TooLarge
+impl core::marker::Unpin for acetone_graph::TooLarge
+impl core::marker::UnsafeUnpin for acetone_graph::TooLarge
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::TooLarge
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::TooLarge
+impl<T, U> core::convert::Into<U> for acetone_graph::TooLarge where U: core::convert::From<T>
+pub fn acetone_graph::TooLarge::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::TooLarge where U: core::convert::Into<T>
+pub type acetone_graph::TooLarge::Error = core::convert::Infallible
+pub fn acetone_graph::TooLarge::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::TooLarge where U: core::convert::TryFrom<T>
+pub type acetone_graph::TooLarge::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::TooLarge::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::TooLarge where T: core::clone::Clone
+pub type acetone_graph::TooLarge::Owned = T
+pub fn acetone_graph::TooLarge::clone_into(&self, &mut T)
+pub fn acetone_graph::TooLarge::to_owned(&self) -> T
+impl<T> alloc::string::ToString for acetone_graph::TooLarge where T: core::fmt::Display + ?core::marker::Sized
+pub fn acetone_graph::TooLarge::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for acetone_graph::TooLarge where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::TooLarge::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::TooLarge where T: ?core::marker::Sized
+pub fn acetone_graph::TooLarge::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::TooLarge where T: ?core::marker::Sized
+pub fn acetone_graph::TooLarge::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::TooLarge where T: core::clone::Clone
+pub unsafe fn acetone_graph::TooLarge::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::TooLarge
+pub fn acetone_graph::TooLarge::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::TooLarge
+pub type acetone_graph::TooLarge::Output = T
 pub struct acetone_graph::Transaction<'r>
 impl<'r> acetone_graph::repo::Transaction<'r>
 pub fn acetone_graph::repo::Transaction<'r>::commit(self, &str, &[(alloc::string::String, alloc::string::String)], core::option::Option<acetone_store::store::Signature>) -> core::result::Result<acetone_store::hash::Hash, acetone_graph::error::GraphError>
