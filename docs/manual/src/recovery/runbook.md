@@ -102,6 +102,9 @@ It does not prove:
 - **that every worktree's uncommitted changes are sound.** Run in the main
   worktree, it checks those of the linked worktrees too. Run in a linked
   worktree, it does not check the main one's. So run it in the main worktree.
+- **that the workspace knows which commit it started from.** `fsck` does not check
+  that record. If it is lost, queries go on working, but `status` and every write
+  stop with `corrupt workspace base`.
 - **that the data is right.** A wrong value that was stored properly is a sound
   record. `acetone diff` and `acetone blame` are for that.
 - **that nothing is gone.** A branch that was deleted, or wound back to an older
