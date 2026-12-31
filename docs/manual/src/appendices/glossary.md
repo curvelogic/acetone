@@ -106,7 +106,9 @@ and merge.
 **primary label** — the label that, together with the key tuple, forms a
 node's identity: `(primary label, key tuple)` — a load-bearing invariant.
 `SET` can never modify key properties; use `acetone rekey`. A node may also
-carry secondary labels, which are ordinary record data.
+carry secondary labels, which are ordinary record data. It answers to the types
+and constraints of every label it bears, but only the primary label's key is its
+identity.
 
 **prolly tree** — a *probabilistic* B-tree: a search tree whose node
 boundaries are chosen by content-defined chunking, so the same contents

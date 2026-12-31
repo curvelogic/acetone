@@ -154,6 +154,7 @@ pub acetone_graph::constraints::ConstraintViolation::MissingDiscriminator
 pub acetone_graph::constraints::ConstraintViolation::MissingDiscriminator::edge: acetone_model::graph_keys::EdgeKey
 pub acetone_graph::constraints::ConstraintViolation::MissingDiscriminator::property: alloc::string::String
 pub acetone_graph::constraints::ConstraintViolation::MissingRequired
+pub acetone_graph::constraints::ConstraintViolation::MissingRequired::label: alloc::string::String
 pub acetone_graph::constraints::ConstraintViolation::MissingRequired::node: acetone_model::graph_keys::NodeKey
 pub acetone_graph::constraints::ConstraintViolation::MissingRequired::property: alloc::string::String
 pub acetone_graph::constraints::ConstraintViolation::RelWrongType
@@ -169,6 +170,7 @@ pub acetone_graph::constraints::ConstraintViolation::Unique::value: acetone_mode
 pub acetone_graph::constraints::ConstraintViolation::WrongType
 pub acetone_graph::constraints::ConstraintViolation::WrongType::actual: acetone_model::schema::PropertyType
 pub acetone_graph::constraints::ConstraintViolation::WrongType::declared: acetone_model::schema::PropertyType
+pub acetone_graph::constraints::ConstraintViolation::WrongType::label: alloc::string::String
 pub acetone_graph::constraints::ConstraintViolation::WrongType::node: acetone_model::graph_keys::NodeKey
 pub acetone_graph::constraints::ConstraintViolation::WrongType::property: alloc::string::String
 impl core::clone::Clone for acetone_graph::constraints::ConstraintViolation

@@ -280,7 +280,7 @@ relationship to a node that side deleted: `resolve` then names it.
 
 ### `acetone declare-label <LABEL> --key <KEY>... [--type <PROP>:<TYPE>]... [--require <PROP>]... [--unique <PROP>]...`
 
-Declare a primary label's key, property types and constraints. `--key` names
+Declare a label's key, property types and constraints. `--key` names
 a key property; repeat it, in order, for a composite key. Declaring the label
 is required before Cypher `CREATE`/`MERGE` can persist nodes of it (node
 identity is `(primary label, key tuple)` — Invariant #3).
@@ -296,7 +296,9 @@ repeated.
 Declared types and constraints are enforced at write time, by every command and
 by the library, for the nodes and relationships being written; a property that is
 absent or null satisfies any declared type (presence is `--require`'s
-concern). A declared type is also what lets an index seek serve an equality
+concern). They hold for every node that bears the label, as its primary label or
+a secondary one, though a secondary label's key asks nothing of a node
+(ADR-0130). A declared type is also what lets an index seek serve an equality
 pin on a string — without it the query declines to a scan, because a `bytes`
 or temporal value compares equal to its own text rendering and a raw probe
 would miss it (ADR-0066).
@@ -435,6 +437,8 @@ and the value.
   that has no `_id` a new one, and the summary says how many. `--labels <FIELD>`
   names the field with the list of a node's secondary labels, in a CSV the text
   of a JSON list. A node imported without it has none, even if it had some.
+  The types and constraints of every label of a node hold for it: a value is
+  converted to the type they declare, if those that declare one agree.
   Check the spelling: a CSV whose header lacks FIELD is refused, but JSON and
   NDJSON rows may leave it out, so there a wrong name imports no labels.
 - **Edge mode**: `--edge <RTYPE>` maps each row to a relationship; requires

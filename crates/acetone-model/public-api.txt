@@ -1075,6 +1075,7 @@ impl<T> typenum::type_operators::Same for acetone_model::schema::IndexDef
 pub type acetone_model::schema::IndexDef::Output = T
 pub struct acetone_model::schema::LabelDef
 impl acetone_model::schema::LabelDef
+pub fn acetone_model::schema::LabelDef::agreed_type<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a acetone_model::schema::LabelDef>, &str) -> core::option::Option<acetone_model::schema::PropertyType>
 pub fn acetone_model::schema::LabelDef::exists(&self) -> &[alloc::string::String]
 pub fn acetone_model::schema::LabelDef::is_surrogate(&self) -> bool
 pub fn acetone_model::schema::LabelDef::key(&self) -> &[alloc::string::String]

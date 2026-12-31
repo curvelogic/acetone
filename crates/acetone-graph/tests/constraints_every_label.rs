@@ -511,6 +511,47 @@ fn a_refusal_names_the_secondary_label() {
     assert!(put(&[]).contains(r#"is missing required property "n""#));
 }
 
+/// Two keys declared in one save: `Q`'s names a value that a node of `P`, read
+/// before it, holds as a property.
+#[test]
+fn a_named_key_is_compared_with_every_bearer() {
+    for indexed in [false, true] {
+        let (_dir, repo) = repo();
+        let (p, q) = (node("P", Value::Int(5)), node("Q", Value::Int(1)));
+        save(&repo, |tx| {
+            tx.put_schema(&label("N", "id", &[], &[], &["v"]))?;
+            if indexed {
+                tx.put_schema(&index("n_v", "N", "v"))?;
+            }
+            tx.put_node(&p, &record(&["N"], &[("v", Value::Int(1))]))?;
+            tx.put_node(&q, &record(&["N"], &[]))
+        })
+        .expect("neither key has a name yet");
+        let found = refused(save(&repo, |tx| {
+            tx.put_schema(&label("P", "u", &[], &[], &[]))?;
+            tx.put_schema(&label("Q", "v", &[], &[], &[]))
+        }));
+        let [ConstraintViolation::Unique { nodes, .. }] = &found[..] else {
+            panic!("indexed: {indexed}: {found:?}");
+        };
+        assert_eq!(nodes, &[p, q]);
+    }
+}
+
+/// A record may list the primary label among the others: it is still one label.
+#[test]
+fn a_primary_label_listed_twice_asks_once() {
+    let (_dir, repo) = repo();
+    save(&repo, |tx| {
+        tx.put_schema(&label("Host", "id", &[], &["n"], &[]))
+    })
+    .expect("schema");
+    let found = refused(save(&repo, |tx| {
+        tx.put_node(&node("Host", Value::Int(1)), &record(&["Host"], &[]))
+    }));
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
 /// An integer becomes a float where the labels agree on one, and stays where
 /// any of them wants an integer.
 #[test]

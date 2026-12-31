@@ -222,6 +222,19 @@ An `ON_HOST` edge *is* referentially guarded: delete the host and the merge
 and commit machinery will flag the dangling edge, exactly as in the
 [history chapter](history-branch-merge.md).
 
+A node can bear other labels besides its primary one, which `import --labels`
+stores. The constraints and [types](#property-types) of each of them hold for it
+too, and a refusal names the label:
+
+```text
+node "Host" ["db1"] is missing required property "owner", required by its label "Audited"
+```
+
+Only the *key* of a secondary label asks nothing of the node. `UNIQUE` compares
+all the nodes that bear the label, so on a large graph give the property an
+[index](#indexes): without one, each save that writes such a value reads through
+all the nodes.
+
 ## Property types
 
 `--require` says a property must be *there*; `--type` says what it must *be*.
