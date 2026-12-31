@@ -63,6 +63,7 @@ pub fn acetone_model::coerce::equal_number(&acetone_model::Value) -> core::optio
 pub fn acetone_model::coerce::parse_integer(&str) -> core::option::Option<core::result::Result<i64, acetone_model::coerce::CoercionError>>
 pub mod acetone_model::display
 pub fn acetone_model::display::format_declare_label(&str) -> alloc::string::String
+pub fn acetone_model::display::format_declare_label_as(&str, &acetone_model::schema::LabelDef, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::PropertyType>) -> alloc::string::String
 pub fn acetone_model::display::format_declare_rel_type(&str) -> alloc::string::String
 pub fn acetone_model::display::format_edge_key(&acetone_model::graph_keys::EdgeKey) -> alloc::string::String
 pub fn acetone_model::display::format_float(f64) -> alloc::string::String
@@ -1092,6 +1093,7 @@ pub fn acetone_model::schema::LabelDef::new(alloc::vec::Vec<alloc::string::Strin
 pub fn acetone_model::schema::LabelDef::surrogate(alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::PropertyType>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>) -> core::result::Result<Self, acetone_model::schema::SchemaError>
 pub fn acetone_model::schema::LabelDef::types(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::PropertyType>
 pub fn acetone_model::schema::LabelDef::unique(&self) -> &[alloc::string::String]
+pub fn acetone_model::schema::LabelDef::untyped_key(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
 impl core::clone::Clone for acetone_model::schema::LabelDef
 pub fn acetone_model::schema::LabelDef::clone(&self) -> acetone_model::schema::LabelDef
 impl core::cmp::Eq for acetone_model::schema::LabelDef

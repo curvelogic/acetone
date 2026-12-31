@@ -307,6 +307,20 @@ fn a_key_is_not_made_float_over_two_nodes_that_it_would_make_one() {
         let declared = declare(&repo, &label(&["a", "b"], &types, &[]));
         assert_eq!(declared.is_err(), one, "{b:?}: {declared:?}");
     }
+
+    // Two nodes that each have an integer are still named once.
+    let (_dir, repo) = temp_repo();
+    store_schema_as_0_7_0(&repo, &[label(&["a", "b"], &[], &[])]);
+    save(&repo, |tx| {
+        tx.put_node(&node(&[int(1), float(2.0)]), &record(&[]))?;
+        tx.put_node(&node(&[float(1.0), int(2)]), &record(&[]))
+    })
+    .expect("nodes");
+    let refused = declare(&repo, &label(&["a", "b"], &types, &[])).expect_err("two are one");
+    let GraphError::KeysBecomeEqual { nodes, total, .. } = refused else {
+        panic!("{refused}");
+    };
+    assert_eq!((nodes.len(), total), (1, 1), "{nodes:?}");
 }
 
 /// What merging and resolving write is what a branch already has.
@@ -355,6 +369,9 @@ fn a_merge_may_bring_two_equal_keys_together() {
             .contains("\"L\" [1] property \"k\" is declared float")
     };
     assert!(report.findings.iter().any(named), "{:?}", report.findings);
+    // The key was float already, so another change to the label is not refused.
+    let changed = label(&["k"], &[("k", PropertyType::Float)], &["w"]);
+    declare(&repo, &changed).expect("changed");
 }
 
 #[test]

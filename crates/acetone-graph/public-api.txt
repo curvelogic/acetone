@@ -581,6 +581,10 @@ pub acetone_graph::error::GraphError::KeyLengthMismatch
 pub acetone_graph::error::GraphError::KeyLengthMismatch::got: usize
 pub acetone_graph::error::GraphError::KeyLengthMismatch::key: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::error::GraphError::KeyLengthMismatch::label: alloc::string::String
+pub acetone_graph::error::GraphError::KeysBecomeEqual
+pub acetone_graph::error::GraphError::KeysBecomeEqual::label: alloc::string::String
+pub acetone_graph::error::GraphError::KeysBecomeEqual::nodes: alloc::vec::Vec<alloc::vec::Vec<acetone_model::graph_keys::NodeKey>>
+pub acetone_graph::error::GraphError::KeysBecomeEqual::total: usize
 pub acetone_graph::error::GraphError::LabelKeyChanged
 pub acetone_graph::error::GraphError::LabelKeyChanged::label: alloc::string::String
 pub acetone_graph::error::GraphError::LockIo
@@ -662,6 +666,9 @@ pub acetone_graph::error::GraphError::Unindexable::properties: alloc::vec::Vec<a
 pub acetone_graph::error::GraphError::Unindexable::source: acetone_model::graph_keys::GraphKeyError
 pub acetone_graph::error::GraphError::UnresolvedRefspec
 pub acetone_graph::error::GraphError::UnresolvedRefspec::refspec: alloc::string::String
+pub acetone_graph::error::GraphError::UntypedKey
+pub acetone_graph::error::GraphError::UntypedKey::columns: alloc::vec::Vec<acetone_graph::UntypedColumn>
+pub acetone_graph::error::GraphError::UntypedKey::label: alloc::string::String
 pub acetone_graph::error::GraphError::ValueEncode(acetone_model::values::ValueEncodeError)
 pub acetone_graph::error::GraphError::WorkspaceConflict
 pub acetone_graph::error::GraphError::WorkspaceConflict::name: alloc::string::String
@@ -736,6 +743,7 @@ pub acetone_graph::fsck::FindingKind::MapRoot
 pub acetone_graph::fsck::FindingKind::MissingChunk
 pub acetone_graph::fsck::FindingKind::PackFile
 pub acetone_graph::fsck::FindingKind::UndecodableRecord
+pub acetone_graph::fsck::FindingKind::UntypedKey
 pub acetone_graph::fsck::FindingKind::Unverified
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
 pub fn acetone_graph::fsck::FindingKind::clone(&self) -> acetone_graph::fsck::FindingKind
@@ -2641,6 +2649,7 @@ impl<T> typenum::type_operators::Same for acetone_graph::repo::Repository
 pub type acetone_graph::repo::Repository::Output = T
 pub struct acetone_graph::repo::Snapshot<'s>
 impl<'s> acetone_graph::repo::Snapshot<'s>
+pub fn acetone_graph::repo::Snapshot<'s>::check_key_types(&self, &str, &acetone_model::schema::LabelDef) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::diff(&self, &acetone_graph::repo::Snapshot<'_>) -> core::result::Result<acetone_graph::diff::GraphDiff, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::edge_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::edges(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
@@ -2813,6 +2822,7 @@ pub acetone_graph::FindingKind::MapRoot
 pub acetone_graph::FindingKind::MissingChunk
 pub acetone_graph::FindingKind::PackFile
 pub acetone_graph::FindingKind::UndecodableRecord
+pub acetone_graph::FindingKind::UntypedKey
 pub acetone_graph::FindingKind::Unverified
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
 pub fn acetone_graph::fsck::FindingKind::clone(&self) -> acetone_graph::fsck::FindingKind
@@ -2939,6 +2949,10 @@ pub acetone_graph::GraphError::KeyLengthMismatch
 pub acetone_graph::GraphError::KeyLengthMismatch::got: usize
 pub acetone_graph::GraphError::KeyLengthMismatch::key: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::GraphError::KeyLengthMismatch::label: alloc::string::String
+pub acetone_graph::GraphError::KeysBecomeEqual
+pub acetone_graph::GraphError::KeysBecomeEqual::label: alloc::string::String
+pub acetone_graph::GraphError::KeysBecomeEqual::nodes: alloc::vec::Vec<alloc::vec::Vec<acetone_model::graph_keys::NodeKey>>
+pub acetone_graph::GraphError::KeysBecomeEqual::total: usize
 pub acetone_graph::GraphError::LabelKeyChanged
 pub acetone_graph::GraphError::LabelKeyChanged::label: alloc::string::String
 pub acetone_graph::GraphError::LockIo
@@ -3020,6 +3034,9 @@ pub acetone_graph::GraphError::Unindexable::properties: alloc::vec::Vec<alloc::s
 pub acetone_graph::GraphError::Unindexable::source: acetone_model::graph_keys::GraphKeyError
 pub acetone_graph::GraphError::UnresolvedRefspec
 pub acetone_graph::GraphError::UnresolvedRefspec::refspec: alloc::string::String
+pub acetone_graph::GraphError::UntypedKey
+pub acetone_graph::GraphError::UntypedKey::columns: alloc::vec::Vec<acetone_graph::UntypedColumn>
+pub acetone_graph::GraphError::UntypedKey::label: alloc::string::String
 pub acetone_graph::GraphError::ValueEncode(acetone_model::values::ValueEncodeError)
 pub acetone_graph::GraphError::WorkspaceConflict
 pub acetone_graph::GraphError::WorkspaceConflict::name: alloc::string::String
@@ -4033,6 +4050,7 @@ impl<T> typenum::type_operators::Same for acetone_graph::repo::Repository
 pub type acetone_graph::repo::Repository::Output = T
 pub struct acetone_graph::Snapshot<'s>
 impl<'s> acetone_graph::repo::Snapshot<'s>
+pub fn acetone_graph::repo::Snapshot<'s>::check_key_types(&self, &str, &acetone_model::schema::LabelDef) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::diff(&self, &acetone_graph::repo::Snapshot<'_>) -> core::result::Result<acetone_graph::diff::GraphDiff, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::edge_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::edges(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::EdgeKey, acetone_model::records::EdgeRecord)>, acetone_graph::error::GraphError>
@@ -4128,6 +4146,53 @@ impl<T> core::convert::From<T> for acetone_graph::repo::Transaction<'r>
 pub fn acetone_graph::repo::Transaction<'r>::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::repo::Transaction<'r>
 pub type acetone_graph::repo::Transaction<'r>::Output = T
+#[non_exhaustive] pub struct acetone_graph::UntypedColumn
+pub acetone_graph::UntypedColumn::held: alloc::vec::Vec<acetone_model::schema::PropertyType>
+pub acetone_graph::UntypedColumn::property: alloc::string::String
+pub acetone_graph::UntypedColumn::suggested: core::option::Option<acetone_model::schema::PropertyType>
+impl core::clone::Clone for acetone_graph::UntypedColumn
+pub fn acetone_graph::UntypedColumn::clone(&self) -> acetone_graph::UntypedColumn
+impl core::cmp::Eq for acetone_graph::UntypedColumn
+impl core::cmp::PartialEq for acetone_graph::UntypedColumn
+pub fn acetone_graph::UntypedColumn::eq(&self, &acetone_graph::UntypedColumn) -> bool
+impl core::fmt::Debug for acetone_graph::UntypedColumn
+pub fn acetone_graph::UntypedColumn::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_graph::UntypedColumn
+impl core::marker::Freeze for acetone_graph::UntypedColumn
+impl core::marker::Send for acetone_graph::UntypedColumn
+impl core::marker::Sync for acetone_graph::UntypedColumn
+impl core::marker::Unpin for acetone_graph::UntypedColumn
+impl core::marker::UnsafeUnpin for acetone_graph::UntypedColumn
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_graph::UntypedColumn
+impl core::panic::unwind_safe::UnwindSafe for acetone_graph::UntypedColumn
+impl<Q, K> equivalent::Equivalent<K> for acetone_graph::UntypedColumn where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::UntypedColumn::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_graph::UntypedColumn where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_graph::UntypedColumn::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_graph::UntypedColumn where U: core::convert::From<T>
+pub fn acetone_graph::UntypedColumn::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_graph::UntypedColumn where U: core::convert::Into<T>
+pub type acetone_graph::UntypedColumn::Error = core::convert::Infallible
+pub fn acetone_graph::UntypedColumn::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_graph::UntypedColumn where U: core::convert::TryFrom<T>
+pub type acetone_graph::UntypedColumn::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_graph::UntypedColumn::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_graph::UntypedColumn where T: core::clone::Clone
+pub type acetone_graph::UntypedColumn::Owned = T
+pub fn acetone_graph::UntypedColumn::clone_into(&self, &mut T)
+pub fn acetone_graph::UntypedColumn::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_graph::UntypedColumn where T: 'static + ?core::marker::Sized
+pub fn acetone_graph::UntypedColumn::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_graph::UntypedColumn where T: ?core::marker::Sized
+pub fn acetone_graph::UntypedColumn::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_graph::UntypedColumn where T: ?core::marker::Sized
+pub fn acetone_graph::UntypedColumn::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_graph::UntypedColumn where T: core::clone::Clone
+pub unsafe fn acetone_graph::UntypedColumn::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_graph::UntypedColumn
+pub fn acetone_graph::UntypedColumn::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_graph::UntypedColumn
+pub type acetone_graph::UntypedColumn::Output = T
 pub struct acetone_graph::WriteLock
 impl acetone_graph::lock::WriteLock
 pub fn acetone_graph::lock::WriteLock::acquire(&std::path::Path) -> core::result::Result<acetone_graph::lock::WriteLock, acetone_graph::error::GraphError>
