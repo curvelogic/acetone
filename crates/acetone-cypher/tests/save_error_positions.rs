@@ -235,3 +235,14 @@ fn a_save_error_points_at_what_wrote_the_element() {
         assert!(error.render(&query).starts_with(&place), "{query}");
     }
 }
+
+/// The refusal is as short for very many nodes as for a few.
+#[test]
+fn a_value_that_many_nodes_share_is_refused_in_few_words() {
+    let (_dir, repo) = repo();
+    let query = "UNWIND range(1, 2000) AS i CREATE (:L {k: 10 + i, need: 1, w: 0})";
+    let error = Session::new(&repo).run(query).expect_err("one value");
+    let error = error.to_string();
+    assert!(error.contains("shared by 2000 nodes"), "{error}");
+    assert!(error.ends_with("… and 1980 more"), "{error}");
+}

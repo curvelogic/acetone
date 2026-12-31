@@ -410,20 +410,24 @@ fine.)
   and do it under the writer lock, so that two writers cannot slip a breach
   past each other. A save answers for what it writes and what it newly declares;
   a breach stored before stops no unrelated write. Refusals read alike
-  everywhere and name every node that shares a `UNIQUE` value:
+  everywhere, and name up to 20 of the nodes that share a `UNIQUE` value:
   `node "Host" ["db1"] property "cores" is declared int but holds a string
   value`. Declaring a label again no longer raises constraints it already had
   (`fsck` lists what breaches them). In Cypher, `UNIQUE` with an index no longer
   counts a node that bears the label only as a secondary one. **What to do:** a
   program that must store a breach, to build or mend a graph, calls the new
   `Transaction::save_unchecked`, which still enforces declared types and keys;
-  a script that reads these messages needs the new words. Library, breaking:
+  a script that reads these messages needs the new words; and a node that
+  breaches a constraint already must be mended before `rekey`, or in the next
+  write to it. Library, breaking:
   `GraphError::Constraints` replaces `PropertyTypeViolation` and
   `EdgePropertyTypeViolation`; `PersistError::Constraints` replaces
   `MissingRequired`, `UniqueViolation`, `WrongType` and `RelWrongType`;
   `ConstraintViolation` is `#[non_exhaustive]` and covers relationships;
   `constraints::check_label` and `check_upsert` are gone, as the save does their
-  work. New: `Transaction::set_deadline`. Format impact: none.
+  work. New:
+  `Transaction::set_deadline`, and `GraphError::DeadlinePassed` for a save that
+  runs past it. Format impact: none.
 
 - **`AT` no longer misses rows where a label's key has since changed**
   (ADR-0120). It looked up values of today's key property among the older

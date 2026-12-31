@@ -46,7 +46,8 @@ use acetone_store::ChunkStore;
 
 use crate::error::GraphError;
 
-/// How many violations a rendered report shows before summarising the rest.
+/// How many violations a rendered report shows before summarising the rest, and
+/// how many of the nodes that share one `UNIQUE` value.
 pub const REPORT_LIMIT: usize = 20;
 
 /// One breach of a declared schema constraint (spec §2).
@@ -104,13 +105,26 @@ pub enum ConstraintViolation {
     },
 }
 
+/// How many characters of one key or value a message shows.
+const TEXT_LIMIT: usize = 1_000;
+
+/// `text`, or its first [`TEXT_LIMIT`] characters. A key or a value can be of
+/// any length, and a message must fit in one of the daemon's replies.
+fn cut(mut text: String) -> String {
+    if let Some((end, _)) = text.char_indices().nth(TEXT_LIMIT) {
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
 impl fmt::Display for ConstraintViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ConstraintViolation::MissingRequired { node, property } => write!(
                 f,
                 "node {} is missing required property {}",
-                format_node_key(node),
+                cut(format_node_key(node)),
                 format_label(property)
             ),
             ConstraintViolation::WrongType {
@@ -121,7 +135,7 @@ impl fmt::Display for ConstraintViolation {
             } => write!(
                 f,
                 "node {} property {} is declared {} but holds a {} value",
-                format_node_key(node),
+                cut(format_node_key(node)),
                 format_label(property),
                 declared.as_str(),
                 actual.as_str()
@@ -134,7 +148,7 @@ impl fmt::Display for ConstraintViolation {
             } => write!(
                 f,
                 "relationship {} property {} is declared {} but holds a {} value",
-                format_edge_key(edge),
+                cut(format_edge_key(edge)),
                 format_label(property),
                 declared.as_str(),
                 actual.as_str()
@@ -142,7 +156,7 @@ impl fmt::Display for ConstraintViolation {
             ConstraintViolation::MissingDiscriminator { edge, property } => write!(
                 f,
                 "relationship {} has no value for {}, the discriminator its type declares",
-                format_edge_key(edge),
+                cut(format_edge_key(edge)),
                 format_label(property)
             ),
             ConstraintViolation::Unique {
@@ -151,16 +165,21 @@ impl fmt::Display for ConstraintViolation {
                 value,
                 nodes,
             } => {
-                let keys: Vec<String> = nodes.iter().map(format_node_key).collect();
+                let shown = nodes.iter().take(REPORT_LIMIT);
+                let keys: Vec<String> = shown.map(|n| cut(format_node_key(n))).collect();
                 write!(
                     f,
                     "UNIQUE {}.{} value {} shared by {} nodes: {}",
                     format_label(label),
                     format_label(property),
-                    format_value(value),
+                    cut(format_value(value)),
                     nodes.len(),
                     keys.join(", ")
-                )
+                )?;
+                if nodes.len() > REPORT_LIMIT {
+                    write!(f, " and {} more", nodes.len() - REPORT_LIMIT)?;
+                }
+                Ok(())
             }
         }
     }
@@ -948,6 +967,37 @@ mod tests {
         );
         assert!(rendered.contains("… and 5 more"), "{rendered}");
         assert_eq!(rendered.matches("missing required").count(), REPORT_LIMIT);
+    }
+
+    #[test]
+    fn one_violation_is_bounded_however_many_nodes_and_however_long_its_text() {
+        let node = |i: usize| {
+            let key = Value::String(format!("{i}{}", "é".repeat(5_000)));
+            NodeKey::new("Host", vec![key]).expect("key")
+        };
+        let unique = |n: usize| ConstraintViolation::Unique {
+            label: "Host".into(),
+            property: "ip".into(),
+            value: Value::String("é".repeat(5_000)),
+            nodes: (0..n).map(node).collect(),
+        };
+        let some = unique(REPORT_LIMIT).to_string();
+        assert!(!some.contains("more"), "{some}");
+        assert_eq!(some.matches("\"Host\" [").count(), REPORT_LIMIT);
+        let many = unique(500).to_string();
+        assert!(many.contains("shared by 500 nodes: "), "{many}");
+        assert!(many.ends_with("… and 480 more"), "{many}");
+        assert_eq!(many.matches("\"Host\" [").count(), REPORT_LIMIT);
+        let missing = ConstraintViolation::MissingRequired {
+            node: node(1),
+            property: "tier".into(),
+        };
+        for (text, parts) in [(many, REPORT_LIMIT + 1), (missing.to_string(), 1)] {
+            assert!(
+                text.chars().count() < parts * (TEXT_LIMIT + 3) + 100,
+                "{text}"
+            );
+        }
     }
 
     #[test]

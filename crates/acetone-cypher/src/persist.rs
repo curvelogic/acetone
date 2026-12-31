@@ -860,6 +860,18 @@ impl Persisted {
         }
     }
 
+    /// The last of `ids` whose key is among `keys`. Very many nodes may share
+    /// one value, so each key is looked up in a set.
+    fn last_among<'a>(
+        &self,
+        ids: impl DoubleEndedIterator<Item = &'a EntityId>,
+        keys: &[NodeKey],
+    ) -> Option<&'a EntityId> {
+        let keys: HashSet<Vec<u8>> = keys.iter().filter_map(|key| key.encode().ok()).collect();
+        let is_one = |key: &NodeKey| key.encode().is_ok_and(|key| keys.contains(&key));
+        ids.rev().find(|id| self.nodes.get(*id).is_some_and(is_one))
+    }
+
     fn place(
         &self,
         violation: &ConstraintViolation,
@@ -871,9 +883,8 @@ impl Persisted {
         // The last one that the query wrote, which for UNIQUE is the one that
         // took a value already there.
         let node = |found: &[NodeKey], property| {
-            let written = changes.upserted_nodes.iter().rev();
-            let mut ids = written.map(|node| &node.id);
-            let id = ids.find(|id| self.nodes.get(*id).is_some_and(|key| found.contains(key)))?;
+            let ids = changes.upserted_nodes.iter().map(|node| &node.id);
+            let id = self.last_among(ids, found)?;
             places.node(id, &about(property))
         };
         let rel = |edge: &EdgeKey, property| {
@@ -1702,6 +1713,35 @@ mod held_bytes_tests {
                 Err(PersistError::Graph(GraphError::Unindexable { .. }))
             ),
             "{error:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod persisted_tests {
+    use super::*;
+
+    /// Comparing each node with every one that shares the value would take
+    /// thousands of millions of comparisons here, so about a minute.
+    #[test]
+    fn finding_a_node_among_many_takes_time_in_proportion() {
+        let nodes: Vec<(EntityId, NodeKey)> = (0..100_000)
+            .map(|i| {
+                let key = NodeKey::new("N", vec![ModelValue::Int(i)]).expect("key");
+                (EntityId::from_bytes(key.encode().expect("encode")), key)
+            })
+            .collect();
+        let shared: Vec<NodeKey> = nodes[..50_000].iter().map(|(_, key)| key.clone()).collect();
+        let persisted = Persisted {
+            nodes: nodes.iter().cloned().collect(),
+        };
+        let start = std::time::Instant::now();
+        let found = persisted.last_among(nodes.iter().map(|(id, _)| id), &shared);
+        assert_eq!(found, Some(&nodes[49_999].0));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(
+            persisted.last_among(nodes.iter().map(|(id, _)| id), &[]),
+            None
         );
     }
 }
