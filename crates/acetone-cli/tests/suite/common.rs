@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 
 /// Definitions as an earlier version stored them.
 #[path = "../../../acetone-graph/tests/suite/common/stored_schema.rs"]
-mod stored_schema;
+pub mod stored_schema;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_acetone");
 

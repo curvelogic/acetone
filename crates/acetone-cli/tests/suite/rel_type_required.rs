@@ -2,15 +2,12 @@
 //! comes in, and one that an earlier version stored is shown for what it is
 //! (ADR-0121).
 
-#[path = "../../../acetone-graph/tests/suite/common/stored_schema.rs"]
-mod stored_schema;
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::common::stored_schema::store_schema_as_0_7_0;
 use acetone_graph::repo::Repository;
 use acetone_model::schema::{PropertyType, RelTypeDef, SchemaEntry};
-use stored_schema::store_schema_as_0_7_0;
 
 use crate::common::{acetone, acetone_with_stdin, init, ok, refused, stderr};
 

@@ -2034,7 +2034,7 @@ fn a_resolved_but_unfinished_merge_still_does_not_trust_declarations() {
         name: "Blob".into(),
         def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("untyped"),
     };
-    store_schema_as_0_7_0(&repo, &[untyped.clone()]);
+    store_schema_as_0_7_0(&repo, std::slice::from_ref(&untyped));
     let mut txn = repo.begin_write().expect("begin");
     for (key, tag) in [
         (MV::String("deadbeef".into()), 1),
