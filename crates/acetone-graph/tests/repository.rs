@@ -994,16 +994,15 @@ fn worktrees_are_first_class() {
     tx.commit("seed", &[], None).expect("commit");
     repo.create_branch("feature", None).expect("branch");
 
-    // Add a linked worktree checked out on `feature`. Skip if the platform
-    // git cannot (older git, sandbox).
+    // Add a linked worktree checked out on `feature`.
     let wt = dir.path().join("wt");
-    if !git_ok(
-        &git_path,
-        &["worktree", "add", wt.to_str().unwrap(), "feature"],
-    ) {
-        eprintln!("SKIP worktrees_are_first_class: `git worktree add` unavailable");
-        return;
-    }
+    assert!(
+        git_ok(
+            &git_path,
+            &["worktree", "add", wt.to_str().unwrap(), "feature"],
+        ),
+        "git worktree add failed"
+    );
 
     // Opening the fresh worktree bootstraps its workspace from `feature`.
     let wt_repo = Repository::open(&wt).expect("open worktree");
