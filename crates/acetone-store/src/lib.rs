@@ -82,8 +82,8 @@ pub use consolidate::{ConsolidateOptions, ConsolidateStats, DEFAULT_EXPIRY};
 pub use error::StoreError;
 pub use git::{
     AnchorCache, AnchorSet, AnchorTree, ChunkHasher, DEFAULT_MAX_CHUNK_SIZE, GitStore,
-    GitStoreOptions, MAX_SYMREF_DEPTH, MAX_TAG_PEEL_DEPTH, ObjectFormat, WorkspaceAnchors,
-    WorkspaceStart, validate_message, validate_trailer,
+    GitStoreOptions, ListedRefs, MAX_SYMREF_DEPTH, MAX_TAG_PEEL_DEPTH, ObjectFormat, OtherWorktree,
+    WorkspaceAnchors, WorkspaceStart, validate_message, validate_trailer,
 };
 pub use hash::Hash;
 pub use pack_check::{PackFault, PackFaultKind};

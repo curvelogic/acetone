@@ -750,6 +750,7 @@ pub acetone_graph::fsck::FindingKind::PackFile
 pub acetone_graph::fsck::FindingKind::UndecodableRecord
 pub acetone_graph::fsck::FindingKind::UntypedKey
 pub acetone_graph::fsck::FindingKind::Unverified
+pub acetone_graph::fsck::FindingKind::WorkspaceBase
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
 pub fn acetone_graph::fsck::FindingKind::clone(&self) -> acetone_graph::fsck::FindingKind
 impl core::cmp::Eq for acetone_graph::fsck::FindingKind
@@ -2835,6 +2836,7 @@ pub acetone_graph::FindingKind::PackFile
 pub acetone_graph::FindingKind::UndecodableRecord
 pub acetone_graph::FindingKind::UntypedKey
 pub acetone_graph::FindingKind::Unverified
+pub acetone_graph::FindingKind::WorkspaceBase
 impl core::clone::Clone for acetone_graph::fsck::FindingKind
 pub fn acetone_graph::fsck::FindingKind::clone(&self) -> acetone_graph::fsck::FindingKind
 impl core::cmp::Eq for acetone_graph::fsck::FindingKind
