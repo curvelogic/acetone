@@ -3964,7 +3964,7 @@ impl<'r> Transaction<'r> {
     /// already-present values reproduces the identical hash) performs no ref
     /// update at all, and therefore succeeds even when a stale lock would
     /// block a real advance (acetone-3gy). See [`Transaction::save`]'s
-    /// pinning tests in `tests/repository.rs`.
+    /// pinning tests in `tests/suite/repository.rs`.
     ///
     /// A save is refused, with [`GraphError::Constraints`], if the state it
     /// would leave breaches a constraint that the schema declares and this
