@@ -16,15 +16,19 @@ use acetone_cypher::exec::{
     catalogue_from_schema, execute_with_governor,
 };
 use acetone_cypher::parse;
-use acetone_graph::repo::{InitOptions, Repository, WORKTREE_WORKSPACE_REF};
+use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::LabelMap;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use acetone_prolly::reachable_chunks;
+use common::version_1::as_version_1;
 use proptest::prelude::*;
 use stored_schema::store_schema_as_0_7_0;
+
+mod common {
+    pub mod version_1;
+}
 
 /// Definitions as an earlier version stored them.
 #[path = "../../acetone-graph/tests/suite/common/stored_schema.rs"]
@@ -465,37 +469,6 @@ fn answer(query: &str, schema: &[SchemaEntry], graph: &dyn GraphSource) -> Vec<S
     rows(&bound, graph).0
 }
 
-/// Make the workspace what storage format 1 has: no map of secondary labels.
-fn as_version_1(repo: &Repository) {
-    let store = repo.store();
-    let mut manifest = repo
-        .workspace_snapshot()
-        .expect("snapshot")
-        .manifest()
-        .clone();
-    manifest.secondary_labels = LabelMap::Unrecorded;
-    let roots = [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ];
-    let anchors: Vec<_> = roots
-        .into_iter()
-        .chain(manifest.indexes.values())
-        .flat_map(|root| {
-            let root = root.to_root(manifest.chunk_params).expect("root");
-            reachable_chunks(store, &root).expect("chunks")
-        })
-        .collect();
-    let tree = store
-        .write_workspace_tree(&manifest.encode(), &anchors)
-        .expect("tree");
-    store
-        .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
-        .expect("ref");
-}
-
 /// A node that bears the label as a secondary one is not stored under its key,
 /// and is found all the same (ADR-0140). `import --labels` writes such nodes.
 #[test]
@@ -598,7 +571,7 @@ fn a_missed_key_is_not_absent_where_a_node_contradicts_its_label() {
 /// Until a merge is finished, a node may be stored under one branch's key
 /// while the schema declares the other's.
 #[test]
-fn a_missed_key_is_not_absent_during_a_merge() {
+fn a_key_lookup_misses_no_node_during_a_merge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
     let declare = |key: &[&str]| {
@@ -611,6 +584,14 @@ fn a_missed_key_is_not_absent_during_a_merge() {
         .expect("branch");
     repo.checkout_branch("other").expect("checkout");
     declare(&["k", "j"]);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(
+        &NodeKey::new("N", vec![MV::Int(1), MV::Int(2)]).expect("key"),
+        &NodeRecord::new([], BTreeMap::new()),
+    )
+    .expect("node");
+    tx.commit("a node under the new key", &[], None)
+        .expect("commit");
     repo.checkout_branch("main").expect("checkout");
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(
@@ -627,8 +608,13 @@ fn a_missed_key_is_not_absent_during_a_merge() {
     let schema = snapshot.schema_entries().expect("schema");
     let store = StoreBackedSource::new(&snapshot, &schema);
     assert!(store.has_key("N", &["k".to_owned(), "j".to_owned()]));
+    // One node has the key as the schema now says it, and one does not.
     let query = "MATCH (n:N {k: 1, j: 2}) RETURN n";
-    assert_eq!(answer(query, &schema, &store).len(), 1);
+    assert_eq!(answer(query, &schema, &store).len(), 2);
+    let key = [Value::Int(1), Value::Int(2)];
+    assert!(store.nodes_by_key("N", &key).is_none());
+    // No node of `P` is in doubt.
+    assert!(store.nodes_by_key("P", &key[..1]).is_some());
 }
 
 /// A query is bound against one version's schema, and `AT` runs it on

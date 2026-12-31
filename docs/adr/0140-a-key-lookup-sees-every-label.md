@@ -17,7 +17,9 @@ Storage format 2 now lists the nodes that bear each secondary label (ADR-0139).
 
 1. **A key lookup gives every node that bears the label and has the values**,
    as its primary label or a secondary one. A lookup and a scan give the same
-   rows.
+   rows, but for what an earlier version stored under a key that contradicts the
+   schema or the node's record: where another node has the key, a lookup still
+   leaves such a node out (`acetone-7qw.16`).
 2. **The nodes that bear the label only as a secondary one are read once for a
    query**, when it first looks that label up, and filed by their values of the
    label's key. Later lookups of the label use what was filed. A version's map
@@ -32,6 +34,10 @@ Storage format 2 now lists the nodes that bear each secondary label (ADR-0139).
 5. **A miss no longer means a scan because a node somewhere bears the label.**
    The pass over the nodes that a first miss makes (ADR-0120) now looks only for
    nodes whose stored key is not what the schema says.
+6. **While a merge is unfinished, that pass comes before any key lookup.** The
+   workspace may then hold nodes under the key that one branch declared, beside
+   the other's declaration (ADR-0096). A label with such a node is scanned, where
+   a lookup that found one node used to leave the other out.
 
 ## Alternatives
 
@@ -52,6 +58,8 @@ Storage format 2 now lists the nodes that bear each secondary label (ADR-0139).
   do. 2,000 lookups in one query take 47, 49 and 122 ms.
 - In storage format 1 the first lookup of a label in a query takes 12 ms more on
   that graph, in proportion to the nodes of other labels.
+- During a merge, the first key lookup of a query takes as long as one that finds
+  nothing: 75 ms on that graph.
 - A `MATCH`, `SET`, `DELETE` or `MERGE` by key may now reach a node it left out
   before.
 - A key lookup reads the nodes that bear the label as a secondary one, so it

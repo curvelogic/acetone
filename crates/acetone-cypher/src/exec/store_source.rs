@@ -49,8 +49,8 @@ use std::ops::ControlFlow;
 use acetone_graph::GraphError;
 use acetone_graph::repo::Snapshot;
 use acetone_model::Value as ModelValue;
-use acetone_model::graph_keys::prefix_successor;
-use acetone_model::graph_keys::{NodeKey, index_value_prefix};
+use acetone_model::graph_keys::{NodeKey, index_value_prefix, node_label_prefix, prefix_successor};
+use acetone_model::manifest::LabelMap;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{PropertyType, SchemaEntry};
 use std::ops::Bound;
@@ -283,10 +283,10 @@ impl<'s> StoreBackedSource<'s> {
         Some(candidate_cap(rows))
     }
 
-    /// Whether a scan of `label` would find no node with a key that a lookup
-    /// missed. False if that cannot be told: the scan then answers, and reports
-    /// a failed read or a passed deadline itself.
-    fn a_missed_key_is_absent(&self, label: &str) -> bool {
+    /// Whether a lookup sees every node that `label` is the primary label of,
+    /// so that a scan finds none it missed. False if that cannot be told: the
+    /// scan then answers, and reports a failed read or a passed deadline itself.
+    fn keys_are_as_declared(&self, label: &str) -> bool {
         if self.unseen.get().is_none()
             && let Ok(Some(found)) = self.labels_with_unseen_nodes()
         {
@@ -388,20 +388,44 @@ impl<'s> StoreBackedSource<'s> {
         let Some(names) = self.key_names.get(label) else {
             return Ok(Some(filed));
         };
-        let nodes = self.snapshot.nodes_of_secondary_label(label)?;
+        // A version that lists them gives only those. In one that does not,
+        // each node passed over counts towards the next look at the clock.
+        type Nodes<'a> =
+            Box<dyn Iterator<Item = Result<Option<(NodeKey, NodeRecord)>, GraphError>> + 'a>;
+        let nodes: Nodes<'_> = if self.snapshot.manifest().secondary_labels == LabelMap::Unrecorded
+        {
+            let own = node_label_prefix(label);
+            Box::new(self.snapshot.scan_nodes()?.map(move |node| {
+                let (key, record) = node?;
+                let borne = !key.starts_with(&own)
+                    && NodeRecord::decode_secondary_labels(&record)?
+                        .iter()
+                        .any(|borne| borne == label);
+                if !borne {
+                    return Ok(None);
+                }
+                Ok(Some((NodeKey::decode(&key)?, NodeRecord::decode(&record)?)))
+            }))
+        } else {
+            let listed = self.snapshot.nodes_of_secondary_label(label)?;
+            Box::new(listed.map(|node| node.map(Some)))
+        };
+        // Counted for good only once the label is filed.
+        let mut held = self.borne_bytes.get();
         for (at, node) in nodes.enumerate() {
             if at % NODES_PER_CLOCK_READ == 0 && self.limits.out_of_time() {
                 return Ok(None);
             }
-            let (key, record) = node?;
+            let Some((key, record)) = node? else {
+                continue;
+            };
             let node = node_value(&key, &record, &self.key_names);
-            let bytes = file(&node, names, &mut filed);
-            let bytes = self.borne_bytes.get().saturating_add(bytes);
-            if bytes > self.limits.kept_bytes {
+            held = held.saturating_add(file(&node, names, &mut filed));
+            if held > self.limits.kept_bytes {
                 return Ok(None);
             }
-            self.borne_bytes.set(bytes);
         }
+        self.borne_bytes.set(held);
         Ok(Some(filed))
     }
 
@@ -571,7 +595,7 @@ impl GraphSource for StoreBackedSource<'_> {
             }
         }
         out.extend(borne.iter().filter_map(|id| self.node(id)));
-        (!out.is_empty() || self.a_missed_key_is_absent(label)).then_some(out)
+        (!out.is_empty() || self.keys_are_as_declared(label)).then_some(out)
     }
 
     fn has_key(&self, label: &str, key: &[String]) -> bool {
@@ -837,6 +861,12 @@ impl StoreBackedSource<'_> {
             .key_types
             .get(label)
             .filter(|types| types.len() == key_values.len())?;
+        // Until a merge is finished, nodes of the label may be stored under
+        // the key that one side declared, and the lookup would give only those
+        // under the other's.
+        if self.snapshot.merge_in_progress() && !self.keys_are_as_declared(label) {
+            return None;
+        }
         let mut per_component: Vec<Vec<ModelValue>> = Vec::with_capacity(key_values.len());
         for (component, value) in key_values.iter().enumerate() {
             let alternatives = match value {
@@ -1091,10 +1121,16 @@ fn probe_tuples(per_component: &[Vec<ModelValue>]) -> Option<Vec<Vec<ModelValue>
     Some(tuples)
 }
 
+/// A workspace as storage format 1 has it.
+#[cfg(test)]
+#[path = "../../tests/common/version_1.rs"]
+mod version_1;
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
+    use super::version_1::as_version_1;
     use super::*;
     use acetone_graph::repo::{InitOptions, Repository};
     use acetone_model::schema::LabelDef;
@@ -1198,6 +1234,10 @@ mod tests {
         assert_eq!(find(&source, "N", 1), Some(1));
         assert_eq!(find(&source, "O", 0), None);
         assert_eq!(find(&source, "N", 1), Some(1));
+        // One that was given up takes nothing from the others.
+        let source = keeping(one_label - 1);
+        assert_eq!(find(&source, "N", 1), None);
+        assert_eq!(source.borne_bytes.get(), 0);
 
         let late = StoreBackedSource::new(&snapshot, &schema).with_limits(ReadLimits {
             deadline: Some(Instant::now()),
@@ -1205,6 +1245,26 @@ mod tests {
         });
         assert_eq!(find(&late, "N", 1), None);
         assert!(late.take_error().is_none());
+        // Where every node must be passed over, that takes time though none
+        // bears the label.
+        assert_eq!(
+            late.nodes_by_key("P", &[Value::Int(1)]).map(|n| n.len()),
+            Some(1)
+        );
+        as_version_1(&repo);
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let find_p = |limits| {
+            let source = StoreBackedSource::new(&snapshot, &schema).with_limits(limits);
+            source.nodes_by_key("P", &[Value::Int(1)]).map(|n| n.len())
+        };
+        let late = ReadLimits {
+            deadline: Some(Instant::now()),
+            ..ReadLimits::default()
+        };
+        assert_eq!(
+            (find_p(late), find_p(ReadLimits::default())),
+            (None, Some(1))
+        );
     }
 
     /// The allow-list is what separates a sound string probe from a silent
