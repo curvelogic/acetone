@@ -455,8 +455,8 @@ proptest! {
             Some(succ) => {
                 prop_assert!(extended < succ);
                 prop_assert!(succ > prefix);
-                // A key that differs from the prefix in one byte, and one just
-                // below the end, are on the right side of it.
+                // A key that differs from the prefix in one byte is outside
+                // the range, and so is the end itself.
                 let mut other = extended.clone();
                 let i = near.index(prefix.len());
                 other[i] = other[i].wrapping_add(step);

@@ -537,14 +537,15 @@ pub(crate) fn merge_over<S: ChunkStore>(
     // the merged schema + nodes, exactly as `edges_rev` is rebuilt from
     // `edges_fwd`, so a merge of any indexed repository is supported and the
     // index maps can never diverge from `nodes`. On the cell-conflict path the
-    // merged `nodes` are partial (conflicted keys absent); the indexes rebuilt
+    // merged `nodes` are partial (a property in conflict is absent from its
+    // record, and a record in conflict as a whole from the map); the indexes rebuilt
     // here are consistent with that partial graph and are brought up to date
     // incrementally when the conflict is resolved (`save_in_place`).
     let entries = schema_entries(store, &schema)?;
     merged.indexes = crate::index::rebuild_all(store, &merged, &entries)?;
 
     // Cell conflicts short-circuit graph validation: the merged graph is
-    // partial (conflicted keys absent), so referential/constraint checks
+    // partial (what is in conflict is absent), so referential/constraint checks
     // would be over an incomplete graph. The partial manifest is returned so
     // the wrapper can persist the conflicts as a merge-in-progress workspace.
     if !cells.is_empty() {

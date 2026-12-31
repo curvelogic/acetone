@@ -135,16 +135,20 @@ mod tests {
 
     #[test]
     fn injected_identities_are_refused() {
-        assert!(resolve_with(Some("Eve <e@x>\ncommitter M <m@x>"), env(&[])).is_err());
-        assert!(
-            resolve_with(
-                None,
-                env(&[
-                    ("GIT_AUTHOR_NAME", "Eve"),
-                    ("GIT_AUTHOR_EMAIL", "e@x>\ncommitter M <m@x")
-                ])
-            )
-            .is_err()
+        let flag = resolve_with(Some("Eve <e@x>\ncommitter M <m@x>"), env(&[]));
+        let environment = resolve_with(
+            None,
+            env(&[
+                ("GIT_AUTHOR_NAME", "Eve"),
+                ("GIT_AUTHOR_EMAIL", "e@x>\ncommitter M <m@x"),
+            ]),
         );
+        for given in [flag, environment] {
+            let error = given.expect_err("refused");
+            assert!(
+                format!("{error:#}").contains("email must not contain angle brackets"),
+                "{error:#}"
+            );
+        }
     }
 }

@@ -13,6 +13,21 @@ use crate::common::{
     Daemon, acetone, command, diverge, hello, init, read_frame, refused, verb, write_frame,
 };
 
+/// The daemon closes the connection, saying nothing more. It has ten seconds:
+/// less than the thirty after which it closes any connection that is idle.
+#[track_caller]
+fn assert_closed(s: &mut UnixStream) {
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("timeout");
+    // Unlike `read`, this goes on after a signal.
+    match s.read_to_end(&mut Vec::new()) {
+        Ok(0) => {}
+        // It closed with some of what we sent unread.
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("the connection is still open: {other:?}"),
+    }
+}
+
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     init(&repo);
@@ -119,10 +134,7 @@ fn concurrent_connections_and_unknown_verb_and_over_cap_request() {
         .expect("len");
     let frame = read_frame(&mut s3);
     assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
-    let mut probe = [0u8; 1];
-    // The daemon closes on us; reading eventually errors or EOFs.
-    let closed = matches!(s3.read(&mut probe), Ok(0) | Err(_));
-    assert!(closed, "over-cap frame must close the connection");
+    assert_closed(&mut s3);
 
     // A second daemon on the same worktree refuses — since ADR-0077 the
     // exclusivity lock fires before the socket is even examined (the
@@ -306,15 +318,7 @@ fn a_truncated_frame_does_not_wedge_the_daemon() {
     let row = read_frame(&mut s);
     assert_eq!(row["row"]["values"][0], 1, "daemon stays responsive: {row}");
 
-    // Far longer than the daemon's second, so a daemon that never closes the
-    // connection fails here instead of hanging the test.
-    stalled
-        .set_read_timeout(Some(std::time::Duration::from_secs(20)))
-        .expect("timeout");
-    let mut rest = Vec::new();
-    stalled
-        .read_to_end(&mut rest)
-        .expect("the daemon closes the stalled connection");
+    assert_closed(&mut stalled);
 }
 
 /// A slow-READER peer (sends a valid query, never reads the large result)
@@ -897,10 +901,7 @@ fn an_over_cap_schema_apply_payload_is_refused_and_closes() {
     let frame = read_frame(&mut s);
     assert_eq!(frame["error"]["kind"], "payload-too-large", "{frame}");
     // The connection is closed after the typed refusal (stream desynced).
-    use std::io::Read;
-    let mut probe = [0u8; 1];
-    let closed = matches!(s.read(&mut probe), Ok(0) | Err(_));
-    assert!(closed, "over-cap payload must close the connection");
+    assert_closed(&mut s);
 }
 
 #[test]
@@ -924,12 +925,8 @@ fn schema_apply_rejects_a_malformed_chunk_frame_and_closes() {
         frame["id"], 1,
         "the error carries the request id, not a smuggled one"
     );
-    use std::io::Read;
-    let mut probe = [0u8; 1];
-    assert!(
-        matches!(s.read(&mut probe), Ok(0) | Err(_)),
-        "a malformed chunk stream closes the connection"
-    );
+    // The stream is out of step, so the connection closes.
+    assert_closed(&mut s);
 }
 
 /// Over a real socket: a misspelt or ill-typed parameter runs nothing, the
@@ -968,7 +965,7 @@ fn a_request_the_daemon_cannot_honour_is_refused() {
     s.write_all(b"\0\0\0\x03{]}").expect("write");
     let frame = read_frame(&mut s);
     assert_eq!(frame["error"]["kind"], "bad-request", "{frame}");
-    assert!(matches!(s.read(&mut [0]), Ok(0) | Err(_)), "closed");
+    assert_closed(&mut s);
 }
 
 #[test]
@@ -1171,12 +1168,7 @@ fn an_over_cap_import_payload_is_refused_and_closes() {
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": "67890"}));
     let frame = read_frame(&mut s);
     assert_eq!(frame["error"]["kind"], "payload-too-large", "{frame}");
-    use std::io::Read;
-    let mut probe = [0u8; 1];
-    assert!(
-        matches!(s.read(&mut probe), Ok(0) | Err(_)),
-        "over-cap import payload must close the connection"
-    );
+    assert_closed(&mut s);
 }
 
 #[test]

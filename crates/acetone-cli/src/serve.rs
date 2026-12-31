@@ -2711,7 +2711,6 @@ mod tests {
         );
     }
 
-    /// Time earned by moving much is not time to stand still.
     /// The read or write gave up waiting, rather than fail another way.
     #[track_caller]
     fn assert_timed_out<T>(result: Result<T>) {
@@ -2721,6 +2720,7 @@ mod tests {
         assert!(matches!(kind, Some(TimedOut | WouldBlock)), "{error:?}");
     }
 
+    /// Time earned by moving much is not time to stand still.
     #[test]
     fn a_peer_that_stops_has_only_the_grace() {
         let (mut ours, mut theirs) = pair();
