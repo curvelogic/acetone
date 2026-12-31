@@ -1200,6 +1200,8 @@ fn constraint_violations_are_a_named_advisory_not_an_error() {
             )
             .expect("put");
         }
+        tx.save_unchecked().expect("save");
+        let tx = repo.begin_write().expect("begin");
         tx.commit("pre-fix violations", &[], None).expect("commit");
     }
 

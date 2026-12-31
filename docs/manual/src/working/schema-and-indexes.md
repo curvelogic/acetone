@@ -181,7 +181,7 @@ A duplicated unique property:
 
 ```console
 $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mtu: 1500, mac: "02:42:0a:00:00:01"})'
-error: line 1, column 8: UNIQUE constraint on "Interface"."mac" violated: value already used by another node
+error: line 1, column 8: UNIQUE "Interface"."mac" value "02:42:0a:00:00:01" shared by 2 nodes: "Interface" ["db1", "eth0"], "Interface" ["db1", "eth1"]
 ```
 
 And done properly, both pass. Note the composite key working: a second
@@ -248,8 +248,12 @@ that lost its quoting rules — is refused rather than stored:
 
 ```console
 $ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mtu: "9000", mac: "02:42:0a:00:00:02"})'
-error: line 1, column 8: property "mtu" of "Interface" ["db1", "eth1"] is declared int but the value written is of type string. A declared type is enforced (ADR-0066) because index seeks rely on it: a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type int, or redeclare the property's type.
+error: line 1, column 8: node "Interface" ["db1", "eth1"] property "mtu" is declared int but holds a string value
 ```
+
+Index seeks rely on this: a value that contradicts the declared type would make
+a seek return too few rows. Write a value of the declared type, or declare the
+property again with another.
 
 A property that is absent, which null means too, satisfies any declared type —
 presence is `--require`'s business, not the type's. And as with the other
@@ -332,10 +336,8 @@ rows. Fix it by correcting the offending values or by redeclaring the
 property's type — both are ordinary writes — and the seek becomes sound
 again.
 
-Note the wording differs from the write-time refusal quoted earlier ("the
-value **written** is of type …"). That one is a write being turned away
-before it lands; this is a value already stored that no longer matches what
-the schema says.
+The words are those of the write-time refusal quoted earlier, but this value is
+already stored.
 
 This only ever applied to graphs built through the **library**: the CLI could
 not declare a property type at all until the same release that added

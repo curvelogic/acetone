@@ -63,7 +63,7 @@ pub use acetone_graph::conflicts::NamedProperties;
 
 /// `GraphError` is `#[non_exhaustive]` from 0.4 (`acetone-fht`): match it with
 /// a wildcard arm and the variants added by each release — `NothingToCommit`
-/// in 0.3.1, `PropertyTypeViolation` in 0.4 — stop breaking your build.
+/// in 0.3.1, `Constraints` in 0.8 — stop breaking your build.
 ///
 /// ```
 /// use acetone_core::GraphError;

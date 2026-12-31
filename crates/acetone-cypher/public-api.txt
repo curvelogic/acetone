@@ -5450,6 +5450,7 @@ pub acetone_cypher::persist::PersistError::AmbiguousIdentity
 pub acetone_cypher::persist::PersistError::AmbiguousIdentity::first: alloc::string::String
 pub acetone_cypher::persist::PersistError::AmbiguousIdentity::labels: alloc::vec::Vec<alloc::string::String>
 pub acetone_cypher::persist::PersistError::AmbiguousIdentity::second: alloc::string::String
+pub acetone_cypher::persist::PersistError::Constraints(acetone_graph::constraints::ConstraintViolations)
 pub acetone_cypher::persist::PersistError::DuplicateEdge
 pub acetone_cypher::persist::PersistError::DuplicateEdge::dst: alloc::string::String
 pub acetone_cypher::persist::PersistError::DuplicateEdge::rtype: alloc::string::String
@@ -5473,25 +5474,7 @@ pub acetone_cypher::persist::PersistError::KeyValueType::label: alloc::string::S
 pub acetone_cypher::persist::PersistError::KeyValueType::property: alloc::string::String
 pub acetone_cypher::persist::PersistError::KeyValueType::type_name: &'static str
 pub acetone_cypher::persist::PersistError::Limit(acetone_cypher::exec::eval::ExecError)
-pub acetone_cypher::persist::PersistError::MissingRequired
-pub acetone_cypher::persist::PersistError::MissingRequired::key: alloc::string::String
-pub acetone_cypher::persist::PersistError::MissingRequired::label: alloc::string::String
-pub acetone_cypher::persist::PersistError::MissingRequired::property: alloc::string::String
-pub acetone_cypher::persist::PersistError::RelWrongType
-pub acetone_cypher::persist::PersistError::RelWrongType::actual: &'static str
-pub acetone_cypher::persist::PersistError::RelWrongType::declared: &'static str
-pub acetone_cypher::persist::PersistError::RelWrongType::key: alloc::string::String
-pub acetone_cypher::persist::PersistError::RelWrongType::property: alloc::string::String
-pub acetone_cypher::persist::PersistError::UniqueViolation
-pub acetone_cypher::persist::PersistError::UniqueViolation::label: alloc::string::String
-pub acetone_cypher::persist::PersistError::UniqueViolation::property: alloc::string::String
 pub acetone_cypher::persist::PersistError::Value(&'static str)
-pub acetone_cypher::persist::PersistError::WrongType
-pub acetone_cypher::persist::PersistError::WrongType::actual: &'static str
-pub acetone_cypher::persist::PersistError::WrongType::declared: &'static str
-pub acetone_cypher::persist::PersistError::WrongType::key: alloc::string::String
-pub acetone_cypher::persist::PersistError::WrongType::label: alloc::string::String
-pub acetone_cypher::persist::PersistError::WrongType::property: alloc::string::String
 impl core::convert::From<acetone_cypher::exec::eval::ExecError> for acetone_cypher::persist::PersistError
 pub fn acetone_cypher::persist::PersistError::from(acetone_cypher::exec::eval::ExecError) -> Self
 impl core::convert::From<acetone_graph::error::GraphError> for acetone_cypher::persist::PersistError

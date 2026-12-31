@@ -149,10 +149,18 @@ impl<T> typenum::type_operators::Same for acetone_graph::conflicts::WorkspaceCon
 pub type acetone_graph::conflicts::WorkspaceConflict::Output = T
 pub fn acetone_graph::conflicts::build_conflicts_map<S: acetone_store::store::ChunkStore>(&S, acetone_prolly::chunker::ChunkParams, &[acetone_graph::merge::MergeConflict]) -> core::result::Result<acetone_prolly::Root, acetone_graph::error::GraphError>
 pub mod acetone_graph::constraints
-pub enum acetone_graph::constraints::ConstraintViolation
+#[non_exhaustive] pub enum acetone_graph::constraints::ConstraintViolation
+pub acetone_graph::constraints::ConstraintViolation::MissingDiscriminator
+pub acetone_graph::constraints::ConstraintViolation::MissingDiscriminator::edge: acetone_model::graph_keys::EdgeKey
+pub acetone_graph::constraints::ConstraintViolation::MissingDiscriminator::property: alloc::string::String
 pub acetone_graph::constraints::ConstraintViolation::MissingRequired
 pub acetone_graph::constraints::ConstraintViolation::MissingRequired::node: acetone_model::graph_keys::NodeKey
 pub acetone_graph::constraints::ConstraintViolation::MissingRequired::property: alloc::string::String
+pub acetone_graph::constraints::ConstraintViolation::RelWrongType
+pub acetone_graph::constraints::ConstraintViolation::RelWrongType::actual: acetone_model::schema::PropertyType
+pub acetone_graph::constraints::ConstraintViolation::RelWrongType::declared: acetone_model::schema::PropertyType
+pub acetone_graph::constraints::ConstraintViolation::RelWrongType::edge: acetone_model::graph_keys::EdgeKey
+pub acetone_graph::constraints::ConstraintViolation::RelWrongType::property: alloc::string::String
 pub acetone_graph::constraints::ConstraintViolation::Unique
 pub acetone_graph::constraints::ConstraintViolation::Unique::label: alloc::string::String
 pub acetone_graph::constraints::ConstraintViolation::Unique::nodes: alloc::vec::Vec<acetone_model::graph_keys::NodeKey>
@@ -251,10 +259,8 @@ pub fn acetone_graph::constraints::ConstraintViolations::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::constraints::ConstraintViolations
 pub type acetone_graph::constraints::ConstraintViolations::Output = T
 pub const acetone_graph::constraints::REPORT_LIMIT: usize
-pub fn acetone_graph::constraints::check_label(&acetone_graph::repo::Snapshot<'_>, &str, &acetone_model::schema::LabelDef) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
 pub fn acetone_graph::constraints::check_nodes(&alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::LabelDef>, &acetone_graph::constraints::NodeSet, core::option::Option<&alloc::collections::btree::set::BTreeSet<alloc::vec::Vec<u8>>>) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
 pub fn acetone_graph::constraints::check_rel_type_def(&str, &acetone_model::schema::RelTypeDef) -> core::result::Result<(), acetone_graph::error::GraphError>
-pub fn acetone_graph::constraints::check_upsert(&acetone_graph::repo::Snapshot<'_>, &acetone_model::graph_keys::NodeKey, &acetone_model::records::NodeRecord) -> core::result::Result<alloc::vec::Vec<acetone_graph::constraints::ConstraintViolation>, acetone_graph::error::GraphError>
 pub type acetone_graph::constraints::NodeSet = alloc::collections::btree::map::BTreeMap<alloc::vec::Vec<u8>, (acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)>
 pub mod acetone_graph::diff
 pub enum acetone_graph::diff::ChangeKind
@@ -524,6 +530,7 @@ pub acetone_graph::error::GraphError::BranchNotMerged::tip: acetone_store::hash:
 pub acetone_graph::error::GraphError::ChunkParamsMismatch
 pub acetone_graph::error::GraphError::ChunkParamsMismatch::actual: alloc::string::String
 pub acetone_graph::error::GraphError::ChunkParamsMismatch::expected: alloc::string::String
+pub acetone_graph::error::GraphError::Constraints(acetone_graph::constraints::ConstraintViolations)
 pub acetone_graph::error::GraphError::CorruptConflicts
 pub acetone_graph::error::GraphError::CorruptConflicts::reason: &'static str
 pub acetone_graph::error::GraphError::DaemonExclusive
@@ -533,6 +540,7 @@ pub acetone_graph::error::GraphError::DanglingEdge
 pub acetone_graph::error::GraphError::DanglingEdge::endpoint: alloc::string::String
 pub acetone_graph::error::GraphError::DanglingEdge::role: &'static str
 pub acetone_graph::error::GraphError::DanglingEdge::rtype: alloc::string::String
+pub acetone_graph::error::GraphError::DeadlinePassed
 pub acetone_graph::error::GraphError::DirectoryNotEmpty
 pub acetone_graph::error::GraphError::DirectoryNotEmpty::found: acetone_graph::error::DirectoryContents
 pub acetone_graph::error::GraphError::DirtyWorkspace
@@ -540,11 +548,6 @@ pub acetone_graph::error::GraphError::DisagreeingRemotes
 pub acetone_graph::error::GraphError::DisagreeingRemotes::graph: alloc::string::String
 pub acetone_graph::error::GraphError::DisagreeingRemotes::remotes: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::error::GraphError::DiscardDuringMerge
-pub acetone_graph::error::GraphError::EdgePropertyTypeViolation
-pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::actual: &'static str
-pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::declared: &'static str
-pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::edge: alloc::string::String
-pub acetone_graph::error::GraphError::EdgePropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::error::GraphError::EmptyTagMessage
 pub acetone_graph::error::GraphError::ExistingAcetoneWorkspace
 pub acetone_graph::error::GraphError::GraphBranchesExist
@@ -625,11 +628,6 @@ pub acetone_graph::error::GraphError::OtherWorkspaces::interrupted: bool
 pub acetone_graph::error::GraphError::OtherWorkspaces::worktrees: alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>
 pub acetone_graph::error::GraphError::Projection(acetone_graph::projection::ProjectionError)
 pub acetone_graph::error::GraphError::Prolly(acetone_prolly::error::ProllyError)
-pub acetone_graph::error::GraphError::PropertyTypeViolation
-pub acetone_graph::error::GraphError::PropertyTypeViolation::actual: &'static str
-pub acetone_graph::error::GraphError::PropertyTypeViolation::declared: &'static str
-pub acetone_graph::error::GraphError::PropertyTypeViolation::node: alloc::string::String
-pub acetone_graph::error::GraphError::PropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::error::GraphError::RecordDecode(acetone_model::records::RecordDecodeError)
 pub acetone_graph::error::GraphError::RecordEncode(acetone_model::records::RecordEncodeError)
 pub acetone_graph::error::GraphError::RekeyAcrossLabels
@@ -2703,6 +2701,8 @@ pub fn acetone_graph::repo::Transaction<'r>::reindex(self) -> core::result::Resu
 pub fn acetone_graph::repo::Transaction<'r>::resolve_edge(&mut self, &acetone_model::graph_keys::EdgeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::resolve_node(&mut self, &acetone_model::graph_keys::NodeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::save(self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::save_unchecked(self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::set_deadline(&mut self, core::option::Option<std::time::Instant>)
 impl<'r> core::fmt::Debug for acetone_graph::repo::Transaction<'r>
 pub fn acetone_graph::repo::Transaction<'r>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'r> core::marker::Freeze for acetone_graph::repo::Transaction<'r>
@@ -2884,6 +2884,7 @@ pub acetone_graph::GraphError::BranchNotMerged::tip: acetone_store::hash::Hash
 pub acetone_graph::GraphError::ChunkParamsMismatch
 pub acetone_graph::GraphError::ChunkParamsMismatch::actual: alloc::string::String
 pub acetone_graph::GraphError::ChunkParamsMismatch::expected: alloc::string::String
+pub acetone_graph::GraphError::Constraints(acetone_graph::constraints::ConstraintViolations)
 pub acetone_graph::GraphError::CorruptConflicts
 pub acetone_graph::GraphError::CorruptConflicts::reason: &'static str
 pub acetone_graph::GraphError::DaemonExclusive
@@ -2893,6 +2894,7 @@ pub acetone_graph::GraphError::DanglingEdge
 pub acetone_graph::GraphError::DanglingEdge::endpoint: alloc::string::String
 pub acetone_graph::GraphError::DanglingEdge::role: &'static str
 pub acetone_graph::GraphError::DanglingEdge::rtype: alloc::string::String
+pub acetone_graph::GraphError::DeadlinePassed
 pub acetone_graph::GraphError::DirectoryNotEmpty
 pub acetone_graph::GraphError::DirectoryNotEmpty::found: acetone_graph::error::DirectoryContents
 pub acetone_graph::GraphError::DirtyWorkspace
@@ -2900,11 +2902,6 @@ pub acetone_graph::GraphError::DisagreeingRemotes
 pub acetone_graph::GraphError::DisagreeingRemotes::graph: alloc::string::String
 pub acetone_graph::GraphError::DisagreeingRemotes::remotes: alloc::vec::Vec<alloc::string::String>
 pub acetone_graph::GraphError::DiscardDuringMerge
-pub acetone_graph::GraphError::EdgePropertyTypeViolation
-pub acetone_graph::GraphError::EdgePropertyTypeViolation::actual: &'static str
-pub acetone_graph::GraphError::EdgePropertyTypeViolation::declared: &'static str
-pub acetone_graph::GraphError::EdgePropertyTypeViolation::edge: alloc::string::String
-pub acetone_graph::GraphError::EdgePropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::GraphError::EmptyTagMessage
 pub acetone_graph::GraphError::ExistingAcetoneWorkspace
 pub acetone_graph::GraphError::GraphBranchesExist
@@ -2985,11 +2982,6 @@ pub acetone_graph::GraphError::OtherWorkspaces::interrupted: bool
 pub acetone_graph::GraphError::OtherWorkspaces::worktrees: alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>
 pub acetone_graph::GraphError::Projection(acetone_graph::projection::ProjectionError)
 pub acetone_graph::GraphError::Prolly(acetone_prolly::error::ProllyError)
-pub acetone_graph::GraphError::PropertyTypeViolation
-pub acetone_graph::GraphError::PropertyTypeViolation::actual: &'static str
-pub acetone_graph::GraphError::PropertyTypeViolation::declared: &'static str
-pub acetone_graph::GraphError::PropertyTypeViolation::node: alloc::string::String
-pub acetone_graph::GraphError::PropertyTypeViolation::property: alloc::string::String
 pub acetone_graph::GraphError::RecordDecode(acetone_model::records::RecordDecodeError)
 pub acetone_graph::GraphError::RecordEncode(acetone_model::records::RecordEncodeError)
 pub acetone_graph::GraphError::RekeyAcrossLabels
@@ -4101,6 +4093,8 @@ pub fn acetone_graph::repo::Transaction<'r>::reindex(self) -> core::result::Resu
 pub fn acetone_graph::repo::Transaction<'r>::resolve_edge(&mut self, &acetone_model::graph_keys::EdgeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::resolve_node(&mut self, &acetone_model::graph_keys::NodeKey, acetone_graph::conflicts::NamedProperties) -> core::result::Result<(), acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Transaction<'r>::save(self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::save_unchecked(self) -> core::result::Result<acetone_model::manifest::Manifest, acetone_graph::error::GraphError>
+pub fn acetone_graph::repo::Transaction<'r>::set_deadline(&mut self, core::option::Option<std::time::Instant>)
 impl<'r> core::fmt::Debug for acetone_graph::repo::Transaction<'r>
 pub fn acetone_graph::repo::Transaction<'r>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'r> core::marker::Freeze for acetone_graph::repo::Transaction<'r>

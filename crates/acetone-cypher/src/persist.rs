@@ -30,6 +30,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use acetone_graph::GraphError;
+use acetone_graph::constraints::{ConstraintViolation, ConstraintViolations};
 use acetone_graph::index::{LabelKeys, changed_entries};
 use acetone_graph::repo::{Snapshot, Transaction};
 use acetone_model::Value as ModelValue;
@@ -94,52 +95,10 @@ pub enum PersistError {
         "this statement would leave a {label:?} node without its key property {property:?}, which must stay as it is (node identity is immutable). If it uses `SET n = {{…}}`, which replaces every property, the map must repeat the key"
     )]
     KeyDropped { label: String, property: String },
-    #[error("node {label:?} {key} is missing required property {property:?}")]
-    MissingRequired {
-        label: String,
-        key: String,
-        property: String,
-    },
-    #[error(
-        "UNIQUE constraint on {label:?}.{property:?} violated: value already used by another node"
-    )]
-    UniqueViolation { label: String, property: String },
-    #[error(
-        "property {property:?} of {label:?} {key} is declared {declared} but the value written is \
-         of type {actual}. A declared type is enforced (ADR-0066) because seeks rely on it — index \
-         seeks and primary-key lookups alike — and a value contradicting the declaration would \
-         make a seek on this property silently return too few rows. Write a value of type \
-         {declared}, or redeclare the property's type."
-    )]
-    WrongType {
-        /// The primary label declaring the type.
-        label: String,
-        /// The node's key tuple, rendered.
-        key: String,
-        /// The mistyped property.
-        property: String,
-        /// The declared type name.
-        declared: &'static str,
-        /// The written value's type name.
-        actual: &'static str,
-    },
-    #[error(
-        "property {property:?} of relationship {key} is declared {declared} but the value \
-         written is of type {actual}. Declared relationship property types are enforced like \
-         node ones (spec §2, acetone-7qw.12); unlike node types no seek relies on them, so \
-         this guards the declaration's honesty. Write a value of type {declared}, or \
-         redeclare the property's type."
-    )]
-    RelWrongType {
-        /// The edge identity, rendered (self-describing: includes the type).
-        key: String,
-        /// The mistyped property.
-        property: String,
-        /// The declared type name.
-        declared: &'static str,
-        /// The written value's type name.
-        actual: &'static str,
-    },
+    /// The changes breach constraints that the schema declares. The save
+    /// finds these (ADR-0129).
+    #[error("{}", one_or_all(.0))]
+    Constraints(ConstraintViolations),
     #[error("cannot persist a {0} as a stored property value")]
     Value(&'static str),
     #[error(
@@ -163,6 +122,14 @@ pub enum PersistError {
     /// being worked out.
     #[error(transparent)]
     Limit(#[from] ExecError),
+}
+
+/// The text of `violations`, without the count and the list if there is one.
+fn one_or_all(violations: &ConstraintViolations) -> String {
+    match &violations.0[..] {
+        [only] => only.to_string(),
+        _ => violations.to_string(),
+    }
 }
 
 /// Why a query's changes were not saved, and where the query wrote what was
@@ -221,10 +188,6 @@ impl<E: Into<PersistError>> From<E> for Refusal {
         let about = match &error {
             PersistError::AmbiguousIdentity { .. } => Some(About::Labels),
             PersistError::KeyDropped { property, .. }
-            | PersistError::MissingRequired { property, .. }
-            | PersistError::UniqueViolation { property, .. }
-            | PersistError::WrongType { property, .. }
-            | PersistError::RelWrongType { property, .. }
             | PersistError::KeyValueType { property, .. }
             | PersistError::Graph(GraphError::InexactFloat { property, .. }) => {
                 Some(About::Property(property.clone()))
@@ -266,7 +229,9 @@ pub fn persist_changes(
     base: &Snapshot<'_>,
 ) -> Result<(), PersistError> {
     let governor = Governor::new(QueryLimits::unbounded());
-    persist_changes_within(changes, txn, catalogue, base, &governor).map_err(|e| *e.error)
+    persist_changes_within(changes, txn, catalogue, base, &governor)
+        .map(drop)
+        .map_err(|e| *e.error)
 }
 
 /// As [`persist_changes`], stopping at `governor`'s limits on time and memory. Nothing
@@ -277,7 +242,7 @@ pub(crate) fn persist_changes_within(
     catalogue: &Catalogue,
     base: &Snapshot<'_>,
     governor: &Governor,
-) -> Result<(), SaveError> {
+) -> Result<Persisted, SaveError> {
     // Derive every upserted node's key first (so relationship endpoints
     // that reference a freshly-created node resolve), checking identity
     // constraints as we go.
@@ -370,20 +335,11 @@ pub(crate) fn persist_changes_within(
         prepare(node).map_err(|e| e.placed(|about| places.node(&node.id, about)))?;
     }
 
-    // Constraint checks run once every upserted key is known, so the
-    // stored-state check can skip records this statement supersedes (a
-    // unique value freed by a SET is claimable in the same statement)
-    // and the in-statement claims can catch two NEW nodes colliding
-    // (acetone-ryg).
-    let mut checker = UniqueChecker::new(catalogue, base, &written_keys, &deleted_keys, governor);
     for (node, (key, record)) in changes.upserted_nodes.iter().zip(&node_records) {
-        checker
-            .check(node, key, record)
+        hold_unique_values(catalogue, key, record, governor)
+            .and_then(|()| check_exact_node(catalogue, key, record))
             .map_err(|e| Refusal::from(e).placed(|about| places.node(&node.id, about)))?;
     }
-    checker
-        .check_unindexed()
-        .map_err(|(node, e)| Refusal::from(e).placed(|about| places.node(node.as_ref()?, about)))?;
 
     // Stage deletions BEFORE upserts, so a delete-plus-create of the same
     // key (the rekey path) nets to the create rather than the delete
@@ -449,7 +405,7 @@ pub(crate) fn persist_changes_within(
                 edge.rtype(),
                 catalogue,
             ));
-            check_rel_types(catalogue, &edge, &record)?;
+            check_exact_rel(catalogue, &edge, &record)?;
             txn.put_edge(&edge, &record)?;
             Ok(())
         };
@@ -492,7 +448,7 @@ pub(crate) fn persist_changes_within(
             }
         }
         let record = EdgeRecord::new(properties);
-        check_rel_types(catalogue, &edge, &record)?;
+        check_exact_rel(catalogue, &edge, &record)?;
         txn.put_edge(&edge, &record)?;
         if let Some(named) = changes.named_rel_properties.get(&rel.id) {
             governor.hold(key_bytes(&edge.encode_fwd()?).saturating_mul(2))?;
@@ -507,7 +463,9 @@ pub(crate) fn persist_changes_within(
     if let Some(entries) = index_entries.held_bytes() {
         governor.recount(records_held, entries)?;
     }
-    Ok(())
+    Ok(Persisted {
+        nodes: entity_to_key,
+    })
 }
 
 /// The size of the entries a save adds to and removes from the indexes. They
@@ -591,12 +549,9 @@ fn duplicate_edge(edge: &EdgeKey) -> PersistError {
     }
 }
 
-/// The relationship counterpart of the node declared-type check above
-/// (acetone-7qw.12): judged against the CONVERTED record — what will
-/// actually be stored — with the friendlier Cypher-path message; the
-/// `Transaction` chokepoint re-checks the same rule for every other
-/// writer. The discriminator's value lives in the edge key.
-fn check_rel_types(
+/// The relationship counterpart of [`check_exact_node`]. The key of a new
+/// relationship was checked as it was made, and a stored one stays as it is.
+fn check_exact_rel(
     catalogue: &Catalogue,
     edge: &EdgeKey,
     record: &EdgeRecord,
@@ -604,36 +559,11 @@ fn check_rel_types(
     let Some(def) = catalogue.rel_type(edge.rtype()) else {
         return Ok(());
     };
-    if def.types().is_empty() {
-        return Ok(());
-    }
-    for (property, declared) in def.types() {
-        // Both positions for a discriminator-named property — the record
-        // value is what a reader sees (PR #243 review blocker 1).
-        let mut candidates: [Option<&acetone_model::Value>; 2] =
-            [record.properties().get(property), None];
-        if def.discriminator() == Some(property.as_str()) {
-            candidates[1] = Some(edge.disc());
-        }
-        for value in candidates.into_iter().flatten() {
-            if declared.matches(value) {
-                // The key of a new relationship was checked as it was made, and
-                // a stored one stays as it is.
-                if def.discriminator() != Some(property.as_str()) {
-                    check_exact(def.types(), property, value, ("relationship", edge.rtype()))?;
-                }
-                continue;
-            }
-            // `None` is Null, which conforms to every declaration.
-            let Some(actual) = acetone_model::schema::PropertyType::of(value) else {
-                continue;
-            };
-            return Err(PersistError::RelWrongType {
-                key: acetone_model::display::format_edge_key(edge),
-                property: property.clone(),
-                declared: declared.as_str(),
-                actual: actual.as_str(),
-            });
+    for property in def.types().keys() {
+        if let Some(value) = record.properties().get(property)
+            && def.discriminator() != Some(property.as_str())
+        {
+            check_exact(def.types(), property, value, ("relationship", edge.rtype()))?;
         }
     }
     Ok(())
@@ -864,232 +794,126 @@ fn node_key_and_record(
     Ok((node_key, NodeRecord::new(secondary, properties)))
 }
 
-/// Existence and UNIQUE enforcement for one statement's upserts
-/// (acetone-ryg). Existence is per record. UNIQUE checks two layers:
-/// the *statement* claims (two upserts colliding on a value — neither
-/// in the base yet) and the *stored* state, where nodes deleted or
-/// upserted by this statement are skipped (their old records are
-/// superseded). The stored probe is one lookup in a declared
-/// single-property index over `(label, property)` when there is one. The
-/// values claimed without one wait for [`Self::check_unindexed`], which
-/// reads each of their labels once for the whole statement (ADR-0115).
-/// Uniqueness is type-exact (`1` and `1.0` do not collide), and both ways
-/// compare the value's own key encoding.
-struct UniqueChecker<'a> {
-    catalogue: &'a Catalogue,
-    base: &'a Snapshot<'a>,
-    written_keys: &'a HashSet<Vec<u8>>,
-    deleted_keys: &'a HashSet<Vec<u8>>,
-    governor: &'a Governor,
-    /// What the statement has claimed so far, by label and property.
-    claims: BTreeMap<String, BTreeMap<String, Claims>>,
-}
-
-/// The values one statement gives to one UNIQUE property.
-#[derive(Default)]
-struct Claims {
-    /// The equality key of each, and the node given it.
-    values: HashMap<Vec<u8>, EntityId>,
-    /// Whether they are still to be compared with the stored nodes, there
-    /// being no index to look them up in.
-    unindexed: bool,
-}
-
-impl<'a> UniqueChecker<'a> {
-    fn new(
-        catalogue: &'a Catalogue,
-        base: &'a Snapshot<'a>,
-        written_keys: &'a HashSet<Vec<u8>>,
-        deleted_keys: &'a HashSet<Vec<u8>>,
-        governor: &'a Governor,
-    ) -> Self {
-        UniqueChecker {
-            catalogue,
-            base,
-            written_keys,
-            deleted_keys,
-            governor,
-            claims: BTreeMap::new(),
+/// Count what the save keeps to compare the UNIQUE values of a node with
+/// others: the value, its equality key, and the node's key twice.
+fn hold_unique_values(
+    catalogue: &Catalogue,
+    key: &NodeKey,
+    record: &NodeRecord,
+    governor: &Governor,
+) -> Result<(), PersistError> {
+    let Some(def) = catalogue.label(key.label()) else {
+        return Ok(());
+    };
+    for property in def.unique() {
+        if let Some(same) = record.properties().get(property).and_then(equality_key) {
+            let of_node = key_bytes(&key.encode()?);
+            governor.hold(key_bytes(&same).saturating_add(of_node).saturating_mul(2))?;
         }
     }
+    Ok(())
+}
 
-    fn check(
-        &mut self,
-        node: &NodeValue,
-        key: &NodeKey,
-        record: &NodeRecord,
-    ) -> Result<(), PersistError> {
-        let Some(def) = self.catalogue.label(key.label()) else {
-            return Ok(());
-        };
-        for property in def.exists() {
-            if node.properties.get(property).is_none_or(Value::is_null) {
-                return Err(PersistError::MissingRequired {
-                    label: key.label().to_string(),
-                    key: format_key_tuple(key.key()),
-                    property: property.clone(),
-                });
-            }
+/// Refuse an integer that a property of the node, declared `float`, cannot
+/// hold. Its key was checked as it was made, or is as it was stored.
+fn check_exact_node(
+    catalogue: &Catalogue,
+    key: &NodeKey,
+    record: &NodeRecord,
+) -> Result<(), PersistError> {
+    let Some(def) = catalogue.label(key.label()) else {
+        return Ok(());
+    };
+    for property in def.types().keys() {
+        if let Some(value) = record.properties().get(property) {
+            check_exact(def.types(), property, value, ("node", key.label()))?;
         }
-        // Declared types are enforced here, before the workspace ref advances,
-        // on the same footing as REQUIRE and UNIQUE (ADR-0066). This is what
-        // makes the declaration something `store_source`'s seek guard may
-        // rely on: it serves a raw string probe only when the declared type
-        // rules out a deferred value, so an unenforced declaration would let a
-        // seek UNDER-select — the rows that exist and match but are never
-        // visited.
-        //
-        // Checked against the CONVERTED value, which is what will actually be
-        // stored: an ADR-0038 carrier round-trips to its original typed value,
-        // so an untouched `Bytes` property re-written by an unrelated `SET`
-        // satisfies a `bytes` declaration rather than failing as the string it
-        // renders as.
-        for (property, declared) in def.types() {
-            let Some(value) = node.properties.get(property) else {
-                continue;
-            };
-            let stored = convert_value(value)?;
-            if declared.matches(&stored) {
-                // As in `check_rel_types`, for the key.
-                if !def.key().contains(property) {
-                    check_exact(def.types(), property, &stored, ("node", key.label()))?;
-                }
-                continue;
-            }
-            // `None` is Null, which conforms to every declaration.
-            let Some(actual) = PropertyType::of(&stored) else {
-                continue;
-            };
-            return Err(PersistError::WrongType {
-                label: key.label().to_string(),
-                key: format_key_tuple(key.key()),
-                property: property.clone(),
-                declared: declared.as_str(),
-                actual: actual.as_str(),
-            });
-        }
-        let wanted: Vec<(&str, &ModelValue)> = def
-            .unique()
-            .iter()
-            .filter_map(|property| Some((property.as_str(), record.properties().get(property)?)))
-            .filter(|(_, value)| **value != ModelValue::Null)
-            .collect();
-        if wanted.is_empty() {
-            return Ok(());
-        }
-        for (property, value) in &wanted {
-            // In-statement claims: a value only ever admits one claimant
-            // per statement. One without an equality key is NaN, or a list
-            // holding one: it collides with nothing, stored or not.
-            let Some(encoded) = equality_key(value) else {
-                continue;
-            };
-            self.governor.hold(key_bytes(&encoded))?;
-            // Stored state: by index now, or with the rest of the label later.
-            let colliding = self.indexed_collisions(key.label(), property, value)?;
-            let claims = self
-                .claims
-                .entry(key.label().to_owned())
-                .or_default()
-                .entry((*property).to_owned())
-                .or_default();
-            claims.unindexed |= colliding.is_none();
-            if claims.values.insert(encoded, node.id.clone()).is_some() {
-                return Err(PersistError::UniqueViolation {
-                    label: key.label().to_string(),
-                    property: (*property).to_string(),
-                });
-            }
-            // Skipping superseded and deleted records.
-            for other in colliding.into_iter().flatten() {
-                let other = other.encode()?;
-                if self.deleted_keys.contains(&other) || self.written_keys.contains(&other) {
-                    continue;
-                }
-                return Err(PersistError::UniqueViolation {
-                    label: key.label().to_string(),
-                    property: (*property).to_string(),
-                });
-            }
-        }
-        Ok(())
     }
+    Ok(())
+}
 
-    /// Probe a declared single-property index for stored nodes carrying a
-    /// value equal to `value` — `None` when no such index exists, or `value` is
-    /// a list, whose equals are too many to probe for (scan instead).
-    /// The probe trusts the derived `idx/` map exactly as the query path
-    /// does (Invariant #5: reproducible, fsck-verified).
-    fn indexed_collisions(
+/// The key of every node and relationship that a query wrote, to find again
+/// what a refused save names.
+#[derive(Debug, Default)]
+pub(crate) struct Persisted {
+    nodes: HashMap<EntityId, NodeKey>,
+}
+
+impl Persisted {
+    /// `error`, from saving `changes`, with the place in the query that wrote
+    /// what the first violation is about.
+    pub(crate) fn placed(
         &self,
-        label: &str,
-        property: &str,
-        value: &ModelValue,
-    ) -> Result<Option<Vec<NodeKey>>, PersistError> {
-        let Some((name, def)) = self.catalogue.index_on(label, property) else {
-            return Ok(None);
+        error: GraphError,
+        changes: &WriteChanges,
+        catalogue: &Catalogue,
+    ) -> SaveError {
+        let GraphError::Constraints(violations) = error else {
+            return error.into();
         };
-        if matches!(value, ModelValue::List(_)) {
-            return Ok(None);
+        SaveError {
+            span: violations
+                .0
+                .first()
+                .and_then(|first| self.place(first, changes, catalogue)),
+            error: Box::new(PersistError::Constraints(violations)),
         }
-        // UNCAPPED deliberately: this is constraint enforcement, not a
-        // query optimisation. A capped walk could miss a colliding entry
-        // and admit a duplicate, so uniqueness must see every match
-        // however many there are (acetone-2ck.2).
-        let mut colliding = Vec::new();
-        for value in [Some(value.clone()), equal_number(value)]
-            .into_iter()
-            .flatten()
-        {
-            let prefix =
-                acetone_model::graph_keys::index_value_prefix(label, def.properties(), &[value])?;
-            match self.base.index_scan(name, &prefix)? {
-                // Declared but missing index map: fall back to the scan.
-                None => return Ok(None),
-                Some(keys) => colliding.extend(keys),
-            }
-        }
-        Ok(Some(colliding))
     }
 
-    /// Compare the values claimed without an index with those stored: one
-    /// scan of each label's nodes, however many the statement writes. An error
-    /// comes with the node that took a value, if one did.
-    fn check_unindexed(&self) -> Result<(), (Option<EntityId>, PersistError)> {
-        fn unplaced(error: impl Into<PersistError>) -> (Option<EntityId>, PersistError) {
-            (None, error.into())
-        }
-        for (label, properties) in &self.claims {
-            let wanted: Vec<(&String, &HashMap<Vec<u8>, EntityId>)> = properties
+    /// The last of `ids` whose key is among `keys`. Very many nodes may share
+    /// one value, so each key is looked up in a set.
+    fn last_among<'a>(
+        &self,
+        ids: impl DoubleEndedIterator<Item = &'a EntityId>,
+        keys: &[NodeKey],
+    ) -> Option<&'a EntityId> {
+        let keys: HashSet<Vec<u8>> = keys.iter().filter_map(|key| key.encode().ok()).collect();
+        let is_one = |key: &NodeKey| key.encode().is_ok_and(|key| keys.contains(&key));
+        ids.rev().find(|id| self.nodes.get(*id).is_some_and(is_one))
+    }
+
+    fn place(
+        &self,
+        violation: &ConstraintViolation,
+        changes: &WriteChanges,
+        catalogue: &Catalogue,
+    ) -> Option<Span> {
+        let places = &changes.written_at;
+        let about = |property: &String| About::Property(property.clone());
+        // The last one that the query wrote, which for UNIQUE is the one that
+        // took a value already there.
+        let node = |found: &[NodeKey], property| {
+            let ids = changes.upserted_nodes.iter().map(|node| &node.id);
+            let id = self.last_among(ids, found)?;
+            places.node(id, &about(property))
+        };
+        let rel = |edge: &EdgeKey, property| {
+            let created = changes.created_rels.iter().filter(|rel| {
+                created_edge_key(rel, &self.nodes, catalogue).is_ok_and(|key| key == *edge)
+            });
+            let modified = changes
+                .modified_rels
                 .iter()
-                .filter(|(_, claims)| claims.unindexed)
-                .map(|(property, claims)| (property, &claims.values))
-                .collect();
-            if wanted.is_empty() {
-                continue;
+                .filter(|rel| bound_edge_key(rel, &self.nodes).is_ok_and(|key| key == *edge));
+            places.rel(&created.chain(modified).next()?.id, &about(property))
+        };
+        match violation {
+            ConstraintViolation::MissingRequired {
+                node: key,
+                property,
             }
-            for item in self.base.nodes_of_label(label).map_err(unplaced)? {
-                self.governor.poll_clock().map_err(unplaced)?;
-                let (other, record) = item.map_err(unplaced)?;
-                for (property, values) in &wanted {
-                    let Some(value) = record.properties().get(*property) else {
-                        continue;
-                    };
-                    let Some(taker) = equality_key(value).and_then(|same| values.get(&same)) else {
-                        continue;
-                    };
-                    let other = other.encode().map_err(unplaced)?;
-                    if !self.deleted_keys.contains(&other) && !self.written_keys.contains(&other) {
-                        let error = PersistError::UniqueViolation {
-                            label: label.clone(),
-                            property: (*property).clone(),
-                        };
-                        return Err((Some(taker.clone()), error));
-                    }
-                }
-            }
+            | ConstraintViolation::WrongType {
+                node: key,
+                property,
+                ..
+            } => node(std::slice::from_ref(key), property),
+            ConstraintViolation::Unique {
+                nodes, property, ..
+            } => node(nodes, property),
+            ConstraintViolation::RelWrongType { edge, property, .. }
+            | ConstraintViolation::MissingDiscriminator { edge, property } => rel(edge, property),
+            _ => None,
         }
-        Ok(())
     }
 }
 
@@ -1891,73 +1715,33 @@ mod held_bytes_tests {
             "{error:?}"
         );
     }
+}
 
-    /// Nodes with values for a UNIQUE property that has no index are checked
-    /// against the stored ones together, in one scan of their label
-    /// (acetone-7qw.15): a value that is taken is not found out before that.
+#[cfg(test)]
+mod persisted_tests {
+    use super::*;
+
+    /// Comparing each node with every one that shares the value would take
+    /// thousands of millions of comparisons here, so about a minute.
     #[test]
-    fn unindexed_unique_values_are_checked_in_one_scan() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo =
-            Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
-        let unique = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], ["text".into()]);
-        let label = SchemaEntry::Label {
-            name: "N".into(),
-            def: unique.expect("label"),
+    fn finding_a_node_among_many_takes_time_in_proportion() {
+        let nodes: Vec<(EntityId, NodeKey)> = (0..100_000)
+            .map(|i| {
+                let key = NodeKey::new("N", vec![ModelValue::Int(i)]).expect("key");
+                (EntityId::from_bytes(key.encode().expect("encode")), key)
+            })
+            .collect();
+        let shared: Vec<NodeKey> = nodes[..50_000].iter().map(|(_, key)| key.clone()).collect();
+        let persisted = Persisted {
+            nodes: nodes.iter().cloned().collect(),
         };
-        let mut txn = repo.begin_write().expect("begin");
-        txn.put_schema(&label).expect("schema");
-        for id in ["a", "b"] {
-            let (key, node) = node(id, &[("text", id)]);
-            let catalogue = catalogue_from_schema(vec![label.clone()]);
-            let (_, record) = node_key_and_record(&node, None, &catalogue).expect("record");
-            txn.put_node(&key, &record).expect("put");
-        }
-        // UNIQUE is about the nodes of one label, so this is no collision.
-        let other = NodeKey::new("O", vec![ModelValue::Int(1)]).expect("key");
-        let new = BTreeMap::from([("text".to_owned(), ModelValue::String("new".into()))]);
-        txn.put_node(&other, &NodeRecord::new(vec![], new))
-            .expect("put");
-        txn.save().expect("save");
-
-        let catalogue = catalogue_from_schema(vec![label]);
-        let snapshot = repo.workspace_snapshot().expect("snapshot");
-        // `b`'s value is free only if the statement writes or deletes `b` too.
-        let (free, taken) = (("c", "new"), ("d", "b"));
-        for (writes, frees_b, accepted) in [
-            (vec![free], false, true),
-            (vec![free, taken], false, false),
-            (vec![free, taken], true, true),
-        ] {
-            let nodes: Vec<_> = writes
-                .iter()
-                .map(|(id, text)| node(id, &[("text", *text)]))
-                .collect();
-            let written = nodes.iter().map(|(key, _)| key.encode().expect("key"));
-            let written: HashSet<Vec<u8>> = written.collect();
-            let b = node("b", &[]).0.encode().expect("key");
-            for b_is_written in [true, false] {
-                let (mut written, mut deleted) = (written.clone(), HashSet::new());
-                if frees_b {
-                    let to = if b_is_written {
-                        &mut written
-                    } else {
-                        &mut deleted
-                    };
-                    to.insert(b.clone());
-                }
-                let governor = Governor::new(QueryLimits::unbounded());
-                let mut checker =
-                    UniqueChecker::new(&catalogue, &snapshot, &written, &deleted, &governor);
-                for (key, node) in &nodes {
-                    let (_, record) = node_key_and_record(node, None, &catalogue).expect("record");
-                    checker
-                        .check(node, key, &record)
-                        .expect("nothing stored is read yet");
-                }
-                let result = checker.check_unindexed();
-                assert_eq!(result.is_ok(), accepted, "{writes:?} {frees_b}: {result:?}");
-            }
-        }
+        let start = std::time::Instant::now();
+        let found = persisted.last_among(nodes.iter().map(|(id, _)| id), &shared);
+        assert_eq!(found, Some(&nodes[49_999].0));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(
+            persisted.last_among(nodes.iter().map(|(id, _)| id), &[]),
+            None
+        );
     }
 }

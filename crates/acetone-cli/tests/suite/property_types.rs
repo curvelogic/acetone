@@ -148,14 +148,12 @@ fn a_write_contradicting_a_declared_type_is_rejected() {
         ],
     );
     assert!(!bad_create.status.success(), "mistyped CREATE must fail");
-    // Assert the PERSIST path's own wording, not just "declared int": the
-    // save-time chokepoint refuses this too, and its message contains that
-    // substring as well — so a weaker assertion passed with the persist check
-    // disabled entirely (PR #226 review, S2). `persist` is the earlier and
-    // friendlier of the two, and the only one that sees runtime values.
     assert!(
-        stderr(&bad_create).contains("the value written is of type string"),
-        "expected the persist-path type error, got:\n{}",
+        stderr(&bad_create).contains(
+            "line 1, column 8: node \"Host\" [\"h2\"] property \"cores\" is declared int but \
+             holds a string value"
+        ),
+        "{}",
         stderr(&bad_create)
     );
 

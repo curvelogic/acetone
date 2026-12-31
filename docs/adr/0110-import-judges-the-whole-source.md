@@ -1,6 +1,6 @@
 # ADR-0110: Import judges the state that the whole source leaves
 
-*Status: accepted (Phase 14, `acetone-rrbj.5`) · Date: 2026-12-30 · Amends: ADR-0062*
+*Status: accepted (Phase 14, `acetone-rrbj.5`) · Date: 2026-12-30 · Amends: ADR-0062 · Amended by: ADR-0129 (batches use `save_unchecked`)*
 
 ## Context
 

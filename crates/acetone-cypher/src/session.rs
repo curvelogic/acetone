@@ -317,10 +317,9 @@ impl<'r> Session<'r> {
             return Err(QueryError::Graph(error));
         }
         let (mut result, changes) = ran?;
-        crate::persist::persist_changes_within(
+        let persisted = crate::persist::persist_changes_within(
             &changes, &mut txn, &catalogue, &snapshot, governor,
         )?;
-        drop(changes);
         // A typo'd label guard on a write silently no-ops (or, negated,
         // hits everything) — the advisory matters at least as much here
         // as on reads.
@@ -335,9 +334,18 @@ impl<'r> Session<'r> {
             ));
         }
         check(&result).map_err(QueryError::Refused)?;
-        // The last check: saving is one step that either happens or does not.
+        // The last check of the clock, but for the save's own comparing of the
+        // writes with what is stored.
         governor.poll_clock()?;
-        txn.save()?;
+        txn.set_deadline(governor.deadline());
+        txn.save().map_err(|error| match error {
+            GraphError::DeadlinePassed => match governor.poll_clock() {
+                Err(limit) => QueryError::Exec(limit),
+                Ok(()) => QueryError::Graph(error),
+            },
+            GraphError::Constraints(_) => persisted.placed(error, &changes, &catalogue).into(),
+            _ => QueryError::Graph(error),
+        })?;
         Ok(result)
     }
 }

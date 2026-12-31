@@ -1,20 +1,27 @@
 //! Declared property types enforced at the **transaction** level (ADR-0066),
 //! including the case a schema-only transaction used to slip past entirely.
 //!
-//! `check_staged_node_types` judges what a transaction *writes*. That leaves
-//! the other direction — moving the declaration onto data that is already
-//! there — and `Transaction::put_schema` is public, so the CLI's
-//! `declare-label` backfill check does not cover it. Retyping around existing
+//! A save judges what it *writes*, and also the other direction, moving the
+//! declaration onto data that is already there: `Transaction::put_schema` is
+//! public, so a check in the CLI would not cover it. Retyping around existing
 //! data made a declaration false the moment it landed, and both seek paths
 //! decide a raw string probe is exact from the declaration alone.
 
 use acetone_graph::GraphError;
+use acetone_graph::constraints::ConstraintViolation;
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use std::collections::BTreeMap;
+
+fn only(error: &GraphError) -> Option<&ConstraintViolation> {
+    match error {
+        GraphError::Constraints(found) if found.0.len() == 1 => found.0.first(),
+        _ => None,
+    }
+}
 
 fn repo() -> (tempfile::TempDir, Repository) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -68,9 +75,9 @@ fn retyping_a_key_around_existing_data_is_refused() {
         .save()
         .expect_err("declaring id:string over a Bytes key must be refused");
     assert!(
-        matches!(err, GraphError::PropertyTypeViolation { ref property, declared, actual, .. }
-            if property == "id" && declared == "string" && actual == "bytes"),
-        "expected a PropertyTypeViolation naming the key property, got: {err}"
+        matches!(only(&err), Some(ConstraintViolation::WrongType { property, declared, actual, .. })
+            if property == "id" && *declared == PropertyType::String && *actual == PropertyType::Bytes),
+        "expected a violation naming the key property, got: {err}"
     );
 }
 
@@ -100,8 +107,8 @@ fn retyping_a_record_property_around_existing_data_is_refused() {
     .expect("stage schema");
     assert!(
         matches!(
-            txn.save(),
-            Err(GraphError::PropertyTypeViolation { ref property, .. }) if property == "size"
+            only(&txn.save().expect_err("refused")),
+            Some(ConstraintViolation::WrongType { property, .. }) if property == "size"
         ),
         "declaring size:int over a string value must be refused"
     );
@@ -274,8 +281,8 @@ fn a_wrongly_typed_edge_property_is_refused_at_save() {
         .save()
         .expect_err("a string where int is declared must be refused");
     assert!(
-        matches!(err, GraphError::EdgePropertyTypeViolation { ref property, declared, actual, .. }
-            if property == "weight" && declared == "int" && actual == "string"),
+        matches!(only(&err), Some(ConstraintViolation::RelWrongType { property, declared, actual, .. })
+            if property == "weight" && *declared == PropertyType::Int && *actual == PropertyType::String),
         "expected the edge chokepoint to refuse, got: {err}"
     );
 }
@@ -309,7 +316,7 @@ fn retyping_a_rel_property_around_existing_edges_is_refused() {
         .save()
         .expect_err("declaring weight:int over a string-valued edge must refuse");
     assert!(
-        matches!(err, GraphError::EdgePropertyTypeViolation { ref property, .. } if property == "weight"),
+        matches!(only(&err), Some(ConstraintViolation::RelWrongType { property, .. }) if property == "weight"),
         "expected the edge backfill to refuse, got: {err}"
     );
     // Retype AND repair in one transaction: allowed (the touched-edge skip).
@@ -381,7 +388,7 @@ fn a_disc_named_record_property_is_checked_in_both_positions() {
         .save()
         .expect_err("a wrong-typed RECORD value under the disc's name must refuse");
     assert!(
-        matches!(err, GraphError::EdgePropertyTypeViolation { ref property, .. }
+        matches!(only(&err), Some(ConstraintViolation::RelWrongType { property, .. })
             if property == "seq"),
         "expected the record-position check, got: {err}"
     );

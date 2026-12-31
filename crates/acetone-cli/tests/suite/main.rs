@@ -9,6 +9,7 @@ mod autodeclare;
 mod cli;
 mod co_tenant_cli;
 mod coercion;
+mod constraints_at_save;
 mod empty_cells;
 mod error_messages;
 mod exit_codes;

@@ -52,7 +52,7 @@ error:  line 1, column 15: SET must not change the key property of "Host" (node 
 
 ### save/wrong-type
 input:  CREATE (:Host {hostname: 1})
-error:  line 1, column 8: property "hostname" of "Host" [1] is declared string but the value written is of type int. A declared type is enforced (ADR-0066) because seeks rely on it — index seeks and primary-key lookups alike — and a value contradicting the declaration would make a seek on this property silently return too few rows. Write a value of type string, or redeclare the property's type.
+error:  line 1, column 8: node "Host" [1] property "hostname" is declared string but holds a int value
 
 ### save/duplicate-relationship
 input:  MATCH (a {hostname: 'a'}), (b {hostname: 'b'}) CREATE (a)-[:RUNS]->(b)

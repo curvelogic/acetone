@@ -8,7 +8,7 @@ mod stored;
 use std::collections::BTreeMap;
 
 use acetone_graph::GraphError;
-use acetone_graph::constraints::{ConstraintViolation, check_label, check_nodes, check_upsert};
+use acetone_graph::constraints::{ConstraintViolation, check_nodes};
 use acetone_graph::fsck;
 use acetone_graph::import::{
     self, EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,
@@ -571,8 +571,16 @@ fn unique_takes_an_integer_and_its_float_as_one_value() {
         })
         .expect("save");
         let snapshot = repo.workspace_snapshot().expect("snapshot");
-        let found = check_label(&snapshot, "Any", &def).expect("check");
-        assert_eq!(violated(&found), expected, "{case}");
+        let refused = |saved: Result<(), GraphError>| match saved {
+            Ok(()) => None,
+            Err(GraphError::Constraints(found)) => violated(&found.0),
+            Err(other) => panic!("{case}: {other}"),
+        };
+        let declared = write(&repo, |tx| {
+            let (name, def) = ("Any".to_owned(), def.clone());
+            tx.put_schema(&SchemaEntry::Label { name, def })
+        });
+        assert_eq!(refused(declared), expected, "{case}");
         let labels = BTreeMap::from([("Any".to_owned(), def.clone())]);
         let all = snapshot.nodes().expect("nodes").into_iter();
         let all = all
@@ -586,10 +594,11 @@ fn unique_takes_an_integer_and_its_float_as_one_value() {
             tx.put_node(&n(int(1)), &record(&[("u", a.clone())]))
         })
         .expect("save");
-        let snapshot = repo.workspace_snapshot().expect("snapshot");
-        let second = record(&[("u", b.clone())]);
-        let found = check_upsert(&snapshot, &n(float(2.0)), &second).expect("check");
-        assert_eq!(violated(&found), expected, "{case}");
+        let second = write(&repo, |tx| {
+            tx.put_node(&n(float(3.0)), &record(&[("u", b.clone())]))
+        });
+        assert_eq!(refused(second), expected, "{case}");
+        write(&repo, |tx| tx.delete_node(&n(float(3.0)))).expect("delete");
 
         // Import: against a stored node, and two rows together.
         repo.begin_write()

@@ -640,7 +640,8 @@ fn stream_batches(
             edge_keys.add(&key.encode_fwd()?);
             txn.put_edge(key, record)?;
         }
-        txn.save()?;
+        // Judged once the source ends, below.
+        txn.save_unchecked()?;
         records += node_puts.len() + edge_puts.len();
     }
     let violations = tracker.violations()?;

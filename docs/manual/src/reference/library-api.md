@@ -81,7 +81,9 @@ The pieces, in the order they appear:
 - **`Repository::begin_write`** starts the single-writer **`Transaction`**.
   Direct mutations (`put_node`, `put_edge`, `put_schema`, `delete_node`, …)
   accumulate in the transaction; `save()` atomically advances the workspace,
-  while `commit(message, trailers, author)` turns the workspace's state into
+  or refuses with `GraphError::Constraints` what breaches the schema
+  (`save_unchecked()` leaves required properties, unique values and missing
+  discriminators to a later `fsck`), while `commit(message, trailers, author)` turns the workspace's state into
   a git commit and returns its `Hash`.
 - **`Session`** is the governed query entry point (ADR-0039). `run` executes
   a read or write query against the workspace with default limits; `run_with`

@@ -31,7 +31,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::keys::equality_key;
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord, RecordEncodeError};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
@@ -43,6 +42,7 @@ use acetone_prolly::{
 use acetone_store::{Bytes, ChunkStore, Hash};
 
 use crate::cell_merge::{PropertyConflict, merge_edge_record_over, merge_node_record_over};
+use crate::constraints::{Checker, ConstraintViolation, Definitions};
 use crate::error::GraphError;
 use crate::merge_base::{Dispute, MergeBase};
 
@@ -243,6 +243,59 @@ pub enum GraphViolation {
         /// The colliding nodes' keys (encoded), in key order.
         nodes: Vec<Vec<u8>>,
     },
+}
+
+impl GraphViolation {
+    /// A breach that the shared constraint check found, as a merge stores it:
+    /// `None` for one that a merge reports in its own way.
+    fn of_constraint(violation: ConstraintViolation) -> Result<Option<Self>, GraphError> {
+        Ok(Some(match violation {
+            ConstraintViolation::MissingRequired { node, property } => {
+                GraphViolation::MissingRequired {
+                    node: node.encode()?,
+                    property,
+                }
+            }
+            ConstraintViolation::WrongType {
+                node,
+                property,
+                declared,
+                actual,
+            } => GraphViolation::WrongType {
+                node: node.encode()?,
+                property,
+                declared,
+                actual,
+            },
+            ConstraintViolation::RelWrongType {
+                edge,
+                property,
+                declared,
+                actual,
+            } => GraphViolation::EdgeWrongType {
+                edge: edge.encode_fwd()?,
+                property,
+                declared,
+                actual,
+            },
+            // `StaleDiscriminator`.
+            ConstraintViolation::MissingDiscriminator { .. } => return Ok(None),
+            ConstraintViolation::Unique {
+                label,
+                property,
+                value,
+                nodes,
+            } => GraphViolation::UniqueViolation {
+                label,
+                property,
+                value: encode_value(&value).map_err(RecordEncodeError::from)?,
+                nodes: nodes
+                    .iter()
+                    .map(NodeKey::encode)
+                    .collect::<Result<_, _>>()?,
+            },
+        }))
+    }
 }
 
 /// Render an encoded node key for a violation message, falling back to hex
@@ -898,114 +951,52 @@ pub(crate) fn validate_merged<S: ChunkStore>(
     }
 
     // --- Schema constraints ---
-    let labels = label_defs(store, &merged.schema.to_root(params)?)?;
-    let base_labels = label_defs(store, &base.schema.to_root(params)?)?;
-    // Load the merged nodes once for existence and UNIQUE checks.
-    let mut all_nodes: Vec<(NodeKey, NodeRecord)> = Vec::new();
-    for item in scan(store, &merged_nodes, ..)? {
-        let (key, value) = item?;
-        all_nodes.push((NodeKey::decode(&key)?, NodeRecord::decode(&value)?));
-    }
-
-    // Existence: a required property is present iff it is a key property
-    // (always present, by identity) or the node record holds a value for it,
-    // which null is not. Report a breach
-    // when the node changed, or the constraint is newly required by the
-    // merged schema (a tightening that pre-existing nodes may not satisfy).
-    for (key, record) in &all_nodes {
-        let Some(def) = labels.get(key.label()) else {
-            continue;
-        };
-        let key_enc = key.encode()?;
-        let changed = changed_nodes.contains(&key_enc);
-        for property in def.exists() {
-            let present = def.key().iter().any(|k| k == property)
-                || crate::constraints::held(record.properties(), property).is_some();
-            if present {
-                continue;
-            }
-            let newly_required = base_labels
-                .get(key.label())
-                .is_none_or(|b| !b.exists().iter().any(|e| e == property));
-            if changed || newly_required {
-                violations.push(GraphViolation::MissingRequired {
-                    node: key_enc.clone(),
-                    property: property.clone(),
-                });
-            }
-        }
-    }
-
-    // Declared types (ADR-0066), on the same footing and with the same
-    // responsibility rule as existence above: report a breach when the node
-    // changed, or when the merged schema newly declares (or retypes) the
-    // property, which is the tightening a pre-existing node may not satisfy.
     //
-    // The merge-specific case this catches is the one neither side can see
-    // alone: `ours` retypes `port` to int while `theirs` writes `port:
-    // "8080"`. Both commits are individually legal; only the merged state
-    // breaches, so the write-time check in `persist` cannot have caught it.
-    for (key, record) in &all_nodes {
-        let Some(def) = labels.get(key.label()) else {
-            continue;
-        };
-        let key_enc = key.encode()?;
-        let changed = changed_nodes.contains(&key_enc);
-        // Shared with the declare-time and save-time checks, so all three
-        // agree by construction — including on key properties, whose values
-        // live in the node key rather than the record.
-        for (property, declared, actual) in crate::constraints::type_violations(key, record, def) {
-            let newly_declared = base_labels
-                .get(key.label())
-                .is_none_or(|b| b.types().get(&property) != Some(&declared));
-            if changed || newly_declared {
-                violations.push(GraphViolation::WrongType {
-                    node: key_enc.clone(),
-                    property,
-                    declared,
-                    actual,
-                });
-            }
-        }
+    // The check a save does, with the merge as the change: what it changed is
+    // what was written, and the base is what was declared before. The case only
+    // a merge has is the one neither side can see alone: `ours` retypes `port`
+    // to int while `theirs` writes `port: "8080"`.
+    let entries = schema_entries(store, &merged.schema.to_root(params)?)?;
+    let defs = Definitions::of(entries);
+    let base_entries = schema_entries(store, &base.schema.to_root(params)?)?;
+    let base_defs = Definitions::of(base_entries);
+    let mut checker = Checker::new(&defs, Some(&base_defs));
+    for item in scan(store, &merged_nodes, ..)? {
+        let (raw_key, value) = item?;
+        let key = NodeKey::decode(&raw_key)?;
+        let changed = changed_nodes.contains(raw_key.as_ref());
+        checker.node(&raw_key, &key, &NodeRecord::decode(&value)?, changed);
     }
-
-    // Declared relationship property types (acetone-7qw.12), same
-    // responsibility rule as the node check above: an edge the merge
-    // changed, or a property the merged schema newly declares/retypes.
-    let rel_types = rel_type_defs(store, &merged.schema.to_root(params)?)?;
-    let base_rel_types = rel_type_defs(store, &base.schema.to_root(params)?)?;
-    if rel_types.values().any(|def| !def.types().is_empty()) {
+    if defs.rel_types.values().any(|def| !def.types().is_empty()) {
         for item in scan(store, &merged_edges, ..)? {
             let (raw_key, value) = item?;
             let edge = EdgeKey::decode_fwd(&raw_key)?;
-            let Some(def) = rel_types.get(edge.rtype()) else {
-                continue;
-            };
-            let record = EdgeRecord::decode(&value)?;
             let changed = changed_edges.contains(raw_key.as_ref());
-            for (property, declared, actual) in
-                crate::constraints::rel_type_violations(&edge, &record, def)
-            {
-                let newly_declared = base_rel_types
-                    .get(edge.rtype())
-                    .is_none_or(|b| b.types().get(&property) != Some(&declared));
-                if changed || newly_declared {
-                    violations.push(GraphViolation::EdgeWrongType {
-                        edge: raw_key.to_vec(),
-                        property,
-                        declared,
-                        actual,
-                    });
-                }
-            }
+            // A relationship that a side wrote under another discriminator is
+            // `stale_discriminators`' business, below.
+            checker.edge(&edge, &EdgeRecord::decode(&value)?, changed, false);
         }
     }
+    let mut found = Vec::new();
+    for violation in checker.finish()? {
+        found.extend(GraphViolation::of_constraint(violation)?);
+    }
+    let unique = found
+        .iter()
+        .position(|v| matches!(v, GraphViolation::UniqueViolation { .. }))
+        .unwrap_or(found.len());
+    let unique = found.split_off(unique);
+    // Existence breaches come first, then the types; each stays in key order.
+    let (missing, mistyped): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|v| matches!(v, GraphViolation::MissingRequired { .. }));
+    violations.extend(missing.into_iter().chain(mistyped));
 
     // Relationship discriminators (acetone-7qw.26, ADR-0082) — the merge-time
     // mirror of `check_rel_disc_stability`.
     stale_discriminators(
         store,
-        &rel_types,
+        &defs.rel_types,
         ours,
         theirs,
         &merged_edges,
@@ -1015,7 +1006,7 @@ pub(crate) fn validate_merged<S: ChunkStore>(
     // Node keys (ADR-0096): the merge-time mirror of `check_label_key_stability`.
     stale_keys(
         store,
-        &labels,
+        &defs.labels,
         base,
         ours,
         theirs,
@@ -1023,46 +1014,7 @@ pub(crate) fn validate_merged<S: ChunkStore>(
         &mut violations,
     )?;
 
-    /// The first value of a group, and the keys of the nodes in it.
-    type Sharing<'a> = (&'a acetone_model::Value, Vec<Vec<u8>>);
-    // UNIQUE: group merged nodes by (label, property, equal value); a group of two
-    // or more is a collision. Report it when the merge is responsible — a
-    // colliding node changed, or the constraint is newly declared.
-    let mut groups: BTreeMap<(String, String, Vec<u8>), Sharing<'_>> = BTreeMap::new();
-    for (key, record) in &all_nodes {
-        let Some(def) = labels.get(key.label()) else {
-            continue;
-        };
-        for property in def.unique() {
-            if let Some(value) = crate::constraints::held(record.properties(), property)
-                && let Some(same) = equality_key(value)
-            {
-                groups
-                    .entry((key.label().to_owned(), property.clone(), same))
-                    .or_insert_with(|| (value, Vec::new()))
-                    .1
-                    .push(key.encode()?);
-            }
-        }
-    }
-    for ((label, property, _), (value, nodes)) in groups {
-        if nodes.len() < 2 {
-            continue;
-        }
-        let newly_unique = base_labels
-            .get(&label)
-            .is_none_or(|b| !b.unique().iter().any(|u| u == &property));
-        let touched = nodes.iter().any(|n| changed_nodes.contains(n));
-        if newly_unique || touched {
-            violations.push(GraphViolation::UniqueViolation {
-                label,
-                property,
-                value: encode_value(value).map_err(RecordEncodeError::from)?,
-                nodes,
-            });
-        }
-    }
-
+    violations.extend(unique);
     Ok(violations)
 }
 

@@ -74,11 +74,9 @@ use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 ///
 /// This is trustworthy because ADR-0066 made a declared type a **constraint**,
 /// for key properties as much as record properties. Before that it was an
-/// assertion nothing checked. Enforcement binds every *writer*: staged records
-/// at save (`check_staged_node_types`), pre-existing data whenever a type is
-/// newly declared or changed (`check_retyped_labels` — installing a
-/// declaration the data already contradicts is refused, at the transaction
-/// primitive and not merely in the CLI), and the changed key set at merge.
+/// assertion nothing checked. Enforcement binds every *writer*: a save judges
+/// what it writes, and pre-existing data whenever a type is newly declared or
+/// changed (ADR-0129; `save_unchecked` does too), and a merge its changed keys.
 ///
 /// One readable state sits outside every writer's reach, by design: a
 /// conflicted merge persists its merged manifest as the workspace before

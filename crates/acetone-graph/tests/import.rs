@@ -763,6 +763,8 @@ fn untouched_pre_existing_violation_does_not_fail_import() {
             &acetone_model::records::NodeRecord::new([], BTreeMap::new()),
         )
         .expect("node");
+        tx.save_unchecked().expect("save");
+        let tx = repo.begin_write().expect("begin");
         tx.commit("legacy damage", &[], None).expect("commit");
     }
 
@@ -1028,6 +1030,8 @@ fn import_shrinking_a_pre_existing_breach_succeeds() {
             tx.put_node(&key, &acetone_model::records::NodeRecord::new([], props))
                 .expect("node");
         }
+        tx.save_unchecked().expect("save");
+        let tx = repo.begin_write().expect("begin");
         tx.commit("legacy damage", &[], None).expect("commit");
     }
 

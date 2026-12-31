@@ -482,7 +482,7 @@ fn fsck_names_a_relationship_without_its_discriminator() {
             txn.put_edge(&key, &EdgeRecord::new(seen.into()))
                 .expect("put");
         }
-        txn.save().expect("save");
+        txn.save_unchecked().expect("save");
     }
     let advisories = |out: &str| -> Vec<String> {
         let lines = out.lines().filter(|l| l.starts_with("[advisory]"));
@@ -558,7 +558,7 @@ fn fsck_gives_a_discriminator_that_only_the_record_holds() {
             let record = EdgeRecord::new([("run".to_owned(), run)].into());
             txn.put_edge(&key, &record).expect("put");
         }
-        txn.save().expect("save");
+        txn.save_unchecked().expect("save");
     }
     let shown = ok(&acetone(
         &repo,

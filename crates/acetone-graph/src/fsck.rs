@@ -79,7 +79,7 @@ use acetone_prolly::{
 use acetone_store::{ChunkStore, CommitStore, GitStore, Hash, RefStore, StoreError};
 
 use crate::conflicts::WorkspaceConflict;
-use crate::constraints::REPORT_LIMIT;
+use crate::constraints::{ConstraintViolation, REPORT_LIMIT};
 use crate::error::GraphError;
 use crate::merge::ConflictMap;
 use crate::refns::GraphRefNamespace;
@@ -2124,46 +2124,21 @@ fn check_constraint_violations(
     node_list: &[(NodeKey, NodeRecord)],
     report: &mut Findings,
 ) {
-    // Only labels that declare a constraint, and below only their nodes: the
-    // checker needs a copy of each node it looks at.
-    //
-    // `types` counts as a constraint here (ADR-0066). Without that term a
-    // repository declaring ONLY types — exactly what `declare-label --type`
-    // produces — skipped this check entirely, and `fsck` is the one tool that
-    // surfaces a violation the write path did not catch: the format is
-    // unchanged so a pre-PR repository keeps any breach it already had, and
-    // merge's responsibility rule deliberately leaves an untouched
-    // pre-existing breach alone. Reporting "clean" over an index that
-    // under-selects is the worst answer available here.
-    let labels: std::collections::BTreeMap<_, _> = schema
+    let labels = schema
         .iter()
-        .filter_map(|entry| match entry {
-            SchemaEntry::Label { name, def }
-                if !(def.exists().is_empty()
-                    && def.unique().is_empty()
-                    && def.types().is_empty()) =>
-            {
-                Some((name.clone(), def.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    if labels.is_empty() {
+        .filter(|entry| matches!(entry, SchemaEntry::Label { .. }));
+    let defs = crate::constraints::Definitions::of(labels.cloned());
+    if defs.labels.is_empty() {
         return;
     }
-    let mut nodes = crate::constraints::NodeSet::new();
+    let mut checker = crate::constraints::Checker::new(&defs, None);
     for (key, record) in node_list {
-        if !labels.contains_key(key.label()) {
-            continue;
-        }
         match key.encode() {
-            Ok(encoded) => {
-                nodes.insert(encoded, (key.clone(), record.clone()));
-            }
+            Ok(encoded) => checker.node(&encoded, key, record, true),
             Err(err) => return constraints_not_checked(origin, &err, report),
         }
     }
-    let violations = match crate::constraints::check_nodes(&labels, &nodes, None) {
+    let violations = match checker.finish() {
         Ok(violations) => violations,
         Err(err) => return constraints_not_checked(origin, &err, report),
     };
@@ -2276,12 +2251,14 @@ fn check_relationship_types(
         let Some(def) = judged.get(key.rtype()) else {
             continue;
         };
-        // Written before `import` and `put-edge` asked for one. An import may
-        // have left the value in the record. A read shows the key's null in its
-        // place, so say what it is: a repair by query would lose it.
-        if let Some(name) = def.discriminator()
-            && matches!(key.disc(), Value::Null)
-        {
+        for violation in crate::constraints::edge_violations(key, record, def) {
+            // Written before every save asked for one. An import may have left
+            // the value in the record. A read shows the key's null in its
+            // place, so say what it is: a repair by query would lose it.
+            let missing = match &violation {
+                ConstraintViolation::MissingDiscriminator { property, .. } => Some(property),
+                _ => None,
+            };
             report.add(
                 Severity::Advisory,
                 FindingKind::ConstraintViolation,
@@ -2289,6 +2266,9 @@ fn check_relationship_types(
                 Some(MapId::EdgesFwd),
                 None,
                 || {
+                    let Some(name) = missing else {
+                        return violation.to_string();
+                    };
                     let held = match record.properties().get(name) {
                         None | Some(Value::Null) => String::new(),
                         Some(value) => format!(
@@ -2301,31 +2281,7 @@ fn check_relationship_types(
                         (false, true) => "delete it and create it again with one",
                         (false, false) => "delete it and create it again with that value",
                     };
-                    format!(
-                        "relationship {} has no value for {name:?}, the discriminator its \
-                         type declares{held}; {remedy}",
-                        acetone_model::display::format_edge_key(key),
-                    )
-                },
-            );
-        }
-        for (property, declared, actual) in
-            crate::constraints::rel_type_violations(key, record, def)
-        {
-            report.add(
-                Severity::Advisory,
-                FindingKind::ConstraintViolation,
-                origin,
-                Some(MapId::EdgesFwd),
-                None,
-                || {
-                    format!(
-                        "relationship {} property {} is declared {} but holds a {} value",
-                        display::format_edge_key(key),
-                        display::format_label(&property),
-                        declared.as_str(),
-                        actual.as_str()
-                    )
+                    format!("{violation}{held}; {remedy}")
                 },
             );
         }

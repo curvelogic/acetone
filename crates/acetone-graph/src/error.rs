@@ -60,8 +60,8 @@ fn ambiguous_hash_message(prefix: &str, commits: &[Hash]) -> String {
 /// Errors from repository operations.
 ///
 /// **Non-exhaustive.** New variants are added as the repository layer grows
-/// (`NothingToCommit` arrived in 0.3.1, `PropertyTypeViolation` with
-/// ADR-0066), and under ADR-0046 adding one is an *additive* change to the
+/// (`NothingToCommit` arrived in 0.3.1, `Constraints` with
+/// ADR-0129), and under ADR-0046 adding one is an *additive* change to the
 /// frozen surface. It is only additive for a downstream `match` if that
 /// match cannot be exhaustive, hence this attribute: consumers must carry a
 /// wildcard arm, and a new variant then never breaks their build. Adding the
@@ -583,48 +583,16 @@ pub enum GraphError {
     /// reported by `Repository::conflicts` / `CALL acetone.conflicts()`.
     #[error("{}", render_merge_violations(.0))]
     MergeViolations(Vec<crate::merge::GraphViolation>),
-    /// A staged node record holds a value contradicting the type its primary
-    /// label declares (spec §2, ADR-0066). Raised at `save` — the one point
-    /// every writer passes through — so `put-node`, `rekey`, import and
-    /// library callers are covered, not only the Cypher write path.
-    #[error(
-        "cannot write node {node}: property {property:?} is declared {declared} but the value \
-         is of type {actual}. A declared type is enforced because seeks rely on it — index seeks \
-         and primary-key lookups alike — and a value contradicting the declaration would make a \
-         seek on this property silently return too few rows. Write a value of type {declared}, \
-         or redeclare the property's type."
-    )]
-    PropertyTypeViolation {
-        /// The offending node's key, rendered and escaped for display.
-        node: String,
-        /// The mistyped property.
-        property: String,
-        /// The declared type's name.
-        declared: &'static str,
-        /// The written value's type name.
-        actual: &'static str,
-    },
-    /// A relationship record holds a value contradicting its type's
-    /// declared property type (spec §2, acetone-7qw.12) — the edge
-    /// counterpart of [`GraphError::PropertyTypeViolation`], with an
-    /// honest rationale (no seek relies on rel declarations).
-    #[error(
-        "relationship {edge} property {property:?} is declared {declared} but holds a value \
-         of type {actual}. Declared relationship property types are enforced like node ones \
-         (spec §2, acetone-7qw.12); unlike node types no seek relies on them, so this guards \
-         the declaration's honesty. Write a value of type {declared}, or redeclare the \
-         property's type."
-    )]
-    EdgePropertyTypeViolation {
-        /// The offending edge's identity, rendered and escaped for display.
-        edge: String,
-        /// The mistyped property.
-        property: String,
-        /// The declared type's name.
-        declared: &'static str,
-        /// The written value's type name.
-        actual: &'static str,
-    },
+    /// The state being saved breaches constraints that the schema declares, by
+    /// what the save wrote or newly declares (spec §2, ADR-0129).
+    #[error("{0}")]
+    Constraints(crate::constraints::ConstraintViolations),
+    /// The deadline given by
+    /// [`Transaction::set_deadline`](crate::repo::Transaction::set_deadline)
+    /// passed while a save compared its writes with the stored graph. Nothing
+    /// was saved.
+    #[error("the time allowed ran out while checking constraints; nothing was saved")]
+    DeadlinePassed,
     /// A declaration gives a relationship type a required property, which
     /// nothing enforces (ADR-0121).
     #[error(

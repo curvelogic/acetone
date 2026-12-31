@@ -1340,7 +1340,7 @@ fn cypher_writes_enforce_schema_constraints() {
     );
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("UNIQUE constraint"),
+        stderr(&out).contains("shared by 2 nodes: \"Host\" [\"a\"], \"Host\" [\"c\"]"),
         "{}",
         stderr(&out)
     );
