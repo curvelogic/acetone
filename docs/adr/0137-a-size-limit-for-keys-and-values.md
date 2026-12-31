@@ -27,6 +27,8 @@ neighbours in the map.
    branch it is run on, and changes nothing. Shorten a property on either branch
    and merge again. A merged record no larger than one of the two sides' is let
    through, since only an earlier version can have stored one so large.
+   `resolve` has the same rule, since taking a side puts its values beside what
+   the merge took from the other. If it refuses, the conflicts stay open.
 4. **What is stored already is under no limit.** It can be read, copied by
    `migrate` and `reindex`, taken by a merge or by `resolve`, and written again
    as it is. A change to such a value must bring it within the limit. A change to
@@ -60,7 +62,8 @@ relationship's.
 - A property with an index cannot hold long documents. Its value may have about
   900 KiB of text, since text takes nine bytes in a key for each eight.
 - Where two branches each added to a node that was too large already, the merge is
-  refused until one of them shortens it.
+  refused until one of them shortens it. `resolve` may refuse such a node too: take
+  the other side, or write the node again within the limit.
 - `rekey` and `rename-rel-type` give relationships new keys, and so refuse one
   that would still be over a limit.
 - A whole-graph export of a graph with larger entries does not import until they

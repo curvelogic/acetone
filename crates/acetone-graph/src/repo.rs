@@ -3918,6 +3918,10 @@ impl<'r> Transaction<'r> {
     /// Refuse a write to `map` whose key or value is over the size limit
     /// (ADR-0137), unless what it writes is stored already. Only the last write
     /// of each key counts. `schema` gives a key's properties their names.
+    ///
+    /// Taking a side of a conflict puts that side's values beside what the merge
+    /// took from the other, so it has a merge's rule: a value no larger than one
+    /// stored is let through.
     fn check_sizes(
         &self,
         map: ConflictMap,
@@ -3948,7 +3952,8 @@ impl<'r> Transaction<'r> {
                 let root = map.of(manifest).to_root(manifest.chunk_params)?;
                 if let Some(stored) = acetone_prolly::get(&self.repo.store, &root, key)? {
                     has_key = true;
-                    has_value |= stored[..] == value[..];
+                    has_value |= stored[..] == value[..]
+                        || (self.takes_a_side && value.len() <= stored.len());
                 }
             }
             if !has_key && let Some(refusal) = crate::sizes::large_key(map, key, value, &defs)? {

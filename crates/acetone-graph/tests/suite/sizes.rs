@@ -431,6 +431,58 @@ fn a_conflict_on_a_node_that_was_too_large_before_can_be_resolved() {
     );
 }
 
+/// Taking a side leaves what the merge took from the other, so the node is like
+/// neither. It is no larger than the larger of them.
+#[test]
+fn a_side_is_taken_beside_the_others_change_to_a_node_that_was_too_large() {
+    let as_stored = |m: i64, n: i64| {
+        record(&[
+            ("body", long(VALUE)),
+            ("m", Value::Int(m)),
+            ("n", Value::Int(n)),
+        ])
+    };
+    // Taking theirs keeps our `m`, and the node is as large as ours was: 500
+    // takes two bytes more than 0.
+    for (side, m, n) in [(ResolveSide::Ours, 500, 1), (ResolveSide::Theirs, 500, 2)] {
+        let (_dir, repo) = repo();
+        store_as_0_7_0(&repo, &[(doc("a"), as_stored(0, 0))], &[]);
+        diverge(
+            &repo,
+            || store_as_0_7_0(&repo, &[(doc("a"), as_stored(500, 1))], &[]),
+            || store_as_0_7_0(&repo, &[(doc("a"), as_stored(0, 2))], &[]),
+        );
+        repo.merge("other", "merge").expect("merge");
+        assert_eq!(repo.resolve_all(side).expect("resolve"), 1);
+        let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let node = snapshot.get_node(&doc("a")).expect("get");
+        assert_eq!(node, Some(as_stored(m, n)));
+    }
+}
+
+/// Only taking a side has a merge's rule. Another write, of the same size too,
+/// must bring the node within the limit.
+#[test]
+fn a_change_to_a_node_that_was_too_large_is_refused_during_a_merge() {
+    let (_dir, repo) = repo();
+    let as_stored = |n: i64| record(&[("body", long(VALUE)), ("n", Value::Int(n))]);
+    diverge(
+        &repo,
+        || store_as_0_7_0(&repo, &[(doc("a"), as_stored(1))], &[]),
+        || store_as_0_7_0(&repo, &[(doc("a"), as_stored(2))], &[]),
+    );
+    repo.merge("other", "merge").expect("merge");
+    let refusal = refused_save(&repo, |tx| {
+        tx.put_node(&doc("a"), &as_stored(3)).expect("put");
+    });
+    assert_eq!(refusal.property.as_deref(), Some("body"));
+
+    // Written again within the limit, it is stored and the conflict is over.
+    let shorter = record(&[("body", long(1)), ("n", Value::Int(3))]);
+    save(&repo, |tx| tx.put_node(&doc("a"), &shorter).expect("put"));
+    assert!(repo.conflicts().expect("conflicts").is_empty());
+}
+
 /// But a merge does not make one larger still.
 #[test]
 fn a_merge_refuses_to_add_to_a_node_that_was_too_large_before() {
