@@ -14,6 +14,7 @@ mod co_tenant;
 mod commit_messages;
 mod conflict_resolution;
 mod constraints_at_save;
+mod constraints_every_label;
 mod damaged_objects;
 mod derived_maps;
 mod derived_maps_prop;

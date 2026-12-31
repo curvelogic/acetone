@@ -1,6 +1,6 @@
 # ADR-0129: Constraints are checked once, at save
 
-*Status: accepted (Phase 14, `acetone-7qw.25`) · Date: 2026-12-30 · Amends: ADR-0061, ADR-0066, ADR-0110, ADR-0115*
+*Status: accepted (Phase 14, `acetone-7qw.25`) · Date: 2026-12-30 · Amends: ADR-0061, ADR-0066, ADR-0110, ADR-0115 · Amended by: ADR-0130 (point 3: every label a node bears)*
 
 ## Context
 

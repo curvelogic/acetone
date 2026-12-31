@@ -512,3 +512,72 @@ fn the_daemon_says_what_import_has_to_be_told() {
     );
     assert_eq!(one["ok"], json!({"rows": 3, "labels": "_labels"}));
 }
+
+/// Import holds a row to every label its column names (ADR-0130), and an
+/// export of what it took imports again, rules and labels with it.
+#[test]
+fn a_table_answers_to_every_label_it_names() {
+    const RULES: &str = r#"{"labels": [
+        {"name": "Host", "key": ["id"]},
+        {"name": "Audited", "key": ["ref"], "types": {"n": "int", "f": "float", "id": "int"},
+         "required": ["by"], "unique": ["tag"]}
+    ]}"#;
+    let (dir, repo) = empty();
+    ok(&acetone_with_stdin(&repo, &["schema", "apply", "-"], RULES));
+    ok(&acetone(&repo, &["commit", "-m", "rules"]));
+    let table = dir.path().join("hosts.csv");
+    let load = |rows: &str| {
+        fs::write(&table, format!("id,by,tag,n,f,labels\n{rows}")).expect("write");
+        import(
+            &repo,
+            &table,
+            &["-f", "csv", "-l", "Host", "--labels", "labels"],
+        )
+    };
+    let audited = r#""[""Audited""]""#;
+    // The key is as `Host` declares it, a string, which `Audited` refuses.
+    let error = refused(&load(&format!("1,ann,a,5,2,{audited}\n")));
+    assert!(
+        error.contains(r#""id" is declared int by its label "Audited" but holds a string"#),
+        "{error}"
+    );
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Host", "--key", "id", "--type", "id:int"],
+    ));
+    ok(&acetone(&repo, &["commit", "-m", "key"]));
+
+    ok(&load(&format!("1,ann,a,5,2,{audited}\n2,,a,five,,[]\n")));
+    // Converted as `Audited` declares, but only where a row bears it.
+    let node = |id| ok(&acetone(&repo, &["get-node", "Host", id]));
+    let (one, two) = (node("1"), node("2"));
+    assert!(
+        one.contains(r#""n": 5"#) && one.contains(r#""f": 2.0"#),
+        "{one}"
+    );
+    assert!(two.contains(r#""n": "five""#), "{two}");
+
+    let error = refused(&load(&format!("3,,b,,,{audited}\n4,bob,a,,,{audited}\n")));
+    for part in [
+        r#""Host" [3] is missing required property "by", required by its label "Audited""#,
+        r#"UNIQUE "Audited"."tag" value "a" shared by 2 nodes: "Host" [1], "Host" [4]"#,
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    let error = refused(&load(&format!("5,bob,c,five,,{audited}\n")));
+    assert!(
+        error.contains(r#""five" is not a valid int (declared by its label "Audited")"#),
+        "{error}"
+    );
+    let error = refused(&load("x,bob,c,1,,[]\n"));
+    assert!(error.contains(r#""x" is not a valid int"#), "{error}");
+    assert!(!error.contains("by its label"), "{error}");
+
+    for format in ["json", "csv"] {
+        let out = dir.path().join(format);
+        export(&repo, format, &out);
+        let (to, target) = empty();
+        ok(&import(&target, &out, &[]));
+        assert_same_roots(dir.path(), to.path());
+    }
+}

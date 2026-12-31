@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use acetone_model::Value;
+use acetone_model::display::format_label;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::keys::equality_key;
 use acetone_model::records::{EdgeRecord, NodeRecord};
@@ -29,7 +30,9 @@ use acetone_model::schema::{
 };
 use acetone_store::{Hash, Signature};
 
+use crate::constraints::{labels_borne, node_value};
 use crate::error::GraphError;
+use crate::floats::secondary_that;
 use crate::repo::Repository;
 
 /// Extractor- and mapping-side failures. Kept coarse (two message-carrying
@@ -570,7 +573,7 @@ fn stream_batches(
                     })?;
                     minted += usize::from(mint_missing_id(def, &mut properties));
                     node_puts.push(node_key_and_record(
-                        &label, secondary, def, properties, &at,
+                        &label, secondary, &labels, def, properties, &at,
                     )?);
                 }
                 ImportRecord::Edge {
@@ -605,7 +608,12 @@ fn stream_batches(
                     let discriminator =
                         edge_discriminator(&rtype, def, discriminator, &properties, &at)?;
                     let props = match def {
-                        Some(def) => coerce_props(properties, def.types(), &at)?,
+                        Some(def) => coerce_props(
+                            properties,
+                            |name| def.types().get(name).copied(),
+                            |_| None,
+                            &at,
+                        )?,
                         None => properties,
                     };
                     let edge = EdgeKey::new(src_key, rtype, dst_key, discriminator)
@@ -663,7 +671,8 @@ fn stream_batches(
 /// Streaming constraint enforcement (ADR-0062). Every record updates the
 /// tracker and nothing is judged until the source ends (ADR-0110), because a
 /// later record can put right what an earlier one broke. For existence
-/// (`REQUIRE`) it holds the nodes that lack a property. UNIQUE claims are
+/// (`REQUIRE`) it holds the nodes that lack a property. A node answers to
+/// every label it bears (ADR-0130). UNIQUE claims are
 /// tracked compactly: `(label, property)`
 /// pairs are interned to a small id, each distinct claimed value's
 /// canonical encoding is interned under a claim id (with the inverse
@@ -673,7 +682,7 @@ fn stream_batches(
 /// record is among the colliding owners — pre-existing breaches the
 /// import does not touch (or actively shrinks) stay fsck's business,
 /// matching the old final-state focus semantics. Seeding streams the
-/// workspace node map lazily, decoding only keys until a
+/// workspace node map lazily, decoding only keys and labels until a
 /// unique-constrained label is met. Memory is O(nodes of
 /// unique-constrained labels), inherent without a persistent index
 /// (index-backed UNIQUE is acetone-ryg); with no UNIQUE constraints
@@ -697,8 +706,9 @@ struct ConstraintTracker {
     owners: Vec<BTreeMap<Vec<u8>, bool>>,
     /// Owner key encoding -> the claim ids it currently holds.
     by_key: BTreeMap<Vec<u8>, Vec<u32>>,
-    /// Imported nodes that lack required properties, by key encoding.
-    missing: BTreeMap<Vec<u8>, Vec<String>>,
+    /// Imported nodes that lack required properties, by key encoding: each
+    /// label that requires one, and the property.
+    missing: BTreeMap<Vec<u8>, Vec<(String, String)>>,
     active: bool,
 }
 
@@ -721,16 +731,18 @@ impl ConstraintTracker {
         if !tracker.active {
             return Ok(tracker);
         }
-        // One lazy pass over the node map: keys decode first, and only a
-        // unique-constrained label's records are decoded at all.
+        // One lazy pass over the node map: keys and labels decode first, and
+        // the rest of a record only if one of its labels has UNIQUE.
         let snapshot = repo.workspace_snapshot()?;
         for item in snapshot.scan_nodes()? {
             let (key_bytes, value_bytes) = item?;
             let key = NodeKey::decode(&key_bytes)?;
-            let Some(def) = labels.get(key.label()) else {
-                continue;
-            };
-            if def.unique().is_empty() {
+            let unique = |label: &str| labels.get(label).is_some_and(|d| !d.unique().is_empty());
+            if !unique(key.label())
+                && !NodeRecord::decode_secondary_labels(&value_bytes)?
+                    .iter()
+                    .any(|label| unique(label))
+            {
                 continue;
             }
             let record = NodeRecord::decode(&value_bytes)?;
@@ -790,29 +802,29 @@ impl ConstraintTracker {
         record: &NodeRecord,
         imported: bool,
     ) -> Result<(), GraphError> {
-        let Some(def) = labels.get(key.label()) else {
-            return Ok(());
-        };
-        if def.unique().is_empty() {
-            return Ok(());
-        }
+        let primary = labels.get(key.label());
         let encoded = key.encode()?;
         for claim in self.by_key.remove(&encoded).unwrap_or_default() {
             self.owners[claim as usize].remove(&encoded);
         }
         let mut held = Vec::new();
-        for property in def.unique() {
-            if let Some(value) = record.properties().get(property) {
+        for label in labels_borne(key, record) {
+            for property in labels.get(label).map_or(&[][..], |def| def.unique()) {
+                let Some(value) = node_value(key, record, primary, property) else {
+                    continue;
+                };
                 let Some(same) = equality_key(value) else {
                     continue;
                 };
-                let pair = self.pair_id(key.label(), property)?;
+                let pair = self.pair_id(label, property)?;
                 let claim = self.claim_id(pair, value, same)?;
                 self.owners[claim as usize].insert(encoded.clone(), imported);
                 held.push(claim);
             }
         }
-        self.by_key.insert(encoded, held);
+        if !held.is_empty() {
+            self.by_key.insert(encoded, held);
+        }
         Ok(())
     }
 
@@ -823,14 +835,16 @@ impl ConstraintTracker {
         key: &NodeKey,
         record: &NodeRecord,
     ) -> Result<(), GraphError> {
-        // A required property must be a key property or present in the record.
-        if let Some(def) = labels.get(key.label())
-            && !def.exists().is_empty()
-        {
-            let lacks = |property: &&String| {
-                !def.key().contains(property) && !record.properties().contains_key(*property)
-            };
-            let missing: Vec<String> = def.exists().iter().filter(lacks).cloned().collect();
+        if labels.values().any(|def| !def.exists().is_empty()) {
+            let primary = labels.get(key.label());
+            let mut missing = Vec::new();
+            for label in labels_borne(key, record) {
+                for property in labels.get(label).map_or(&[][..], |def| def.exists()) {
+                    if node_value(key, record, primary, property).is_none() {
+                        missing.push((label.to_owned(), property.clone()));
+                    }
+                }
+            }
             if missing.is_empty() {
                 self.missing.remove(&key.encode()?);
             } else {
@@ -852,9 +866,10 @@ impl ConstraintTracker {
         let mut violations = Vec::new();
         for (encoded, properties) in &self.missing {
             let node = NodeKey::decode(encoded)?;
-            for property in properties {
+            for (label, property) in properties {
                 violations.push(crate::constraints::ConstraintViolation::MissingRequired {
                     node: node.clone(),
+                    label: label.clone(),
                     property: property.clone(),
                 });
             }
@@ -927,18 +942,45 @@ fn mint_missing_id(def: &LabelDef, properties: &mut BTreeMap<String, Value>) -> 
 }
 
 /// Split a node's property bag into `(NodeKey, NodeRecord)` using the label's
-/// declared key tuple, coercing each property to its declared type. Key
-/// properties are excluded from the record (Invariant #3).
+/// declared key tuple, coercing each property to its declared type: the one
+/// that all the node's labels agree on, but in the key the primary label's, as
+/// for the end of a relationship ([`endpoint_key`]; ADR-0130). Key properties
+/// are excluded from the record (Invariant #3).
 fn node_key_and_record(
     label: &str,
     secondary: Vec<String>,
+    labels: &BTreeMap<String, LabelDef>,
     def: &LabelDef,
     properties: BTreeMap<String, Value>,
     at: &Locator<'_>,
 ) -> Result<(NodeKey, NodeRecord), GraphError> {
-    let properties = coerce_props(properties, def.types(), at)?;
-
+    if secondary.iter().any(String::is_empty) {
+        return Err(at.record("a secondary label is the empty string"));
+    }
+    // As on the Cypher write path, the primary label is not a secondary one.
+    let secondary: Vec<String> = secondary.into_iter().filter(|name| name != label).collect();
     let key_names = def.key();
+    let declared = |property: &str| {
+        if key_names.iter().any(|name| name == property) {
+            return def.types().get(property).copied();
+        }
+        let others = secondary.iter().filter_map(|name| labels.get(name));
+        LabelDef::agreed_type(std::iter::once(def).chain(others), property)
+    };
+    let by = |property: &str| {
+        let types = |name: &str| {
+            let def = if name == label {
+                Some(def)
+            } else {
+                labels.get(name)
+            };
+            def.is_some_and(|def| def.types().contains_key(property))
+        };
+        let borne = std::iter::once(label).chain(secondary.iter().map(String::as_str));
+        secondary_that(borne, types)
+    };
+    let properties = coerce_props(properties, declared, by, at)?;
+
     let mut key_values = Vec::with_capacity(key_names.len());
     for name in key_names {
         let value = properties.get(name).cloned().ok_or_else(|| {
@@ -958,11 +1000,6 @@ fn node_key_and_record(
             !matches!(value, Value::Null) && !key_names.iter().any(|k| k == name)
         })
         .collect();
-    if secondary.iter().any(String::is_empty) {
-        return Err(at.record("a secondary label is the empty string"));
-    }
-    // As on the Cypher write path, the primary label is not a secondary one.
-    let secondary = secondary.into_iter().filter(|name| name != label);
     Ok((node_key, NodeRecord::new(secondary, record_props)))
 }
 
@@ -1080,15 +1117,29 @@ fn edge_discriminator(
     Ok(value)
 }
 
-/// Coerce every property that has a declared type; pass the rest through.
-fn coerce_props(
+/// Coerce every property that has a declared type; pass the rest through. A
+/// refusal names the secondary label that the type is `by`.
+fn coerce_props<'a>(
     properties: BTreeMap<String, Value>,
-    types: &BTreeMap<String, PropertyType>,
+    declared: impl Fn(&str) -> Option<PropertyType>,
+    by: impl Fn(&str) -> Option<&'a str>,
     at: &Locator<'_>,
 ) -> Result<BTreeMap<String, Value>, GraphError> {
     let mut out = BTreeMap::new();
     for (name, value) in properties {
-        let coerced = at.coerce(value, types.get(&name), SourceField::Property(&name))?;
+        let coerced = match declared(&name) {
+            Some(ty) => ty.coerce(value).map_err(|error| {
+                let field = SourceField::Property(&name);
+                match by(&name) {
+                    Some(label) => {
+                        let label = format_label(label);
+                        at.field(field, format!("{error} (declared by its label {label})"))
+                    }
+                    None => at.field(field, error),
+                }
+            })?,
+            None => value,
+        };
         out.insert(name, coerced);
     }
     Ok(out)

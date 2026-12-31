@@ -372,6 +372,24 @@ impl LabelDef {
         &self.types
     }
 
+    /// The type that a property is given on a node that bears all the labels
+    /// `defs` define: the one they declare for it, or `None` if none does or
+    /// they differ (ADR-0130). `int` with `float` is `int`, which both take.
+    pub fn agreed_type<'a>(
+        defs: impl IntoIterator<Item = &'a LabelDef>,
+        property: &str,
+    ) -> Option<PropertyType> {
+        use PropertyType::{Float, Int};
+        let mut declared = defs
+            .into_iter()
+            .filter_map(|def| def.types().get(property).copied());
+        let first = declared.next()?;
+        declared.try_fold(first, |agreed, next| match (agreed, next) {
+            (Int, Float) | (Float, Int) => Some(Int),
+            _ => (agreed == next).then_some(agreed),
+        })
+    }
+
     /// Existence-constrained properties (sorted).
     pub fn exists(&self) -> &[String] {
         &self.exists
@@ -788,6 +806,30 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, SchemaError::InvalidKey(_)), "{err}");
+    }
+
+    #[test]
+    fn labels_agree_on_a_type_or_have_none() {
+        use PropertyType::{Bool, Float, Int, String as Text};
+        let agreed = |types: &[Option<PropertyType>]| {
+            let defs: Vec<LabelDef> = types
+                .iter()
+                .map(|ty| ty.map(|ty| ("p".to_owned(), ty)).into_iter().collect())
+                .map(|types| LabelDef::new(vec!["id".into()], types, [], []).expect("label"))
+                .collect();
+            LabelDef::agreed_type(&defs, "p")
+        };
+        for (types, want) in [
+            (&[][..], None),
+            (&[None, None], None),
+            (&[None, Some(Text), None, Some(Text)], Some(Text)),
+            (&[Some(Int), Some(Float)], Some(Int)),
+            (&[Some(Float), Some(Int), Some(Float)], Some(Int)),
+            (&[Some(Int), Some(Text)], None),
+            (&[Some(Bool), Some(Text), Some(Bool)], None),
+        ] {
+            assert_eq!(agreed(types), want, "{types:?}");
+        }
     }
 
     fn label_entry() -> SchemaEntry {

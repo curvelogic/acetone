@@ -413,8 +413,7 @@ fine.)
   everywhere, and name up to 20 of the nodes that share a `UNIQUE` value:
   `node "Host" ["db1"] property "cores" is declared int but holds a string
   value`. Declaring a label again no longer raises constraints it already had
-  (`fsck` lists what breaches them). In Cypher, `UNIQUE` with an index no longer
-  counts a node that bears the label only as a secondary one. **What to do:** a
+  (`fsck` lists what breaches them). **What to do:** a
   program that must store a breach, to build or mend a graph, calls the new
   `Transaction::save_unchecked`, which still enforces declared types and keys;
   a script that reads these messages needs the new words; and a node that
@@ -428,6 +427,24 @@ fine.)
   work. New:
   `Transaction::set_deadline`, and `GraphError::DeadlinePassed` for a save that
   runs past it. Format impact: none.
+
+- **Breaking: a node answers to every label it bears** (acetone-3r0z.4,
+  ADR-0130). `REQUIRE`, `UNIQUE` and declared types held only for the nodes whose
+  primary label declared them. They now hold for a node with the label as a
+  secondary one too, as `import --labels` stores: in every write, in an import,
+  in a merge, when they are declared, and in `fsck`. A refusal names the label:
+  `node "Host" ["db1"] is missing required property "owner", required by its
+  label "Audited"`. The key of a secondary label still asks nothing. Import
+  converts a value to the type that a row's labels declare, if they agree.
+  Cypher can now change a stored node that has two labels with keys, which it
+  refused as ambiguous. A save that writes a `UNIQUE` value with no index, and a
+  new declaration, now read through all the nodes and not one label's.
+  **What to do:** if you use secondary labels, run `fsck`, which names the nodes
+  that breach a rule of one, and correct them with `SET`, in a query that matches
+  the node by its primary label (matched by another, that label's key properties
+  cannot be set); nothing else is stopped by them. Give a `UNIQUE` property of a large graph an index. Library, breaking:
+  `ConstraintViolation::MissingRequired` and `WrongType` gain `label`. New:
+  `LabelDef::agreed_type`. Format impact: none.
 
 - **`AT` no longer misses rows where a label's key has since changed**
   (ADR-0120). It looked up values of today's key property among the older

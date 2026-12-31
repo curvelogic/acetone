@@ -3813,11 +3813,18 @@ impl<'r> Transaction<'r> {
                     continue;
                 };
                 let node = NodeKey::decode(key)?;
-                let Some(def) = defs.labels.get(node.label()) else {
+                let def = defs.labels.get(node.label());
+                if def.is_none()
+                    && !NodeRecord::decode_secondary_labels(value)?
+                        .iter()
+                        .any(|label| defs.labels.contains_key(label))
+                {
                     continue;
-                };
+                }
                 let record = NodeRecord::decode(value)?;
-                if let Some(why) = crate::constraints::key_contradiction(&node, &record, def) {
+                if let Some(def) = def
+                    && let Some(why) = crate::constraints::key_contradiction(&node, &record, def)
+                {
                     return Err(GraphError::NodeContradictsKey(why));
                 }
                 if last[key.as_slice()] == at {

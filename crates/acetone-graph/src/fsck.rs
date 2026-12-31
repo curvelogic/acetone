@@ -2061,8 +2061,8 @@ fn check_declared_floats(
     let mut rel_types = std::collections::BTreeMap::new();
     for entry in schema {
         match entry {
-            SchemaEntry::Label { name, def } if !def.types().is_empty() => {
-                labels.insert(name.as_str(), def);
+            SchemaEntry::Label { name, def } => {
+                labels.insert(name.clone(), def.clone());
             }
             SchemaEntry::RelType { name, def } if !def.types().is_empty() => {
                 rel_types.insert(name.as_str(), def);
@@ -2098,9 +2098,9 @@ fn check_declared_floats(
             );
         }
     };
-    for (key, record) in node_list {
-        if let Some(def) = labels.get(key.label()) {
-            let held = crate::floats::integers_in_node(key, record, def);
+    if labels.values().any(|def| !def.types().is_empty()) {
+        for (key, record) in node_list {
+            let held = crate::floats::integers_in_node(key, record, &labels);
             let what = format!("node {}", display::format_node_key(key));
             found(MapId::Nodes, what, held, "rekey it to the float");
         }
@@ -2115,9 +2115,9 @@ fn check_declared_floats(
     }
 }
 
-/// Advisory check that every node satisfies its label's declared existence
-/// and UNIQUE constraints (spec §2), using the same checker the import and
-/// declare-label paths enforce with (acetone-9gw).
+/// Advisory check that every node satisfies the existence, type and UNIQUE
+/// constraints of every label it bears (spec §2, ADR-0130), using the check a
+/// save does.
 fn check_constraint_violations(
     origin: &Origin,
     schema: &[SchemaEntry],

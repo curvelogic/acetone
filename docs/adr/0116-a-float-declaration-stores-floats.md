@@ -1,6 +1,6 @@
 # ADR-0116: A float declaration stores floats, and 1 equals 1.0 under UNIQUE
 
-*Status: accepted (Phase 14, `acetone-3r0z.1`, `acetone-3r0z.2`) · Date: 2026-12-30 · Amends: ADR-0066, ADR-0101*
+*Status: accepted (Phase 14, `acetone-3r0z.1`, `acetone-3r0z.2`) · Date: 2026-12-30 · Amends: ADR-0066, ADR-0101 · Amended by: ADR-0130 (a property of a node with several labels)*
 
 ## Context
 

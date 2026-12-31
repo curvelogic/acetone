@@ -27,7 +27,7 @@
 //! the merge base and turns a clean result into a two-parent merge commit;
 //! persisting the conflicts map and `resolve` arrive with acetone-14c.4.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
@@ -160,7 +160,7 @@ pub enum GraphViolation {
         /// Which end of the edge is absent.
         role: Endpoint,
     },
-    /// A merged node lacks a property its primary label requires (an
+    /// A merged node lacks a property that a label it bears requires (an
     /// existence constraint, spec §2).
     MissingRequired {
         /// The offending node's key (encoded).
@@ -168,7 +168,7 @@ pub enum GraphViolation {
         /// The required property that is absent.
         property: String,
     },
-    /// A merged node holds a value contradicting the type its primary label
+    /// A merged node holds a value contradicting the type a label it bears
     /// declares for that property (spec §2, ADR-0066). Either side may have
     /// been legal alone: one branch retypes a property, the other writes a
     /// value of the old type, and only the merged state breaches.
@@ -234,7 +234,7 @@ pub enum GraphViolation {
     /// property (spec §2). `nodes` are the colliding node keys (encoded),
     /// in key order.
     UniqueViolation {
-        /// The primary label the constraint is declared on.
+        /// The label the constraint is declared on.
         label: String,
         /// The UNIQUE property whose value collides.
         property: String,
@@ -250,7 +250,7 @@ impl GraphViolation {
     /// `None` for one that a merge reports in its own way.
     fn of_constraint(violation: ConstraintViolation) -> Result<Option<Self>, GraphError> {
         Ok(Some(match violation {
-            ConstraintViolation::MissingRequired { node, property } => {
+            ConstraintViolation::MissingRequired { node, property, .. } => {
                 GraphViolation::MissingRequired {
                     node: node.encode()?,
                     property,
@@ -261,6 +261,7 @@ impl GraphViolation {
                 property,
                 declared,
                 actual,
+                ..
             } => GraphViolation::WrongType {
                 node: node.encode()?,
                 property,
@@ -978,8 +979,25 @@ pub(crate) fn validate_merged<S: ChunkStore>(
         }
     }
     let mut found = Vec::new();
+    let mut seen = HashSet::new();
     for violation in checker.finish()? {
-        found.extend(GraphViolation::of_constraint(violation)?);
+        // A conflict does not say which label of the node asks, so two labels
+        // that ask the same make one conflict.
+        let asks = match &violation {
+            ConstraintViolation::MissingRequired { node, property, .. } => {
+                Some((node.encode()?, property.clone(), None))
+            }
+            ConstraintViolation::WrongType {
+                node,
+                property,
+                declared,
+                ..
+            } => Some((node.encode()?, property.clone(), Some(declared.as_str()))),
+            _ => None,
+        };
+        if asks.is_none_or(|asks| seen.insert(asks)) {
+            found.extend(GraphViolation::of_constraint(violation)?);
+        }
     }
     let unique = found
         .iter()

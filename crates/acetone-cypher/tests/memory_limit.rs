@@ -16,6 +16,9 @@ use acetone_cypher::exec::{
 use acetone_cypher::parser::MAX_QUERY_BYTES;
 use acetone_cypher::session::{self, Session};
 use acetone_graph::repo::{InitOptions, Repository};
+use acetone_model::Value as ModelValue;
+use acetone_model::graph_keys::NodeKey;
+use acetone_model::records::NodeRecord;
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 const MIB: u64 = 1 << 20;
@@ -372,19 +375,19 @@ fn the_names_a_write_decides_on_are_counted() {
 /// The save keeps each value of a UNIQUE property twice, to compare them.
 #[test]
 fn the_unique_values_a_write_compares_are_counted() {
-    let label = |unique: &[&str]| {
+    let label = |name: &str, unique: &[&str]| {
         let unique = unique.iter().map(|name| (*name).to_owned());
         let def = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], unique);
         let def = def.expect("label");
         SchemaEntry::Label {
-            name: "N".to_owned(),
+            name: name.to_owned(),
             def,
         }
     };
     let parameters = BTreeMap::from([("v".to_owned(), Value::String("x".repeat(100_000)))]);
     let run = |unique: &[&str], mib: u64| {
         let (_dir, repo) = repo();
-        declare(&repo, &[label(unique)]);
+        declare(&repo, &[label("N", unique)]);
         let limits = QueryLimits::default().with_max_memory_bytes(mib * MIB);
         Session::new(&repo).run_with(
             "UNWIND range(1, 100) AS i CREATE (:N {id: i, u: $v + i})",
@@ -396,6 +399,26 @@ fn the_unique_values_a_write_compares_are_counted() {
     let error = run(&["u"], 30).expect_err("two copies of 10 MB more");
     assert!(error.to_string().contains("memory"), "{error}");
     run(&["u"], 60).expect("it fits");
+
+    // A secondary label's too (ADR-0130). Only an import or the library stores
+    // one that has a key.
+    let change = |unique: &[&str], mib: u64| {
+        let (_dir, repo) = repo();
+        declare(&repo, &[label("N", &[]), label("M", unique)]);
+        let mut tx = repo.begin_write().expect("begin");
+        for id in 1..=100 {
+            let key = NodeKey::new("N", vec![ModelValue::Int(id)]).expect("key");
+            let record = NodeRecord::new(["M".to_owned()], BTreeMap::new());
+            tx.put_node(&key, &record).expect("put");
+        }
+        tx.save().expect("save");
+        let limits = QueryLimits::default().with_max_memory_bytes(mib * MIB);
+        Session::new(&repo).run_with("MATCH (n:N) SET n.u = $v + n.id", &parameters, &limits)
+    };
+    change(&[], 40).expect("nothing to compare");
+    let error = change(&["u"], 40).expect_err("two copies of 10 MB more");
+    assert!(error.to_string().contains("memory"), "{error}");
+    change(&["u"], 80).expect("it fits");
 }
 
 /// The clock is read while the statement runs and again before it is saved,
