@@ -172,7 +172,7 @@ error:  line 1, column 7: unknown label "Hst" (not declared in the schema) — d
 
 ### bind/unknown-label-nonsense (strict)
 input:  MATCH (n:Zzzzzz) RETURN n
-error:  line 1, column 7: unknown label "Zzzzzz" (not declared in the schema) — declare it first, e.g. `acetone declare-label Zzzzzz --key <property>`
+error:  line 1, column 7: unknown label "Zzzzzz" (not declared in the schema) — declare it first, e.g. `acetone declare-label Zzzzzz --key <property>`, or with `--no-key` for a label that nodes bear beside another
 
 ### bind/unknown-rel-type-typo (strict)
 input:  MATCH (h:Host)-[:RUNZ]->(x:Host) RETURN h

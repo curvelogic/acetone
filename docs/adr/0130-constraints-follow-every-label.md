@@ -1,6 +1,6 @@
 # ADR-0130: A node answers to every label it bears
 
-*Status: accepted (Phase 14, `acetone-3r0z.4`) · Date: 2026-12-31 · Amends: ADR-0016, ADR-0115, ADR-0116, ADR-0129*
+*Status: accepted (Phase 14, `acetone-3r0z.4`) · Date: 2026-12-31 · Amends: ADR-0016, ADR-0115, ADR-0116, ADR-0129 · Amended by: ADR-0133 (a label may have no key)*
 
 ## Context
 

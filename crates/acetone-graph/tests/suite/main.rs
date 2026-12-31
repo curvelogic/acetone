@@ -31,6 +31,7 @@ mod index;
 mod index_prop;
 mod key_declaration;
 mod label_scan_prop;
+mod label_without_key;
 mod lifecycle;
 mod merge_commit;
 mod merge_criss_cross;

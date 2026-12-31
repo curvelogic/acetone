@@ -298,7 +298,20 @@ impl LabelDef {
         exists: impl IntoIterator<Item = String>,
         unique: impl IntoIterator<Item = String>,
     ) -> Result<Self, SchemaError> {
+        if key.is_empty() {
+            return Err(SchemaError::InvalidKey("key tuple must be non-empty"));
+        }
         Self::build(key, false, types, exists, unique)
+    }
+
+    /// Declare a label with no key (ADR-0133). A node can bear it only beside
+    /// the label that identifies it, so no node is stored under it.
+    pub fn keyless(
+        types: BTreeMap<String, PropertyType>,
+        exists: impl IntoIterator<Item = String>,
+        unique: impl IntoIterator<Item = String>,
+    ) -> Result<Self, SchemaError> {
+        Self::build(Vec::new(), false, types, exists, unique)
     }
 
     /// Declare a `KEY SURROGATE` label: acetone mints a ULID `_id` key
@@ -336,9 +349,6 @@ impl LabelDef {
         exists: impl IntoIterator<Item = String>,
         unique: impl IntoIterator<Item = String>,
     ) -> Result<Self, SchemaError> {
-        if key.is_empty() {
-            return Err(SchemaError::InvalidKey("key tuple must be non-empty"));
-        }
         if key.iter().any(String::is_empty) {
             return Err(SchemaError::EmptyName("key property"));
         }
@@ -372,9 +382,15 @@ impl LabelDef {
         })
     }
 
-    /// The declared key tuple, in declaration order.
+    /// The declared key tuple, in declaration order. Empty for a label with no
+    /// key.
     pub fn key(&self) -> &[String] {
         &self.key
+    }
+
+    /// Whether the label has no key ([`LabelDef::keyless`]).
+    pub fn is_keyless(&self) -> bool {
+        self.key.is_empty()
     }
 
     /// Whether the key is surrogate (`KEY SURROGATE`).
@@ -573,9 +589,9 @@ impl SchemaEntry {
         let mut out = Vec::new();
         match self {
             SchemaEntry::Label { def, .. } => {
-                // Canonical field order: key, types, exists, unique,
+                // Canonical field order: key, types, exists, unique, keyless,
                 // surrogate (verified against canonical_str_cmp in tests).
-                write_head(&mut out, MAJOR_MAP, 5);
+                write_head(&mut out, MAJOR_MAP, 5 + u64::from(def.is_keyless()));
                 write_text(&mut out, "key");
                 write_name_array(&mut out, &def.key);
                 write_text(&mut out, "types");
@@ -584,6 +600,11 @@ impl SchemaEntry {
                 write_name_array(&mut out, &def.exists);
                 write_text(&mut out, "unique");
                 write_name_array(&mut out, &def.unique);
+                // Left out at its default (ADR-0132).
+                if def.is_keyless() {
+                    write_text(&mut out, "keyless");
+                    out.push(SIMPLE_TRUE);
+                }
                 write_text(&mut out, "surrogate");
                 out.push(if def.surrogate {
                     SIMPLE_TRUE
@@ -635,7 +656,7 @@ impl SchemaEntry {
         let mut reader = Reader::new(value);
         let entry = match kind.as_str() {
             KIND_LABEL => {
-                let mut fields = Fields::open(&mut reader, &LABEL_FIELDS, "label definition")?;
+                let mut fields = Fields::open(&mut reader, &LABEL_FIELDS, 1, "label definition")?;
                 fields.next(&mut reader, "key")?;
                 let key_tuple = read_name_array(&mut reader, false)?;
                 fields.next(&mut reader, "types")?;
@@ -644,9 +665,15 @@ impl SchemaEntry {
                 let exists = read_name_array(&mut reader, true)?;
                 fields.next(&mut reader, "unique")?;
                 let unique = read_name_array(&mut reader, true)?;
+                let keyless = fields.flag(&mut reader, "keyless")?;
                 fields.next(&mut reader, "surrogate")?;
                 let surrogate = read_bool(&mut reader)?;
                 fields.close(&mut reader)?;
+                if keyless != key_tuple.is_empty() {
+                    return Err(SchemaError::InvalidKey(
+                        "a label has key properties, or is declared keyless",
+                    ));
+                }
                 let def = LabelDef::build(key_tuple, surrogate, types, exists, unique)?;
                 SchemaEntry::Label {
                     name: name.clone(),
@@ -654,8 +681,12 @@ impl SchemaEntry {
                 }
             }
             KIND_RTYPE => {
-                let mut fields =
-                    Fields::open(&mut reader, &RTYPE_FIELDS, "relationship-type definition")?;
+                let mut fields = Fields::open(
+                    &mut reader,
+                    &RTYPE_FIELDS,
+                    0,
+                    "relationship-type definition",
+                )?;
                 fields.next(&mut reader, "disc")?;
                 let discriminator = read_optional_text(&mut reader)?;
                 fields.next(&mut reader, "types")?;
@@ -670,7 +701,7 @@ impl SchemaEntry {
                 }
             }
             KIND_INDEX => {
-                let mut fields = Fields::open(&mut reader, &INDEX_FIELDS, "index declaration")?;
+                let mut fields = Fields::open(&mut reader, &INDEX_FIELDS, 0, "index declaration")?;
                 fields.next(&mut reader, "label")?;
                 let label = reader.read_text()?;
                 fields.next(&mut reader, "properties")?;
@@ -718,8 +749,9 @@ fn write_types(out: &mut Vec<u8>, types: &BTreeMap<String, PropertyType>) {
     }
 }
 
-/// The fields of each kind of entry, in canonical order.
-const LABEL_FIELDS: [&str; 5] = ["key", "types", "exists", "unique", "surrogate"];
+/// The fields of each kind of entry, in canonical order. `keyless` came after
+/// version 1, so it is left out at its default (ADR-0133).
+const LABEL_FIELDS: [&str; 6] = ["key", "types", "exists", "unique", "keyless", "surrogate"];
 const RTYPE_FIELDS: [&str; 3] = ["disc", "types", "exists"];
 const INDEX_FIELDS: [&str; 2] = ["label", "properties"];
 
@@ -732,24 +764,42 @@ struct Fields {
 }
 
 impl Fields {
+    /// Begin to read an entry with the `known` fields, `optional` of which may
+    /// be left out.
     fn open(
         reader: &mut Reader,
         known: &'static [&'static str],
+        optional: usize,
         what: &'static str,
     ) -> Result<Self, SchemaError> {
         let left = reader.read_head(MAJOR_MAP)?;
-        if left < known.len() as u64 {
+        if left < (known.len() - optional) as u64 {
             return Err(SchemaError::Shape(what));
         }
         Ok(Fields { known, what, left })
+    }
+
+    /// Read the flag `name`, which is stored only when it is true (ADR-0132).
+    fn flag(&mut self, reader: &mut Reader, name: &'static str) -> Result<bool, SchemaError> {
+        let start = reader.pos;
+        if reader.read_text()? != name {
+            reader.pos = start;
+            return Ok(false);
+        }
+        self.take()?;
+        if !read_bool(reader)? {
+            return Err(SchemaError::NotCanonical(
+                "a field is stored with its default value",
+            ));
+        }
+        Ok(true)
     }
 
     /// Read the name of the next field, which must be `name`.
     fn next(&mut self, reader: &mut Reader, name: &'static str) -> Result<(), SchemaError> {
         let got = reader.read_text()?;
         if got == name {
-            self.left -= 1;
-            Ok(())
+            self.take()
         } else if self.known.contains(&got.as_str()) {
             Err(SchemaError::NotCanonical("unexpected field name or order"))
         } else {
@@ -758,6 +808,15 @@ impl Fields {
                 field: got,
             })
         }
+    }
+
+    /// Count one field read. A stored count can promise fewer than there are.
+    fn take(&mut self) -> Result<(), SchemaError> {
+        self.left = self
+            .left
+            .checked_sub(1)
+            .ok_or(SchemaError::Shape(self.what))?;
+        Ok(())
     }
 
     /// Check that no field is left. One that is comes after every field this
@@ -907,6 +966,59 @@ mod tests {
         }
     }
 
+    fn keyless_entry() -> SchemaEntry {
+        let types = BTreeMap::from([("by".to_owned(), PropertyType::String)]);
+        let def = LabelDef::keyless(types, ["by".to_owned()], ["tag".to_owned()]);
+        SchemaEntry::Label {
+            name: "Audited".into(),
+            def: def.expect("valid"),
+        }
+    }
+
+    /// The field `keyless` is stored where it is true, beside no key, and
+    /// nowhere else (ADR-0133), so a label has one stored form.
+    #[test]
+    fn keyless_is_stored_only_where_it_holds() {
+        let row = |fields: &[(&str, &[u8])]| {
+            let mut out = vec![0xa0 + fields.len() as u8];
+            for (name, value) in fields {
+                write_text(&mut out, name);
+                out.extend_from_slice(value);
+            }
+            out
+        };
+        let (none, id): (&[u8], &[u8]) = (&[0x80], &[0x81, 0x62, b'i', b'd']);
+        let (yes, no): (&[u8], &[u8]) = (&[SIMPLE_TRUE], &[SIMPLE_FALSE]);
+        let label = |key, keyless: Option<&[u8]>, surrogate| {
+            let mut fields = vec![
+                ("key", key),
+                ("types", &[0xa0][..]),
+                ("exists", none),
+                ("unique", none),
+            ];
+            fields.extend(keyless.map(|flag| ("keyless", flag)));
+            fields.push(("surrogate", surrogate));
+            SchemaEntry::decode(&entry_key(KIND_LABEL, "L"), &row(&fields))
+        };
+        let def = |entry| match entry {
+            Ok(SchemaEntry::Label { def, .. }) => def,
+            other => panic!("{other:?}"),
+        };
+        assert!(def(label(none, Some(yes), no)).is_keyless());
+        assert!(!def(label(id, None, no)).is_keyless());
+        for (key, keyless, surrogate) in [
+            (none, None, no),
+            (none, None, yes),
+            (none, Some(no), no),
+            (none, Some(yes), yes),
+            (id, Some(yes), no),
+            (id, Some(no), no),
+        ] {
+            let decoded = label(key, keyless, surrogate);
+            assert!(decoded.is_err(), "{decoded:?}");
+        }
+    }
+
     #[test]
     fn label_field_order_is_canonical() {
         let fields = LABEL_FIELDS;
@@ -927,6 +1039,7 @@ mod tests {
     fn entries_round_trip() {
         let entries = [
             label_entry(),
+            keyless_entry(),
             SchemaEntry::Label {
                 name: "Event".into(),
                 def: LabelDef::surrogate(BTreeMap::new(), [], []).expect("valid"),
@@ -1025,7 +1138,7 @@ mod tests {
             name: "host_os".into(),
             def: IndexDef::new("Host", vec!["os".into()]).expect("valid"),
         };
-        for entry in [label_entry(), rel_type, index] {
+        for entry in [label_entry(), keyless_entry(), rel_type, index] {
             let good = entry.encode_value();
             let known: &[&str] = match &entry {
                 SchemaEntry::Label { .. } => &LABEL_FIELDS,
@@ -1045,7 +1158,10 @@ mod tests {
                 let mut next = Vec::new();
                 write_text(&mut next, name);
                 let mut windows = good.windows(next.len());
-                let at = windows.position(|w| w == next).expect("the field");
+                let Some(at) = windows.position(|w| w == next) else {
+                    assert_eq!((*name, &entry), ("keyless", &label_entry()));
+                    continue;
+                };
                 let error = splice(at, "new");
                 assert!(
                     matches!(&error, SchemaError::UnknownField { field, .. } if field == "new"),

@@ -278,12 +278,17 @@ relationship to a node that side deleted: `resolve` then names it.
 
 ## Schema commands
 
-### `acetone declare-label <LABEL> --key <KEY>... [--type <PROP>:<TYPE>]... [--require <PROP>]... [--unique <PROP>]...`
+### `acetone declare-label <LABEL> (--key <KEY>... | --no-key) [--type <PROP>:<TYPE>]... [--require <PROP>]... [--unique <PROP>]...`
 
 Declare a label's key, property types and constraints. `--key` names
 a key property; repeat it, in order, for a composite key. Declaring the label
 is required before Cypher `CREATE`/`MERGE` can persist nodes of it (node
 identity is `(primary label, key tuple)` — Invariant #3).
+
+`--no-key` declares a label that identifies nothing: a node bears it beside the
+label that has its key, as in `CREATE (:Host:Audited {name: 'db1'})`, and Cypher
+can add it and take it off with `SET` and `REMOVE` (ADR-0133). It takes the other
+options as any label does. Leaving out both `--key` and `--no-key` is an error.
 
 `--type` declares a property's type as `<property>:<type>`, where the type is
 one of `bool`, `int`, `float`, `string`, `bytes`, `date`, `time`, `datetime`,
@@ -349,7 +354,9 @@ typo protection for hand-edited documents (note: a *duplicated JSON
 field* within one object is last-wins, per JSON parsing convention —
 only duplicate entry names are detected). A label entry with
 `"surrogate": true` declares a `KEY SURROGATE` label — the first CLI
-surface for surrogate declaration. Creating a node of a surrogate label
+surface for surrogate declaration. One with `"key": []` declares a label with no
+key, as `declare-label --no-key` does; an entry with no `key` field at all is
+refused. Creating a node of a surrogate label
 through Cypher mints its `_id` — a ULID (spec §2): time-ordered to
 millisecond granularity, 26 characters — visible to the creating
 query's own `RETURN`; an explicit
@@ -492,7 +499,9 @@ it is a symbolic link, the link is replaced, not the file it points to.
 
 An edge table has the columns `src` and `dst`, or `src.<property>` and
 `dst.<property>` for each part of a composite key, and `disc` if a relationship
-has a discriminator. A node table has `labels` if a node has secondary labels.
+has a discriminator. A node table has `labels` if a node has secondary labels. A
+label with no key has no table: its nodes are in the tables of the labels that
+have their keys.
 Where a property has one of those names, the export's own column gets `_` in
 front. `--edge` refuses such a table, and a type that connects more than one pair
 of labels, because nothing beside a single table says what its columns are.

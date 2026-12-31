@@ -48,7 +48,8 @@ fn unknown_label_guidance(name: &str, suggestion: &Suggestion) -> String {
         suggestion.to_string()
     } else {
         format!(
-            " — declare it first, e.g. `{}`",
+            " — declare it first, e.g. `{}`, or with `--no-key` for a label that nodes \
+             bear beside another",
             acetone_model::display::format_declare_label(name)
         )
     }

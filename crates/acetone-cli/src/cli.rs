@@ -364,13 +364,18 @@ pub enum Command {
     ///
     /// Declares the ordered key property names that give nodes of this label
     /// their identity. Required before Cypher `CREATE`/`MERGE` can persist
-    /// nodes of the label (Invariant #3).
+    /// nodes of the label (Invariant #3). With `--no-key`, declares a label
+    /// that a node can bear beside the one that identifies it.
+    #[command(group(clap::ArgGroup::new("identity").args(["key", "no_key"]).required(true)))]
     DeclareLabel {
-        /// The primary label.
+        /// The label.
         label: String,
         /// A key property name; repeat for a composite key, in order.
-        #[arg(long = "key", required = true)]
+        #[arg(long = "key")]
         key: Vec<String>,
+        /// Declare a label with no key, which nodes bear beside another.
+        #[arg(long = "no-key")]
+        no_key: bool,
         /// Declare a property's type as `<property>:<type>`; repeat.
         ///
         /// Types: bool, int, float, string, bytes, date, time, datetime,

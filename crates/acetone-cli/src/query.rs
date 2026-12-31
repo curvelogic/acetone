@@ -930,6 +930,9 @@ fn parse_meta_args(rest: &str) -> (Vec<String>, std::collections::BTreeMap<Strin
     (positional, flags)
 }
 
+const DECLARE_LABEL_USAGE: &str = "usage: :declare-label <LABEL> (--key <prop>... | --no-key) \
+     [--type <prop>:<type>] [--require <prop>] [--unique <prop>]";
+
 /// Handle a `:meta` command. Returns Ok(true) to quit the shell. Errors are
 /// reported to the caller and never end the session. `buffer` is the
 /// accumulating statement (cleared by `:cancel`).
@@ -963,7 +966,9 @@ fn handle_meta(
             outln!("  :checkout <ref>               switch to a branch or version");
             outln!("  :log                          commit history, newest first");
             outln!("  :schema [--at <ref>]          the declared schema");
-            outln!("  :declare-label <L> --key <p>... [--require <p>...] [--unique <p>...]");
+            outln!(
+                "  :declare-label <L> (--key <p>... | --no-key) [--require <p>...] [--unique <p>...]"
+            );
             outln!("  :declare-rel-type <TYPE> [--type P:T ...]");
             outln!("  :declare-index <name> --label <L> --property <p>...");
             outln!("  :format, :f <table|json|csv>  result format");
@@ -1047,14 +1052,12 @@ fn handle_meta(
         }
         "declare-label" => {
             let (pos, flags) = parse_meta_args(rest);
-            let label = pos
-                .first()
-                .context("usage: :declare-label <LABEL> --key <prop>... [--type <prop>:<type>] [--require <prop>] [--unique <prop>]")?;
+            let label = pos.first().context(DECLARE_LABEL_USAGE)?;
             let key = flags.get("key").cloned().unwrap_or_default();
-            if key.is_empty() {
-                anyhow::bail!(
-                    "usage: :declare-label <LABEL> --key <prop>... [--type <prop>:<type>] [--require <prop>] [--unique <prop>]"
-                );
+            // One or the other, and `--no-key` takes no value.
+            let no_key = flags.get("no-key");
+            if key.is_empty() != no_key.is_some() || no_key.is_some_and(|v| !v.is_empty()) {
+                anyhow::bail!(DECLARE_LABEL_USAGE);
             }
             let types = flags.get("type").cloned().unwrap_or_default();
             let require = flags.get("require").cloned().unwrap_or_default();

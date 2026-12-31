@@ -1084,8 +1084,10 @@ pub struct acetone_model::schema::LabelDef
 impl acetone_model::schema::LabelDef
 pub fn acetone_model::schema::LabelDef::agreed_type<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a acetone_model::schema::LabelDef>, &str) -> core::option::Option<acetone_model::schema::PropertyType>
 pub fn acetone_model::schema::LabelDef::exists(&self) -> &[alloc::string::String]
+pub fn acetone_model::schema::LabelDef::is_keyless(&self) -> bool
 pub fn acetone_model::schema::LabelDef::is_surrogate(&self) -> bool
 pub fn acetone_model::schema::LabelDef::key(&self) -> &[alloc::string::String]
+pub fn acetone_model::schema::LabelDef::keyless(alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::PropertyType>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>) -> core::result::Result<Self, acetone_model::schema::SchemaError>
 pub fn acetone_model::schema::LabelDef::new(alloc::vec::Vec<alloc::string::String>, alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::PropertyType>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>) -> core::result::Result<Self, acetone_model::schema::SchemaError>
 pub fn acetone_model::schema::LabelDef::surrogate(alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::PropertyType>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = alloc::string::String>) -> core::result::Result<Self, acetone_model::schema::SchemaError>
 pub fn acetone_model::schema::LabelDef::types(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::schema::PropertyType>

@@ -299,6 +299,13 @@ pub(crate) fn key_contradiction(
     use acetone_model::display::{format_label, format_node_key, format_value};
     let names = def.key();
     let values = node.key();
+    if def.is_keyless() {
+        return Some(format!(
+            "{} is stored under {}, which is declared with no key to identify a node by",
+            format_node_key(node),
+            format_label(node.label()),
+        ));
+    }
     if names.len() != values.len() {
         let names: Vec<String> = names.iter().map(|name| format_label(name)).collect();
         return Some(format!(

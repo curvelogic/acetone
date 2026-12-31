@@ -696,7 +696,10 @@ mod tests {
         assert!(matches!(err, BindError::UnknownLabel { .. }));
         let msg = err.to_string();
         assert!(
-            msg.contains("declare it first, e.g. `acetone declare-label Person --key <property>`"),
+            msg.contains(
+                "declare it first, e.g. `acetone declare-label Person --key <property>`, \
+                 or with `--no-key`"
+            ),
             "declare hint expected: {msg}"
         );
         // A near miss keeps the did-you-mean and gets no declare hint —

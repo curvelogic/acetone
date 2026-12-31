@@ -222,9 +222,24 @@ An `ON_HOST` edge *is* referentially guarded: delete the host and the merge
 and commit machinery will flag the dangling edge, exactly as in the
 [history chapter](history-branch-merge.md).
 
-A node can bear other labels besides its primary one, which `import --labels`
-stores. The constraints and [types](#property-types) of each of them hold for it
-too, and a refusal names the label:
+A node can bear other labels besides its primary one. Declare such a label with
+`--no-key`, since the primary label's key already identifies the node, and give
+it in a query or with `import --labels`:
+
+```console
+$ acetone declare-label Audited --no-key --require owner
+declared label "Audited" with no key
+$ acetone query "CREATE (:Host:Audited {name: 'db1', owner: 'ann'})"
+$ acetone query "MATCH (h:Host {name: 'db1'}) REMOVE h:Audited"
+$ acetone query "MATCH (h:Host {name: 'db1'}) SET h:Audited"
+```
+
+No node can have such a label alone. Import also takes one with a key of its own
+as a further label; `CREATE` and `SET` do not, because it would be unclear which
+key identifies the node.
+
+The constraints and [types](#property-types) of each label hold for the node too,
+and a refusal names the label:
 
 ```text
 node "Host" ["db1"] is missing required property "owner", required by its label "Audited"
@@ -493,8 +508,9 @@ name. Before you delete a node, take its old key values from the `key` column,
 where they stand in the order of the names in `ours`. To see its other
 properties and its relationships as they were, query the branch that has it
 with `--at`. Then `DETACH DELETE` it, commit the merge, and create it again
-under the new key. If you would rather keep the old key, run `acetone merge --abort`
-and declare it again on the other branch first.
+under the new key. If the label now has no key (`base` is an empty list), create
+it under another label that has one. If you would rather keep the old key, run
+`acetone merge --abort` and declare it again on the other branch first.
 
 **2. Redeclaring a label replaces its whole constraint set.** `declare-label`
 is declarative, not additive: the label's constraints become exactly what the
@@ -596,7 +612,7 @@ it is not a label at all:
 
 ```console
 $ acetone query --at refs/tags/inventory-v1 'MATCH (i:Interface) RETURN count(i)'
-error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label Interface --key <property>`
+error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label Interface --key <property>`, or with `--no-key` for a label that nodes bear beside another
 ```
 
 (`acetone schema` takes `--at` too, printing the declarations of exactly

@@ -394,10 +394,7 @@ pub enum GraphError {
     /// declared key tuple (e.g. `CALL acetone.blame` with one value for a
     /// composite key). Without this guard the
     /// lookup would silently find nothing (acetone-596).
-    #[error(
-        "label {label:?} declares a {expected}-column key {columns}, but {got} key value(s) \
-         were given — pass a list with one value per key column"
-    )]
+    #[error("{}", key_arity_message(.label, .columns, *.expected, *.got))]
     KeyArityMismatch {
         /// The label whose key tuple was mismatched.
         label: String,
@@ -434,7 +431,7 @@ pub enum GraphError {
         new: String,
     },
     /// A key was given with another number of values than its label declares.
-    #[error("label {label:?} has the key {key:?}, which takes {} value(s), not {got}", .key.len())]
+    #[error("{}", key_length_message(.label, .key, *.got))]
     KeyLengthMismatch {
         /// Primary label.
         label: String,
@@ -752,6 +749,31 @@ fn render_merge_violations(violations: &[crate::merge::GraphViolation]) -> Strin
          breach), then commit: {}{suffix}",
         violations.len(),
         named.join("; "),
+    )
+}
+
+/// Why a key cannot be of `label`, which is declared with none.
+fn no_key_message(label: &str) -> String {
+    format!("label {label:?} is declared with no key, so it cannot identify a node")
+}
+
+fn key_arity_message(label: &str, columns: &str, expected: usize, got: usize) -> String {
+    if expected == 0 {
+        return no_key_message(label);
+    }
+    format!(
+        "label {label:?} declares a {expected}-column key {columns}, but {got} key value(s) \
+         were given — pass a list with one value per key column"
+    )
+}
+
+fn key_length_message(label: &str, key: &[String], got: usize) -> String {
+    if key.is_empty() {
+        return no_key_message(label);
+    }
+    format!(
+        "label {label:?} has the key {key:?}, which takes {} value(s), not {got}",
+        key.len()
     )
 }
 
