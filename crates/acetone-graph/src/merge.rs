@@ -233,7 +233,7 @@ pub enum GraphViolation {
     /// A merged edge of a type that the merged schema does not declare, though
     /// the side it came from did (ADR-0131). One branch renamed the type, which
     /// removes the old declaration, and the other wrote the edge under the old
-    /// name. Left alone, no query could name its type.
+    /// name. Left alone, no pattern could name its type.
     UndeclaredType {
         /// The offending forward edge key (encoded).
         edge: Vec<u8>,
