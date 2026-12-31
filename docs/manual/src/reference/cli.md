@@ -281,7 +281,11 @@ relationship to a node that side deleted: `resolve` then names it.
 ### `acetone declare-label <LABEL> (--key <KEY>... | --no-key) [--type <PROP>:<TYPE>]... [--require <PROP>]... [--unique <PROP>]...`
 
 Declare a label's key, property types and constraints. `--key` names
-a key property; repeat it, in order, for a composite key. Declaring the label
+a key property; repeat it, in order, for a composite key. Each key property needs
+a `--type`: a declaration without one is refused, and the error suggests the type
+that takes what is stored (ADR-0136). A label that an earlier version declared
+without one [still works](../working/schema-and-indexes.md#a-key-has-a-type).
+Declaring the label
 is required before Cypher `CREATE`/`MERGE` can persist nodes of it (node
 identity is `(primary label, key tuple)` — Invariant #3).
 
@@ -344,7 +348,8 @@ are the future alignment target). `-` reads stdin. The document is diffed
 against the current schema and each entry reported (`add` / `change` /
 unchanged); only additions and changes are staged, **in one transaction**,
 so a change any declare-time check refuses — key or discriminator
-stability, the type backfill check against existing data — rejects the
+stability, a key property with no type, the type backfill check against existing
+data — rejects the
 whole document and nothing lands. Entries in the repository but absent
 from the document are left untouched and counted: **`apply` never
 removes** (removal stays with `migrate`, keeping schema deliberate
@@ -637,7 +642,9 @@ contradict their label's key, and relationships
 [without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
 their type declares are advisories, and so are
 [relationship types that nothing declares](../working/schema-and-indexes.md#a-relationship-type-that-nothing-declares)
-and [integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property). A check that damage elsewhere
+and [integers stored where the schema declares a float](../working/schema-and-indexes.md#integers-in-a-float-property).
+So is a [key property with no type](../working/schema-and-indexes.md#a-key-has-a-type),
+for each workspace and branch as it is now. A check that damage elsewhere
 keeps from running is named, as an advisory; one that fails for another reason
 is an error. The first 20 findings of a kind in a map are listed and the rest
 counted. Writes nothing. Exits 4 when any error-severity finding exists, and 1

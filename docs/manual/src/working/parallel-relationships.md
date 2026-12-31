@@ -41,7 +41,7 @@ and apply it to a fresh repository with a `Service` label:
 
 ```console
 $ acetone init deps && cd deps
-$ acetone declare-label Service --key name
+$ acetone declare-label Service --key name --type name:string
 $ acetone schema apply parallel-schema.json
 relationship type "DEPENDS_ON": add
 1 in the repository but not in the document: left as-is

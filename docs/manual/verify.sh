@@ -234,7 +234,9 @@ cd "$WORK"
 "$ACETONE" init deps > /dev/null
 cd deps
 cp "$SRC/working/parallel-schema.json" "$SRC/working/deps.csv" ..
-"$ACETONE" declare-label Service --key name > /dev/null
+expect_error "$ACETONE" declare-label Rack --key id
+assert_contains "$ERR_OUT" 'label "Rack" needs a type for every property of its key: declare what "id" holds (`--type' "a key needs a type (schema-and-indexes.md)"
+"$ACETONE" declare-label Service --key name --type name:string > /dev/null
 OUT="$("$ACETONE" schema apply ../parallel-schema.json)"
 assert_contains "$OUT" 'relationship type "DEPENDS_ON": add' "schema apply declares the discriminated type"
 "$ACETONE" query "CREATE (:Service {name: 'web'}), (:Service {name: 'api'}), (:Service {name: 'db'})" > /dev/null
@@ -331,7 +333,7 @@ echo "== E: history-branch-merge.md in a fresh repository"
 cd "$WORK"
 "$ACETONE" init conflicts > /dev/null
 cd conflicts
-"$ACETONE" declare-label Service --key name > /dev/null
+"$ACETONE" declare-label Service --key name --type name:string > /dev/null
 "$ACETONE" query "CREATE (:Service {name: 'search', owner: 'web', tier: 'standard'})" > /dev/null
 "$ACETONE" commit -m "Add search" > /dev/null
 "$ACETONE" branch handover > /dev/null

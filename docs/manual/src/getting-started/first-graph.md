@@ -47,7 +47,7 @@ declared. Trying to create a node with an undeclared label fails cleanly:
 
 ```console
 $ acetone query 'CREATE (:Host {name: "web1"})'
-error: line 1, column 8: cannot persist: none of the labels ["Host"] declares a key, so this node has no identity (Invariant #3) — declare one first, e.g. `acetone declare-label Host --key <property>`
+error: line 1, column 8: cannot persist: none of the labels ["Host"] declares a key, so this node has no identity (Invariant #3) — declare one first, e.g. `acetone declare-label Host --key <property> --type <property>:<type>`
 ```
 
 (Once at least one label exists, referencing an undeclared label fails
@@ -59,15 +59,17 @@ So declare the schema first — two labels, keyed by `name`, and one
 relationship type:
 
 ```console
-$ acetone declare-label Host --key name
+$ acetone declare-label Host --key name --type name:string
 declared label "Host" key ["name"]
-$ acetone declare-label Service --key name
+$ acetone declare-label Service --key name --type name:string
 declared label "Service" key ["name"]
 $ acetone declare-rel-type DEPENDS_ON
 declared relationship type "DEPENDS_ON"
 ```
 
-(`--key` can be repeated for a composite key; the order matters.)
+(`--key` can be repeated for a composite key; the order matters. Each property of
+the key needs [a type](../working/schema-and-indexes.md#a-key-has-a-type), so
+that one value names one node.)
 
 ## Create some data
 

@@ -56,7 +56,7 @@ def main():
         repo = os.path.join(tmp, "repo")
         sock = os.path.join(tmp, "acetone.sock")
         subprocess.run([binary, "init", repo], check=True, stdout=subprocess.DEVNULL)
-        run(binary, repo, "declare-label", "Demo", "--key", "id")
+        run(binary, repo, "declare-label", "Demo", "--key", "id", "--type", "id:int")
         run(binary, repo, "commit", "-m", "schema")
         daemon = subprocess.Popen([binary, "serve", "--repo", repo, "--socket", sock],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

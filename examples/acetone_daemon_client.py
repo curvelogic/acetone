@@ -22,7 +22,7 @@ every verb. The protocol is described in docs/protocol.md; in short:
 Usage:
     # The demo imports and writes `Demo {id}` nodes. An import needs a clean
     # workspace, so declare the label and commit before serving.
-    acetone --repo path/to/repo declare-label Demo --key id
+    acetone --repo path/to/repo declare-label Demo --key id --type id:string
     acetone --repo path/to/repo commit -m setup
     acetone --repo path/to/repo serve --socket /tmp/acetone.sock &
     python3 acetone_daemon_client.py /tmp/acetone.sock [demo-nodes.ndjson]

@@ -19,7 +19,7 @@ As a command-line workbench:
 
 ```sh
 acetone init
-acetone declare-label Host --key name
+acetone declare-label Host --key name --type name:string
 acetone query 'CREATE (:Host {name: "web1", os: "linux"})'
 acetone commit -m "seed"
 acetone query 'MATCH (h:Host) WHERE h.os = "linux" RETURN h.name'
