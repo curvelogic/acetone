@@ -58,7 +58,6 @@ CHAINS = [
 
 PRELUDE = r"""
 set -eu
-src=%(src)s
 # The registry as asset-registry.sh leaves it, in a new directory.
 seed() {
     rm -rf "$1"; mkdir -p "$1"; cd "$1"
@@ -188,13 +187,14 @@ class Chain:
     # ---- Commands ----
 
     def run(self, script):
-        """Run `script` in bash where the last one ended."""
+        """Run `script` in bash where the last one ended. `$src` is the manual's
+        source, whose own path is not to be changed, wherever it is."""
         script = re.sub(
             r"(?<![\w/.])/(srv|tmp)\b", lambda m: f"{self.root}/{m[1]}", script
         )
         where = self.root / "cwd"
         done = subprocess.run(
-            ["bash", "-c", f"trap 'pwd -P > {shlex.quote(str(where))}' EXIT\n{script}"],
+            ["bash", "-c", f"src={shlex.quote(str(SRC))}\ntrap 'pwd -P > {shlex.quote(str(where))}' EXIT\n{script}"],
             cwd=self.cwd,
             env=self.env,
             stdin=subprocess.DEVNULL,
@@ -210,7 +210,7 @@ class Chain:
         return done.returncode, out, err
 
     def hidden(self, place, script):
-        code, out, err = self.run(PRELUDE % {"src": shlex.quote(str(SRC))} + script)
+        code, out, err = self.run(PRELUDE + script)
         self.last_commit = int(time.time())
         if code:
             raise Failure(f"{place}: the hidden commands failed:\n{out}{err}")

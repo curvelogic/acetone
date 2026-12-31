@@ -379,7 +379,7 @@ data that contradicted it and nothing objected, so the planner would go on
 trusting a declaration that was already false. Nothing detects that when you
 query; `fsck` is what finds it:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone fsck
@@ -416,7 +416,7 @@ when you next change its declaration, and the error then names the type that
 takes what is stored. `fsck` lists the ones you have, in the workspace and on
 each branch, with the command to run:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone fsck
@@ -447,7 +447,7 @@ Up to 0.7.0 a query stored the integer, and you can still declare `float` for a
 property that has integers. Reads and writes find them by either number, but
 they print and export as integers. `fsck` lists them:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone fsck
@@ -481,7 +481,7 @@ two names: `h.name` reads the value held beside the key, and `h` in a
 relationship or `get-node` goes by the key. A write that keeps the disagreement
 is now refused, and `fsck` names the nodes that have it:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone fsck
@@ -543,7 +543,7 @@ declared, and so did a merge of a branch that renamed a type with one that had
 added a relationship of the old one. An untyped match finds it, but no pattern
 can name its type. `fsck` names each such type:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone fsck
@@ -562,10 +562,11 @@ merge. If you declared it, run `acetone rename-rel-type` once more afterwards. T
 delete it, match any type and compare the name, as a pattern cannot name a type
 that is not declared:
 
-<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone query 'MATCH ()-[r]->() WHERE type(r) = "ON_RACK" DELETE r'
+…
 ```
 
 ### How large a node may be

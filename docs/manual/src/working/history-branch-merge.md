@@ -464,8 +464,8 @@ cp -a /srv/registry /srv/kept
 
 ```console
 $ git worktree add --detach ../review
-HEAD is now at beaae79 merge bump-identity
 Preparing worktree (detached HEAD beaae79)
+HEAD is now at beaae79 merge bump-identity
 $ cd ../review
 $ acetone checkout main
 error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)
@@ -732,7 +732,6 @@ switched to branch "main"
 $ acetone branch --delete other-side
 deleted branch "other-side" (was c67b3adef6b307a471a52fe4d45be43e6b75f21d)
 ```
-
 
 And `acetone.diff` is the in-query counterpart of the CLI's `diff`, yielding
 one row per change with `_Added`/`_Removed`/`_Modified` virtual elements you

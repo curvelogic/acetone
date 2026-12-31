@@ -91,15 +91,17 @@ and "nothing to verify" refs.
 
 ### What a clean `fsck` proves
 
-**It proves that what your branches, tags and workspaces hold is whole and
-consistent**, in every commit they reach: nothing they need is missing, every
+**It proves that what your branches, your tags and this worktree's workspace hold
+is whole and consistent**, in every commit they reach: nothing they need is missing, every
 object is the one its name says, every record can be read, and every index and
-derived map agrees with the data. That covers other worktrees' uncommitted
-changes too. With advisories the last line counts them instead of saying
+derived map agrees with the data. With advisories the last line counts them instead of saying
 `clean`, and the exit status is still zero.
 
 It does not prove:
 
+- **that every worktree's uncommitted changes are sound.** Run in the main
+  worktree, it checks those of the linked worktrees too. Run in a linked
+  worktree, it does not check the main one's. So run it in the main worktree.
 - **that the data is right.** A wrong value that was stored properly is a sound
   record. `acetone diff` and `acetone blame` are for that.
 - **that nothing is gone.** A branch that was deleted, or wound back to an older
@@ -414,10 +416,11 @@ or a tree another tool chunked differently, commit any pending change
 (`migrate` refuses a dirty workspace) and rebuild every map under the
 current chunk parameters:
 
-<!-- verify: skip: needs a graph that another program or an older version wrote; the CLI's tests cover it -->
+<!-- verify: skip: needs a graph that another program or an older version wrote; acetone's own tests cover it -->
 
 ```console
 $ acetone migrate
+…
 $ acetone fsck
 fsck: clean
 ```
@@ -487,12 +490,13 @@ repository.
 **Fix.** No data is lost: these maps are rebuilt from the nodes and forward
 edges. For the workspace:
 
-<!-- verify: skip: needs a graph that another program or an older version wrote; the CLI's tests cover it -->
+<!-- verify: skip: needs a graph that another program or an older version wrote; acetone's own tests cover it -->
 
 ```console
 $ acetone reindex
 reindexed
 $ acetone commit -m "Rebuild the derived maps"
+…
 ```
 
 `fsck` still reports any commit that holds the wrong map. To repair those,
@@ -500,10 +504,11 @@ rebuild history from a clean workspace. This gives new hashes to those
 commits, to any that acetone 0.7.0 or earlier made, and to every commit after
 them:
 
-<!-- verify: skip: needs a graph that another program or an older version wrote; the CLI's tests cover it -->
+<!-- verify: skip: needs a graph that another program or an older version wrote; acetone's own tests cover it -->
 
 ```console
 $ acetone migrate
+…
 $ acetone fsck
 fsck: clean
 ```
