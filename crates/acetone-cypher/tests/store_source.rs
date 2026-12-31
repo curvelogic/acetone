@@ -30,14 +30,6 @@ fn host_label() -> SchemaEntry {
     // `Int(80)` and `Float(80.0)` to exercise per-component numeric
     // cross-typing on the stored map, and since ADR-0066 made declared types
     // enforced at save, a property declared `int` can no longer hold a float.
-    //
-    // Untyped is NOT the only state that would work: `float` admits an
-    // integer (ADR-0066's one widening), so declaring `port: float` would
-    // keep both values legal AND keep a declared type on the component. This
-    // fixture covers a genuinely reachable state, but it is a larger
-    // loosening than enforcement required, and it leaves no composite fixture
-    // with a declared type at a non-zero component — so the positive arm of
-    // `probe_value`'s per-component guard is uncovered. `acetone-2ck.20`.
     SchemaEntry::Label {
         name: "Host".into(),
         def: LabelDef::new(
@@ -614,12 +606,15 @@ fn seed_composite(repo: &Repository) {
         def: IndexDef::new("Host", vec!["region".into(), "port".into()]).expect("idx"),
     })
     .expect("composite idx");
-    // Item: `id` key; `region` typed String; `tag` UNTYPED.
+    // Item: `id` key; `region` and `rack` typed String; `tag` UNTYPED.
     tx.put_schema(&SchemaEntry::Label {
         name: "Item".into(),
         def: LabelDef::new(
             vec!["id".into()],
-            BTreeMap::from([("region".to_owned(), PropertyType::String)]),
+            BTreeMap::from([
+                ("region".to_owned(), PropertyType::String),
+                ("rack".to_owned(), PropertyType::String),
+            ]),
             [],
             [],
         )
@@ -631,6 +626,12 @@ fn seed_composite(repo: &Repository) {
         def: IndexDef::new("Item", vec!["region".into(), "tag".into()]).expect("idx"),
     })
     .expect("item idx");
+    // The declared type is on the SECOND component only.
+    tx.put_schema(&SchemaEntry::Index {
+        name: "item_tag_rack".into(),
+        def: IndexDef::new("Item", vec!["tag".into(), "rack".into()]).expect("idx"),
+    })
+    .expect("item tag idx");
     for (id, region, port) in [
         ("a", "eu", MV::Int(80)),
         ("b", "eu", MV::Float(80.0)),
@@ -660,6 +661,19 @@ fn seed_composite(repo: &Repository) {
         ),
     )
     .expect("item");
+    for (id, tag, rack) in [("i2", 7, "r1"), ("i3", 7, "r2"), ("i4", 8, "r1")] {
+        tx.put_node(
+            &NodeKey::new("Item", vec![MV::String(id.into())]).expect("key"),
+            &NodeRecord::new(
+                [],
+                BTreeMap::from([
+                    ("tag".to_owned(), MV::Int(tag)),
+                    ("rack".to_owned(), MV::String(rack.into())),
+                ]),
+            ),
+        )
+        .expect("item");
+    }
     tx.save().expect("save");
 }
 
@@ -728,6 +742,28 @@ fn composite_seek_edges_bail_or_empty_per_component() {
     let tag = RtValue::String("x".into());
     assert!(
         src.nodes_by_index("item_region_tag", &item_props, &[&region, &tag])
+            .is_none()
+    );
+}
+
+/// Whether a string pin can be served depends on the declared type of its own
+/// component: `rack` is declared, `tag` before it is not (acetone-7qw.13).
+#[test]
+fn composite_seek_serves_a_string_pin_on_a_typed_second_component() {
+    let (_d, repo) = repo();
+    seed_composite(&repo);
+    let snap = repo.workspace_snapshot().expect("snap");
+    let src = source_over(&snap);
+    let props: Vec<String> = vec!["tag".into(), "rack".into()];
+    let tag = RtValue::Int(7);
+    let rack = RtValue::String("r1".into());
+    let got = src
+        .nodes_by_index("item_tag_rack", &props, &[&tag, &rack])
+        .expect("served");
+    assert_eq!(names(got.iter().map(id_of).collect()), vec!["i2"]);
+    // The same string on the untyped first component refuses.
+    assert!(
+        src.nodes_by_index("item_tag_rack", &props, &[&rack, &rack])
             .is_none()
     );
 }
