@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 /// A record with an indexed `region` property, or none: absent, or given as
-/// null, which the write leaves out. (Stored nulls: tests/nulls.rs.)
+/// null, which the write leaves out. (Stored nulls: nulls.rs.)
 fn record(region: Option<Option<u8>>) -> NodeRecord {
     let mut props = BTreeMap::new();
     match region {

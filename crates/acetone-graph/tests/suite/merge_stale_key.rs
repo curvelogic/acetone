@@ -7,7 +7,7 @@
 //! those nodes must surface as `GraphViolation::StaleKey`, in both merge
 //! directions, and block completion until repaired.
 
-use crate::common::{diverge, init, int_record};
+use crate::common::{diverge, init, int_record, manifest_at};
 use acetone_graph::GraphError;
 use acetone_graph::conflicts::WorkspaceConflict;
 use acetone_graph::merge::{
@@ -66,10 +66,6 @@ fn diverge_from(repo: &Repository, base: Step<'_>, ours: &[Step<'_>], theirs: &[
     );
 }
 
-fn manifest(repo: &Repository, rev: &str) -> Manifest {
-    repo.snapshot(rev).expect("snapshot").manifest().clone()
-}
-
 fn violations_of(
     repo: &Repository,
     base: &Manifest,
@@ -100,9 +96,9 @@ fn violations(repo: &Repository) -> Vec<GraphViolation> {
         .expect("related")
         .to_hex();
     let (base, main, other) = (
-        manifest(repo, &base),
-        manifest(repo, "main"),
-        manifest(repo, "other"),
+        manifest_at(repo, &base),
+        manifest_at(repo, "main"),
+        manifest_at(repo, "other"),
     );
     let there = violations_of(repo, &base, &main, &other);
     let back = violations_of(repo, &base, &other, &main);
@@ -441,7 +437,7 @@ fn a_node_added_under_a_dropped_label_is_reported() {
         }],
         &[],
     );
-    let (base, ours) = (manifest(&repo, "other"), manifest(&repo, "main"));
+    let (base, ours) = (manifest_at(&repo, "other"), manifest_at(&repo, "main"));
     let schema = base.schema.to_root(base.chunk_params).expect("root");
     let key = s_key(&["id"]).map_key();
     let schema =

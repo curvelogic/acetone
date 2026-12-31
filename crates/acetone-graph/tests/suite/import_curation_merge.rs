@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{init, provenance};
+use crate::common::{init, provenance, text};
 use acetone_graph::import::{ImportOptions, ImportOutcome, ImportRecord, SourceExtractor};
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{Repository, ResolveSide};
@@ -91,10 +91,6 @@ fn prop(repo: &Repository, name: &str, key: &str) -> Option<Value> {
         .and_then(|r| r.properties().get(name).cloned())
 }
 
-fn v(text: &str) -> Value {
-    Value::String(text.into())
-}
-
 #[test]
 fn re_import_preserves_a_human_annotation_on_a_different_property() {
     // The flagship acetone-6g5.11 scenario. Import establishes web1; a human
@@ -117,11 +113,11 @@ fn re_import_preserves_a_human_annotation_on_a_different_property() {
         MergeOutcome::FastForward(_) | MergeOutcome::Merged(_) => {}
         other => panic!("first merge should land cleanly, got {other:?}"),
     }
-    assert_eq!(prop(&repo, "os_version", "web1"), Some(v("12")));
+    assert_eq!(prop(&repo, "os_version", "web1"), Some(text("12")));
 
     // A human curates: adds an owner the source knows nothing about.
     let mut tx = repo.begin_write().expect("begin");
-    let key = NodeKey::new("Host", vec![v("web1")]).expect("key");
+    let key = NodeKey::new("Host", vec![text("web1")]).expect("key");
     let mut rec = repo
         .workspace_snapshot()
         .expect("snap")
@@ -129,7 +125,7 @@ fn re_import_preserves_a_human_annotation_on_a_different_property() {
         .expect("get")
         .expect("web1 present");
     let mut props = rec.properties().clone();
-    props.insert("owner".into(), v("ops-team"));
+    props.insert("owner".into(), text("ops-team"));
     rec = acetone_model::records::NodeRecord::new(rec.secondary_labels().to_vec(), props);
     tx.put_node(&key, &rec).expect("annotate");
     tx.commit("human sets owner", &[], None).expect("commit");
@@ -150,12 +146,12 @@ fn re_import_preserves_a_human_annotation_on_a_different_property() {
     }
     assert_eq!(
         prop(&repo, "owner", "web1"),
-        Some(v("ops-team")),
+        Some(text("ops-team")),
         "the human annotation must survive the re-import"
     );
     assert_eq!(
         prop(&repo, "os_version", "web1"),
-        Some(v("13")),
+        Some(text("13")),
         "the source's update must land"
     );
 }
@@ -180,7 +176,7 @@ fn the_annotation_survives_repeated_re_import_cycles() {
     repo.merge("ingest", "merge ingest").expect("merge");
 
     // Annotate once.
-    let key = NodeKey::new("Host", vec![v("web1")]).expect("key");
+    let key = NodeKey::new("Host", vec![text("web1")]).expect("key");
     let mut tx = repo.begin_write().expect("begin");
     let rec = repo
         .workspace_snapshot()
@@ -189,7 +185,7 @@ fn the_annotation_survives_repeated_re_import_cycles() {
         .expect("get")
         .expect("present");
     let mut props = rec.properties().clone();
-    props.insert("owner".into(), v("ops-team"));
+    props.insert("owner".into(), text("ops-team"));
     tx.put_node(
         &key,
         &acetone_model::records::NodeRecord::new(rec.secondary_labels().to_vec(), props),
@@ -217,12 +213,12 @@ fn the_annotation_survives_repeated_re_import_cycles() {
         }
         assert_eq!(
             prop(&repo, "owner", "web1"),
-            Some(v("ops-team")),
+            Some(text("ops-team")),
             "owner must survive cycle {cycle}"
         );
         assert_eq!(
             prop(&repo, "os_version", "web1"),
-            Some(v(&cycle.to_string())),
+            Some(text(&cycle.to_string())),
             "os_version must track the source at cycle {cycle}"
         );
     }
@@ -268,6 +264,6 @@ fn a_clash_on_the_same_property_surfaces_as_conflict_as_data() {
     repo.resolve_all(ResolveSide::Ours).expect("resolve");
     let tx = repo.begin_write().expect("begin");
     tx.commit("merge ingest", &[], None).expect("commit");
-    assert_eq!(prop(&repo, "os_version", "web1"), Some(v("human")));
+    assert_eq!(prop(&repo, "os_version", "web1"), Some(text("human")));
     assert!(repo.merge_head().expect("merge head").is_none());
 }

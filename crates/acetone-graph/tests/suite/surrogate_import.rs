@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::common::init;
+use crate::common::{init, text};
 use acetone_graph::import;
 use acetone_graph::import::{
     EndpointRef, ImportOptions, ImportOutcome, ImportRecord, Provenance, VecExtractor,
@@ -34,10 +34,6 @@ fn repo() -> (tempfile::TempDir, Repository) {
     .expect("type");
     txn.commit("schema", &[], None).expect("commit");
     (dir, repo)
-}
-
-fn text(value: &str) -> Value {
-    Value::String(value.into())
 }
 
 fn note(id: Option<Value>, serial: &str) -> ImportRecord {

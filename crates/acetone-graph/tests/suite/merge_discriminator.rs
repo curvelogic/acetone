@@ -10,7 +10,7 @@
 //! error — in both merge directions, deterministically, and block completion
 //! until repaired.
 
-use crate::common::{diverge, init, node};
+use crate::common::{diverge, init, manifest_at, node};
 use acetone_graph::GraphError;
 use acetone_graph::merge::{
     GraphViolation, ManifestMerge, MergeConflict, MergeOutcome, merge_manifests,
@@ -18,7 +18,6 @@ use acetone_graph::merge::{
 use acetone_graph::repo::{Repository, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::EdgeKey;
-use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
 use proptest::prelude::*;
@@ -34,10 +33,6 @@ fn links(disc: Option<&str>) -> SchemaEntry {
 /// A `LINKS` edge from node 0 to `dst` with discriminator value `disc`.
 fn link(dst: u8, disc: Value) -> EdgeKey {
     EdgeKey::new(node(0), "LINKS", node(dst), disc).expect("edge")
-}
-
-fn manifest_at(repo: &Repository, rev: &str) -> Manifest {
-    repo.snapshot(rev).expect("snapshot").manifest().clone()
 }
 
 /// Which branch changes the discriminator; the other writes edges under the

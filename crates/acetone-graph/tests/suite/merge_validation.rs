@@ -4,7 +4,7 @@
 //! and surfaces any breach as a structured [`GraphViolation`] conflict — data,
 //! not an error — leaving the repository untouched at the commit-graph level.
 
-use crate::common::{assert_sound, diverge, edge, init, node, record};
+use crate::common::{assert_sound, diverge, edge, init, manifest_at, node, record};
 use acetone_graph::merge::{
     Endpoint, GraphViolation, ManifestMerge, MergeConflict, MergeOutcome, merge_manifests,
 };
@@ -17,11 +17,6 @@ use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, Schema
 use acetone_prolly::{BatchOp, apply_batch, scan};
 use acetone_store::GitStore;
 use std::collections::BTreeMap;
-
-/// The manifest at `refspec` in `repo`.
-fn manifest_at(repo: &Repository, refspec: &str) -> Manifest {
-    repo.snapshot(refspec).expect("snapshot").manifest().clone()
-}
 
 /// Save what `edit` writes, breaches included, as earlier versions let it.
 fn stage(repo: &Repository, edit: impl FnOnce(&mut acetone_graph::repo::Transaction<'_>)) {

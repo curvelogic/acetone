@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::common::stored::store_as_0_7_0;
-use crate::common::{assert_sound, diverge, init, node, props, record};
+use crate::common::{assert_sound, diverge, init, node, props, record, workspace_manifest};
 use acetone_graph::GraphError;
 use acetone_graph::cell_merge::merge_properties;
 use acetone_graph::constraints::{ConstraintViolation, NodeSet, check_nodes};
@@ -17,7 +17,6 @@ use acetone_graph::projection::{edge_tables, node_table};
 use acetone_graph::repo::{RenamePolicy, Repository, ResolveSide, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
 use proptest::prelude::*;
@@ -47,13 +46,6 @@ fn repo_with(def: LabelDef) -> (tempfile::TempDir, Repository) {
         .expect("rel type");
     tx.commit("schema", &[], None).expect("commit");
     (dir, repo)
-}
-
-fn manifest(repo: &Repository) -> Manifest {
-    repo.workspace_snapshot()
-        .expect("snapshot")
-        .manifest()
-        .clone()
 }
 
 fn held(repo: &Repository, id: i64) -> Props {
@@ -167,7 +159,7 @@ proptest! {
             tx.put_node(&node(2), &NodeRecord::new([], second)).expect("put");
             tx.put_edge(&edge(1, "R", 2), &EdgeRecord::new(linked)).expect("put");
             tx.save().expect("save");
-            (dir, manifest(&repo))
+            (dir, workspace_manifest(&repo))
         };
         let import = |given: [Props; 3]| {
             let (dir, repo) = repo_with(label(&[], &[]));
@@ -183,7 +175,7 @@ proptest! {
             }
             let records = vec![with_key(1, first), with_key(2, second), relationship];
             run_import(&repo, records).expect("import");
-            (dir, manifest(&repo))
+            (dir, workspace_manifest(&repo))
         };
         let given = [first, second, linked];
         let bare = given.each_ref().map(without_nulls);
@@ -486,9 +478,9 @@ fn an_index_leaves_stored_nulls_out() {
         entries.iter().map(|entry| entry.node().clone()).collect()
     };
     let as_a_rebuild = || {
-        let saved = manifest(&repo).indexes;
+        let saved = workspace_manifest(&repo).indexes;
         repo.reindex().expect("reindex");
-        assert_eq!(saved, manifest(&repo).indexes);
+        assert_eq!(saved, workspace_manifest(&repo).indexes);
     };
     assert_eq!(indexed("one"), [node(2), node(3)]);
     assert_eq!(indexed("two"), [node(2)]);

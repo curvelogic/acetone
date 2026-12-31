@@ -2,7 +2,7 @@
 //! `branch -d` keep them apart, and `commit` refuses a workspace whose branch
 //! has moved, however that came about.
 
-use crate::common::{git, v_record};
+use crate::common::{git, node, v_record};
 use acetone_graph::GraphError;
 use acetone_graph::repo::{InitOptions, Repository, ResolveSide};
 use acetone_model::Value;
@@ -511,7 +511,7 @@ fn co_tenant_merge(dir: &Path) -> (Repository, Repository, Hash, Hash) {
     git(&project, &["worktree", "add", "-q", "--detach", "../wt"]);
     let set = |v: i64| {
         let mut tx = one.begin_write().expect("begin");
-        tx.put_node(&key(1), &value(v)).expect("put");
+        tx.put_node(&node(1), &v_record(v)).expect("put");
         tx.commit("set", &[], None).expect("commit")
     };
     set(0);
@@ -524,14 +524,6 @@ fn co_tenant_merge(dir: &Path) -> (Repository, Repository, Hash, Hash) {
     one.merge("other", "merge").expect("merge");
     assert_eq!(one.merge_head().expect("merge head"), Some(theirs));
     (one, two, ours, theirs)
-}
-
-fn key(id: i64) -> NodeKey {
-    NodeKey::new("N", vec![Value::Int(id)]).expect("key")
-}
-
-fn value(v: i64) -> NodeRecord {
-    v_record(v)
 }
 
 /// acetone-dxhx.17: the merge is settled for `other`, so its workspace equals
@@ -550,7 +542,7 @@ fn a_live_merge_outlives_a_checkout_of_the_merged_branch() {
             put(&one, 2);
         }
         let mut tx = one.begin_write().expect("begin");
-        tx.put_node(&key(3), &value(3)).expect("put");
+        tx.put_node(&node(3), &v_record(3)).expect("put");
         let refused = tx.commit("on the wrong branch", &[], None);
         let refused = refused.expect_err("refused");
         let advice = refused.to_string();
@@ -576,8 +568,8 @@ fn a_live_merge_outlives_a_checkout_of_the_merged_branch() {
         assert_eq!(parents(&one, &merged), [ours, theirs]);
         assert_eq!(one.merge_head().expect("merge head"), None);
         let snapshot = one.snapshot("main").expect("snapshot");
-        let settled = snapshot.get_node(&key(1)).expect("read");
-        assert_eq!(settled, Some(value(2)));
+        let settled = snapshot.get_node(&node(1)).expect("read");
+        assert_eq!(settled, Some(v_record(2)));
     }
 }
 
@@ -593,8 +585,8 @@ fn a_conflict_is_settled_for_the_branch_the_merge_began_on() {
     // Settled for `main`, the workspace equals that branch.
     assert_eq!(one.merge_ours().expect("ours"), ours);
     let settled = one.workspace_snapshot().expect("snapshot");
-    let settled = settled.get_node(&key(1)).expect("read");
-    assert_eq!(settled, Some(value(1)));
+    let settled = settled.get_node(&node(1)).expect("read");
+    assert_eq!(settled, Some(v_record(1)));
     two.checkout_branch("main").expect("back");
     let merged = commit(&one, "merged").expect("completes");
     assert_eq!(parents(&one, &merged), [ours, theirs]);

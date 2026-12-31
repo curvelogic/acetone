@@ -3,6 +3,7 @@
 //! locking, commits with complete chunk anchoring (verified against a
 //! real `git gc --prune=now`), branches, checkout and log.
 
+use crate::common::{assert_sound, git, init, int_record, named_node};
 use acetone_graph::repo::{DEFAULT_BRANCH, InitOptions, Repository, WORKTREE_WORKSPACE_REF};
 use acetone_graph::{GraphError, WriteLock};
 use acetone_model::Value;
@@ -953,25 +954,6 @@ fn lock_file_lives_in_the_per_worktree_git_dir() {
     assert!(lock.path().starts_with(repo.store().git_dir()));
 }
 
-/// Run a git command in `dir`; return whether it succeeded.
-fn git_ok(dir: &Path, args: &[&str]) -> bool {
-    std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn git_out(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("git");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
 #[test]
 fn worktrees_are_first_class() {
     // Two git worktrees of one repository get independent writers and
@@ -989,12 +971,9 @@ fn worktrees_are_first_class() {
 
     // Add a linked worktree checked out on `feature`.
     let wt = dir.path().join("wt");
-    assert!(
-        git_ok(
-            &git_path,
-            &["worktree", "add", wt.to_str().unwrap(), "feature"],
-        ),
-        "git worktree add failed"
+    git(
+        &git_path,
+        &["worktree", "add", wt.to_str().unwrap(), "feature"],
     );
 
     // Opening the fresh worktree bootstraps its workspace from `feature`.
@@ -1029,10 +1008,7 @@ fn worktrees_are_first_class() {
         "main workspace must not see the worktree's write"
     );
     // The per-worktree workspace refs are distinct git refs.
-    assert!(git_ok(
-        &git_path,
-        &["rev-parse", "refs/worktree/acetone/workspace"]
-    ));
+    git(&git_path, &["rev-parse", "refs/worktree/acetone/workspace"]);
 }
 
 #[test]
@@ -1050,15 +1026,15 @@ fn legacy_workspace_ref_is_adopted_and_migrated() {
 
     // Simulate a legacy repo: move the per-worktree ref's value to the
     // legacy shared ref and delete the per-worktree one.
-    let manifest = git_out(&git_path, &["rev-parse", "refs/worktree/acetone/workspace"]);
-    assert!(git_ok(
+    let manifest = git(&git_path, &["rev-parse", "refs/worktree/acetone/workspace"]);
+    git(
         &git_path,
         &["update-ref", "refs/acetone/workspaces/default", &manifest],
-    ));
-    assert!(git_ok(
+    );
+    git(
         &git_path,
-        &["update-ref", "-d", "refs/worktree/acetone/workspace"]
-    ));
+        &["update-ref", "-d", "refs/worktree/acetone/workspace"],
+    );
 
     // Open reads the workspace via the legacy fallback.
     let reopened = Repository::open(&git_path).expect("open legacy");
@@ -1074,10 +1050,8 @@ fn legacy_workspace_ref_is_adopted_and_migrated() {
     tx.put_node(&named_node("Host", "web2"), &int_record(&[]))
         .expect("node");
     tx.save().expect("save");
-    assert!(
-        git_ok(&git_path, &["rev-parse", "refs/worktree/acetone/workspace"]),
-        "per-worktree ref should exist after the migrating write"
-    );
+    // The migrating write made the per-worktree ref.
+    git(&git_path, &["rev-parse", "refs/worktree/acetone/workspace"]);
 }
 
 /// Declare label `name` with the given key tuple.
@@ -1442,7 +1416,6 @@ fn delete_branch_reports_a_missing_branch() {
 
 // --- Relationship-type rename/merge (acetone-lwv2) ---------------------------
 
-use crate::common::{assert_sound, init, int_record, named_node};
 use acetone_graph::repo::RenamePolicy;
 use acetone_model::schema::RelTypeDef;
 

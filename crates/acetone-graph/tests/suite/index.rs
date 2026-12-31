@@ -148,7 +148,7 @@ fn null_and_missing_values_are_not_indexed() {
             &record(&[("region", Value::String("eu".into()))]),
         )
         .expect("n");
-        // null value → left out by the write (stored nulls: tests/nulls.rs)
+        // null value → left out by the write (stored nulls: nulls.rs)
         tx.put_node(
             &named_node("Host", "b"),
             &record(&[("region", Value::Null)]),

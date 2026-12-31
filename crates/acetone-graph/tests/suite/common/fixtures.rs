@@ -9,6 +9,7 @@ use acetone_graph::import::Provenance;
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_store::Hash;
 
@@ -127,11 +128,22 @@ pub fn diverge<O, T>(
     (ours, theirs)
 }
 
-/// The encoded manifest of the version `refspec` names.
+/// The manifest of the version `refspec` names.
+#[track_caller]
+pub fn manifest_at(repo: &Repository, refspec: &str) -> Manifest {
+    repo.snapshot(refspec).expect("snapshot").manifest().clone()
+}
+
+/// [`manifest_at`], encoded.
 #[track_caller]
 pub fn manifest_bytes(repo: &Repository, refspec: &str) -> Vec<u8> {
-    let snapshot = repo.snapshot(refspec).expect("snapshot");
-    snapshot.manifest().encode()
+    manifest_at(repo, refspec).encode()
+}
+
+#[track_caller]
+pub fn workspace_manifest(repo: &Repository) -> Manifest {
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    snapshot.manifest().clone()
 }
 
 /// Create an annotated tag on `target` with git.

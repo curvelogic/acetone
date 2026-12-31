@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{labelled_record, temp_repo};
+use crate::common::{labelled_record, temp_repo, workspace_manifest};
 use acetone_graph::GraphError;
 use acetone_graph::repo::Repository;
 use acetone_model::Value;
@@ -63,15 +63,11 @@ fn try_save(
     tx.save().map(|_| ())
 }
 
-fn manifest(repo: &Repository) -> acetone_model::manifest::Manifest {
-    repo.workspace_snapshot().expect("snap").manifest().clone()
-}
-
 /// The workspace's derived maps are what a rebuild gives (Invariant 5).
 fn assert_indexes_match_a_rebuild(repo: &Repository) {
-    let saved = manifest(repo).indexes;
+    let saved = workspace_manifest(repo).indexes;
     repo.reindex().expect("reindex");
-    assert_eq!(saved, manifest(repo).indexes);
+    assert_eq!(saved, workspace_manifest(repo).indexes);
 }
 
 #[test]
@@ -85,7 +81,7 @@ fn a_declaration_the_records_contradict_is_refused_and_lists_them() {
         ])
         .collect();
     save(&repo, &[], &nodes);
-    let before = manifest(&repo);
+    let before = workspace_manifest(&repo);
 
     let refused = try_save(&repo, &[label(&["p"])], &[]).expect_err("must refuse");
     let message = refused.to_string();
@@ -103,7 +99,11 @@ fn a_declaration_the_records_contradict_is_refused_and_lists_them() {
         other => panic!("wrong refusal: {other:?}"),
     }
     assert!(message.contains("… and 5 more"), "{message}");
-    assert_eq!(manifest(&repo), before, "a refused save changes nothing");
+    assert_eq!(
+        workspace_manifest(&repo),
+        before,
+        "a refused save changes nothing"
+    );
 
     // The way on that the message names.
     save(&repo, &[label(&["id"])], &[]);
@@ -159,9 +159,9 @@ fn a_first_declaration_rebuilds_the_indexes_it_changes() {
         ],
         &[(node(1), labelled_record(&["M"], &[("q", Value::Int(9))]))],
     );
-    let before = manifest(&repo).indexes;
+    let before = workspace_manifest(&repo).indexes;
     save(&repo, &[label(&["p"])], &[]);
-    let after = manifest(&repo).indexes;
+    let after = workspace_manifest(&repo).indexes;
     for name in ["own", "composite", "secondary"] {
         assert_ne!(before[name], after[name], "{name} gains the node");
     }
