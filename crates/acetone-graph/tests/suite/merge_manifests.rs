@@ -1,12 +1,8 @@
-//! Property test for Load-Bearing Invariant #4 (merge determinism): a
-//! three-way merge is a pure function of `(base, ours, theirs)`, so it is
-//! deterministic and — for a clean merge — symmetric: swapping `ours` and
-//! `theirs` yields byte-identical merged roots (acetone-14c.2).
+//! Worked examples of [`merge_manifests`]. `merge_regime.rs` has the property
+//! that holds for any graphs.
 //!
-//! The harness commits *arbitrary generated* versions, which may be empty or
-//! identical to their parent, so every commit here opts in to empty commits
-//! (`commit_allow_empty` — plain `commit` refuses no-change commits,
-//! acetone-k78).
+//! The versions here may be empty or identical to their parent, so the commits
+//! are made with `commit_allow_empty`.
 
 use crate::common::{init, node, v_record};
 use acetone_graph::GraphError;
@@ -15,17 +11,7 @@ use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::manifest::Manifest;
 use acetone_prolly::{ChunkParams, ProllyError};
-use proptest::prelude::*;
 use std::collections::BTreeMap;
-
-/// A base graph and two divergent edit scripts over a shared id space, so
-/// overlapping edits produce genuine conflicts and disjoint edits merge
-/// cleanly.
-fn scenario() -> impl Strategy<Value = (BTreeMap<u8, i64>, Edits, Edits)> {
-    let base = proptest::collection::btree_map(0u8..6, 0i64..3, 0..6);
-    let edits = proptest::collection::btree_map(0u8..6, prop::option::of(0i64..3), 0..5);
-    (base, edits.clone(), edits)
-}
 
 /// id -> Some(new value) to upsert, or None to delete.
 type Edits = BTreeMap<u8, Option<i64>>;
@@ -233,75 +219,5 @@ fn sides_with_other_chunk_parameters_are_refused() {
             matches!(err, GraphError::Prolly(ProllyError::ParamsMismatch)),
             "{err:?}"
         );
-    }
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(40))]
-    #[test]
-    fn merge_is_deterministic_and_symmetric((base, ours_edits, theirs_edits) in scenario()) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo = init(dir.path());
-
-        // Base commit on main.
-        let mut tx = repo.begin_write().expect("begin");
-        for (id, v) in &base {
-            tx.put_node(&node(*id), &v_record(*v)).expect("put");
-        }
-        let base_commit = tx.commit_allow_empty("base", &[], None).expect("commit base");
-        let base_manifest = repo
-            .snapshot(&base_commit.to_hex())
-            .expect("snapshot")
-            .manifest()
-            .clone();
-
-        // ours: edit on main from base.
-        let ours = apply_and_commit(&repo, &ours_edits, "ours");
-
-        // theirs: a fresh branch at base, edited independently.
-        let base_hex = base_commit.to_hex();
-        repo.create_branch("theirs", Some(&base_hex)).expect("branch");
-        repo.checkout_branch("theirs").expect("checkout");
-        let theirs = apply_and_commit(&repo, &theirs_edits, "theirs");
-
-        let store = repo.store();
-        let forward = merge_manifests(store, &base_manifest, &ours, &theirs).expect("merge");
-        let reverse = merge_manifests(store, &base_manifest, &theirs, &ours).expect("merge swapped");
-        // Determinism: the same inputs always give the same result.
-        let again = merge_manifests(store, &base_manifest, &ours, &theirs).expect("merge again");
-
-        match (forward, reverse, again) {
-            (ManifestMerge::Clean(f), ManifestMerge::Clean(r), ManifestMerge::Clean(a)) => {
-                let enc = |m: &Manifest| m.encode();
-                // Symmetric: ours<->theirs swap yields identical roots.
-                prop_assert_eq!(enc(&f), enc(&r), "clean merge must be direction-independent");
-                // Deterministic: repeating the merge is byte-identical.
-                prop_assert_eq!(enc(&f), enc(&a), "clean merge must be deterministic");
-            }
-            (ManifestMerge::Conflicts { conflicts: f, .. }, ManifestMerge::Conflicts { conflicts: r, .. }, ManifestMerge::Conflicts { conflicts: a, .. }) => {
-                use acetone_graph::merge::CellConflict;
-                // Deterministic: repeating the merge gives identical conflicts.
-                prop_assert_eq!(&f, &a, "conflict detection is deterministic");
-                // This scenario only edits nodes, so every conflict is a cell
-                // conflict. Symmetric with the side labels swapped: forward's
-                // `ours` is reverse's `theirs` (14c.4's resolver relies on it).
-                let forward_swapped: Vec<MergeConflict> = f
-                    .iter()
-                    .map(|c| match c {
-                        MergeConflict::Cell(cell) => MergeConflict::Cell(CellConflict {
-                            map: cell.map,
-                            key: cell.key.clone(),
-                            property: cell.property.clone(),
-                            base: cell.base.clone(),
-                            ours: cell.theirs.clone(),
-                            theirs: cell.ours.clone(),
-                        }),
-                        other => other.clone(),
-                    })
-                    .collect();
-                prop_assert_eq!(forward_swapped, r, "conflict side labelling swaps with direction");
-            }
-            _ => prop_assert!(false, "the two merge directions disagreed on clean vs conflicted"),
-        }
     }
 }

@@ -2,6 +2,7 @@
 //! them, and the check that a repository a test has worked on is sound.
 
 mod fixtures;
+pub mod graphs;
 pub mod stored;
 pub mod stored_schema;
 
@@ -34,12 +35,31 @@ pub fn assert_sound(repo: &Repository) {
 /// and fsck share still shows. Nothing is written to the repository.
 #[track_caller]
 pub fn assert_derived_maps_match(repo: &Repository) {
-    let snapshot = repo.workspace_snapshot().expect("workspace");
-    let manifest = snapshot.manifest();
-    let nodes = snapshot.nodes().expect("nodes");
+    assert_derived_maps_of(repo, &workspace_manifest(repo));
+}
+
+/// [`assert_derived_maps_match`] for any manifest with the workspace's schema.
+#[track_caller]
+pub fn assert_derived_maps_of(repo: &Repository, manifest: &Manifest) {
+    let workspace = repo.workspace_snapshot().expect("workspace");
+    assert_eq!(manifest.schema, workspace.manifest().schema);
+    let scan = |root: &MapRoot| {
+        let root = root.to_root(manifest.chunk_params).expect("root");
+        acetone_prolly::scan(repo.store(), &root, ..)
+            .expect("scan")
+            .map(|item| item.expect("entry"))
+            .collect::<Vec<_>>()
+    };
+    let nodes: Vec<(NodeKey, NodeRecord)> = scan(&manifest.nodes)
+        .iter()
+        .map(|(key, value)| {
+            let key = NodeKey::decode(key).expect("node key");
+            (key, NodeRecord::decode(value).expect("node record"))
+        })
+        .collect();
     let mut indexes = BTreeMap::new();
     let mut label_keys = BTreeMap::new();
-    for entry in snapshot.schema_entries().expect("schema") {
+    for entry in workspace.schema_entries().expect("schema") {
         match entry {
             SchemaEntry::Label { name, def } => {
                 label_keys.insert(name, def.key().to_vec());
@@ -51,11 +71,10 @@ pub fn assert_derived_maps_match(repo: &Repository) {
         }
     }
 
-    let reverse = snapshot
-        .edges()
-        .expect("edges")
+    let reverse = scan(&manifest.edges_fwd)
         .iter()
-        .map(|(key, _)| key.encode_rev().expect("reverse key"))
+        .map(|(key, _)| EdgeKey::decode_fwd(key).expect("edge key"))
+        .map(|key| key.encode_rev().expect("reverse key"))
         .collect();
     let shown = |key: &[u8]| format!("{:?}", EdgeKey::decode_rev(key));
     assert_map(
