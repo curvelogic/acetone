@@ -70,9 +70,16 @@ them all, whichever one it runs in. A finding whose ref starts with
 `refs/acetone/worktree-anchors/<id>` or `refs/acetone/worktree-graph-anchors/<id>`,
 which hold what the worktree `<id>` last saved. `git worktree list` says where
 they are. Run a remedy for a workspace in the worktree it belongs to. A worktree
-that `fsck` cannot read is an error too, and so is a ref of acetone's own: repair its `HEAD` or its workspace ref,
+that `fsck` cannot read is an error too: repair its `HEAD` or its workspace ref,
 or if you do not need a linked one, delete its directory and run `git worktree
 prune`.
+
+A ref of acetone's own that cannot be read, under `refs/acetone/` or
+`refs/worktree/acetone/`, is an error as well. It is a small file of that name in
+the git directory (for a linked worktree, in the one that `git rev-parse
+--git-dir` names there). Put it back from a backup. A `merge-head`, the record of
+an unfinished merge, you can do without: delete the file, run `acetone merge
+--abort`, and merge again.
 
 `fsck` lists the first 20 findings of a kind in a map and counts the rest in one
 line, which names the first version it leaves out. The totals at the end include

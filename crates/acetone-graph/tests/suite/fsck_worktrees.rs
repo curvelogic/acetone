@@ -348,6 +348,54 @@ fn each_of_acetones_refs_that_cannot_be_read_is_named_once() {
 }
 
 #[test]
+fn a_graphs_unreadable_refs_are_left_to_that_graph() {
+    let f = fixture(Some("kg"));
+    Repository::init_co_tenant(&f.main, "other", InitOptions::default()).expect("init");
+    let garbage = |name: &str| {
+        let file = f.git_dir.join(name);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("create");
+        std::fs::write(file, "garbage").expect("write");
+    };
+    let of = |graph| {
+        let report = fsck::check_path_graph(&f.main, graph).expect("fsck");
+        let mut places = errors(&report, FindingKind::Unverified);
+        places.sort();
+        places
+    };
+    let others = [
+        "refs/worktree/acetone/other/merge-head",
+        "refs/worktree/acetone/other/workspace",
+    ];
+    others.iter().for_each(|name| garbage(name));
+    assert_eq!(of(Some("kg")), [""; 0]);
+    assert_eq!(of(Some("other")), others);
+    assert_eq!(of(None), others);
+    // Any graph may read these.
+    let shared = [
+        "refs/acetone/worktree-anchors/wt",
+        "refs/worktree/acetone/merge-head",
+    ];
+    shared.iter().for_each(|name| garbage(name));
+    assert_eq!(of(Some("kg")), shared);
+    assert_eq!(of(None), [shared[0], shared[1], others[0], others[1]]);
+}
+
+#[test]
+fn an_unreadable_ref_of_acetones_beside_code_alone_is_named() {
+    for name in ["refs/acetone/graphs/x", "refs/worktree/acetone/merge-head"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q"]);
+        git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "code"]);
+        let file = dir.path().join(".git").join(name);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("create");
+        std::fs::write(file, "garbage").expect("write");
+        let first = found(&check(dir.path())).remove(0);
+        let expected = (Severity::Error, FindingKind::Unverified, name.to_owned());
+        assert_eq!(first, expected);
+    }
+}
+
+#[test]
 fn another_worktrees_detached_head_is_checked() {
     let f = fixture(None);
     // A commit that only the linked worktree's HEAD leads to.

@@ -1131,7 +1131,8 @@ fn check_store(
 /// Report the refs of the graph's own that cannot be read, such as the record of
 /// an unfinished merge or migration: nothing else here reads most of them, and
 /// other commands stop at them. The workspace and `HEAD` are left to the checks
-/// that read them.
+/// that read them, and another graph's refs to that graph. Those that the graphs
+/// share, such as the worktree anchors, are checked for each.
 fn check_own_refs(
     store: &GitStore,
     ns: &GraphRefNamespace,
@@ -1147,6 +1148,7 @@ fn check_own_refs(
             listed.push((format!("{}/", other.name), theirs, "refs/worktree/acetone/"));
         }
     }
+    let own_worktree_refs = ns.workspace_ref().trim_end_matches("workspace");
     for (worktree, store, prefix) in listed {
         let unreadable = store
             .list_every_ref(prefix)
@@ -1156,8 +1158,16 @@ fn check_own_refs(
                 || Some(name.as_str()) == ns.legacy_workspace_ref()
                 || name == ns.head_ref();
             // Workspaces from before ADR-0014 are checked for every graph.
-            let ours =
-                name == prefix || name.starts_with(WORKSPACE_REF_PREFIX) || ns.owns_ref(&name);
+            let ours = name == prefix
+                || name.starts_with(WORKSPACE_REF_PREFIX)
+                || match name.starts_with("refs/worktree/acetone/") {
+                    // `owns_ref` takes in every graph's of these.
+                    true => {
+                        name.starts_with(own_worktree_refs)
+                            || Some(name.as_str()) == ns.legacy_merge_head_ref()
+                    }
+                    false => ns.owns_ref(&name),
+                };
             if read_elsewhere || !ours {
                 continue;
             }
