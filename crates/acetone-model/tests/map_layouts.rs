@@ -194,6 +194,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
             Just(LabelMap::Empty),
             map_root().prop_map(LabelMap::Stored),
         ],
+        proptest::collection::btree_set(name(), 0..4),
         proptest::sample::select(vec![
             (256u32, 8u32, 4096u32),
             (1024, 12, 65536),
@@ -209,6 +210,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                 indexes,
                 conflicts,
                 secondary_labels,
+                mistyped,
                 (min, mask, max),
             )| {
                 Manifest {
@@ -219,6 +221,11 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                     edges_rev,
                     indexes,
                     conflicts,
+                    // Version 1 has no such list.
+                    mistyped_labels: match secondary_labels {
+                        LabelMap::Unrecorded => Default::default(),
+                        _ => mistyped,
+                    },
                     secondary_labels,
                 }
             },

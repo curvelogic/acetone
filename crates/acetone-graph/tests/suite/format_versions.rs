@@ -5,9 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::common::stored::store_as_0_7_0;
 use crate::common::{
-    assert_sound, commit_node, diverge, edge, git, labelled_record, manifest_at, map_chunks, node,
-    temp_repo, w_record,
+    assert_sound, commit_node, diverge, edge, git, labelled_record, manifest_at, map_chunks,
+    named_node, node, temp_repo, w_record,
 };
 use acetone_graph::merge::MergeOutcome;
 use acetone_graph::migrate::FormatTransform;
@@ -533,8 +534,19 @@ proptest! {
 #[test]
 fn a_criss_cross_has_the_same_merge_base_in_every_version() {
     for value in 0..6 {
+        // Half of them have a node that contradicts its label, which only version
+        // 2 records.
+        let mistyped = usize::from(value % 2 == 1);
         let base = |old: [bool; 2]| {
             let (_dir, repo) = graph();
+            if mistyped == 1 {
+                let node = (
+                    named_node("N", "text"),
+                    NodeRecord::new([], BTreeMap::new()),
+                );
+                store_as_0_7_0(&repo, &[node], &[]);
+                assert_eq!(manifest_at(&repo, "main").mistyped_labels.len(), 1);
+            }
             diverge(
                 &repo,
                 || commit_node(&repo, 1, 10 + value, "ours"),
@@ -549,7 +561,11 @@ fn a_criss_cross_has_the_same_merge_base_in_every_version() {
                 let tx = repo.begin_write().expect("begin");
                 tx.commit("cross", &[], None).expect("commit");
             }
-            let new_ids = store_as_version_1(&repo, |i| i > 0 && i < 3 && old[i - 1]);
+            let new_ids = store_as_version_1(&repo, |i| {
+                i.checked_sub(1 + mistyped)
+                    .and_then(|i| old.get(i))
+                    .is_some_and(|old| *old)
+            });
             let ancestors = [tips["main"], tips["other"]].map(|id| new_ids[&id]);
             let tips = heads(&repo);
             let base = repo.merge_base(&tips["main"], &tips["other"]);

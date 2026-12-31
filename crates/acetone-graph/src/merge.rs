@@ -564,6 +564,7 @@ pub(crate) fn merge_over<S: ChunkStore>(
         edges_rev: MapRoot::from_root(&edges_rev),
         indexes: Default::default(),
         conflicts: None,
+        mistyped_labels: BTreeSet::new(),
         secondary_labels: LabelMap::Unrecorded,
     };
     // Secondary `indexes` are likewise derived (Invariant #5): rebuild them from
@@ -578,7 +579,7 @@ pub(crate) fn merge_over<S: ChunkStore>(
     let sides = [ours, theirs];
     let stored = |name: &str, key: &[u8]| crate::sizes::has_index_entry(store, &sides, name, key);
     merged.indexes = crate::index::rebuild_all(store, &merged, &entries, Some(&stored))?;
-    // And so is the map of secondary labels.
+    // And so are the map of secondary labels and the list of mistyped ones.
     let merged = crate::secondary::recorded(store, merged, None)?;
 
     // Cell conflicts short-circuit graph validation: the merged graph is
@@ -623,6 +624,7 @@ pub(crate) fn merge_ancestors<S: ChunkStore>(
         nodes: MapRoot::from_root(&maps.nodes),
         edges_fwd: MapRoot::from_root(&maps.edges_fwd),
         // Not kept, so not worth the making.
+        mistyped_labels: BTreeSet::new(),
         secondary_labels: LabelMap::Unrecorded,
         ..ours.manifest.clone()
     };

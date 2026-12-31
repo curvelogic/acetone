@@ -1100,8 +1100,7 @@ fn an_undeclared_string_key_pin_would_drop_a_colliding_row() {
 /// the predicate: this test guards the allow-list, not a system state. The
 /// nearby *system* state — a manifest that genuinely pairs a declaration
 /// with contradicting data, as a pre-enforcement repository or a
-/// `migrate::FormatTransform` can — is real, is **not** defended, and is
-/// filed as `acetone-7qw.16` rather than left asserted in a comment.
+/// `migrate::FormatTransform` can — is tested in `mistyped_labels.rs`.
 ///
 /// It deliberately does **not** use a conflicted merge to reach the
 /// declaration. A conflicted workspace is the other route, but since

@@ -49,7 +49,7 @@ triage is just querying.
 
 **derived map** — a map exactly reproducible from its sources: `edges_rev`
 (from the forward edge map), and every index and the map of secondary labels
-(from the nodes map). `acetone reindex` rebuilds them and must reproduce identical roots — a load-bearing
+(from the nodes map). The manifest's list of mistyped labels is derived too. `acetone reindex` rebuilds them and must reproduce identical roots — a load-bearing
 invariant.
 
 **discriminator** — the fourth component of a relationship's identity
@@ -92,6 +92,7 @@ NaN-blind.
 **manifest** — the small canonical record that *is* a graph version: the
 root hashes of its constituent maps (`schema`, `nodes`, `edges_fwd`,
 `edges_rev`, indexes, `secondary_labels`, and during a merge `conflicts`) plus
+the list of [mistyped labels](../working/schema-and-indexes.md#two-places-that-trust-is-qualified) and
 format metadata such as `format_version` and chunk parameters.
 
 **memcomparable** — the order-preserving key encoding: type-tagged bytes

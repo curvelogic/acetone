@@ -69,7 +69,8 @@ pub(crate) fn rebuild<S: ChunkStore>(
     Ok(LabelMap::Stored(MapRoot::from_root(&root)))
 }
 
-/// `manifest` with its secondary labels recorded, if they were not.
+/// `manifest` with what version 2 adds to it, if it was of version 1: its
+/// secondary labels, and those that a node contradicts (ADR-0141).
 pub(crate) fn recorded<S: ChunkStore>(
     store: &S,
     manifest: Manifest,
@@ -78,10 +79,11 @@ pub(crate) fn recorded<S: ChunkStore>(
     if manifest.secondary_labels != LabelMap::Unrecorded {
         return Ok(manifest);
     }
-    Ok(Manifest {
+    let manifest = Manifest {
         secondary_labels: rebuild(store, manifest.chunk_params, &manifest.nodes, deadline)?,
         ..manifest
-    })
+    };
+    crate::mistyped::judged(store, manifest, deadline)
 }
 
 /// What `staged` writes to the nodes of `base` change in its map. An empty map

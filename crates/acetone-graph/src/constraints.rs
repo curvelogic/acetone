@@ -122,7 +122,7 @@ pub enum ConstraintViolation {
 const TEXT_LIMIT: usize = 1_000;
 
 /// `text`, or its first [`TEXT_LIMIT`] characters. Each can be of any length, and a message must fit in one of the daemon's replies.
-fn cut(mut text: String) -> String {
+pub(crate) fn cut(mut text: String) -> String {
     if let Some((end, _)) = text.char_indices().nth(TEXT_LIMIT) {
         text.truncate(end);
         text.push('…');
@@ -374,6 +374,20 @@ fn type_violations(
         out.push((property.clone(), *declared, actual));
     }
     out
+}
+
+/// The labels a node bears that declare a type it contradicts (ADR-0141).
+pub(crate) fn contradicted_labels<'a>(
+    labels: &'a BTreeMap<String, LabelDef>,
+    key: &'a NodeKey,
+    record: &'a NodeRecord,
+) -> impl Iterator<Item = &'a str> {
+    let primary = labels.get(key.label());
+    labels_borne(key, record).filter(move |label| {
+        labels
+            .get(*label)
+            .is_some_and(|def| !type_violations(key, record, primary, def).is_empty())
+    })
 }
 
 /// The relationship counterpart of [`type_violations`] (acetone-7qw.12,

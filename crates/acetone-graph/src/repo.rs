@@ -2013,6 +2013,7 @@ impl Repository {
                     edges_rev: MapRoot::from_root(&empty),
                     indexes: Default::default(),
                     conflicts: None,
+                    mistyped_labels: BTreeSet::new(),
                     secondary_labels: LabelMap::Empty,
                 };
                 self.store.put(&blank.encode())?
@@ -3181,6 +3182,7 @@ fn is_blank(store: &GitStore, manifest: &Manifest) -> Result<bool, GraphError> {
         edges_rev: MapRoot::from_root(&empty),
         indexes: Default::default(),
         conflicts: None,
+        mistyped_labels: BTreeSet::new(),
         secondary_labels: LabelMap::Empty,
     };
     Ok(manifest.is_same_graph(&blank))
@@ -3365,6 +3367,7 @@ fn provision_empty_workspace(
         edges_rev: MapRoot::from_root(&empty),
         indexes: Default::default(),
         conflicts: None,
+        mistyped_labels: BTreeSet::new(),
         secondary_labels: LabelMap::Empty,
     };
     // The workspace ref points at a workspace tree that anchors the manifest's
@@ -4169,7 +4172,7 @@ impl<'r> Transaction<'r> {
     /// Give up a save, with [`GraphError::DeadlinePassed`], if `deadline`
     /// passes while it compares the writes with the stored graph, or while it
     /// or a commit makes the map of secondary labels that a version-1 graph
-    /// lacks.
+    /// lacks, or judges every node against its declared types (ADR-0141).
     pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.deadline = deadline;
     }
@@ -4320,6 +4323,7 @@ impl<'r> Transaction<'r> {
             )?,
             indexes: base_indexes.clone(),
             conflicts,
+            mistyped_labels: self.manifest.mistyped_labels.clone(),
             secondary_labels: self.apply_labels(label_ops)?,
         };
         // Guard node identity (Invariant #3): a schema change must not alter a
@@ -4458,6 +4462,14 @@ impl<'r> Transaction<'r> {
                 &put_edge_keys,
                 &deleted_node_keys,
             )?;
+        }
+        // What passed the check above contradicts no declared type, so a list of
+        // the labels that do can only shrink (ADR-0141). Only taking a side is
+        // let through with a type that the schema now contradicts.
+        let changed =
+            manifest.nodes != self.manifest.nodes || manifest.schema != self.manifest.schema;
+        if changed && (self.takes_a_side || !manifest.mistyped_labels.is_empty()) {
+            manifest = crate::mistyped::judged(store, manifest, self.deadline)?;
         }
         self.persist_manifest(manifest)
     }
@@ -4761,7 +4773,7 @@ impl<'r> Transaction<'r> {
         }
 
         // Every new commit is in the current format version, which records the
-        // secondary labels. A workspace of the same graph can stay as it is.
+        // secondary labels and those that a node contradicts. A workspace of the same graph can stay as it is.
         let manifest =
             crate::secondary::recorded(&repo.store, self.manifest.clone(), self.deadline)?;
         let manifest_bytes = manifest.encode();
@@ -5176,6 +5188,22 @@ impl<'s> Snapshot<'s> {
                 label: label.to_owned(),
                 columns,
             }),
+        }
+    }
+
+    /// The labels with a node that contradicts a type they declare, whose
+    /// declared types a reader must not rely on (ADR-0141).
+    ///
+    /// A version in storage format 1 does not record them, so there every node
+    /// is read, and this gives up with [`GraphError::DeadlinePassed`] if
+    /// `deadline` passes first.
+    pub fn mistyped_labels(
+        &self,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<BTreeSet<String>, GraphError> {
+        match self.manifest.secondary_labels {
+            LabelMap::Unrecorded => crate::mistyped::judge(self.store, &self.manifest, deadline),
+            LabelMap::Empty | LabelMap::Stored(_) => Ok(self.manifest.mistyped_labels.clone()),
         }
     }
 

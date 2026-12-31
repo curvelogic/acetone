@@ -48,6 +48,7 @@ mod merge_validation;
 mod merge_wrapper;
 mod migrate;
 mod migrate_safety;
+mod mistyped_labels;
 mod nulls;
 mod property_types;
 mod reader_isolation;

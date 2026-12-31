@@ -625,6 +625,7 @@ fn golden_manifest() {
         edges_rev: root(0x44, 1),
         indexes: [("host_os".to_owned(), root(0x55, 1))].into(),
         conflicts: None,
+        mistyped_labels: Default::default(),
         secondary_labels: LabelMap::Empty,
     };
     // [2, {"nodes": …, "schema": …, "indexes": {…}, "edges_fwd": …,
@@ -669,6 +670,22 @@ fn golden_manifest() {
     let bytes = labelled.encode();
     assert_eq!(hex(&bytes), expected_labelled);
     assert_eq!(Manifest::decode(&bytes).expect("decode"), labelled);
+
+    // With labels that a node contradicts, which come before that map, a shorter
+    // name first.
+    let mistyped = Manifest {
+        mistyped_labels: ["Host", "Rack", "Pdu"].map(str::to_owned).into(),
+        ..labelled.clone()
+    };
+    let list = "6f 6d697374797065645f6c6162656c73 83 63506475 64486f7374 645261636b";
+    let expected_mistyped = expected_labelled.replacen("8202a7", "8202a8", 1).replacen(
+        "70736563",
+        &(list.replace(' ', "") + "70736563"),
+        1,
+    );
+    let bytes = mistyped.encode();
+    assert_eq!(hex(&bytes), expected_mistyped);
+    assert_eq!(Manifest::decode(&bytes).expect("decode"), mistyped);
 
     // Mid-merge variant carries a "conflicts" root between "indexes" and
     // "edges_fwd" (canonical key order).

@@ -18,7 +18,7 @@ use acetone_model::graph_keys::{EdgeKey, GraphKeyError, IndexEntry, LabelEntry, 
 use acetone_model::keys::KeyEncodeError;
 use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{IndexDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, PropertyType, SchemaEntry};
 use acetone_prolly::reachable_chunks;
 use acetone_store::Hash;
 
@@ -111,6 +111,10 @@ pub fn assert_derived_maps_of(repo: &Repository, manifest: &Manifest) {
         }
     }
 
+    if manifest.secondary_labels != LabelMap::Unrecorded {
+        assert_mistyped_labels(repo, manifest);
+    }
+
     let stored: Vec<_> = manifest.indexes.keys().collect();
     let declared: Vec<_> = indexes.keys().collect();
     assert_eq!(stored, declared, "the index maps are the declared ones");
@@ -134,6 +138,68 @@ pub fn assert_derived_maps_of(repo: &Repository, manifest: &Manifest) {
     }
 }
 
+/// Assert that `manifest`, which has the workspace's schema, lists the labels
+/// that a node contradicts, and no others (ADR-0141).
+#[track_caller]
+pub fn assert_mistyped_labels(repo: &Repository, manifest: &Manifest) {
+    let workspace = repo.workspace_snapshot().expect("workspace");
+    let mut label_keys = BTreeMap::new();
+    let mut label_types = BTreeMap::new();
+    for entry in workspace.schema_entries().expect("schema") {
+        if let SchemaEntry::Label { name, def } = entry {
+            label_keys.insert(name.clone(), def.key().to_vec());
+            label_types.insert(name, def.types().clone());
+        }
+    }
+    let root = manifest.nodes.to_root(manifest.chunk_params).expect("root");
+    let nodes = acetone_prolly::scan(repo.store(), &root, ..).expect("scan");
+    let nodes = nodes.map(|item| {
+        let (key, value) = item.expect("entry");
+        let key = NodeKey::decode(&key).expect("node key");
+        (key, NodeRecord::decode(&value).expect("node record"))
+    });
+    let mut mistyped = BTreeSet::new();
+    for (key, record) in nodes {
+        let properties = properties_of(&label_keys, &key, &record);
+        let others = record.secondary_labels().iter().map(String::as_str);
+        for label in others.chain([key.label()]) {
+            let types = label_types.get(label).into_iter().flatten();
+            for (name, declared) in types {
+                let value = properties.get(name.as_str());
+                // An integer is a value of a float, and a null of anything.
+                if value.is_some_and(|value| match PropertyType::of(value) {
+                    None => false,
+                    Some(PropertyType::Int) => {
+                        !matches!(declared, PropertyType::Int | PropertyType::Float)
+                    }
+                    Some(actual) => actual != *declared,
+                }) {
+                    mistyped.insert(label.to_owned());
+                }
+            }
+        }
+    }
+    assert_eq!(manifest.mistyped_labels, mistyped);
+}
+
+/// The properties of `node`: a key property is in its key, and any other in its
+/// record.
+fn properties_of<'a>(
+    label_keys: &'a BTreeMap<String, Vec<String>>,
+    node: &'a NodeKey,
+    record: &'a NodeRecord,
+) -> BTreeMap<&'a str, &'a Value> {
+    let mut properties: BTreeMap<&str, &Value> = record
+        .properties()
+        .iter()
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
+    if let Some(names) = label_keys.get(node.label()) {
+        properties.extend(names.iter().map(String::as_str).zip(node.key()));
+    }
+    properties
+}
+
 /// The entry `node` has in the index `def`, by the rules of spec §3.3: the
 /// node bears the label, as its primary one or another, and has a value for
 /// every property. A NaN cannot be a key, so it gives no entry.
@@ -147,15 +213,7 @@ fn index_entry(
     if node.label() != def.label() && !labels.iter().any(|label| label == def.label()) {
         return None;
     }
-    // A key property is in the node's key, and any other in its record.
-    let mut properties: BTreeMap<&str, &Value> = record
-        .properties()
-        .iter()
-        .map(|(name, value)| (name.as_str(), value))
-        .collect();
-    if let Some(names) = label_keys.get(node.label()) {
-        properties.extend(names.iter().map(String::as_str).zip(node.key()));
-    }
+    let properties = properties_of(label_keys, node, record);
     let values = def
         .properties()
         .iter()

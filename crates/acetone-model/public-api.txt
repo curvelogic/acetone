@@ -635,6 +635,7 @@ pub acetone_model::manifest::Manifest::conflicts: core::option::Option<acetone_m
 pub acetone_model::manifest::Manifest::edges_fwd: acetone_model::manifest::MapRoot
 pub acetone_model::manifest::Manifest::edges_rev: acetone_model::manifest::MapRoot
 pub acetone_model::manifest::Manifest::indexes: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::manifest::MapRoot>
+pub acetone_model::manifest::Manifest::mistyped_labels: alloc::collections::btree::set::BTreeSet<alloc::string::String>
 pub acetone_model::manifest::Manifest::nodes: acetone_model::manifest::MapRoot
 pub acetone_model::manifest::Manifest::schema: acetone_model::manifest::MapRoot
 pub acetone_model::manifest::Manifest::secondary_labels: acetone_model::manifest::LabelMap

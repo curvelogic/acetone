@@ -745,6 +745,7 @@ pub acetone_graph::fsck::FindingKind::LabelInconsistency
 pub acetone_graph::fsck::FindingKind::Manifest
 pub acetone_graph::fsck::FindingKind::MapRoot
 pub acetone_graph::fsck::FindingKind::MissingChunk
+pub acetone_graph::fsck::FindingKind::MistypedInconsistency
 pub acetone_graph::fsck::FindingKind::PackFile
 pub acetone_graph::fsck::FindingKind::UndecodableRecord
 pub acetone_graph::fsck::FindingKind::UntypedKey
@@ -2669,6 +2670,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::index_scan(&self, &str, &[u8]) -> core
 pub fn acetone_graph::repo::Snapshot<'s>::index_scan_capped(&self, &str, &[u8], usize) -> core::result::Result<core::option::Option<alloc::vec::Vec<acetone_model::graph_keys::NodeKey>>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::manifest(&self) -> &acetone_model::manifest::Manifest
 pub fn acetone_graph::repo::Snapshot<'s>::merge_in_progress(&self) -> bool
+pub fn acetone_graph::repo::Snapshot<'s>::mistyped_labels(&self, core::option::Option<std::time::Instant>) -> core::result::Result<alloc::collections::btree::set::BTreeSet<alloc::string::String>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::node_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::node_key_spellings(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::NodeKey>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::nodes(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)>, acetone_graph::error::GraphError>
@@ -2826,6 +2828,7 @@ pub acetone_graph::FindingKind::LabelInconsistency
 pub acetone_graph::FindingKind::Manifest
 pub acetone_graph::FindingKind::MapRoot
 pub acetone_graph::FindingKind::MissingChunk
+pub acetone_graph::FindingKind::MistypedInconsistency
 pub acetone_graph::FindingKind::PackFile
 pub acetone_graph::FindingKind::UndecodableRecord
 pub acetone_graph::FindingKind::UntypedKey
@@ -4126,6 +4129,7 @@ pub fn acetone_graph::repo::Snapshot<'s>::index_scan(&self, &str, &[u8]) -> core
 pub fn acetone_graph::repo::Snapshot<'s>::index_scan_capped(&self, &str, &[u8], usize) -> core::result::Result<core::option::Option<alloc::vec::Vec<acetone_model::graph_keys::NodeKey>>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::manifest(&self) -> &acetone_model::manifest::Manifest
 pub fn acetone_graph::repo::Snapshot<'s>::merge_in_progress(&self) -> bool
+pub fn acetone_graph::repo::Snapshot<'s>::mistyped_labels(&self, core::option::Option<std::time::Instant>) -> core::result::Result<alloc::collections::btree::set::BTreeSet<alloc::string::String>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::node_count(&self) -> core::result::Result<usize, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::node_key_spellings(&self, &acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<acetone_model::graph_keys::NodeKey>, acetone_graph::error::GraphError>
 pub fn acetone_graph::repo::Snapshot<'s>::nodes(&self) -> core::result::Result<alloc::vec::Vec<(acetone_model::graph_keys::NodeKey, acetone_model::records::NodeRecord)>, acetone_graph::error::GraphError>

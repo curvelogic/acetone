@@ -349,12 +349,11 @@ one fall back to scanning until the merge completes or you abort it. Queries
 stay correct and get slower; that is the right way round, because a merge in
 progress is exactly when you are querying to decide how to resolve.
 
-**A graph predating enforcement should be checked once.** Enforcement is
-what makes a declaration trustworthy, and it is recent — see the CHANGELOG
-entry for declared property types. Before it, a type could be declared over
-data that contradicted it and nothing objected, so the planner would go on
-trusting a declaration that was already false. Nothing detects that when you
-query; `fsck` is what finds it:
+**A label with a value that contradicts it is not trusted.** Until 0.4.0 a type
+could be declared over data that contradicted it, by the library, and nothing
+objected. Such a value is still there in a graph from that time. acetone knows
+which labels have one, and scans for a text value in those rather than miss it.
+Queries on them are right, and slower. `fsck` names the values:
 
 ```console
 $ acetone fsck
@@ -362,18 +361,23 @@ $ acetone fsck
 fsck: 0 error(s), 1 advisory(ies)
 ```
 
-An advisory of that shape means a seek on `Host.os` may be returning too few
-rows. Fix it by correcting the offending values or by redeclaring the
-property's type — both are ordinary writes — and the seek becomes sound
-again.
+Correct the values, or declare the type that they have. Both are ordinary writes,
+and lookups on the label are back when the last one is mended.
 
 The words are those of the write-time refusal quoted earlier, but this value is
 already stored.
 
-This only ever applied to graphs built through the **library**: the CLI could
-not declare a property type at all until the same release that added
-enforcement, so a graph you built with `acetone` commands has never been able
-to reach this state. Neither can any graph written since, whatever built it.
+A graph written by 0.7.0 or earlier does not record which labels these are, so a
+query that looks up a text value there first reads every node: about a quarter of
+a second at 200,000. The first change you make with this version records it, and
+lookups cost nothing extra from then on. If you have nothing to change, an empty
+commit does it:
+
+```console
+$ acetone commit --allow-empty -m "Record storage format 2"
+```
+
+Commits made before that keep the cost when you query them with `--at`.
 
 ### A key has a type
 
@@ -647,7 +651,8 @@ Indexes are **derived data**: built from the nodes map at declaration time,
 maintained transactionally with every write thereafter, and — by another
 load-bearing invariant — exactly reproducible from their sources.
 `acetone reindex` rebuilds every declared index, and the reverse edge map and
-the map of secondary labels, which are derived in the same way. It must produce byte-identical results; it
+the map of secondary labels, which are derived in the same way, and the
+[list of labels with a value that contradicts them](#two-places-that-trust-is-qualified). It must produce byte-identical results; it
 is a no-op on a healthy repository and
 [the repair](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map) when
 `fsck` reports that one is wrong:
