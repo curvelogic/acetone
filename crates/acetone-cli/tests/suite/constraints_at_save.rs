@@ -15,7 +15,14 @@ fn every_command_refuses_a_breach_in_the_same_words() {
     let repo = dir.path().join("repo");
     init(&repo);
     let run = |args: &[&str]| acetone(&repo, args);
-    let host = ["declare-label", "Host", "--key", "name"];
+    let host = [
+        "declare-label",
+        "Host",
+        "--key",
+        "name",
+        "--type",
+        "name:string",
+    ];
     let host = |more: &[&'static str]| [&host[..], more].concat();
     ok(&run(&host(&["--unique", "ip"])));
     ok(&run(&["declare-rel-type", "LINK"]));
@@ -24,8 +31,7 @@ fn every_command_refuses_a_breach_in_the_same_words() {
     ok(&run(&["query", link]));
 
     let document = dir.path().join("schema.json");
-    let host_def =
-        r#"{"name": "Host", "key": ["name"], "types": {"ip": "string"}, "required": ["tier"]}"#;
+    let host_def = r#"{"name": "Host", "key": ["name"], "types": {"name": "string", "ip": "string"}, "required": ["tier"]}"#;
     std::fs::write(&document, format!(r#"{{"labels": [{host_def}]}}"#)).expect("write");
     let apply = ["schema", "apply", document.to_str().expect("path")];
 

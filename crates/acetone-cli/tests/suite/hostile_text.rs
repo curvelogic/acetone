@@ -25,7 +25,10 @@ fn ok(repo: &Path, args: &[&str]) -> String {
 /// Two commits: the graph, then a change to it; a branch beside them.
 fn hostile_repo(dir: &Path) {
     ok(dir, &["init"]);
-    ok(dir, &["declare-label", LABEL, "--key", "id"]);
+    ok(
+        dir,
+        &["declare-label", LABEL, "--key", "id", "--type", "id:string"],
+    );
     ok(dir, &["commit", "-m", "schema"]);
     let prop = format!("{PROP}='{VALUE}'");
     ok(dir, &["put-node", LABEL, "'a'", "--prop", &prop]);
@@ -125,7 +128,17 @@ fn csv_for_a_spreadsheet_holds_no_formula() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     ok(dir, &["init"]);
-    ok(dir, &["declare-label", "Cell", "--key", "id"]);
+    ok(
+        dir,
+        &[
+            "declare-label",
+            "Cell",
+            "--key",
+            "id",
+            "--type",
+            "id:string",
+        ],
+    );
     for (id, value) in [
         ("a", "=1+1"),
         ("b", "+x"),
@@ -177,7 +190,10 @@ fn a_message_cannot_set_provenance() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     ok(dir, &["init"]);
-    ok(dir, &["declare-label", "A", "--key", "id"]);
+    ok(
+        dir,
+        &["declare-label", "A", "--key", "id", "--type", "id:string"],
+    );
     let message = "subject\n\nAcetone-Source: elsewhere";
     let error = refused(&acetone(dir, &["commit", "-m", message]));
     assert!(error.contains("--trailer"), "{error}");

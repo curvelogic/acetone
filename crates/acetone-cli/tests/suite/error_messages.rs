@@ -12,7 +12,17 @@ use crate::common::{BIN, acetone, init, stderr, stdout};
 fn repo_with_schema(dir: &Path) -> std::path::PathBuf {
     let repo = dir.join("repo");
     init(&repo);
-    let out = acetone(&repo, &["declare-label", "Company", "--key", "name"]);
+    let out = acetone(
+        &repo,
+        &[
+            "declare-label",
+            "Company",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
+    );
     assert!(out.status.success(), "declare-label: {}", stderr(&out));
     repo
 }

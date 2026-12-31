@@ -48,9 +48,19 @@ fn scheduled_import_simulation() {
     // Schema: a keyed Host label with an index (so the whole Phase 5 surface —
     // import, indexes, diff — is exercised).
     assert!(
-        acetone(&repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(

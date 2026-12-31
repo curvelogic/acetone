@@ -20,6 +20,7 @@ use acetone_prolly::ChunkParams;
 use proptest::prelude::*;
 
 use super::manifest_at;
+use super::stored_schema::store_schema_as_0_7_0;
 
 /// Most edits fall on the first this many nodes, so that two sides meet.
 const HOT: usize = 5;
@@ -334,13 +335,14 @@ pub fn init_indexed(dir: &Path) -> Repository {
     options.chunk_params = ChunkParams::new(64, 5, 512).expect("params");
     let repo = Repository::init(&dir.join("graph.git"), options).expect("init");
     let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-    let mut tx = repo.begin_write().expect("begin");
-    for (name, key) in [("N", &["id"][..]), ("NB", &["a", "b"])] {
+    // As an earlier version declared them, with keys of any type.
+    let labels = [("N", &["id"][..]), ("NB", &["a", "b"])].map(|(name, key)| {
         let def = LabelDef::new(names(key), BTreeMap::new(), [], []).expect("label");
         let name = name.to_owned();
-        tx.put_schema(&SchemaEntry::Label { name, def })
-            .expect("declare label");
-    }
+        SchemaEntry::Label { name, def }
+    });
+    store_schema_as_0_7_0(&repo, &labels);
+    let mut tx = repo.begin_write().expect("begin");
     for (name, discriminator) in [("T0", Some("on")), ("T1", None)] {
         let discriminator = discriminator.map(str::to_owned);
         let def = RelTypeDef::new(discriminator, BTreeMap::new(), []).expect("type");

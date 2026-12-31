@@ -10,7 +10,7 @@ use acetone_graph::repo::Repository;
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, SchemaEntry};
 use proptest::prelude::*;
 
 fn node(key: i64) -> NodeKey {
@@ -22,7 +22,9 @@ fn label(key: &[&str]) -> SchemaEntry {
         name: "L".into(),
         def: LabelDef::new(
             key.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>(),
-            BTreeMap::new(),
+            key.iter()
+                .map(|k| ((*k).to_owned(), PropertyType::Int))
+                .collect(),
             [],
             [],
         )

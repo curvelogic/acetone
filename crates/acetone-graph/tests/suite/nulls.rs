@@ -18,7 +18,7 @@ use acetone_graph::repo::{RenamePolicy, Repository, ResolveSide, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use proptest::prelude::*;
 
 type Props = BTreeMap<String, Value>;
@@ -29,7 +29,8 @@ fn edge(from: i64, rtype: &str, to: i64) -> EdgeKey {
 
 fn label(require: &[&str], unique: &[&str]) -> LabelDef {
     let own = |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
-    LabelDef::new(own(&["id"]), BTreeMap::new(), own(require), own(unique)).expect("label")
+    let types = [("id".to_owned(), PropertyType::Int)].into();
+    LabelDef::new(own(&["id"]), types, own(require), own(unique)).expect("label")
 }
 
 /// A committed repository that declares `N` so, and relationship type `R`.

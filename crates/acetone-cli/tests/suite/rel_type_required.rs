@@ -14,7 +14,7 @@ use stored_schema::store_schema_as_0_7_0;
 
 use crate::common::{acetone, acetone_with_stdin, init, ok, refused, stderr};
 
-const REQUIRED: &str = r#"{"labels": [{"name": "Host", "key": ["name"]}],
+const REQUIRED: &str = r#"{"labels": [{"name": "Host", "key": ["name"], "types": {"name": "string"}}],
     "relationship_types": [{"name": "SEEN", "required": ["at"]}]}"#;
 const REFUSAL: &str = r#"cannot declare relationship type "SEEN" with required properties ["at"]"#;
 

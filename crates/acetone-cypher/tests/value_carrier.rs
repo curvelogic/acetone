@@ -19,14 +19,20 @@ use acetone_cypher::persist::persist_changes;
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_model::{DateTime, Value as MV};
 
 /// A schema with one label `N` keyed on `id` (so persist can derive identity).
 fn node_schema() -> SchemaEntry {
     SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label def"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label def"),
     }
 }
 

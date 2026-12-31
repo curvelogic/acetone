@@ -151,7 +151,7 @@ fn declare(
     move |tx| {
         let def = LabelDef::new(
             vec!["id".into()],
-            BTreeMap::new(),
+            [("id".to_owned(), PropertyType::Int)].into(),
             names(exists),
             names(unique),
         )

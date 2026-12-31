@@ -10,9 +10,19 @@ fn declare_index_reindex_and_fsck() {
 
     // Schema + a couple of nodes.
     assert!(
-        acetone(&repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     assert!(
@@ -95,6 +105,8 @@ fn an_indexed_query_answers_as_a_scan_does() {
         "Host",
         "--key",
         "name",
+        "--type",
+        "name:string",
         "--type",
         "region:string",
     ]);

@@ -11,7 +11,14 @@ fn seeded_repo() -> tempfile::TempDir {
     init(dir.path());
     ok(&acetone(
         dir.path(),
-        &["declare-label", "Service", "--key", "name"],
+        &[
+            "declare-label",
+            "Service",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
     ));
     ok(&acetone(
         dir.path(),

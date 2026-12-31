@@ -34,7 +34,10 @@ fn acetone_env(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
 fn seeded(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     init(&repo);
-    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Doc", "--key", "id", "--type", "id:string"],
+    ));
     ok(&acetone(&repo, &["put-node", "Doc", "'d1'"]));
     ok(&acetone(&repo, &["commit", "-m", "base"]));
     repo
@@ -270,7 +273,7 @@ fn cli_commit_that_finishes_a_merge_records_its_author() {
     init(&repo);
     conflicted_merge(
         &repo,
-        &[&["declare-label", "Doc", "--key", "id"]],
+        &[&["declare-label", "Doc", "--key", "id", "--type", "id:string"]],
         &[&["put-node", "Doc", "'d1'", "--prop", "v=1"]],
         &[&["put-node", "Doc", "'d1'", "--prop", "v=2"]],
     );

@@ -32,9 +32,12 @@ fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "Doc", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "Doc", "--key", "id", "--type", "id:string"]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(
@@ -538,9 +541,19 @@ fn a_non_rust_python_client_drives_a_full_session() {
     // The example imports/writes `Demo {id}` nodes; import needs a clean
     // workspace, so declare the label and commit before serving.
     assert!(
-        acetone(&repo, &["declare-label", "Demo", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Demo",
+                "--key",
+                "id",
+                "--type",
+                "id:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "setup"]).status.success());
     let socket = dir.path().join("acetone.sock");
@@ -672,7 +685,7 @@ fn the_status_frame_reports_merge_in_progress() {
     diverge(
         &repo,
         &[
-            &["declare-label", "Doc", "--key", "id"],
+            &["declare-label", "Doc", "--key", "id", "--type", "id:string"],
             &["query", "CREATE (:Doc {id: 'a1', v: 0})"],
         ],
         &[&["query", "MATCH (d:Doc {id:'a1'}) SET d.v = 1"]],
@@ -792,7 +805,7 @@ fn the_schema_apply_verb_applies_a_streamed_document() {
         &mut s,
         &serde_json::json!({"id": 1, "verb": "schema-apply", "params": {}}),
     );
-    let doc = r#"{"labels": [{"name": "Widget", "key": ["id"]}]}"#;
+    let doc = r#"{"labels": [{"name": "Widget", "key": ["id"], "types": {"id": "string"}}]}"#;
     let (a, b) = doc.split_at(20);
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": a}));
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": b}));
@@ -855,7 +868,7 @@ fn schema_apply_dry_run_streams_the_plan_without_applying() {
         &mut s,
         &serde_json::json!({"id": 1, "verb": "schema-apply", "params": {"dry_run": true}}),
     );
-    let doc = r#"{"labels": [{"name": "Widget", "key": ["id"]}]}"#;
+    let doc = r#"{"labels": [{"name": "Widget", "key": ["id"], "types": {"id": "string"}}]}"#;
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk": doc}));
     write_frame(&mut s, &serde_json::json!({"id": 1, "chunk_end": true}));
 
@@ -947,7 +960,7 @@ fn a_request_the_daemon_cannot_honour_is_refused() {
     .into_iter()
     .enumerate()
     {
-        let document = r#"{"labels": [{"name": "New", "key": ["id"]}]}"#;
+        let document = r#"{"labels": [{"name": "New", "key": ["id"], "types": {"id": "string"}}]}"#;
         write_frame(
             &mut s,
             &serde_json::json!({"id": id, "verb": "schema-apply", "params": params}),
@@ -1010,9 +1023,19 @@ fn the_import_verb_streams_a_source_and_commits() {
     init(&repo);
     // A declared + committed label, so the workspace is clean before import.
     assert!(
-        acetone(&repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     let socket = dir.path().join("acetone.sock");
@@ -1545,9 +1568,19 @@ fn a_whole_graph_export_refuses_a_hostile_label_like_the_cli() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
     assert!(
-        acetone(&repo, &["declare-label", "../evil", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "../evil",
+                "--key",
+                "id",
+                "--type",
+                "id:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
@@ -1589,7 +1622,10 @@ fn a_whole_graph_export_refuses_a_hostile_label_like_the_cli() {
 fn a_whole_graph_export_refuses_labels_that_differ_only_in_case() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
-    let out = acetone(&repo, &["declare-label", "DOC", "--key", "id"]);
+    let out = acetone(
+        &repo,
+        &["declare-label", "DOC", "--key", "id", "--type", "id:string"],
+    );
     assert!(out.status.success(), "{out:?}");
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
     let socket = dir.path().join("acetone.sock");
@@ -1659,9 +1695,12 @@ fn the_ref_advancing_verbs_drive_a_full_branch_and_merge_cycle() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "Doc", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "Doc", "--key", "id", "--type", "id:string"]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "schema"]).status.success());
     let socket = dir.path().join("acetone.sock");
@@ -1924,7 +1963,16 @@ fn serve_opens_the_graph_it_is_told_to() {
     };
     for graph in ["alpha", "beta"] {
         cli(&["init", "--co-tenant", graph]);
-        cli(&["--graph", graph, "declare-label", "Doc", "--key", "id"]);
+        cli(&[
+            "--graph",
+            graph,
+            "declare-label",
+            "Doc",
+            "--key",
+            "id",
+            "--type",
+            "id:string",
+        ]);
         cli(&["--graph", graph, "put-node", "Doc", &format!("'{graph}'")]);
         cli(&["--graph", graph, "commit", "-m", graph]);
     }
@@ -2197,8 +2245,7 @@ fn the_schema_apply_verb_recovers_a_stale_writer_lock() {
     std::fs::write(&lock, format!("pid={dead_pid} unix-time=1\n")).expect("plant");
 
     let mut s = hello(&socket);
-    let document =
-        r#"{"labels": [{"name": "Doc", "key": ["id"]}, {"name": "Extra", "key": ["id"]}]}"#;
+    let document = r#"{"labels": [{"name": "Doc", "key": ["id"], "types": {"id": "string"}}, {"name": "Extra", "key": ["id"], "types": {"id": "string"}}]}"#;
     write_frame(
         &mut s,
         &serde_json::json!({"id": 1, "verb": "schema-apply"}),
@@ -2403,6 +2450,8 @@ fn the_schema_verb_matches_the_cli_document_and_round_trips() {
                 "Extra",
                 "--key",
                 "id",
+                "--type",
+                "id:string",
                 "--type",
                 "name:string",
                 "--require",
@@ -2856,7 +2905,18 @@ fn the_merge_verb_lists_typed_conflict_items_matching_the_report() {
     diverge(
         &repo,
         &[
-            &["declare-label", "Person", "--key", "org", "--key", "n"],
+            &[
+                "declare-label",
+                "Person",
+                "--key",
+                "org",
+                "--type",
+                "org:string",
+                "--key",
+                "n",
+                "--type",
+                "n:int",
+            ],
             &["declare-rel-type", "KNOWS"],
             &[
                 "query",
@@ -2937,9 +2997,9 @@ fn a_merged_key_change_over_the_other_branchs_nodes_is_a_conflict() {
     };
     diverge(
         &repo,
-        &[&["declare-label", "S", "--key", "id"]],
-        &[&["declare-label", "S", "--key", "name"]],
-        &[&["query", "CREATE (:S {id: 7, name: 'x'})"]],
+        &[&["declare-label", "S", "--key", "id", "--type", "id:int"]],
+        &[&["declare-label", "S", "--key", "name", "--type", "name:int"]],
+        &[&["query", "CREATE (:S {id: 7, name: 8})"]],
     );
 
     let socket = dir.path().join("acetone.sock");
@@ -2985,11 +3045,11 @@ fn a_merged_key_change_over_the_other_branchs_nodes_is_a_conflict() {
         "{message}"
     );
     run(&["query", "MATCH (s:S) DETACH DELETE s"]);
-    run(&["query", "CREATE (:S {id: 7, name: 'x'})"]);
+    run(&["query", "CREATE (:S {id: 7, name: 8})"]);
     run(&["commit", "-m", "merge"]);
     let rows = run(&[
         "query",
-        "MATCH (s:S {name: 'x'}) RETURN s.id",
+        "MATCH (s:S {name: 8}) RETURN s.id",
         "--format",
         "csv",
     ]);

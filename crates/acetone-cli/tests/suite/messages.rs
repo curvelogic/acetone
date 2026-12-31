@@ -194,7 +194,7 @@ fn an_import_does_not_start_over_a_merge() {
     let source = source.to_str().expect("path");
     conflicted_merge(
         &repo,
-        &[&["declare-label", "N", "--key", "id"]],
+        &[&["declare-label", "N", "--key", "id", "--type", "id:int"]],
         &[&["put-node", "N", "1", "--prop", "v=1"]],
         &[&["put-node", "N", "1", "--prop", "v=2"]],
     );
@@ -215,7 +215,7 @@ fn an_unmerged_branch_goes_only_by_force() {
     let repo = dir.path();
     init(repo);
     for args in [
-        &["declare-label", "N", "--key", "id"][..],
+        &["declare-label", "N", "--key", "id", "--type", "id:int"][..],
         &["commit", "-m", "base"],
         &["branch", "side"],
         &["checkout", "side"],

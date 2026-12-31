@@ -1153,13 +1153,13 @@ fn props(name: &str, value: i64) -> std::collections::BTreeMap<String, Value> {
 
 /// Declare `Service { name (key), require tier, unique ip }` and commit.
 fn declare_service(repo: &Repository) {
-    use acetone_model::schema::{LabelDef, SchemaEntry};
+    use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "Service".into(),
         def: LabelDef::new(
             vec!["name".into()],
-            Default::default(),
+            [("name".to_owned(), PropertyType::String)].into(),
             ["tier".to_owned()],
             ["ip".to_owned()],
         )
@@ -1375,7 +1375,12 @@ fn an_undeclared_type_in_a_merge_waits_for_the_merge() {
     let key =
         EdgeKey::new(named_node("N", "a"), "R", named_node("N", "a"), Value::Null).expect("key");
     txn.put_edge(&key, &EdgeRecord::default()).expect("edge");
-    let label = acetone_model::schema::LabelDef::new(vec!["id".into()], Default::default(), [], []);
+    let label = acetone_model::schema::LabelDef::new(
+        vec!["id".into()],
+        [("id".to_owned(), PropertyType::String)].into(),
+        [],
+        [],
+    );
     txn.put_schema(&SchemaEntry::Label {
         name: "N".into(),
         def: label.expect("label"),
@@ -1841,12 +1846,14 @@ fn save_unchecked(repo: &Repository, nodes: &[(NodeKey, NodeRecord)]) {
 }
 
 fn declare(repo: &Repository, name: &str, key: &[&str]) {
-    use acetone_model::schema::{LabelDef, SchemaEntry};
+    use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
     let mut tx = repo.begin_write().expect("begin");
-    let key = key.iter().map(|name| (*name).to_owned()).collect();
+    let key: Vec<String> = key.iter().map(|name| (*name).to_owned()).collect();
+    let types = key.iter().map(|name| (name.clone(), PropertyType::String));
+    let types = types.collect();
     tx.put_schema(&SchemaEntry::Label {
         name: name.into(),
-        def: LabelDef::new(key, Default::default(), [], []).expect("label"),
+        def: LabelDef::new(key, types, [], []).expect("label"),
     })
     .expect("schema");
     tx.save().expect("save");
@@ -1870,6 +1877,8 @@ fn a_node_that_contradicts_its_labels_key_is_a_named_advisory() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
     declare(&repo, "Host", &["name"]);
+    let two = ["1", "2"].map(|v| Value::String(v.into())).to_vec();
+    let two = NodeKey::new("Host", two).expect("key");
     save_unchecked(
         &repo,
         &[
@@ -1892,10 +1901,7 @@ fn a_node_that_contradicts_its_labels_key_is_a_named_advisory() {
                 named_node("Host", "hidden"),
                 record(&[("name", Value::Null)]),
             ),
-            (
-                NodeKey::new("Host", vec![Value::Int(1), Value::Int(2)]).expect("key"),
-                record(&[]),
-            ),
+            (two.clone(), record(&[])),
         ],
     );
 
@@ -1905,7 +1911,10 @@ fn a_node_that_contradicts_its_labels_key_is_a_named_advisory() {
     for (node, wrong) in [
         ("[\"other\"]", "holds \"name\" = \"else\""),
         ("[\"hidden\"]", "holds \"name\" = null"),
-        ("[1, 2]", "has 2 key values, but the key is (\"name\")"),
+        (
+            "[\"1\", \"2\"]",
+            "has 2 key values, but the key is (\"name\")",
+        ),
     ] {
         assert!(
             details
@@ -1924,8 +1933,7 @@ fn a_node_that_contradicts_its_labels_key_is_a_named_advisory() {
         tx.delete_node(&key).expect("delete");
         tx.put_node(&key, &record(&[])).expect("put");
     }
-    tx.delete_node(&NodeKey::new("Host", vec![Value::Int(1), Value::Int(2)]).expect("key"))
-        .expect("delete");
+    tx.delete_node(&two).expect("delete");
     tx.save().expect("the repair is accepted");
     let findings = key_findings(&repo);
     assert_eq!(findings.len(), 3, "{findings:?}");

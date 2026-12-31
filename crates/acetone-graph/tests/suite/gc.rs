@@ -9,7 +9,7 @@ use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_store::{CommitStore, ConsolidateOptions, RefStore};
 use std::collections::BTreeMap;
 
@@ -38,7 +38,13 @@ fn gc_reclaims_space_after_churn() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         for i in 0..500 {
@@ -149,7 +155,13 @@ fn gc_preserves_uncommitted_workspace_state() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit("schema", &[], None).expect("commit");
@@ -189,7 +201,13 @@ fn gc_with_linked_worktrees_packs_their_private_state() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit("schema", &[], None).expect("commit")
@@ -244,7 +262,13 @@ fn gc_packs_worktree_state_even_without_its_durability_anchor() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit("schema", &[], None).expect("commit")
@@ -322,7 +346,13 @@ fn gc_never_deletes_the_last_copy_of_unenumerated_objects() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit("seed", &[], None).expect("commit")
@@ -363,7 +393,13 @@ fn gc_keeps_a_worktree_that_appears_in_the_residual_window() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         for i in 0..50 {
@@ -444,7 +480,13 @@ fn gc_from_a_linked_worktree_packs_the_main_worktrees_state() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit("seed", &[], None).expect("commit")
@@ -527,7 +569,13 @@ fn per_graph_anchors_do_not_clobber_and_sweep_together() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit("schema", &[], None).expect("commit");
@@ -657,7 +705,13 @@ fn per_graph_anchors_survive_a_foreign_git_gc() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit("schema", &[], None).expect("commit");

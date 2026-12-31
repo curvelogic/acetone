@@ -23,10 +23,16 @@ fn repo() -> (tempfile::TempDir, Repository) {
         Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
     let mut tx = repo.begin_write().expect("begin");
     let types = BTreeMap::from([
+        ("ref".to_owned(), PropertyType::Int),
         ("n".to_owned(), PropertyType::Int),
         ("f".to_owned(), PropertyType::Float),
     ]);
-    let host_def = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []);
+    let host_def = LabelDef::new(
+        vec!["id".into()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    );
     let audited = LabelDef::new(
         vec!["ref".into()],
         types,

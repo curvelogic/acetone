@@ -2969,7 +2969,7 @@ mod tests {
     fn busy_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         Repository::init(dir.path(), Default::default()).expect("init");
-        let schema = r#"{"labels": [{"name": "Doc", "key": ["id"]}]}"#;
+        let schema = r#"{"labels": [{"name": "Doc", "key": ["id"], "types": {"id": "string"}}]}"#;
         let ask = |verb: &str, params: Json| json!({"id": verb, "verb": verb, "params": params});
         let write = |id: &str| {
             ask(
@@ -3021,7 +3021,7 @@ mod tests {
         if verb.payload.is_some() {
             let text = match verb.name {
                 "import" => r#"{"id": "imported"}"#,
-                _ => r#"{"labels": [{"name": "New", "key": ["id"]}]}"#,
+                _ => r#"{"labels": [{"name": "New", "key": ["id"], "types": {"id": "string"}}]}"#,
             };
             frames.push(json!({"id": 1, "chunk": text}));
             frames.push(json!({"id": 1, "chunk_end": true}));
@@ -3420,7 +3420,7 @@ mod tests {
         let dir = busy_repo();
         let label = "L".repeat(200);
         let schema = json!({"labels": [
-            {"name": label, "key": ["id"], "types": {"typed": "string"}},
+            {"name": label, "key": ["id"], "types": {"id": "string", "typed": "string"}},
         ]});
         // The note repeats the label with each property.
         let properties: String = (0..90_000).map(|n| format!(", p{n}: 1")).collect();
@@ -3480,7 +3480,7 @@ mod tests {
             &send_json(&[
                 ask(&long, "query", write.clone()),
                 ask(&long, "schema-apply", json!({})),
-                json!({"chunk": r#"{"labels": [{"name": "New", "key": ["id"]}]}"#}),
+                json!({"chunk": r#"{"labels": [{"name": "New", "key": ["id"], "types": {"id": "string"}}]}"#}),
                 json!({"chunk_end": true}),
                 ask(longest, "query", write),
             ]),

@@ -8,7 +8,7 @@ use acetone_cypher::exec::write::WriteSummary;
 use acetone_cypher::exec::{ExecError, QueryResult};
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 /// The commit `HEAD~1` has `(1)-[:R {w: 7}]->(2)`, `(1)-[:R]->(3)` and the lone
 /// `(9 {v: 5})`. `HEAD` and the workspace have lost 9 and the first
@@ -21,7 +21,13 @@ fn repo() -> (tempfile::TempDir, Repository) {
     for label in ["P", "Q"] {
         txn.put_schema(&SchemaEntry::Label {
             name: label.into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
     }

@@ -7,6 +7,7 @@
 //! data made a declaration false the moment it landed, and both seek paths
 //! decide a raw string probe is exact from the declaration alone.
 
+use crate::common::stored_schema::store_schema_as_0_7_0;
 use crate::common::temp_repo;
 use acetone_graph::GraphError;
 use acetone_graph::constraints::ConstraintViolation;
@@ -24,7 +25,9 @@ fn only(error: &GraphError) -> Option<&ConstraintViolation> {
     }
 }
 
-fn label(key: &str, types: BTreeMap<String, PropertyType>) -> SchemaEntry {
+/// `Blob` keyed by `key`, a string.
+fn label(key: &str, mut types: BTreeMap<String, PropertyType>) -> SchemaEntry {
+    types.insert(key.to_owned(), PropertyType::String);
     SchemaEntry::Label {
         name: "Blob".into(),
         def: LabelDef::new(vec![key.to_owned()], types, [], []).expect("label"),
@@ -41,9 +44,13 @@ fn label(key: &str, types: BTreeMap<String, PropertyType>) -> SchemaEntry {
 fn retyping_a_key_around_existing_data_is_refused() {
     let (_dir, repo) = temp_repo();
     {
+        // Only an earlier version declares a key with no type (ADR-0136).
+        let untyped = SchemaEntry::Label {
+            name: "Blob".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        };
+        store_schema_as_0_7_0(&repo, &[untyped]);
         let mut txn = repo.begin_write().expect("begin");
-        txn.put_schema(&label("id", BTreeMap::new()))
-            .expect("schema");
         txn.put_node(
             &NodeKey::new("Blob", vec![Value::String("deadbeef".into())]).expect("key"),
             &NodeRecord::new([], BTreeMap::new()),
@@ -160,7 +167,7 @@ fn a_retype_and_its_backfill_land_in_one_transaction() {
 /// other adds a string `size` while its own schema is still untyped. The
 /// merged workspace carries both.
 ///
-/// Without the `changed` filter, that breach would block an unrelated `id`
+/// Without the `changed` filter, that breach would block an unrelated `zone`
 /// declaration — so a repository in this state, or one written before the
 /// check existed, could not be maintained at all, only abandoned.
 #[test]
@@ -195,13 +202,13 @@ fn an_unrelated_schema_change_does_not_re_judge_a_pre_existing_breach() {
     txn.commit("string size", &[], None).expect("commit");
     repo.merge("other", "merge").expect("merge");
 
-    // Declaring `id: string` is satisfied, and unrelated to that breach.
+    // Declaring `zone: string` is satisfied, and unrelated to that breach.
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&label(
         "id",
         BTreeMap::from([
             ("size".to_owned(), PropertyType::Int),
-            ("id".to_owned(), PropertyType::String),
+            ("zone".to_owned(), PropertyType::String),
         ]),
     ))
     .expect("stage schema");

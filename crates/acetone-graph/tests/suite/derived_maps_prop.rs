@@ -70,10 +70,11 @@ fn edge((src, rel_type, dst): (u8, u8, u8)) -> EdgeKey {
 }
 
 fn label(typed: bool) -> SchemaEntry {
-    let types = typed.then(|| ("region".to_string(), PropertyType::String));
+    let types = [("id".to_string(), PropertyType::Int)].into_iter();
+    let types = types.chain(typed.then(|| ("region".to_string(), PropertyType::String)));
     SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], types.into_iter().collect(), [], []).expect("label"),
+        def: LabelDef::new(vec!["id".into()], types.collect(), [], []).expect("label"),
     }
 }
 

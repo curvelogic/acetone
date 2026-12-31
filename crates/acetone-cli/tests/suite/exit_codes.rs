@@ -57,7 +57,7 @@ fn diverged(repo: &Path) {
     diverge(
         repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["put-node", "N", "1", "--prop", "v=0"],
         ],
         &[
@@ -373,6 +373,8 @@ fn what_is_put_or_declared_is_printed_as_it_is_read_back() {
             "N",
             "--key",
             "id",
+            "--type",
+            "id:int",
             "--type",
             "v:float",
             "--unique",

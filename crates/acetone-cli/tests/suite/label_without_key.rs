@@ -18,7 +18,14 @@ fn empty() -> (tempfile::TempDir, std::path::PathBuf) {
 fn it_is_declared_and_given_to_a_node() {
     let (_dir, repo) = empty();
     let run = |args: &[&str]| ok(&acetone(&repo, args));
-    run(&["declare-label", "Host", "--key", "name"]);
+    run(&[
+        "declare-label",
+        "Host",
+        "--key",
+        "name",
+        "--type",
+        "name:string",
+    ]);
     let said = run(&[
         "declare-label",
         "Audited",
@@ -61,7 +68,15 @@ fn it_must_be_asked_for() {
     let (_dir, repo) = empty();
     for args in [
         &["declare-label", "Audited"][..],
-        &["declare-label", "Audited", "--no-key", "--key", "id"],
+        &[
+            "declare-label",
+            "Audited",
+            "--no-key",
+            "--key",
+            "id",
+            "--type",
+            "id:int",
+        ],
     ] {
         let error = refused(&acetone(&repo, args));
         assert!(error.contains("--key"), "{error}");
@@ -79,7 +94,7 @@ fn it_must_be_asked_for() {
     );
     for line in [
         ":declare-label Audited",
-        ":declare-label Audited --no-key --key id",
+        ":declare-label Audited --no-key --key id --type id:int",
         ":declare-label Audited --no-key id",
     ] {
         let out = shell(&repo, &format!("{line}\n:schema\n:quit\n"));
@@ -98,10 +113,13 @@ fn it_must_be_asked_for() {
 fn a_schema_document_carries_it() {
     let (_dir, repo) = empty();
     let schema = || ok(&acetone(&repo, &["schema", "--json"]));
-    ok(&acetone(&repo, &["declare-label", "Tag", "--key", "id"]));
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Tag", "--key", "id", "--type", "id:int"],
+    ));
     let doc = r#"{"labels": [{"name": "Tag", "key": []}]}"#;
     let apply = |doc: &str| ok(&acetone_with_stdin(&repo, &["schema", "apply", "-"], doc));
-    assert!(apply(doc).contains(r#"label "Tag": change (drops key ("id"))"#));
+    assert!(apply(doc).contains(r#"label "Tag": change (drops key ("id"), types ("id"))"#));
     let first = schema();
     let entry: Json = serde_json::from_str(&first).expect("json");
     assert_eq!(entry["labels"][0]["key"], json!([]));

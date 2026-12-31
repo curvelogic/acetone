@@ -181,7 +181,8 @@ fn declare(repo: &Repository, entries: &[SchemaEntry]) {
     txn.save().expect("save");
 }
 
-fn label(name: &str, types: BTreeMap<String, PropertyType>) -> SchemaEntry {
+fn label(name: &str, mut types: BTreeMap<String, PropertyType>) -> SchemaEntry {
+    types.entry("id".into()).or_insert(PropertyType::Int);
     SchemaEntry::Label {
         name: name.into(),
         def: LabelDef::new(vec!["id".into()], types, [], []).expect("label"),
@@ -257,7 +258,8 @@ fn the_keys_a_write_copies_are_counted() {
         name: "R".into(),
         def: RelTypeDef::new(None, BTreeMap::new(), []).expect("def"),
     };
-    declare(&repo, &[label("N", BTreeMap::new()), rel]);
+    let types = BTreeMap::from([("id".to_owned(), PropertyType::String)]);
+    declare(&repo, &[label("N", types), rel]);
     let parameters = BTreeMap::from([("text".to_owned(), Value::String("x".repeat(100_000)))]);
     let session = Session::new(&repo);
     let run = |cypher: &str, mib: u64| {
@@ -265,7 +267,7 @@ fn the_keys_a_write_copies_are_counted() {
         session.run_with(cypher, &parameters, &limits)
     };
     let star: String = (0..100)
-        .map(|i| format!(", (a)-[:R]->(:N {{id: {i}}})"))
+        .map(|i| format!(", (a)-[:R]->(:N {{id: '{i}'}})"))
         .collect();
     let star = format!("CREATE (a:N {{id: $text}}){star}");
     // Each 10 MB of keys, in several copies.
@@ -377,7 +379,12 @@ fn the_names_a_write_decides_on_are_counted() {
 fn the_unique_values_a_write_compares_are_counted() {
     let label = |name: &str, unique: &[&str]| {
         let unique = unique.iter().map(|name| (*name).to_owned());
-        let def = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], unique);
+        let def = LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            unique,
+        );
         let def = def.expect("label");
         SchemaEntry::Label {
             name: name.to_owned(),

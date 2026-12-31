@@ -1,6 +1,7 @@
 //! A float declaration stores floats (ADR-0116): an integer written to one
 //! becomes the float, and one that an earlier version stored is still found.
 
+use crate::common::stored_schema::store_schema_as_0_7_0;
 use std::collections::BTreeMap;
 
 use crate::common::stored::store_as_0_7_0;
@@ -73,11 +74,12 @@ fn rel_type(name: &str, disc: Option<&str>, typed: &[&str]) -> SchemaEntry {
 fn repo() -> (tempfile::TempDir, Repository) {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
+    // Only an earlier version declares it.
+    store_schema_as_0_7_0(&repo, &[label("Any", &["id"], &[], &[])]);
     let mut tx = repo.begin_write().expect("begin");
     for entry in [
         label("N", &["id"], &["id", "x"], &["u"]),
         label("Pair", &["a", "b"], &["a", "b"], &[]),
-        label("Any", &["id"], &[], &[]),
         rel_type("R", None, &["w"]),
         rel_type("D", Some("d"), &["d"]),
         rel_type("E", Some("d"), &["d"]),
@@ -118,13 +120,14 @@ fn edge_keys(repo: &Repository) -> Vec<EdgeKey> {
     edges(repo).into_iter().map(|(key, _)| key).collect()
 }
 
-/// What `fsck` says of the workspace, and nothing of a commit.
+/// What `fsck` says of the workspace, and nothing of a commit or of the label
+/// whose key has no type.
 fn findings(repo: &Repository) -> Vec<String> {
     let report = fsck::check(repo).expect("fsck");
     assert!(!report.has_errors(), "{report:?}");
     let all = report.findings.iter();
     all.map(ToString::to_string)
-        .filter(|finding| finding.contains("workspace"))
+        .filter(|finding| finding.contains("workspace") && !finding.contains("gives no type"))
         .collect()
 }
 
@@ -526,7 +529,8 @@ fn import_updates_the_node_stored_under_the_integer() {
 
 #[test]
 fn unique_takes_an_integer_and_its_float_as_one_value() {
-    let def = LabelDef::new(owned(&["id"]), BTreeMap::new(), [], owned(&["u"])).expect("label");
+    let types = BTreeMap::from([("id".to_owned(), PropertyType::Int)]);
+    let def = LabelDef::new(owned(&["id"]), types, [], owned(&["u"])).expect("label");
     let list = |value| Value::List(vec![value]);
     let past = float(PAST as f64);
     for (a, b, collide) in [
@@ -738,8 +742,8 @@ fn taking_a_side_keeps_the_integer_of_an_earlier_version() {
 #[test]
 fn a_key_with_no_declared_type_is_type_exact_beside_a_float() {
     let (_dir, repo) = repo();
+    store_schema_as_0_7_0(&repo, &[label("Mix", &["a", "b"], &["a"], &[])]);
     write(&repo, |tx| {
-        tx.put_schema(&label("Mix", &["a", "b"], &["a"], &[]))?;
         tx.put_schema(&rel_type("M", Some("m"), &["w"]))?;
         for b in [int(1), float(1.0)] {
             tx.put_node(&node("Mix", &[int(1), b]), &record(&[]))?;
@@ -781,8 +785,8 @@ fn a_relationship_type_alone_may_declare_a_float() {
     let repo = init(dir.path());
     let any = |id| node("Any", &[int(id)]);
     let edge = EdgeKey::new(any(1), "R", any(1), Value::Null).expect("edge");
+    store_schema_as_0_7_0(&repo, &[label("Any", &["id"], &[], &[])]);
     write(&repo, |tx| {
-        tx.put_schema(&label("Any", &["id"], &[], &[]))?;
         tx.put_schema(&rel_type("R", None, &["w"]))?;
         tx.put_node(&any(1), &record(&[]))?;
         tx.put_edge(&edge, &EdgeRecord::new(props(&[("w", int(1))])))

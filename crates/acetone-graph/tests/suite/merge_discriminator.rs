@@ -19,7 +19,7 @@ use acetone_graph::repo::{Repository, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::EdgeKey;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,7 +59,13 @@ fn declare_and_write(
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("label");
     tx.put_schema(&links(base_disc)).expect("links");
@@ -272,7 +278,13 @@ fn edges_of_a_type_the_side_never_declared_are_reported_both_ways() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("label");
         for id in 0..=9 {

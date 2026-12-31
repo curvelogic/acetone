@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use acetone_cypher::session::{Outcome, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 /// `P` is keyed on `id`, and `Strict` too, with `tier` required and `ip` unique.
 /// `BY` has the discriminator `by`.
@@ -16,14 +16,10 @@ fn repo() -> (tempfile::TempDir, Repository) {
         Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
     let mut txn = repo.begin_write().expect("begin");
     let key = || vec!["id".to_owned()];
-    let strict = LabelDef::new(
-        key(),
-        BTreeMap::new(),
-        ["tier".to_owned()],
-        ["ip".to_owned()],
-    );
+    let types = || BTreeMap::from([("id".to_owned(), PropertyType::Int)]);
+    let strict = LabelDef::new(key(), types(), ["tier".to_owned()], ["ip".to_owned()]);
     for (name, def) in [
-        ("P", LabelDef::new(key(), BTreeMap::new(), [], [])),
+        ("P", LabelDef::new(key(), types(), [], [])),
         ("Strict", strict),
     ] {
         let (name, def) = (name.to_owned(), def.expect("label"));

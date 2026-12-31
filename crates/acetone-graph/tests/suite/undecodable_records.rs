@@ -31,11 +31,12 @@ fn seeded(dir: &Path) -> Repository {
     let repo = Repository::init(&dir.join("graph.git"), InitOptions::default()).expect("init");
     let mut tx = repo.begin_write().expect("begin");
     let key = vec!["id".to_owned()];
+    let id = BTreeMap::from([("id".to_owned(), PropertyType::Int)]);
     let weight = BTreeMap::from([("weight".to_owned(), PropertyType::Int)]);
     for entry in [
         SchemaEntry::Label {
             name: "Host".into(),
-            def: LabelDef::new(key, BTreeMap::new(), vec![], vec![]).expect("label"),
+            def: LabelDef::new(key, id, vec![], vec![]).expect("label"),
         },
         SchemaEntry::RelType {
             name: "LINK".into(),
@@ -198,7 +199,13 @@ fn an_undecodable_entry_in_any_map_is_one_error_naming_the_map() {
 fn a_conflict_entry_holding_an_undecodable_key_is_an_error() {
     let label = SchemaEntry::Label {
         name: "Host".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), vec![], vec![]).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            vec![],
+            vec![],
+        )
+        .expect("label"),
     };
     let unknown_kind = [Value::String("view".into()), Value::String("v".into())];
     let node = host(1).encode().expect("key");
@@ -458,7 +465,10 @@ fn checking_one_write_reads_other_nodes_only_for_unique() {
     // `region` has an index to look its values up in, and `zone` has none.
     let named = |name: &str| vec![name.to_owned()];
     for (unique, decoded) in [(vec![], 0), (named("region"), 0), (named("zone"), 1)] {
-        let types = BTreeMap::from([("region".to_owned(), PropertyType::String)]);
+        let types = BTreeMap::from([
+            ("id".to_owned(), PropertyType::Int),
+            ("region".to_owned(), PropertyType::String),
+        ]);
         let required = vec!["region".to_owned()];
         let def = LabelDef::new(vec!["id".to_owned()], types, required, unique).expect("label");
         let read = |repo: &Repository, _: &Snapshot<'_>| {

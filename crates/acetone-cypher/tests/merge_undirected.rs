@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use acetone_cypher::session::{Outcome, Session};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 fn repo(setup: &str) -> (tempfile::TempDir, Repository) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -14,7 +14,13 @@ fn repo(setup: &str) -> (tempfile::TempDir, Repository) {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "P".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     txn.put_schema(&SchemaEntry::RelType {

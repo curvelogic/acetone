@@ -12,7 +12,7 @@ use acetone_graph::repo::{InitOptions, Repository};
 use acetone_graph::{MigrateJournal, Rechunk, pending_migration, rewrite_history};
 use acetone_model::Value;
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_prolly::ChunkParams;
 use acetone_store::{ChunkStore, ConsolidateOptions, Hash, RefStore, RefSwing};
 
@@ -36,7 +36,13 @@ fn seed_graph(graph: &Repository, n: i64) {
     let mut tx = graph.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     for i in 0..n {
@@ -529,7 +535,13 @@ fn a_graph_co_tenants_a_code_repo_without_touching_it() {
         let mut tx = graph.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.put_node(&node(1), &v_record(42)).expect("node");
@@ -1158,7 +1170,13 @@ fn two_co_tenant_graphs_coexist_and_are_selectable_and_isolated() {
     let mut tx = b.begin_write().expect("begin beta");
     tx.put_schema(&SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     tx.put_node(&node(77), &v_record(77)).expect("node");
@@ -1353,7 +1371,13 @@ fn a_write_cleans_up_the_pre_split_shared_refs() {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     tx.commit("schema", &[], None).expect("commit");
@@ -1425,7 +1449,13 @@ fn per_graph_wins_while_a_stale_shared_ref_coexists() {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     tx.commit("schema", &[], None).expect("commit");

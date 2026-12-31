@@ -9,7 +9,10 @@ use crate::common::{acetone, init, ok, stderr, stdout};
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     init(&repo);
-    ok(&acetone(&repo, &["declare-label", "Entity", "--key", "id"]));
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Entity", "--key", "id", "--type", "id:int"],
+    ));
     for id in ["1", "2"] {
         ok(&acetone(&repo, &["put-node", "Entity", id]));
     }
@@ -109,13 +112,13 @@ fn phrase_names_round_trip_through_schema_apply() {
 fn rename_rel_type_heals_a_phrase_predicate_through_the_cli() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
-    // Create a phrase-predicate edge between two fresh string-keyed nodes.
+    // Create a phrase-predicate edge between two fresh nodes.
     ok(&acetone(
         &repo,
         &[
             "query",
             "--autodeclare",
-            "CREATE (:Entity {id:'x'})-[:`was influenced by`]->(:Entity {id:'y'})",
+            "CREATE (:Entity {id:3})-[:`was influenced by`]->(:Entity {id:4})",
         ],
     ));
     ok(&acetone(&repo, &["commit", "-m", "edge"]));
@@ -154,7 +157,7 @@ fn rename_rel_type_heals_a_phrase_predicate_through_the_cli() {
         &[
             "query",
             "--autodeclare",
-            "MATCH (a:Entity {id:'x'}),(b:Entity {id:'y'}) CREATE (a)-[:shaped {w: 1}]->(b)",
+            "MATCH (a:Entity {id:3}),(b:Entity {id:4}) CREATE (a)-[:shaped {w: 1}]->(b)",
         ],
     ));
     ok(&acetone(&repo, &["commit", "-m", "second edge"]));

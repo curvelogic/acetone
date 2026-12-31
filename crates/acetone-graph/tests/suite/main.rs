@@ -30,6 +30,7 @@ mod import_curation_merge;
 mod index;
 mod index_prop;
 mod key_declaration;
+mod key_types;
 mod label_scan_prop;
 mod label_without_key;
 mod lifecycle;

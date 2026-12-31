@@ -84,7 +84,8 @@ use crate::error::GraphError;
 use crate::merge::ConflictMap;
 use crate::refns::GraphRefNamespace;
 use crate::repo::{
-    Repository, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX, WORKTREE_GRAPH_ANCHOR_PREFIX,
+    Repository, Snapshot, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX,
+    WORKTREE_GRAPH_ANCHOR_PREFIX,
 };
 use acetone_store::{AnchorCache, PackFaultKind, WorkspaceAnchors};
 
@@ -148,6 +149,11 @@ pub enum FindingKind {
     /// other half. The objects in it can then be reported missing or corrupt
     /// as well, one by one; this names the file that is the cause.
     PackFile,
+    /// Advisory: a label gives a key property no type (ADR-0136), so `1` and
+    /// `1.0` name two nodes there. Versions up to 0.7.0 allowed it. Named for
+    /// each workspace and branch as it is now, since an old commit cannot be
+    /// repaired.
+    UntypedKey,
     /// Advisory: a node breaches a declared schema constraint (existence,
     /// declared property type, or UNIQUE, spec §2), or contradicts the key its
     /// label declares (ADR-0094); or a relationship breaches a declared property
@@ -167,7 +173,9 @@ pub enum FindingKind {
 impl FindingKind {
     fn severity(&self) -> Severity {
         match self {
-            FindingKind::Unverified | FindingKind::ConstraintViolation => Severity::Advisory,
+            FindingKind::Unverified
+            | FindingKind::UntypedKey
+            | FindingKind::ConstraintViolation => Severity::Advisory,
             _ => Severity::Error,
         }
     }
@@ -187,6 +195,7 @@ impl FindingKind {
             FindingKind::DanglingEdge => "relationship without an end node",
             FindingKind::AnchorIncomplete => "incomplete anchor tree",
             FindingKind::Unverified => "not checked",
+            FindingKind::UntypedKey => "key with no declared type",
             FindingKind::ConstraintViolation => "breach of a constraint or key",
             FindingKind::PackFile => "pack file",
         }
@@ -571,6 +580,9 @@ struct Verified {
     /// already run — a pure function of those two maps' contents
     /// (acetone-9gw).
     constraints: BTreeSet<(RootKey, RootKey)>,
+    /// `(schema, nodes)` root pairs whose labels' key properties have been
+    /// checked for a type.
+    key_types: BTreeSet<(RootKey, RootKey)>,
     /// `(schema, edges_fwd)` root pairs whose relationship property types have
     /// been checked.
     rel_types: BTreeSet<(RootKey, RootKey)>,
@@ -1238,6 +1250,7 @@ fn check_workspaces(
         match store.get(&manifest_hash) {
             Ok(Some(bytes)) => {
                 check_manifest(store, &origin, manifest_hash, &bytes, verified, report);
+                check_key_types(store, &origin, &bytes, verified, report);
                 // The workspace-side clean-now-gone-later class
                 // (acetone-2ck.11): uncommitted chunks survive a foreign
                 // git gc only if SOME reachable anchor tree names them.
@@ -1342,6 +1355,13 @@ fn check_commit_tips(
     tips.extend(also);
     let mut seen = BTreeSet::new();
     for (reference, tip) in tips {
+        if !is_tag && let Ok(Some(commit)) = store.read_commit(&tip) {
+            let origin = Origin::Commit {
+                reference: reference.clone(),
+                commit: tip,
+            };
+            check_key_types(store, &origin, &commit.manifest, verified, report);
+        }
         let mut stack = vec![(tip, true)];
         while let Some((id, is_tip)) = stack.pop() {
             if !seen.insert(id) {
@@ -2011,6 +2031,48 @@ fn check_index_consistency(
     );
 }
 
+/// Advisory check that every label types its key (ADR-0136): one finding for
+/// each label, with the command that puts it right.
+///
+/// Anything that cannot be read is passed over: the checks of the maps
+/// themselves report it.
+fn check_key_types(
+    store: &GitStore,
+    origin: &Origin,
+    manifest: &[u8],
+    verified: &mut Verified,
+    report: &mut Findings,
+) {
+    let Ok(manifest) = Manifest::decode(manifest) else {
+        return;
+    };
+    let roots = (root_key(&manifest.schema), root_key(&manifest.nodes));
+    if !verified.key_types.insert(roots) {
+        return;
+    }
+    let version = Snapshot::new(store, manifest);
+    let Ok(schema) = version.schema_entries() else {
+        return;
+    };
+    for entry in &schema {
+        let SchemaEntry::Label { name, def } = entry else {
+            continue;
+        };
+        let Ok(columns) = crate::key_types::untyped_columns(&version, name, def) else {
+            continue;
+        };
+        if columns.is_empty() {
+            continue;
+        }
+        report.push(
+            FindingKind::UntypedKey,
+            origin,
+            Some(MapId::Schema),
+            crate::key_types::advice(origin, name, def, &columns),
+        );
+    }
+}
+
 /// Advisory check that every node agrees with the key its label declares
 /// (ADR-0094), using the check a save does. A save has refused such a node only
 /// since then, so an older repository may hold one, and its reads and matches
@@ -2523,7 +2585,7 @@ mod tests {
 
         let def = acetone_model::schema::LabelDef::new(
             vec!["k".into()],
-            Default::default(),
+            [("k".to_owned(), acetone_model::schema::PropertyType::Int)].into(),
             vec!["p".into()],
             Vec::new(),
         )

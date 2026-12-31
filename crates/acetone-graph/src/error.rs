@@ -479,6 +479,26 @@ pub enum GraphError {
         /// The label whose key tuple the change would alter.
         label: String,
     },
+    /// A label was declared, or its declaration changed, with a key property
+    /// that has no type (ADR-0136).
+    #[error("{}", crate::key_types::refusal(.label, .columns))]
+    UntypedKey {
+        /// The label being declared.
+        label: String,
+        /// Its key properties with no type, in key order.
+        columns: Vec<crate::key_types::UntypedColumn>,
+    },
+    /// Declaring a key property `float` would give one key to nodes that are
+    /// stored under an integer and the float equal to it (ADR-0136).
+    #[error("{}", crate::key_types::shared_identity(.label, .nodes, *.total))]
+    KeysBecomeEqual {
+        /// The label being declared.
+        label: String,
+        /// The nodes that would have one key, for the first few such keys.
+        nodes: Vec<Vec<acetone_model::graph_keys::NodeKey>>,
+        /// How many there are in all.
+        total: usize,
+    },
     /// A label's first key declaration disagrees with nodes already stored
     /// under the label (ADR-0094): a record holds another value for a property
     /// the key now holds, or a key has another number of values.

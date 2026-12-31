@@ -9,7 +9,10 @@ fn discriminated_type_parallel_edges_through_the_binary() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Doc", "--key", "id", "--type", "id:int"],
+    ));
     for id in ["1", "2"] {
         ok(&acetone(&repo, &["put-node", "Doc", id]));
     }
@@ -79,7 +82,7 @@ fn a_merged_discriminator_over_the_other_branchs_edges_is_a_conflict() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "Doc", "--key", "id"],
+            &["declare-label", "Doc", "--key", "id", "--type", "id:int"],
             &["declare-rel-type", "CITES"],
             &["put-node", "Doc", "1"],
             &["put-node", "Doc", "2"],
@@ -144,7 +147,7 @@ fn a_relationship_conflict_carries_its_three_values() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "Doc", "--key", "id"],
+            &["declare-label", "Doc", "--key", "id", "--type", "id:int"],
             &["schema", "apply", schema.to_str().unwrap()],
             &[
                 "query",
@@ -239,7 +242,10 @@ fn a_diff_names_what_changed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Doc", "--key", "id", "--type", "id:int"],
+    ));
     let schema = dir.path().join("schema.json");
     std::fs::write(
         &schema,
@@ -295,7 +301,14 @@ fn edge_import_without_disc_into_a_discriminated_type_is_refused() {
     init(&repo);
     ok(&acetone(
         &repo,
-        &["declare-label", "Service", "--key", "name"],
+        &[
+            "declare-label",
+            "Service",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
     ));
     let doc = dir.path().join("schema.json");
     std::fs::write(
@@ -365,7 +378,10 @@ fn repo_for_put_edge() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
+    ok(&acetone(
+        &repo,
+        &["declare-label", "Doc", "--key", "id", "--type", "id:int"],
+    ));
     for id in ["1", "2"] {
         ok(&acetone(&repo, &["put-node", "Doc", id]));
     }

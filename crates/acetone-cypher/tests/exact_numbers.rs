@@ -12,6 +12,11 @@ use acetone_model::Value as Stored;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use stored_schema::store_schema_as_0_7_0;
+
+/// Definitions as an earlier version stored them.
+#[path = "../../acetone-graph/tests/suite/common/stored_schema.rs"]
+mod stored_schema;
 
 const P53: i64 = 1 << 53;
 
@@ -84,10 +89,9 @@ fn graph() -> (
             (NodeKey::new("N", vec![number]).expect("key"), record)
         })
         .collect();
+    store_schema_as_0_7_0(&repo, &schema[..1]);
     let mut txn = repo.begin_write().expect("begin");
-    for entry in &schema {
-        txn.put_schema(entry).expect("schema");
-    }
+    txn.put_schema(&schema[1]).expect("schema");
     for (key, record) in &nodes {
         txn.put_node(key, record).expect("node");
     }

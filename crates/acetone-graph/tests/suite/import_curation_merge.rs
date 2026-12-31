@@ -41,6 +41,7 @@ impl SourceExtractor for Mock {
 fn declare_host(repo: &Repository) {
     let mut tx = repo.begin_write().expect("begin");
     let types = BTreeMap::from([
+        ("name".to_owned(), PropertyType::String),
         ("os_version".to_owned(), PropertyType::String),
         ("ip".to_owned(), PropertyType::String),
     ]);

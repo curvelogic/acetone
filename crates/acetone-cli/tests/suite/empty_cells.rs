@@ -164,7 +164,16 @@ fn an_empty_cell_does_not_meet_a_key_or_a_required_property() {
     init(&repo);
     ok(&acetone(
         &repo,
-        &["declare-label", "Host", "--key", "name", "--require", "os"],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+            "--require",
+            "os",
+        ],
     ));
     ok(&acetone_with_stdin(
         &repo,
@@ -214,13 +223,31 @@ fn a_null_from_json_is_absent_too() {
 
     let refusal = acetone(
         &repo,
-        &["declare-label", "Host", "--key", "name", "--require", "os"],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+            "--require",
+            "os",
+        ],
     );
     assert!(refused(&refusal).contains("\"os\""));
     ok(&run(r#"[{"name": "a", "os": "y"}]"#));
     ok(&acetone(
         &repo,
-        &["declare-label", "Host", "--key", "name", "--require", "os"],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+            "--require",
+            "os",
+        ],
     ));
     ok(&acetone(&repo, &["commit", "-m", "require os"]));
     let error = refused(&run(r#"[{"name": "c", "os": null}]"#));

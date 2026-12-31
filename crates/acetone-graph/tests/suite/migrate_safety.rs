@@ -15,7 +15,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::EdgeKey;
 use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_prolly::ChunkParams;
 use acetone_store::{GitStore, Hash, RefStore};
 use std::collections::BTreeMap;
@@ -49,7 +49,13 @@ fn repository(dir: &Path) -> (Repository, PathBuf) {
     for entry in [
         SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         },
         SchemaEntry::RelType {
             name: "NEXT".into(),

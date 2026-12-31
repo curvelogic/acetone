@@ -12,7 +12,7 @@ use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::{Repository, ResolveSide, WORKTREE_WORKSPACE_REF};
 use acetone_graph::{GraphError, Rechunk, rewrite_history};
 use acetone_model::manifest::Manifest;
-use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_prolly::reachable_chunks;
 use acetone_store::{ChunkStore, CommitStore, Hash, RefStore, RewriteCommit, WorkspaceStart};
 use proptest::prelude::*;
@@ -108,7 +108,13 @@ fn graph() -> (tempfile::TempDir, Repository) {
     for entry in [
         SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         },
         SchemaEntry::RelType {
             name: "R".into(),

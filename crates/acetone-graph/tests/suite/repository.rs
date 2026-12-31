@@ -9,7 +9,7 @@ use acetone_graph::{GraphError, WriteLock};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_store::{ChunkStore, GitStore, Hash, RefStore};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -246,7 +246,13 @@ fn mutations_round_trip_and_maintain_edge_symmetry() {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "Host".into(),
-        def: LabelDef::new(vec!["name".into()], BTreeMap::new(), [], []).expect("valid"),
+        def: LabelDef::new(
+            vec!["name".into()],
+            [("name".to_owned(), PropertyType::String)].into(),
+            [],
+            [],
+        )
+        .expect("valid"),
     })
     .expect("schema");
     tx.put_node(&web, &int_record(&[("cores", 8)]))
@@ -497,7 +503,13 @@ fn committed_versions_survive_git_gc() {
     for i in 0..100 {
         tx.put_schema(&SchemaEntry::Label {
             name: format!("Label{i:03}"),
-            def: LabelDef::new(vec!["name".into()], BTreeMap::new(), [], []).expect("valid"),
+            def: LabelDef::new(
+                vec!["name".into()],
+                [("name".to_owned(), PropertyType::String)].into(),
+                [],
+                [],
+            )
+            .expect("valid"),
         })
         .expect("schema");
     }
@@ -1073,13 +1085,15 @@ fn legacy_workspace_ref_is_adopted_and_migrated() {
     git(&git_path, &["rev-parse", "refs/worktree/acetone/workspace"]);
 }
 
-/// Declare label `name` with the given key tuple.
+/// Declare label `name` with the given key tuple, of strings.
 fn declare_label_key(tx: &mut acetone_graph::repo::Transaction<'_>, name: &str, key: &[&str]) {
     tx.put_schema(&SchemaEntry::Label {
         name: name.into(),
         def: LabelDef::new(
             key.iter().map(|s| (*s).to_owned()).collect(),
-            BTreeMap::new(),
+            key.iter()
+                .map(|s| ((*s).to_owned(), PropertyType::String))
+                .collect(),
             [],
             [],
         )

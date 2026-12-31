@@ -10,7 +10,8 @@ use crate::common::{acetone, init, stderr, stdout};
 /// Declare a label (staged) and commit it, so the import has a schema and a
 /// non-unborn branch.
 fn declare_and_commit_label(repo: &Path, label: &str, key: &str) {
-    let out = acetone(repo, &["declare-label", label, "--key", key]);
+    let ty = format!("{key}:string");
+    let out = acetone(repo, &["declare-label", label, "--key", key, "--type", &ty]);
     assert!(out.status.success(), "declare-label: {}", stderr(&out));
     let out = acetone(repo, &["commit", "-m", "schema"]);
     assert!(out.status.success(), "commit schema: {}", stderr(&out));
@@ -229,7 +230,17 @@ fn dirty_workspace_import_is_refused() {
     let repo = dir.path().join("repo");
     init(&repo);
     // Declare a label but DO NOT commit: the workspace is now dirty.
-    let out = acetone(&repo, &["declare-label", "Host", "--key", "name"]);
+    let out = acetone(
+        &repo,
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
+    );
     assert!(out.status.success(), "{}", stderr(&out));
 
     let csv = dir.path().join("hosts.csv");
@@ -269,6 +280,8 @@ fn constraint_violating_import_fails_atomically_for_csv_and_json() {
             "Service",
             "--key",
             "name",
+            "--type",
+            "name:string",
             "--require",
             "tier",
             "--unique",

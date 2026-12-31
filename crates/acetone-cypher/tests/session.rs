@@ -12,7 +12,7 @@ use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 
 fn repo() -> (tempfile::TempDir, Repository) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -27,7 +27,13 @@ fn seed(repo: &Repository) {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "Host".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     txn.put_node(
@@ -549,8 +555,13 @@ fn declare_service(repo: &Repository, with_index: bool) {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "Service".into(),
-        def: LabelDef::new(vec!["name".into()], BTreeMap::new(), [], ["ip".to_owned()])
-            .expect("label"),
+        def: LabelDef::new(
+            vec!["name".into()],
+            [("name".to_owned(), PropertyType::String)].into(),
+            [],
+            ["ip".to_owned()],
+        )
+        .expect("label"),
     })
     .expect("schema");
     if with_index {
@@ -695,7 +706,13 @@ fn aggregate_in_a_skipped_case_branch_does_not_desync_slots() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "Num".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         for (id, v) in [(1, 3), (2, 7), (3, 5)] {
@@ -813,7 +830,10 @@ fn undeclared_expression_label_carries_an_advisory() {
         Outcome::Read(_) => panic!("SET is a write"),
     };
     assert_eq!(result.stats.properties_set, 0);
-    assert_eq!(result.advisories.len(), 1, "{:?}", result.advisories);
+    // The other is that no type is declared for `flag`.
+    let label = result.advisories.iter().filter(|a| a.contains("\"Hots\""));
+    assert_eq!(label.count(), 1, "{:?}", result.advisories);
+    assert_eq!(result.advisories.len(), 2, "{:?}", result.advisories);
 }
 
 /// A declared REL TYPE tested in expression position (`r:LINKS` is a
@@ -826,7 +846,13 @@ fn declared_rel_type_in_expression_position_is_not_advised() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "Host".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.put_schema(&SchemaEntry::RelType {
@@ -884,7 +910,10 @@ fn undeclared_shape_property_carries_an_advisory() {
             name: "Svc".into(),
             def: LabelDef::new(
                 vec!["name".into()],
-                BTreeMap::from([("os".to_owned(), acetone_model::schema::PropertyType::String)]),
+                BTreeMap::from([
+                    ("name".to_owned(), PropertyType::String),
+                    ("os".to_owned(), PropertyType::String),
+                ]),
                 ["ip".to_owned()],
                 ["serial".to_owned()],
             )

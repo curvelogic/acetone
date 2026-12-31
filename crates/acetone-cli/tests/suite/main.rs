@@ -19,6 +19,7 @@ mod hostile_text;
 mod import;
 mod index;
 mod json_values;
+mod key_types;
 mod label_without_key;
 mod messages;
 mod parallel_edges;

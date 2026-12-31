@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value as Json, json};
 
 use crate::common::{
-    Daemon, acetone, acetone_with_stdin, hello, init, ok, read_frame, refused, terminal,
-    write_frame,
+    Daemon, acetone, acetone_with_stdin, declare_as_0_7_0, hello, init, ok, read_frame, refused,
+    terminal, write_frame,
 };
 use crate::export::assert_same_roots;
 
@@ -46,7 +46,9 @@ fn every_kind() -> Vec<(&'static str, &'static str, &'static str)> {
     ]
 }
 
-fn declare(repo: &Path, typed: bool) {
+/// `K` keyed on `on`, and the relationship type `R`, with every other property
+/// typed too if `typed`.
+fn declare(repo: &Path, typed: bool, key: &str) {
     init(repo);
     let types = |own: (&str, &str)| -> Json {
         let kinds = every_kind();
@@ -56,8 +58,10 @@ fn declare(repo: &Path, typed: bool) {
             .collect::<serde_json::Map<_, _>>()
             .into()
     };
+    let mut label_types = types(("on", key));
+    label_types["on"] = json!(key);
     let schema = json!({
-        "labels": [{"name": "K", "key": ["on"], "types": types(("on", "date"))}],
+        "labels": [{"name": "K", "key": ["on"], "types": label_types}],
         "relationship_types": [
             {"name": "R", "discriminator": "n", "types": types(("n", "float"))}
         ],
@@ -93,7 +97,7 @@ fn import_edges(repo: &Path, format: &str, file: &Path, disc: &str) {
 /// property of every kind.
 fn graph(dir: &Path, typed: bool) -> PathBuf {
     let repo = dir.join("repo");
-    declare(&repo, typed);
+    declare(&repo, typed, "date");
     let props: String = every_kind()
         .iter()
         .map(|(name, _, json)| format!(",{name:?}:{json}"))
@@ -142,7 +146,7 @@ fn every_kind_of_value_survives_export_and_import() {
             &["export", "--format", format, "--out", out.to_str().unwrap()],
         ));
         let copy = to.path().join("repo");
-        declare(&copy, typed);
+        declare(&copy, typed, "date");
         import_nodes(&copy, format, &out.join(format!("nodes/K.{format}")));
         import_edges(
             &copy,
@@ -205,7 +209,7 @@ fn a_deep_value_arrives_whole() {
     use std::io::Read;
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    declare(&repo, false);
+    declare(&repo, false, "int");
     let file = dir.path().join("deep.ndjson");
     let stored = format!("{}1{}", "[".repeat(100), "]".repeat(100));
     fs::write(&file, format!("{{\"on\":1,\"p\":{stored}}}\n")).expect("write");
@@ -250,7 +254,7 @@ fn a_deep_value_arrives_whole() {
 fn an_object_that_is_not_a_value_is_refused_by_import() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    declare(&repo, false);
+    declare(&repo, false, "int");
     for (value, says) in [
         (r#"{"a":1}"#, "nested objects are not supported"),
         (r#"{"$type":"map","entries":{}}"#, "is not a type of value"),
@@ -280,7 +284,7 @@ fn an_object_that_is_not_a_value_is_refused_by_import() {
 fn a_large_whole_float_is_never_shown_as_an_integer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    declare(&repo, false);
+    declare(&repo, false, "int");
     let query = "RETURN 1e15 AS a, toString(1e20) AS b, toFloat(toString(1e20)) = 1e20 AS c";
     let out = ok(&acetone(&repo, &["query", "--format", "csv", query]));
     assert_eq!(out, "a,b,c\n1000000000000000.0,1e20,true\n");
@@ -297,7 +301,9 @@ fn a_large_whole_float_is_never_shown_as_an_integer() {
 fn the_keys_1_and_1_0_are_shown_apart() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    declare(&repo, false);
+    init(&repo);
+    declare_as_0_7_0(&repo, "K", &["on"], &[]);
+    ok(&acetone(&repo, &["commit", "-m", "schema"]));
     let file = dir.path().join("k.ndjson");
     fs::write(&file, "{\"on\":1,\"p\":[1.0,[]]}\n{\"on\":1.0}\n").expect("write");
     import_nodes(&repo, "ndjson", &file);

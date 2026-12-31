@@ -16,7 +16,7 @@ use acetone_graph::projection::{ProjectionError, node_table, project};
 use acetone_graph::repo::{Repository, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
-use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, SchemaEntry};
 use proptest::prelude::*;
 
 /// Label `name` with the key `key`, or with none.
@@ -24,8 +24,9 @@ fn label(name: &str, key: &[&str]) -> SchemaEntry {
     let def = match key {
         [] => LabelDef::keyless(BTreeMap::new(), [], []),
         key => {
-            let key = key.iter().map(|name| (*name).to_owned()).collect();
-            LabelDef::new(key, BTreeMap::new(), [], [])
+            let key: Vec<String> = key.iter().map(|name| (*name).to_owned()).collect();
+            let types = key.iter().map(|name| (name.clone(), PropertyType::Int));
+            LabelDef::new(key.clone(), types.collect(), [], [])
         }
     };
     SchemaEntry::Label {

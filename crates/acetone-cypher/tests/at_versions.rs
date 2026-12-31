@@ -5,12 +5,17 @@ use std::collections::BTreeMap;
 
 use acetone_cypher::session::{Outcome, Session};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 fn label(name: &str, key: &str) -> SchemaEntry {
+    let ty = match key {
+        "name" => PropertyType::String,
+        _ => PropertyType::Int,
+    };
+    let types = BTreeMap::from([(key.to_owned(), ty)]);
     SchemaEntry::Label {
         name: name.into(),
-        def: LabelDef::new(vec![key.into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(vec![key.into()], types, [], []).expect("label"),
     }
 }
 
@@ -96,7 +101,7 @@ fn an_older_version_answers_whatever_its_keys_and_indexes_were() {
             "{find}"
         );
         // A write reads the older version in the same way.
-        let write = format!("{find} WITH n CREATE (:Q {{id: 'q' + n.name}}) {ordered}");
+        let write = format!("{find} WITH n CREATE (:Q {{id: 10 + n.id * 10 + n.v}}) {ordered}");
         assert_eq!(rows(&repo, &write), expected, "{write}");
         rows(&repo, "MATCH (q:Q) WHERE q.id <> 1 DELETE q");
     }

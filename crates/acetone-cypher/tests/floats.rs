@@ -9,6 +9,11 @@ use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use stored_schema::store_schema_as_0_7_0;
+
+/// Definitions as an earlier version stored them.
+#[path = "../../acetone-graph/tests/suite/common/stored_schema.rs"]
+mod stored_schema;
 
 /// `P` is keyed on `id`; `x` is unique, with an index if asked. `BY` has the
 /// discriminator `by`, and `R` a property `w`. The key, `x`, `y`, `by` and `w`
@@ -20,7 +25,6 @@ fn declare(repo: &Repository, typed: bool, indexed: bool) {
             .map(|name| ((*name).to_owned(), PropertyType::Float))
             .collect()
     };
-    let mut txn = repo.begin_write().expect("begin");
     let def = LabelDef::new(
         vec!["id".into()],
         types(&["id", "x", "y"]),
@@ -44,7 +48,10 @@ fn declare(repo: &Repository, typed: bool, indexed: bool) {
             def: IndexDef::new("P", vec!["x".into()]).expect("index"),
         });
     }
-    for entry in &entries {
+    // Only an earlier version declares a key with no type.
+    store_schema_as_0_7_0(repo, &entries[..1]);
+    let mut txn = repo.begin_write().expect("begin");
+    for entry in &entries[1..] {
         txn.put_schema(entry).expect("schema");
     }
     txn.save().expect("save");

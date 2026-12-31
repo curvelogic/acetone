@@ -257,13 +257,15 @@ fn natural_key(nodes: &[&mut Node]) -> Option<String> {
         .props
         .keys()
         .find(|name| {
-            // By their text, in which a string is quoted and a number is not.
+            // Of one type, since a key has a type.
             let mut seen = BTreeSet::new();
-            nodes.iter().all(|n| match n.props.get(*name) {
-                Some(Value::Int(i)) => seen.insert(i.to_string()),
-                Some(Value::String(s)) => seen.insert(format!("{s:?}")),
+            let mut types = BTreeSet::new();
+            let apart = nodes.iter().all(|n| match n.props.get(*name) {
+                Some(Value::Int(i)) => types.insert("int") | seen.insert(i.to_string()),
+                Some(Value::String(s)) => types.insert("string") | seen.insert(s.clone()),
                 _ => false,
-            })
+            });
+            apart && types.len() == 1 && seen.len() == nodes.len()
         })
         .cloned()
 }

@@ -697,7 +697,8 @@ mod tests {
         let msg = err.to_string();
         assert!(
             msg.contains(
-                "declare it first, e.g. `acetone declare-label Person --key <property>`, \
+                "declare it first, e.g. `acetone declare-label Person --key <property> \
+                 --type <property>:<type>`, \
                  or with `--no-key`"
             ),
             "declare hint expected: {msg}"

@@ -76,16 +76,36 @@ fn failure_output_snapshot() {
 
     // A schema for the duplicate-key case: declare a keyed label and commit it.
     assert!(
-        acetone(repo, &["declare-label", "Topic", "--key", "name"])
-            .status
-            .success(),
+        acetone(
+            repo,
+            &[
+                "declare-label",
+                "Topic",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success(),
         "declare-label"
     );
     // A second label so the "did you mean" case has a near-match candidate.
     assert!(
-        acetone(repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success(),
+        acetone(
+            repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success(),
         "declare-label Host"
     );
     assert!(

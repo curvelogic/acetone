@@ -15,6 +15,11 @@ use acetone_model::Value as MV;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, SchemaEntry};
+use stored_schema::store_schema_as_0_7_0;
+
+/// Definitions as an earlier version stored them.
+#[path = "../../acetone-graph/tests/suite/common/stored_schema.rs"]
+mod stored_schema;
 
 fn repo() -> (tempfile::TempDir, Repository) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -34,7 +39,10 @@ fn host_label() -> SchemaEntry {
         name: "Host".into(),
         def: LabelDef::new(
             vec!["id".into()],
-            BTreeMap::from([("region".to_owned(), PropertyType::String)]),
+            BTreeMap::from([
+                ("id".to_owned(), PropertyType::String),
+                ("region".to_owned(), PropertyType::String),
+            ]),
             [],
             [],
         )
@@ -270,7 +278,13 @@ fn a_save_that_cannot_read_the_graph_points_nowhere() {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "A".into(),
-        def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["k".into()],
+            [("k".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     txn.save().expect("save");
@@ -323,7 +337,13 @@ fn a_range_over_lists_is_scanned_for() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "L".into(),
-            def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["k".into()],
+                [("k".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.put_schema(&SchemaEntry::Index {
@@ -466,7 +486,13 @@ fn a_string_pin_on_an_untyped_property_falls_back_to_a_scan() {
         // Label with a key but NO declared type for `tag`.
         tx.put_schema(&SchemaEntry::Label {
             name: "Thing".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("label");
         tx.put_schema(&SchemaEntry::Index {
@@ -612,6 +638,7 @@ fn seed_composite(repo: &Repository) {
         def: LabelDef::new(
             vec!["id".into()],
             BTreeMap::from([
+                ("id".to_owned(), PropertyType::String),
                 ("region".to_owned(), PropertyType::String),
                 ("rack".to_owned(), PropertyType::String),
             ]),
@@ -779,7 +806,13 @@ fn primary_key_pin_is_served_by_the_store_backed_source() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "Host".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         for id in 0..50i64 {
@@ -833,12 +866,14 @@ fn primary_key_pin_is_served_by_the_store_backed_source() {
 fn string_key_pin_declines_rather_than_under_selecting() {
     let (_dir, repo1) = repo();
     {
+        store_schema_as_0_7_0(
+            &repo1,
+            &[SchemaEntry::Label {
+                name: "Host".into(),
+                def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            }],
+        );
         let mut txn = repo1.begin_write().expect("begin");
-        txn.put_schema(&SchemaEntry::Label {
-            name: "Host".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
-        })
-        .expect("schema");
         txn.put_node(
             &NodeKey::new("Host", vec![MV::String("deadbeef".into())]).expect("key"),
             &NodeRecord::new([], BTreeMap::from([("tag".to_owned(), MV::Int(1))])),
@@ -864,7 +899,13 @@ fn string_key_pin_declines_rather_than_under_selecting() {
         let mut txn = repo2.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.put_node(
@@ -894,13 +935,11 @@ fn repo_with_label(
     nodes: &[(Vec<MV>, i64)],
 ) -> (tempfile::TempDir, Repository) {
     let (dir, repo) = repo();
+    let def = LabelDef::new(key, types, [], []).expect("label");
+    let name = label.to_owned();
+    store_schema_as_0_7_0(&repo, &[SchemaEntry::Label { name, def }]);
     {
         let mut txn = repo.begin_write().expect("begin");
-        txn.put_schema(&SchemaEntry::Label {
-            name: label.into(),
-            def: LabelDef::new(key, types, [], []).expect("label"),
-        })
-        .expect("schema");
         for (key_tuple, tag) in nodes {
             txn.put_node(
                 &NodeKey::new(label, key_tuple.clone()).expect("key"),
@@ -1053,12 +1092,14 @@ fn an_undeclared_string_key_pin_would_drop_a_colliding_row() {
 #[test]
 fn a_bytes_declared_key_declines_where_declining_changes_the_answer() {
     let (_dir, repo) = repo();
+    store_schema_as_0_7_0(
+        &repo,
+        &[SchemaEntry::Label {
+            name: "Blob".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("untyped"),
+        }],
+    );
     let mut txn = repo.begin_write().expect("begin");
-    txn.put_schema(&SchemaEntry::Label {
-        name: "Blob".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("untyped"),
-    })
-    .expect("schema");
     for (key, tag) in [
         (MV::Bytes(vec![0xde, 0xad, 0xbe, 0xef]), 1),
         (MV::String("deadbeef".into()), 2),
@@ -1118,12 +1159,14 @@ fn a_bytes_declared_key_declines_where_declining_changes_the_answer() {
 #[test]
 fn a_conflicted_workspace_does_not_trust_its_own_declarations() {
     let (_dir, repo) = repo();
+    store_schema_as_0_7_0(
+        &repo,
+        &[SchemaEntry::Label {
+            name: "Blob".into(),
+            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("untyped"),
+        }],
+    );
     let mut txn = repo.begin_write().expect("begin");
-    txn.put_schema(&SchemaEntry::Label {
-        name: "Blob".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("untyped"),
-    })
-    .expect("schema");
     txn.put_node(
         &NodeKey::new("Blob", vec![MV::String("deadbeef".into())]).expect("key"),
         &NodeRecord::new([], BTreeMap::from([("tag".to_owned(), MV::Int(1))])),
@@ -1214,6 +1257,20 @@ fn an_unconflicted_workspace_still_trusts_its_declarations() {
 #[test]
 fn a_composite_key_needs_every_string_component_declared() {
     let (_dir, repo) = repo();
+    // Only an earlier version declares a key with a property of no type.
+    let half = LabelDef::new(
+        vec!["a".into(), "b".into()],
+        BTreeMap::from([("a".to_owned(), PropertyType::String)]),
+        [],
+        [],
+    );
+    store_schema_as_0_7_0(
+        &repo,
+        &[SchemaEntry::Label {
+            name: "Half".into(),
+            def: half.expect("label"),
+        }],
+    );
     {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
@@ -1224,17 +1281,6 @@ fn a_composite_key_needs_every_string_component_declared() {
                     ("a".to_owned(), PropertyType::String),
                     ("b".to_owned(), PropertyType::String),
                 ]),
-                [],
-                [],
-            )
-            .expect("label"),
-        })
-        .expect("schema");
-        txn.put_schema(&SchemaEntry::Label {
-            name: "Half".into(),
-            def: LabelDef::new(
-                vec!["a".into(), "b".into()],
-                BTreeMap::from([("a".to_owned(), PropertyType::String)]),
                 [],
                 [],
             )
@@ -1282,7 +1328,10 @@ fn index_range_is_served_by_the_store_and_agrees_with_a_scan() {
             name: "M".into(),
             def: LabelDef::new(
                 vec!["id".into()],
-                BTreeMap::from([("v".to_owned(), PropertyType::Int)]),
+                BTreeMap::from([
+                    ("id".to_owned(), PropertyType::Int),
+                    ("v".to_owned(), PropertyType::Int),
+                ]),
                 [],
                 [],
             )
@@ -1388,7 +1437,13 @@ fn index_range_over_a_mixed_type_column_never_under_selects() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "X".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.put_schema(&SchemaEntry::Index {
@@ -1532,7 +1587,13 @@ fn unselective_seeks_decline_on_both_paths() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "W".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.put_schema(&SchemaEntry::Index {
@@ -1625,7 +1686,13 @@ fn a_truncated_walk_is_never_mistaken_for_a_complete_one() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "D".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.put_schema(&SchemaEntry::Index {
@@ -1723,7 +1790,13 @@ fn where_equality_uses_the_index() {
         let entries = vec![
             SchemaEntry::Label {
                 name: "H".into(),
-                def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+                def: LabelDef::new(
+                    vec!["id".into()],
+                    [("id".to_owned(), PropertyType::Int)].into(),
+                    [],
+                    [],
+                )
+                .expect("label"),
             },
             SchemaEntry::Index {
                 name: "h_b".into(),
@@ -1789,7 +1862,13 @@ fn a_declining_hint_falls_through_to_the_next() {
     let entries = vec![
         SchemaEntry::Label {
             name: "H".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         },
         SchemaEntry::Index {
             name: "h_b".into(),
@@ -1838,7 +1917,13 @@ fn the_cap_boundary_is_exact() {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "B".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.put_schema(&SchemaEntry::Index {
@@ -1949,8 +2034,8 @@ fn a_resolved_but_unfinished_merge_still_does_not_trust_declarations() {
         name: "Blob".into(),
         def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("untyped"),
     };
+    store_schema_as_0_7_0(&repo, &[untyped.clone()]);
     let mut txn = repo.begin_write().expect("begin");
-    txn.put_schema(&untyped).expect("schema");
     for (key, tag) in [
         (MV::String("deadbeef".into()), 1),
         (MV::String("n1".into()), 0),
@@ -2048,7 +2133,13 @@ fn an_unfinished_merge_does_not_trust_declarations_on_the_index_path() {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "Host".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("untyped"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::String)].into(),
+            [],
+            [],
+        )
+        .expect("untyped"),
     })
     .expect("schema");
     txn.put_schema(&SchemaEntry::Index {
@@ -2075,7 +2166,10 @@ fn an_unfinished_merge_does_not_trust_declarations_on_the_index_path() {
         name: "Host".into(),
         def: LabelDef::new(
             vec!["id".into()],
-            BTreeMap::from([("os".to_owned(), PropertyType::String)]),
+            BTreeMap::from([
+                ("id".to_owned(), PropertyType::String),
+                ("os".to_owned(), PropertyType::String),
+            ]),
             [],
             [],
         )

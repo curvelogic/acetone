@@ -9,7 +9,10 @@ use crate::common::{acetone, conflicted_merge, init, ok, refused, shell, stderr,
 fn seeded_repo(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     init(&repo);
-    let declare = acetone(&repo, &["declare-label", "Entity", "--key", "id"]);
+    let declare = acetone(
+        &repo,
+        &["declare-label", "Entity", "--key", "id", "--type", "id:int"],
+    );
     assert!(declare.status.success(), "{}", stderr(&declare));
     for id in ["1", "2"] {
         let add = acetone(&repo, &["put-node", "Entity", id]);
@@ -346,23 +349,9 @@ fn a_relationship_of_a_renamed_type_is_a_conflict() {
 fn a_suggested_command_survives_the_shell() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = seeded_repo(&dir);
-    let bin = dir.path().join("bin");
-    std::fs::create_dir(&bin).expect("mkdir");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_acetone"), bin.join("acetone")).expect("link");
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").expect("PATH"));
     let paste = |message: &str| {
-        let from = message.find("`acetone declare-").expect("a command") + 1;
-        let command = &message[from..];
-        // The command ends at the last backtick: a name may hold one.
-        let command = &command[..command.rfind('`').expect("its end")];
-        let command = command.replace("<property>", "id");
-        let out = std::process::Command::new("bash")
-            .args(["-c", &command])
-            .env("PATH", &path)
-            .current_dir(&repo)
-            .output()
-            .expect("bash");
-        assert!(out.status.success(), "{command}: {}", stderr(&out));
+        let fill = [("<property>", "id"), ("<type>", "int")];
+        crate::common::paste(&repo, message, "acetone declare-", &fill);
     };
     for name in [
         "plain",

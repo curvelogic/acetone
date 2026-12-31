@@ -19,10 +19,11 @@ type Props = BTreeMap<String, Value>;
 /// `N`, keyed by `id`, as `declared` says.
 fn label(declared: Declared) -> SchemaEntry {
     let named = |name: &str, on: bool| on.then(|| name.to_owned());
-    let types = declared.t.map(|ty| ("t".to_owned(), ty));
+    let types = [("id".to_owned(), PropertyType::Int)].into_iter();
+    let types = types.chain(declared.t.map(|ty| ("t".to_owned(), ty)));
     let def = LabelDef::new(
         vec!["id".to_owned()],
-        types.into_iter().collect(),
+        types.collect(),
         named("a", declared.require_a),
         named("u", declared.unique_u),
     );

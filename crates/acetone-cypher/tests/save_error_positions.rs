@@ -21,11 +21,20 @@ fn repo() -> (tempfile::TempDir, Repository) {
     };
     let l = LabelDef::new(
         vec!["k".into()],
-        types(&[("n", PropertyType::Int), ("f", PropertyType::Float)]),
+        types(&[
+            ("k", PropertyType::Int),
+            ("n", PropertyType::Int),
+            ("f", PropertyType::Float),
+        ]),
         ["need".to_owned()],
         ["u".to_owned(), "w".to_owned()],
     );
-    let m = LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []);
+    let m = LabelDef::new(
+        vec!["k".into()],
+        [("k".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    );
     for (name, def) in [("L", l), ("M", m)] {
         let (name, def) = (name.to_owned(), def.expect("label"));
         txn.put_schema(&SchemaEntry::Label { name, def })
