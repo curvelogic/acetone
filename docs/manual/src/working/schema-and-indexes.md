@@ -259,10 +259,11 @@ node "Host" ["db1"] is missing required property "owner", required by its label 
 ```
 
 Only the *key* of a secondary label asks nothing of the node. To change a
-property that is part of it, match the node by its primary label. `UNIQUE` compares
-all the nodes that bear the label, so on a large graph give the property an
-[index](#indexes): without one, each save that writes such a value reads through
-all the nodes.
+property that is part of that key, match the node by its primary label. A match
+by that key finds every node with the values, whichever of its labels has the
+key. `UNIQUE` compares all the nodes that bear the label, so on a large graph
+give the property an [index](#indexes): without one, each save that writes such a
+value reads through all the nodes.
 
 ## Property types
 

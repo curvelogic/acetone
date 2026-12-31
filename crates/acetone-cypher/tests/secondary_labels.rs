@@ -231,3 +231,42 @@ fn a_query_is_refused_for_the_rules_of_a_label_with_no_key() {
     let after = repo.workspace_snapshot().expect("snapshot").nodes();
     assert_eq!(after.expect("nodes"), before);
 }
+
+/// Two nodes have the key `Audited {ref: 1}`: one as its own, and host 1 as
+/// that of its other label. Every way to look the key up finds both.
+#[test]
+fn a_key_lookup_finds_the_nodes_of_a_secondary_label_too() {
+    let (_dir, repo) = repo();
+    let mut tx = repo.begin_write().expect("begin");
+    let by = |rest: &[(&str, i64)]| {
+        let rest = rest.iter().map(|(p, v)| ((*p).to_owned(), Value::Int(*v)));
+        rest.chain([("by".to_owned(), Value::String("ann".into()))])
+            .collect::<BTreeMap<_, _>>()
+    };
+    let audited = NodeKey::new("Audited", vec![Value::Int(1)]).expect("key");
+    tx.put_node(&audited, &NodeRecord::new([], by(&[("tag", 8)])))
+        .expect("put");
+    let host_1 = NodeRecord::new(["Audited".to_owned()], by(&[("tag", 1), ("ref", 1)]));
+    tx.put_node(&host(1), &host_1).expect("put");
+    tx.commit("two with one key", &[], None).expect("commit");
+
+    let tags = |query: &str| {
+        let found = Session::new(&repo).run(query).expect(query);
+        format!("{:?}", found.result().rows)
+    };
+    let all = tags("MATCH (a:Audited) WHERE a.ref + 0 = 1 RETURN a.tag AS t ORDER BY t");
+    assert!(all.contains("Int(1)") && all.contains("Int(8)"), "{all}");
+    for query in [
+        "MATCH (a:Audited {ref: 1}) RETURN a.tag AS t ORDER BY t",
+        "MATCH (a:Audited) WHERE a.ref IN [1, 5] RETURN a.tag AS t ORDER BY t",
+        "UNWIND [1.0, 6] AS r MATCH (a:Audited {ref: r}) RETURN a.tag AS t ORDER BY t",
+        "MATCH (a:Audited {ref: 1}) AT 'HEAD' RETURN a.tag AS t ORDER BY t",
+    ] {
+        assert_eq!(tags(query), all, "{query}");
+    }
+    // A write reaches both, and a `MERGE` finds what a `MATCH` does.
+    run(&repo, "MATCH (a:Audited {ref: 1}) SET a.n = 5").expect("set");
+    run(&repo, "MERGE (a:Audited {ref: 1}) SET a.f = 2").expect("merge");
+    let both = tags("MATCH (a:Audited) WHERE a.n = 5 AND a.f = 2 RETURN a.tag AS t ORDER BY t");
+    assert_eq!(both, all);
+}

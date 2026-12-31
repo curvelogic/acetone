@@ -10,7 +10,7 @@ const ENTRY_BYTES: u64 = 96;
 
 /// The nodes with each combination of values, by the encoding that
 /// [`GraphSnapshot`](crate::exec::GraphSnapshot) looks values up by.
-type ByValue = BTreeMap<Vec<u8>, BTreeSet<EntityId>>;
+pub(crate) type ByValue = BTreeMap<Vec<u8>, BTreeSet<EntityId>>;
 
 /// The changed nodes, in their present state, by the values of the properties
 /// that have been looked up. A property list is filed the first time it is
@@ -102,7 +102,7 @@ impl ChangedNodes {
 }
 
 /// Add `node` to `by_value`, and give the bytes that takes.
-fn file(node: &NodeValue, properties: &[String], by_value: &mut ByValue) -> u64 {
+pub(crate) fn file(node: &NodeValue, properties: &[String], by_value: &mut ByValue) -> u64 {
     let Some(value) = values_of(node, properties) else {
         return 0;
     };

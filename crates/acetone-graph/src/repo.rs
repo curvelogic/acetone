@@ -5396,59 +5396,77 @@ impl<'s> Snapshot<'s> {
                 .iter()
                 .all(|label| label == key.label() || record.secondary_labels().contains(label))
         };
-        let first = labels.first();
-        let own = match first {
+        let own = match labels.first() {
             Some(first) => label_range(first),
             None => (Bound::Unbounded, Bound::Unbounded),
         };
-        let secondary = match (first, &self.manifest.secondary_labels) {
-            (Some(first), LabelMap::Stored(root)) => Some((first, *root)),
-            _ => None,
-        };
-        let pass_over = self.manifest.secondary_labels == LabelMap::Unrecorded;
-        let before = match &own.0 {
-            Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from.clone()))),
-            _ => None,
-        };
-        let after = match &own.1 {
-            Bound::Excluded(to) => Some((Bound::Included(to.clone()), Bound::Unbounded)),
-            _ => None,
-        };
-        let own = self.decoded_nodes(own)?.filter(move |item| match item {
+        let own = self.decoded_nodes(own)?;
+        // Opened only when the first part has been read.
+        let others = labels.first().into_iter().flat_map(move |first| {
+            let (nodes, failed) = match self.nodes_of_secondary_label(first) {
+                Ok(nodes) => (Some(nodes), None),
+                Err(e) => (None, Some(Err(e))),
+            };
+            failed.into_iter().chain(nodes.into_iter().flatten())
+        });
+        Ok(own.chain(others).filter(move |item| match item {
             Ok((key, record)) => bears_all(key, record),
             Err(_) => true,
-        });
-        let borne = secondary.into_iter().flat_map(move |(label, root)| {
-            let (entries, failed) = match self.raw_nodes_by_secondary(label, root) {
+        }))
+    }
+
+    /// Stream the raw node-map entries, as [`Self::scan_nodes`] does, but for
+    /// those whose primary label is `label`, which are not read.
+    pub fn scan_nodes_outside(
+        &self,
+        label: &str,
+    ) -> impl Iterator<Item = Result<(acetone_prolly::Bytes, acetone_prolly::Bytes), GraphError>> + '_
+    {
+        let (from, to) = label_range(label);
+        let before = match from {
+            Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from))),
+            _ => None,
+        };
+        let after = match to {
+            Bound::Excluded(to) => Some((Bound::Included(to), Bound::Unbounded)),
+            _ => None,
+        };
+        // The second part is opened only when the first has been read.
+        before.into_iter().chain(after).flat_map(move |range| {
+            let (entries, failed) = match self.raw_nodes(range) {
                 Ok(entries) => (Some(entries), None),
                 Err(e) => (None, Some(Err(e))),
             };
             failed.into_iter().chain(entries.into_iter().flatten())
-        });
-        let passed_over = before
-            .into_iter()
-            .chain(after)
-            .filter(move |_| pass_over)
-            // Opened only when the part before it has been read.
-            .flat_map(move |range| {
-                let (entries, failed) = match self.raw_nodes(range) {
-                    Ok(entries) => (Some(entries), None),
-                    Err(e) => (None, Some(Err(e))),
-                };
-                failed.into_iter().chain(entries.into_iter().flatten())
-            });
-        let others = borne.chain(passed_over).filter_map(move |item| {
+        })
+    }
+
+    /// The nodes that bear `label` only as a secondary one, in key order, each
+    /// read as it is asked for: with [`Self::nodes_of_label`], all that bear
+    /// it. What is read is as [`Self::nodes_bearing`] says.
+    pub fn nodes_of_secondary_label<'a>(
+        &'a self,
+        label: &'a str,
+    ) -> Result<impl Iterator<Item = Result<(NodeKey, NodeRecord), GraphError>> + 'a, GraphError>
+    {
+        let listed = match &self.manifest.secondary_labels {
+            LabelMap::Stored(root) => Some(self.raw_nodes_by_secondary(label, *root)?),
+            LabelMap::Empty | LabelMap::Unrecorded => None,
+        };
+        let pass_over = self.manifest.secondary_labels == LabelMap::Unrecorded;
+        let passed_over = pass_over.then(|| self.scan_nodes_outside(label));
+        let passed_over = passed_over.into_iter().flatten();
+        let nodes = listed.into_iter().flatten().chain(passed_over);
+        Ok(nodes.filter_map(move |item| {
             let read = |(key, value): (acetone_prolly::Bytes, acetone_prolly::Bytes)| {
-                let secondary = NodeRecord::decode_secondary_labels(&value)?;
-                if !first.is_some_and(|first| secondary.contains(first)) {
+                let labels = NodeRecord::decode_secondary_labels(&value)?;
+                if !labels.iter().any(|borne| borne == label) {
                     return Ok(None);
                 }
-                let node = (NodeKey::decode(&key)?, NodeRecord::decode(&value)?);
-                Ok(bears_all(&node.0, &node.1).then_some(node))
+                Ok(Some((NodeKey::decode(&key)?, NodeRecord::decode(&value)?)))
             };
             item.and_then(read).transpose()
-        });
-        Ok(own.chain(others))
+        }))
     }
 
     /// The node-map entries, as stored, that `root`, the map of secondary
