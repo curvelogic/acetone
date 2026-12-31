@@ -14,6 +14,10 @@
 //! CBOR fixtures for primitives are cross-checked against RFC 8949
 //! Appendix A; temporal and key fixtures were computed independently of
 //! the implementation.
+//!
+//! Each vector is pinned here and nowhere else. The tree nodes are pinned in
+//! `acetone-prolly`'s golden suite, and the `conflicts` map, and what a
+//! transaction stores for an integer under a float key, in `acetone-graph`'s.
 
 use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey, node_label_prefix};
 use acetone_model::manifest::{Manifest, MapRoot};
@@ -69,23 +73,47 @@ fn golden_values_scalars() {
     assert_value_golden(Value::Bool(true), "f5");
 
     assert_value_golden(Value::Int(0), "00");
+    assert_value_golden(Value::Int(1), "01");
+    assert_value_golden(Value::Int(10), "0a");
+    assert_value_golden(Value::Int(23), "17");
+    assert_value_golden(Value::Int(24), "1818");
+    assert_value_golden(Value::Int(25), "1819");
     assert_value_golden(Value::Int(42), "182a");
-    assert_value_golden(Value::Int(-42), "3829");
+    assert_value_golden(Value::Int(100), "1864");
+    assert_value_golden(Value::Int(1000), "1903e8");
     assert_value_golden(Value::Int(1_000_000), "1a000f4240");
+    assert_value_golden(Value::Int(1_000_000_000_000), "1b000000e8d4a51000");
+    assert_value_golden(Value::Int(-1), "20");
+    assert_value_golden(Value::Int(-10), "29");
+    assert_value_golden(Value::Int(-42), "3829");
+    assert_value_golden(Value::Int(-100), "3863");
+    assert_value_golden(Value::Int(-1000), "3903e7");
     assert_value_golden(Value::Int(i64::MAX), "1b7fffffffffffffff");
     assert_value_golden(Value::Int(i64::MIN), "3b7fffffffffffffff");
 
     assert_value_golden(Value::Float(0.0), "f90000");
     assert_value_golden(Value::Float(-0.0), "f98000");
+    assert_value_golden(Value::Float(5.960_464_477_539_063e-8), "f90001");
+    assert_value_golden(Value::Float(0.000_061_035_156_25), "f90400");
     assert_value_golden(Value::Float(0.5), "f93800");
+    assert_value_golden(Value::Float(1.0), "f93c00");
+    assert_value_golden(Value::Float(1.1), "fb3ff199999999999a");
+    assert_value_golden(Value::Float(1.5), "f93e00");
+    assert_value_golden(Value::Float(-4.0), "f9c400");
+    assert_value_golden(Value::Float(-4.1), "fbc010666666666666");
+    assert_value_golden(Value::Float(65504.0), "f97bff");
     assert_value_golden(Value::Float(100_000.0), "fa47c35000");
+    assert_value_golden(Value::Float(3.402_823_466_385_288_6e38), "fa7f7fffff");
+    assert_value_golden(Value::Float(1.0e300), "fb7e37e43c8800759c");
     assert_value_golden(Value::Float(std::f64::consts::PI), "fb400921fb54442d18");
     assert_value_golden(Value::Float(f64::INFINITY), "f97c00");
     assert_value_golden(Value::Float(f64::NEG_INFINITY), "f9fc00");
     assert_value_golden(Value::Float(f64::NAN), "f97e00");
 
     assert_value_golden(Value::String(String::new()), "60");
+    assert_value_golden(Value::String("a".into()), "6161");
     assert_value_golden(Value::String("IETF".into()), "6449455446");
+    assert_value_golden(Value::String("\u{fc}".into()), "62c3bc");
     assert_value_golden(Value::String("\u{6c34}".into()), "63e6b0b4");
 
     assert_value_golden(Value::Bytes(vec![]), "40");
@@ -162,26 +190,37 @@ fn golden_keys_scalars() {
     assert_key_golden(&[Value::Bool(true)], "03");
 
     assert_key_golden(&[Value::Int(0)], "048000000000000000");
+    assert_key_golden(&[Value::Int(1)], "048000000000000001");
     assert_key_golden(&[Value::Int(42)], "04800000000000002a");
     assert_key_golden(&[Value::Int(-1)], "047fffffffffffffff");
     assert_key_golden(&[Value::Int(i64::MIN)], "040000000000000000");
     assert_key_golden(&[Value::Int(i64::MAX)], "04ffffffffffffffff");
 
     assert_key_golden(&[Value::Float(0.0)], "058000000000000000");
+    // A key has one zero.
+    assert_key_golden(&[Value::Float(-0.0)], "058000000000000000");
+    assert_key_golden(&[Value::Float(1.0)], "05bff0000000000000");
+    assert_key_golden(&[Value::Float(-1.0)], "05400fffffffffffff");
     assert_key_golden(&[Value::Float(std::f64::consts::PI)], "05c00921fb54442d18");
     assert_key_golden(&[Value::Float(-std::f64::consts::PI)], "053ff6de04abbbd2e7");
     assert_key_golden(&[Value::Float(f64::NEG_INFINITY)], "05000fffffffffffff");
     assert_key_golden(&[Value::Float(f64::INFINITY)], "05fff0000000000000");
 
     assert_key_golden(&[Value::String(String::new())], "060000000000000000f7");
+    assert_key_golden(&[Value::String("a".into())], "066100000000000000f8");
     assert_key_golden(&[Value::String("Host".into())], "06486f737400000000fb");
     assert_key_golden(&[Value::String("\u{6c34}".into())], "06e6b0b40000000000fa");
     assert_key_golden(
         &[Value::String("abcdefgh".into())],
         "066162636465666768ff0000000000000000f7",
     );
+    assert_key_golden(
+        &[Value::String("abcdefghi".into())],
+        "066162636465666768ff6900000000000000f8",
+    );
 
     assert_key_golden(&[Value::Bytes(vec![])], "070000000000000000f7");
+    assert_key_golden(&[Value::Bytes(vec![0, 0])], "070000000000000000f9");
     assert_key_golden(
         &[Value::Bytes((0..12).collect())],
         "070001020304050607ff08090a0b00000000fb",
@@ -190,8 +229,10 @@ fn golden_keys_scalars() {
 
 #[test]
 fn golden_keys_temporal() {
+    assert_key_golden(&[Value::Date(Date { days: 0 })], "088000000000000000");
     assert_key_golden(&[Value::Date(Date { days: 18993 })], "088000000000004a31");
     assert_key_golden(&[Value::Date(Date { days: -1 })], "087fffffffffffffff");
+    assert_key_golden(&[Value::Time(Time { nanos: 0 })], "090000000000000000");
     assert_key_golden(
         &[Value::Time(Time {
             nanos: 43_200_000_000_000,
@@ -200,10 +241,25 @@ fn golden_keys_temporal() {
     );
     assert_key_golden(
         &[Value::DateTime(DateTime {
+            epoch_nanos: 0,
+            offset_minutes: 0,
+        })],
+        "0a80000000000000008000",
+    );
+    assert_key_golden(
+        &[Value::DateTime(DateTime {
             epoch_nanos: 1_700_000_000_000_000_000,
             offset_minutes: 60,
         })],
         "0a97979cfe362a0000803c",
+    );
+    assert_key_golden(
+        &[Value::Duration(Duration {
+            months: 1,
+            days: 2,
+            nanos: 3,
+        })],
+        "0b800000000000000180000000000000028000000000000003",
     );
     assert_key_golden(
         &[Value::Duration(Duration {
@@ -281,6 +337,62 @@ fn golden_edge_keys() {
     );
 }
 
+/// A key of several values, and a surrogate key, whose one value is a ULID.
+#[test]
+fn golden_composite_and_surrogate_node_keys() {
+    let composite = NodeKey::new(
+        "Interface",
+        vec![Value::String("web1".into()), Value::Int(42)],
+    )
+    .expect("valid");
+    // The values follow the label inside the one list, in key order.
+    let ulid = Value::String("01ARZ3NDEKTSV4RRFFQ69G5FAV".into());
+    let surrogate = NodeKey::new("Note", vec![ulid]).expect("valid");
+    for (key, expected) in [
+        (
+            composite,
+            "0c 06496e746572666163ff6500000000000000f8 067765623100000000fb \
+             04800000000000002a 00",
+        ),
+        (
+            surrogate,
+            "0c 064e6f746500000000fb \
+             06303141525a334e44ff454b545356345252ff4646513639473546ff4156000000000000f9 00",
+        ),
+    ] {
+        let bytes = key.encode().expect("encode");
+        assert_eq!(hex(&bytes), expected.replace(' ', ""));
+        assert_eq!(NodeKey::decode(&bytes).expect("decode"), key);
+    }
+}
+
+/// A parallel edge: the discriminator's value is last in both maps.
+#[test]
+fn golden_discriminated_edge_keys() {
+    let disc = Value::String("primary".into());
+    let edge = EdgeKey::new(host_web1(), "DEPENDS_ON", service_db(), disc).expect("valid");
+    let fwd = edge.encode_fwd().expect("encode");
+    assert_eq!(
+        hex(&fwd),
+        "0c06486f737400000000fb067765623100000000fb00 \
+         06444550454e44535fff4f4e000000000000f9 \
+         0c065365727669636500fe066462000000000000f900 \
+         067072696d61727900fe"
+            .replace(' ', "")
+    );
+    assert_eq!(EdgeKey::decode_fwd(&fwd).expect("decode"), edge);
+    let rev = edge.encode_rev().expect("encode");
+    assert_eq!(
+        hex(&rev),
+        "0c065365727669636500fe066462000000000000f900 \
+         06444550454e44535fff4f4e000000000000f9 \
+         0c06486f737400000000fb067765623100000000fb00 \
+         067072696d61727900fe"
+            .replace(' ', "")
+    );
+    assert_eq!(EdgeKey::decode_rev(&rev).expect("decode"), edge);
+}
+
 #[test]
 fn golden_index_entry() {
     let entry = IndexEntry::new(
@@ -298,6 +410,28 @@ fn golden_index_entry() {
          0c06486f737400000000fb067765623100000000fb00"
             .replace(char::is_whitespace, "")
     );
+}
+
+#[test]
+fn golden_composite_index_entry() {
+    let entry = IndexEntry::new(
+        "Host",
+        vec!["os".into(), "cores".into()],
+        vec![Value::String("linux".into()), Value::Int(8)],
+        host_web1(),
+    )
+    .expect("valid");
+    // The names, then the values, each in the order the index declares.
+    let bytes = entry.encode().expect("encode");
+    assert_eq!(
+        hex(&bytes),
+        "06486f737400000000fb \
+         0c 066f73000000000000f9 06636f726573000000fc 00 \
+         0c 066c696e7578000000fc 048000000000000008 00 \
+         0c06486f737400000000fb067765623100000000fb00"
+            .replace(' ', "")
+    );
+    assert_eq!(IndexEntry::decode(&bytes).expect("decode"), entry);
 }
 
 #[test]
@@ -398,6 +532,62 @@ fn golden_schema_entries() {
 
     // All decode back exactly.
     for entry in [label, keyless, rtype, index] {
+        assert_eq!(
+            SchemaEntry::decode(&entry.map_key(), &entry.encode_value()).expect("decode"),
+            entry
+        );
+    }
+}
+
+/// The schema entries of a surrogate label, a composite key and a composite
+/// index.
+#[test]
+fn golden_surrogate_and_composite_schema_entries() {
+    let surrogate = SchemaEntry::Label {
+        name: "Note".into(),
+        def: LabelDef::surrogate(BTreeMap::new(), [], []).expect("valid"),
+    };
+    let composite_key = SchemaEntry::Label {
+        name: "Interface".into(),
+        def: LabelDef::new(
+            vec!["host".into(), "unit".into()],
+            [("unit".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("valid"),
+    };
+    let composite_index = SchemaEntry::Index {
+        name: "host_os_cores".into(),
+        def: IndexDef::new("Host", vec!["os".into(), "cores".into()]).expect("valid"),
+    };
+    for (entry, key, value) in [
+        (
+            // {"key": ["_id"], "types": {"_id": "string"}, "exists": [],
+            //  "unique": [], "surrogate": true}
+            surrogate,
+            "066c6162656c000000fc 064e6f746500000000fb",
+            "a5 636b6579 81635f6964 657479706573 a1635f696466737472696e67 \
+             66657869737473 80 \
+             66756e69717565 80 69737572726f67617465 f5",
+        ),
+        (
+            // {"key": ["host", "unit"], "types": {"unit": "int"},
+            //  "exists": [], "unique": [], "surrogate": false}
+            composite_key,
+            "066c6162656c000000fc 06496e746572666163ff6500000000000000f8",
+            "a5 636b6579 8264686f737464756e6974 657479706573 a164756e697463696e74 \
+             66657869737473 80 66756e69717565 80 69737572726f67617465 f4",
+        ),
+        (
+            // {"label": "Host", "properties": ["os", "cores"]}
+            composite_index,
+            "06696e646578000000fc 06686f73745f6f735fff636f726573000000fc",
+            "a2 656c6162656c 64486f7374 6a70726f70657274696573 82626f7365636f726573",
+        ),
+    ] {
+        assert_eq!(hex(&entry.map_key()), key.replace(' ', ""));
+        assert_eq!(hex(&entry.encode_value()), value.replace(' ', ""));
         assert_eq!(
             SchemaEntry::decode(&entry.map_key(), &entry.encode_value()).expect("decode"),
             entry

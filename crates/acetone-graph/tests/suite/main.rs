@@ -25,6 +25,7 @@ mod floats;
 mod format_versions;
 mod fsck;
 mod gc;
+mod golden;
 mod import;
 mod import_curation_merge;
 mod index;
