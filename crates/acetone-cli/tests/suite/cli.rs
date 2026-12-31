@@ -4,38 +4,16 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full_args = vec!["--repo", repo.to_str().unwrap()];
-    full_args.extend_from_slice(args);
-    Command::new(bin)
-        .args(&full_args)
-        .output()
-        .expect("failed to run acetone binary")
-}
+use serde_json::Value as Json;
 
-fn init(repo: &Path) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    Command::new(bin)
-        .args(["init", repo.to_str().unwrap()])
-        .output()
-        .expect("init")
-}
+use crate::common::{BIN, acetone, command, conflicted_merge, init, shell, stderr, stdout};
 
 /// Declare `label` with key `id`: `put-node` refuses an undeclared label.
 fn declare(repo: &Path, label: &str) {
     let out = acetone(repo, &["declare-label", label, "--key", "id"]);
     assert!(out.status.success(), "declare-label: {}", stderr(&out));
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).expect("stdout is not UTF-8")
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).expect("stderr is not UTF-8")
 }
 
 #[test]
@@ -44,9 +22,8 @@ fn scripted_session_exercises_every_command() {
     let repo = dir.path().join("repo");
 
     // init (its own positional PATH argument overrides --repo).
-    let out = init(&repo);
-    assert!(out.status.success(), "init failed: {}", stderr(&out));
-    assert!(stdout(&out).contains("Initialized empty acetone repository"));
+    let text = init(&repo);
+    assert!(text.contains("Initialized empty acetone repository"));
 
     // status: fresh, unborn branch, clean, empty.
     let out = acetone(&repo, &["status"]);
@@ -240,8 +217,7 @@ fn friendly_errors_not_debug_dumps() {
 fn malformed_prop_is_rejected_with_a_clear_message() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let out = init(&repo);
-    assert!(out.status.success(), "init failed: {}", stderr(&out));
+    init(&repo);
 
     let out = acetone(&repo, &["put-node", "Person", "1", "--prop", "noequals"]);
     assert!(!out.status.success());
@@ -252,8 +228,7 @@ fn malformed_prop_is_rejected_with_a_clear_message() {
 fn control_characters_in_labels_are_escaped_not_raw() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let out = init(&repo);
-    assert!(out.status.success(), "init failed: {}", stderr(&out));
+    init(&repo);
 
     // A label containing an ANSI escape and a bell must never reach the
     // terminal unescaped (repo data is attacker-writable).
@@ -277,8 +252,7 @@ fn control_characters_in_labels_are_escaped_not_raw() {
 fn fsck_reports_clean_and_detects_damage() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let out = init(&repo);
-    assert!(out.status.success(), "init failed: {}", stderr(&out));
+    init(&repo);
 
     // Healthy repo, with some committed content: clean, exit 0.
     declare(&repo, "Host");
@@ -330,7 +304,7 @@ fn fsck_reports_clean_and_detects_damage() {
 fn fsck_counts_the_faults_it_does_not_list() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("g");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "P", "--key", "id"])
             .status
@@ -417,8 +391,7 @@ fn loose_objects(objects: &Path) -> Vec<std::path::PathBuf> {
 fn log_sanitises_hostile_commit_messages() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let out = init(&repo);
-    assert!(out.status.success(), "init failed: {}", stderr(&out));
+    init(&repo);
     declare(&repo, "Host");
     let out = acetone(&repo, &["put-node", "Host", "'web1'"]);
     assert!(out.status.success());
@@ -531,12 +504,9 @@ fn get_node_escapes_hostile_secondary_labels() {
 /// piped stdout and drop the read end before the child writes.
 #[test]
 fn closed_stdout_pipe_is_a_clean_exit_not_a_panic() {
-    use std::process::Stdio;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    let out = init(&repo);
-    assert!(out.status.success(), "{}", stderr(&out));
+    init(&repo);
 
     // A commit so `log` has something to print.
     declare(&repo, "Host");
@@ -548,9 +518,7 @@ fn closed_stdout_pipe_is_a_clean_exit_not_a_panic() {
     let out = acetone(&repo, &["commit", "-m", "seed commit for pipe test"]);
     assert!(out.status.success(), "{}", stderr(&out));
 
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = std::process::Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "log"])
+    let mut child = command(&repo, &["log"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -587,7 +555,7 @@ fn closed_stdout_pipe_is_a_clean_exit_not_a_panic() {
 fn query_command_table_is_never_row_capped() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let out = acetone(
         &repo,
@@ -623,7 +591,7 @@ fn allow_empty_opts_in_to_marker_commits() {
     // including the empty root commit on a brand-new repository.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     // Refused without the flag, on the empty root…
     let out = acetone(&repo, &["commit", "-m", "empty root"]);
@@ -653,7 +621,7 @@ fn allow_empty_opts_in_to_marker_commits() {
 fn undeclared_label_match_in_a_schema_free_repo_advises_on_stderr() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let out = acetone(&repo, &["query", "MATCH (n:Nope) RETURN n"]);
     // Result semantics unchanged: 0 rows, exit 0.
@@ -725,7 +693,7 @@ fn undeclared_label_match_in_a_schema_free_repo_advises_on_stderr() {
 fn query_command_runs_cypher_over_the_graph() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     declare(&repo, "Host");
     declare(&repo, "Software");
@@ -791,7 +759,7 @@ fn query_command_runs_cypher_over_the_graph() {
 fn query_at_ref_is_whole_query_time_travel() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     declare(&repo, "Host");
     assert!(
@@ -854,7 +822,7 @@ fn query_at_ref_is_whole_query_time_travel() {
 fn query_errors_render_with_line_and_column() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let out = acetone(&repo, &["query", "MATCH (n) RETURN"]);
     assert!(!out.status.success());
@@ -870,7 +838,7 @@ fn query_errors_render_with_line_and_column() {
 fn query_output_sanitises_hostile_strings() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let evil_label = "Host\u{1b}[31mHACK";
     declare(&repo, evil_label);
@@ -940,12 +908,9 @@ fn query_output_sanitises_hostile_strings() {
 /// subject must not reach the terminal raw through the REPL).
 #[test]
 fn shell_log_sanitises_hostile_commit_subjects() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare(&repo, "Host");
     assert!(
         acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
@@ -955,21 +920,7 @@ fn shell_log_sanitises_hostile_commit_subjects() {
     let out = acetone(&repo, &["commit", "-m", "seed\u{1b}[31mHACK\u{7}"]);
     assert!(out.status.success(), "{}", stderr(&out));
 
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b":log\n:quit\n")
-        .expect("write");
-    let out = child.wait_with_output().expect("wait");
+    let out = shell(&repo, ":log\n:quit\n");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
         !text.contains('\u{1b}'),
@@ -985,12 +936,9 @@ fn shell_log_sanitises_hostile_commit_subjects() {
 /// The shell REPL runs queries and meta-commands from stdin.
 #[test]
 fn shell_runs_queries_and_meta_commands() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     declare(&repo, "Host");
     assert!(
         acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
@@ -1003,21 +951,10 @@ fn shell_runs_queries_and_meta_commands() {
             .success()
     );
 
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b":format csv\nMATCH (h:Host) RETURN count(*) AS n;\n:quit\n")
-        .expect("write to shell");
-    let out = child.wait_with_output().expect("wait");
+    let out = shell(
+        &repo,
+        ":format csv\nMATCH (h:Host) RETURN count(*) AS n;\n:quit\n",
+    );
     assert!(
         out.status.success(),
         "{}",
@@ -1038,7 +975,7 @@ fn shell_runs_queries_and_meta_commands() {
 fn query_clause_group_at_reads_a_past_version() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     declare(&repo, "Host");
     assert!(
@@ -1112,7 +1049,7 @@ fn query_clause_group_at_reads_a_past_version() {
 fn query_at_resolves_short_tag_names_and_peels_annotated_tags() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     declare(&repo, "Host");
     assert!(
@@ -1205,7 +1142,7 @@ fn cypher_write_path_persists_and_stays_consistent() {
     // consistency — the mex.2 acceptance).
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     for args in [
         &["declare-label", "Host", "--key", "name"][..],
@@ -1299,7 +1236,7 @@ fn cypher_write_path_persists_and_stays_consistent() {
 fn cypher_write_handles_composite_keys_and_value_types() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     // A composite (two-column) key and varied property types.
     let out = acetone(
         &repo,
@@ -1338,7 +1275,7 @@ fn cypher_writes_enforce_schema_constraints() {
     // Invariant #3) are enforced on the write path.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let out = acetone(
         &repo,
         &[
@@ -1465,7 +1402,7 @@ fn diff_command_shows_classified_changes() {
     // acetone-14c.1: the graph-level diff between two versions.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     for args in [
         &["declare-label", "Host", "--key", "name"][..],
         &["declare-rel-type", "RUNS"][..],
@@ -1528,7 +1465,7 @@ fn rekey_command_changes_a_nodes_identity() {
     // change a key, rekey is the sanctioned path.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     for args in [
         &["declare-label", "Host", "--key", "name"][..],
         &["declare-label", "Software", "--key", "name"][..],
@@ -1584,7 +1521,7 @@ fn a_write_that_cannot_persist_leaves_the_workspace_untouched() {
     // fails, and the workspace is not partially advanced (atomicity).
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     // Schemaless repo: CREATE cannot derive identity.
     let out = acetone(&repo, &["query", "CREATE (a:Host {name: 'x'})"]);
     assert!(!out.status.success());
@@ -1617,7 +1554,7 @@ fn call_history_procedures_run_through_the_query_path() {
     // seam, reading the same Repository history the CLI commands do.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -1661,7 +1598,7 @@ fn call_diff_yields_a_queryable_virtual_graph() {
     // virtual values labelled _Added/_Removed/_Modified, queryable in Cypher.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -1701,7 +1638,7 @@ fn call_blame_attributes_node_changes_to_commits() {
     // changed a node, newest first, skipping unrelated commits.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -1748,7 +1685,7 @@ fn call_blame_errors_on_composite_key_arity_mismatch() {
     // error, not silently return an empty result.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(
             &repo,
@@ -1781,38 +1718,19 @@ fn merge_conflict_resolve_and_complete() {
     // picks a side; commit completes it as a two-parent merge.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
-    );
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='ours'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-    assert!(acetone(&repo, &["checkout", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
+    init(&repo);
 
     // The merge conflicts and exits non-zero, entering merge-in-progress.
-    let out = acetone(&repo, &["merge", "other", "-m", "merge"]);
-    assert!(!out.status.success());
-    assert!(stdout(&out).contains("1 conflict"), "{}", stdout(&out));
+    let text = conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["put-node", "N", "1", "--prop", "name='base'"],
+        ],
+        &[&["put-node", "N", "1", "--prop", "name='ours'"]],
+        &[&["put-node", "N", "1", "--prop", "name='theirs'"]],
+    );
+    assert!(text.contains("1 conflict"), "{text}");
 
     // Status reports the in-progress merge; commit refuses.
     assert!(stdout(&acetone(&repo, &["status"])).contains("merge: in progress"));
@@ -1850,34 +1768,16 @@ fn call_conflicts_exposes_the_merge_conflicts() {
     // and the _Conflict virtual subgraph during a merge in progress.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+    init(&repo);
+    conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["put-node", "N", "1", "--prop", "name='base'"],
+        ],
+        &[&["put-node", "N", "1", "--prop", "name='ours'"]],
+        &[&["put-node", "N", "1", "--prop", "name='theirs'"]],
     );
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='ours'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-    assert!(acetone(&repo, &["checkout", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-    let _ = acetone(&repo, &["merge", "other", "-m", "merge"]); // conflicts
 
     // The conflict is reported with its label and key.
     let rows = acetone(
@@ -1925,36 +1825,18 @@ fn call_conflicts_surfaces_base_ours_theirs_side_by_side() {
     // call, so the three-way is visible without three hand-written AT queries.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
-    );
+    init(&repo);
     // Distinct sentinels (not equal to the column names) so the positional
     // assertion is unambiguous and catches an ours/theirs transposition.
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='basev'"])
-            .status
-            .success()
+    conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["put-node", "N", "1", "--prop", "name='basev'"],
+        ],
+        &[&["put-node", "N", "1", "--prop", "name='oursv'"]],
+        &[&["put-node", "N", "1", "--prop", "name='theirsv'"]],
     );
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='oursv'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-    assert!(acetone(&repo, &["checkout", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirsv'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-    let _ = acetone(&repo, &["merge", "other", "-m", "merge"]); // conflicts
 
     let rows = acetone(
         &repo,
@@ -1981,7 +1863,7 @@ fn branches_that_merged_each_other_are_asked_again_about_what_they_disagree_on()
     // changed anything, and that value is the base.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let run = |args: &[&str]| {
         let output = acetone(&repo, args);
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -2043,40 +1925,16 @@ fn conflicts_node_falls_back_to_theirs_when_ours_deleted() {
     // deleted the node (delete-vs-modify), it falls back to theirs'.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+    init(&repo);
+    conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["put-node", "N", "1", "--prop", "name='base'"],
+        ],
+        &[&["query", "MATCH (n:N {id: 1}) DELETE n"]],
+        &[&["put-node", "N", "1", "--prop", "name='theirs'"]],
     );
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "other"]).status.success());
-    // theirs modifies the node.
-    assert!(acetone(&repo, &["checkout", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    // ours deletes the node.
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-    assert!(
-        acetone(&repo, &["query", "MATCH (n:N {id: 1}) DELETE n"])
-            .status
-            .success()
-    );
-    assert!(
-        acetone(&repo, &["commit", "-m", "ours deletes"])
-            .status
-            .success()
-    );
-    let _ = acetone(&repo, &["merge", "other", "-m", "merge"]); // conflicts
 
     // ours has no node, so the _Conflict node carries theirs' value.
     let out = acetone(
@@ -2104,53 +1962,28 @@ fn resolution_left_violations_surface_through_resolve_conflicts_and_commit() {
     // column, ADR-0058), and the commit refusal names the edge.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["declare-rel-type", "R"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "v='base'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["put-node", "N", "2"]).status.success());
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "other"]).status.success());
-    // ours: add the edge 1->2 and set v (one side of the cell conflict).
-    assert!(
-        acetone(&repo, &["put-edge", "N", "1", "R", "N", "2"])
-            .status
-            .success()
-    );
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "v='ours'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-    // theirs: DETACH DELETE node 2 and set v (the other side).
-    assert!(acetone(&repo, &["checkout", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["query", "MATCH (n:N {id: 2}) DETACH DELETE n"])
-            .status
-            .success()
-    );
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "v='theirs'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-
+    init(&repo);
     // Merge: the cell conflict alone is reported (ADR-0016 — cell conflicts
     // short-circuit before the merged graph exists to validate).
-    let merge = acetone(&repo, &["merge", "other", "-m", "merge other"]);
-    assert!(!merge.status.success());
-    let text = stdout(&merge);
+    let text = conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["declare-rel-type", "R"],
+            &["put-node", "N", "1", "--prop", "v='base'"],
+            &["put-node", "N", "2"],
+        ],
+        // Add the edge 1->2 and set v (one side of the cell conflict).
+        &[
+            &["put-edge", "N", "1", "R", "N", "2"],
+            &["put-node", "N", "1", "--prop", "v='ours'"],
+        ],
+        // DETACH DELETE node 2 and set v (the other side).
+        &[
+            &["query", "MATCH (n:N {id: 2}) DETACH DELETE n"],
+            &["put-node", "N", "1", "--prop", "v='theirs'"],
+        ],
+    );
     assert!(text.contains("conflict"), "{text}");
     assert!(
         !text.contains("dangling"),
@@ -2217,34 +2050,16 @@ fn merge_conflict_resolved_by_ordinary_write() {
     // value (not just picking a side), then commit completes the merge.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+    init(&repo);
+    conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["put-node", "N", "1", "--prop", "name='base'"],
+        ],
+        &[&["put-node", "N", "1", "--prop", "name='ours'"]],
+        &[&["put-node", "N", "1", "--prop", "name='theirs'"]],
     );
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='base'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='ours'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-    assert!(acetone(&repo, &["checkout", "other"]).status.success());
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "name='theirs'"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-    let _ = acetone(&repo, &["merge", "other", "-m", "merge"]);
 
     // Resolve by writing a hand-merged value.
     assert!(
@@ -2268,31 +2083,24 @@ fn merge_conflict_resolved_by_ordinary_write() {
 
 /// Mid-merge, with `a` and `b` conflicted on a node and on a relationship.
 fn repo_with_two_property_conflicts(repo: &Path) {
-    assert!(init(repo).status.success());
-    let run = |args: &[&str]| {
-        let out = acetone(repo, args);
-        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-    };
+    init(repo);
     let set = |side: &str| {
-        run(&[
-            "query",
-            &format!(
-                "MATCH (p:P {{id: 1}})-[r:R]->(:P) \
-                 SET p.a = '{side}-a', p.b = '{side}-b', r.a = '{side}-a', r.b = '{side}-b'"
-            ),
-        ]);
-        run(&["commit", "-m", side]);
+        format!(
+            "MATCH (p:P {{id: 1}})-[r:R]->(:P) \
+             SET p.a = '{side}-a', p.b = '{side}-b', r.a = '{side}-a', r.b = '{side}-b'"
+        )
     };
-    run(&["declare-label", "P", "--key", "id"]);
-    run(&["declare-rel-type", "R"]);
-    run(&["query", "CREATE (:P {id: 1})-[:R]->(:P {id: 2})"]);
-    set("base");
-    run(&["branch", "other"]);
-    set("ours");
-    run(&["checkout", "other"]);
-    set("theirs");
-    run(&["checkout", "main"]);
-    assert!(!acetone(repo, &["merge", "other"]).status.success());
+    conflicted_merge(
+        repo,
+        &[
+            &["declare-label", "P", "--key", "id"],
+            &["declare-rel-type", "R"],
+            &["query", "CREATE (:P {id: 1})-[:R]->(:P {id: 2})"],
+            &["query", &set("base")],
+        ],
+        &[&["query", &set("ours")]],
+        &[&["query", &set("theirs")]],
+    );
     assert!(stdout(&acetone(repo, &["status"])).contains("4 conflict(s)"));
 }
 
@@ -2374,59 +2182,28 @@ fn merge_renders_edge_and_schema_conflicts() {
     // entry, and assert both render as their own line.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["declare-rel-type", "R"]).status.success());
-    assert!(acetone(&repo, &["put-node", "N", "1"]).status.success());
-    assert!(acetone(&repo, &["put-node", "N", "2"]).status.success());
-    assert!(
-        acetone(&repo, &["put-edge", "N", "1", "R", "N", "2"])
-            .status
-            .success()
-    );
-    let out = acetone(
+    init(&repo);
+    let text = conflicted_merge(
         &repo,
-        &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 0"],
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["declare-rel-type", "R"],
+            &["put-node", "N", "1"],
+            &["put-node", "N", "2"],
+            &["put-edge", "N", "1", "R", "N", "2"],
+            &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 0"],
+        ],
+        // Edge w=1 and label X keyed on `a`.
+        &[
+            &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 1"],
+            &["declare-label", "X", "--key", "a"],
+        ],
+        // Edge w=2 and label X keyed on `b`.
+        &[
+            &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 2"],
+            &["declare-label", "X", "--key", "b"],
+        ],
     );
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "other"]).status.success());
-
-    // ours: edge w=1 and label X keyed on `a`.
-    let out = acetone(
-        &repo,
-        &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 1"],
-    );
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(
-        acetone(&repo, &["declare-label", "X", "--key", "a"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-
-    // theirs: edge w=2 and label X keyed on `b`.
-    assert!(acetone(&repo, &["checkout", "other"]).status.success());
-    let out = acetone(
-        &repo,
-        &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 2"],
-    );
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(
-        acetone(&repo, &["declare-label", "X", "--key", "b"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-
-    let out = acetone(&repo, &["merge", "other", "-m", "merge"]);
-    assert!(!out.status.success(), "the merge must conflict");
-    let text = stdout(&out);
     assert!(text.contains("2 conflict(s)"), "{text}");
     // The schema conflict renders as a schema line (hex key — schema keys
     // have no friendly decoding).
@@ -2446,12 +2223,9 @@ fn merge_renders_edge_and_schema_conflicts() {
 /// side and discard the mutation.
 #[test]
 fn shell_persists_write_queries() {
-    use std::io::Write;
-    use std::process::Stdio;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     // A keyed label so a Cypher SET can identify the node (Invariant #3).
     let out = acetone(&repo, &["declare-label", "Host", "--key", "name"]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -2462,21 +2236,10 @@ fn shell_persists_write_queries() {
     assert!(out.status.success(), "{}", stderr(&out));
 
     // Drive the shell over stdin: a SET write, then EOF (stdin closed).
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut child = std::process::Command::new(bin)
-        .args(["--repo", repo.to_str().unwrap(), "shell"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn acetone shell");
-    {
-        let mut stdin = child.stdin.take().expect("stdin piped");
-        stdin
-            .write_all(b"MATCH (h:Host {name: 'web1'}) SET h.os = 'ubuntu';\n")
-            .expect("write query");
-    } // stdin dropped -> EOF -> shell exits
-    let shell_out = child.wait_with_output().expect("wait");
+    let shell_out = shell(
+        &repo,
+        "MATCH (h:Host {name: 'web1'}) SET h.os = 'ubuntu';\n",
+    );
     assert!(
         shell_out.status.success(),
         "shell exit: {}",
@@ -2501,7 +2264,7 @@ fn shell_persists_write_queries() {
 fn create_of_a_duplicate_edge_is_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "Host", "--key", "name"])
             .status
@@ -2616,7 +2379,7 @@ fn create_of_a_duplicate_edge_is_rejected() {
 /// placeholder (the tagged binary must not claim to be 0.0.1).
 #[test]
 fn version_flag_reports_the_crate_version() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_acetone"))
+    let out = Command::new(BIN)
         .arg("--version")
         .output()
         .expect("run --version");
@@ -2636,8 +2399,7 @@ fn version_flag_reports_the_crate_version() {
 /// conflict resolution exists; the shell has no :diff).
 #[test]
 fn help_text_matches_shipped_behaviour() {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let merge = std::process::Command::new(bin)
+    let merge = Command::new(BIN)
         .args(["merge", "--help"])
         .output()
         .expect("merge --help");
@@ -2651,7 +2413,7 @@ fn help_text_matches_shipped_behaviour() {
         "merge --help should mention `acetone resolve`"
     );
 
-    let shell = std::process::Command::new(bin)
+    let shell = Command::new(BIN)
         .args(["shell", "--help"])
         .output()
         .expect("shell --help");
@@ -2669,7 +2431,7 @@ fn help_text_matches_shipped_behaviour() {
 fn migrate_with_no_flags_preserves_history() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path();
-    assert!(init(repo).status.success(), "init");
+    init(repo);
     declare(repo, "Host");
     assert!(
         acetone(
@@ -2710,7 +2472,7 @@ fn migrate_with_no_flags_preserves_history() {
 fn migrate_keeps_the_old_history_until_told_otherwise() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let ok = |at: &Path, args: &[&str]| {
         let out = acetone(at, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
@@ -2785,7 +2547,7 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
 fn migrate_says_what_it_finished() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let ok = |args: &[&str]| {
         let out = acetone(&repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
@@ -2853,7 +2615,7 @@ fn migrate_says_what_it_finished() {
 fn schema_command_shows_and_time_travels() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path();
-    assert!(init(repo).status.success(), "init");
+    init(repo);
 
     // Empty case: a fresh repo has no declared schema.
     let out = acetone(repo, &["schema"]);
@@ -2990,8 +2752,6 @@ fn schema_command_shows_and_time_travels() {
 // is explicitly unstable pre-1.0 (may change at any minor release,
 // acetone-lk1); these tests pin current behaviour, not a frozen contract.
 
-use serde_json::Value as Json;
-
 /// Parse a command's stdout as JSON, failing loudly if it is not valid.
 fn json_stdout(output: &Output) -> Json {
     let text = stdout(output);
@@ -3002,7 +2762,7 @@ fn json_stdout(output: &Output) -> Json {
 /// with a required and a unique constraint, an index, one relationship type,
 /// and a small committed graph exercising several value kinds.
 fn seed_json_repo(repo: &Path) {
-    assert!(init(repo).status.success());
+    init(repo);
     for args in [
         &[
             "declare-label",
@@ -3219,7 +2979,7 @@ fn log_and_branch_and_diff_json_shapes() {
 fn json_output_escapes_hostile_property_values() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     // ESC (C0), DEL (0x7f) and a C1 control (0x9b) in a property value.
     declare(&repo, "Host");
     assert!(
@@ -3259,7 +3019,7 @@ fn retrofit_declare_over_violating_data_is_refused() {
     // violations to fail unrelated writes later.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let out = acetone(&repo, &["declare-label", "Service", "--key", "name"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(
@@ -3345,7 +3105,7 @@ fn put_node_enforces_declared_constraints() {
     // refuses, with the same violation rendering.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let out = acetone(
         &repo,
         &[
@@ -3449,7 +3209,7 @@ fn commit_hex_from_log(repo: &Path) -> String {
 /// branch, one on main, and a clean merge. Returns
 /// `(base, side, main_second, merge)` commit hashes.
 fn merged_history(repo: &Path) -> (String, String, String, String) {
-    assert!(init(repo).status.success());
+    init(repo);
     assert!(
         acetone(repo, &["declare-label", "Host", "--key", "name"])
             .status
@@ -3617,7 +3377,7 @@ fn hostile_merge_trailer_cannot_forge_the_structural_merge_line() {
 fn branch_takes_a_start_point_and_supports_deletion() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "Host", "--key", "name"])
             .status
@@ -3741,7 +3501,7 @@ fn tag_creates_lists_and_deletes_through_the_graph_namespace() {
     // tag whose short name --at resolves, -d deletes.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "Host", "--key", "name"])
             .status
@@ -3886,41 +3646,27 @@ fn call_conflicts_surfaces_a_merged_rel_type_breach() {
     // label column, and blocks completion until addressed.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    for args in [
-        vec!["declare-label", "Host", "--key", "id"],
-        vec!["declare-rel-type", "LINKS"],
-        vec!["commit", "-m", "schema"],
-        vec!["branch", "typed"],
-        // ours (main): nodes and the string-weighted edge, legal here.
-        vec!["put-node", "Host", "1"],
-        vec!["put-node", "Host", "2"],
-    ] {
-        let args: Vec<&str> = args;
-        let out = acetone(&repo, &args);
-        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-    }
-    let out = acetone(
+    init(&repo);
+    // Both sides are legal on their own, and the merged state is not.
+    conflicted_merge(
         &repo,
         &[
-            "query",
-            "MATCH (a:Host {id: 1}), (b:Host {id: 2}) \
-             CREATE (a)-[:LINKS {weight: 'heavy'}]->(b)",
+            &["declare-label", "Host", "--key", "id"],
+            &["declare-rel-type", "LINKS"],
         ],
+        // Nodes and the string-weighted edge, legal here.
+        &[
+            &["put-node", "Host", "1"],
+            &["put-node", "Host", "2"],
+            &[
+                "query",
+                "MATCH (a:Host {id: 1}), (b:Host {id: 2}) \
+                 CREATE (a)-[:LINKS {weight: 'heavy'}]->(b)",
+            ],
+        ],
+        // Retype on the edge-free branch: the backfill passes.
+        &[&["declare-rel-type", "LINKS", "--type", "weight:int"]],
     );
-    assert!(out.status.success(), "edge: {}", stderr(&out));
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-    // theirs: retype on the edge-free branch — the backfill passes.
-    assert!(acetone(&repo, &["checkout", "typed"]).status.success());
-    let out = acetone(
-        &repo,
-        &["declare-rel-type", "LINKS", "--type", "weight:int"],
-    );
-    assert!(out.status.success(), "retype: {}", stderr(&out));
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    // Merge ours in: both sides individually legal, merged state breaches.
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-    let _ = acetone(&repo, &["merge", "typed", "-m", "merge"]);
 
     let rows = acetone(
         &repo,
@@ -3957,7 +3703,7 @@ fn call_conflicts_surfaces_a_merged_rel_type_breach() {
 fn blame_answers_why_is_this_fact_here() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -4011,7 +3757,7 @@ fn blame_answers_why_is_this_fact_here() {
 fn blame_json_mirrors_log_rows() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -4036,7 +3782,7 @@ fn blame_json_mirrors_log_rows() {
 fn blame_distinguishes_absent_from_uncommitted() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -4065,7 +3811,7 @@ fn blame_distinguishes_absent_from_uncommitted() {
 fn report_shows_property_level_changes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -4139,41 +3885,18 @@ fn report_shows_property_level_changes() {
 fn report_includes_conflicts_during_a_merge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
-    assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
-    );
-    assert!(
-        acetone(&repo, &["put-node", "N", "1", "--prop", "v=0"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
-    assert!(acetone(&repo, &["branch", "feature"]).status.success());
-    assert!(
-        acetone(&repo, &["query", "MATCH (n:N {id: 1}) SET n.v = 1"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "ours"]).status.success());
-    assert!(acetone(&repo, &["checkout", "feature"]).status.success());
-    assert!(
-        acetone(&repo, &["query", "MATCH (n:N {id: 1}) SET n.v = 2"])
-            .status
-            .success()
-    );
-    assert!(acetone(&repo, &["commit", "-m", "theirs"]).status.success());
-    assert!(acetone(&repo, &["checkout", "main"]).status.success());
-    let merged = acetone(&repo, &["merge", "feature"]);
-    assert!(
-        String::from_utf8_lossy(&merged.stdout).contains("conflict")
-            || String::from_utf8_lossy(&merged.stderr).contains("conflict"),
-        "the merge must conflict: {merged:?}"
+    init(&repo);
+    conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "N", "--key", "id"],
+            &["put-node", "N", "1", "--prop", "v=0"],
+        ],
+        &[&["query", "MATCH (n:N {id: 1}) SET n.v = 1"]],
+        &[&["query", "MATCH (n:N {id: 1}) SET n.v = 2"]],
     );
 
-    let out = acetone(&repo, &["report", "main", "feature", "--json"]);
+    let out = acetone(&repo, &["report", "main", "other", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let doc: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
     assert_eq!(doc["conflicts"]["in_progress"], true, "{doc}");
@@ -4190,7 +3913,7 @@ fn report_includes_conflicts_during_a_merge() {
 fn report_refuses_a_bad_refspec() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -4212,7 +3935,7 @@ fn report_refuses_a_bad_refspec() {
 fn diff_accepts_ancestry_refspecs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     assert!(
         acetone(&repo, &["declare-label", "N", "--key", "id"])
             .status
@@ -4316,38 +4039,38 @@ fn attach_reattaches_a_cloned_co_tenant_graph() {
 /// composite-keyed node and of a relationship (acetone-y629; the Phase 12
 /// demo's step-8b repro, widened to a composite key and an edge).
 fn repo_with_node_and_edge_conflicts(repo: &Path) {
-    assert!(init(repo).status.success());
-    for args in [
-        &["declare-label", "Person", "--key", "org", "--key", "n"][..],
-        &["declare-rel-type", "KNOWS"][..],
-    ] {
-        let out = acetone(repo, args);
-        assert!(out.status.success(), "{}", stderr(&out));
-    }
-    let q = |cypher: &str| {
-        let out = acetone(repo, &["query", cypher]);
-        assert!(out.status.success(), "{cypher}: {}", stderr(&out));
-    };
-    let commit = |m: &str| assert!(acetone(repo, &["commit", "-m", m]).status.success());
-    q(
-        "CREATE (:Person {org: 'acme', n: 7, team: 'core'})-[:KNOWS {since: 1}]->\
-       (:Person {org: 'acme', n: 8})",
-    );
-    commit("base");
-    assert!(acetone(repo, &["branch", "reorg"]).status.success());
-    q("MATCH (p:Person {org: 'acme', n: 7}) SET p.team = 'infra'");
-    q("MATCH (:Person {n: 7})-[r:KNOWS]->() SET r.since = 2");
-    commit("ours");
-    assert!(acetone(repo, &["checkout", "reorg"]).status.success());
-    q("MATCH (p:Person {org: 'acme', n: 7}) SET p.team = 'platform'");
-    q("MATCH (:Person {n: 7})-[r:KNOWS]->() SET r.since = 3");
-    commit("theirs");
-    assert!(acetone(repo, &["checkout", "main"]).status.success());
-    let merged = acetone(repo, &["merge", "reorg"]);
-    assert!(
-        String::from_utf8_lossy(&merged.stdout).contains("conflict")
-            || String::from_utf8_lossy(&merged.stderr).contains("conflict"),
-        "the merge must conflict: {merged:?}"
+    init(repo);
+    conflicted_merge(
+        repo,
+        &[
+            &["declare-label", "Person", "--key", "org", "--key", "n"],
+            &["declare-rel-type", "KNOWS"],
+            &[
+                "query",
+                "CREATE (:Person {org: 'acme', n: 7, team: 'core'})-[:KNOWS {since: 1}]->\
+                 (:Person {org: 'acme', n: 8})",
+            ],
+        ],
+        &[
+            &[
+                "query",
+                "MATCH (p:Person {org: 'acme', n: 7}) SET p.team = 'infra'",
+            ],
+            &[
+                "query",
+                "MATCH (:Person {n: 7})-[r:KNOWS]->() SET r.since = 2",
+            ],
+        ],
+        &[
+            &[
+                "query",
+                "MATCH (p:Person {org: 'acme', n: 7}) SET p.team = 'platform'",
+            ],
+            &[
+                "query",
+                "MATCH (:Person {n: 7})-[r:KNOWS]->() SET r.since = 3",
+            ],
+        ],
     );
 }
 
@@ -4361,7 +4084,7 @@ fn report_conflict_items_carry_typed_keys_matching_the_change_list() {
     let repo = dir.path().join("repo");
     repo_with_node_and_edge_conflicts(&repo);
 
-    let out = acetone(&repo, &["report", "main", "reorg", "--json"]);
+    let out = acetone(&repo, &["report", "main", "other", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let doc: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
     assert_eq!(doc["report_version"], 2, "{doc}");
@@ -4422,7 +4145,7 @@ fn report_conflict_items_carry_typed_keys_matching_the_change_list() {
     assert!(rows[0]["key"].is_string(), "{rows}");
 
     // The markdown renders from the typed key, without escaped display text.
-    let out = acetone(&repo, &["report", "main", "reorg"]);
+    let out = acetone(&repo, &["report", "main", "other"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let md = stdout(&out);
     assert!(
@@ -4444,12 +4167,6 @@ fn report_conflict_items_carry_typed_keys_matching_the_change_list() {
 /// conflict has no entity and carries `schema_key`, the encoded key in hex.
 #[test]
 fn report_conflict_items_cover_graph_violations_and_schema_keys() {
-    let run = |repo: &Path, steps: &[&[&str]]| {
-        for args in steps {
-            let out = acetone(repo, args);
-            assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-        }
-    };
     let report_items = |repo: &Path| -> Vec<serde_json::Value> {
         let out = acetone(repo, &["report", "main", "other", "--json"]);
         assert!(out.status.success(), "{}", stderr(&out));
@@ -4462,25 +4179,18 @@ fn report_conflict_items_cover_graph_violations_and_schema_keys() {
 
     // Dangling edge: main relates a -> b while `other` deletes b.
     let repo = dir.path().join("dangling");
-    assert!(init(&repo).status.success());
-    run(
+    init(&repo);
+    conflicted_merge(
         &repo,
         &[
             &["declare-label", "P", "--key", "id"],
             &["declare-rel-type", "KNOWS"],
             &["put-node", "P", "'a'"],
             &["put-node", "P", "'b'"],
-            &["commit", "-m", "base"],
-            &["branch", "other"],
-            &["put-edge", "P", "'a'", "KNOWS", "P", "'b'"],
-            &["commit", "-m", "relate"],
-            &["checkout", "other"],
-            &["query", "MATCH (n:P {id: 'b'}) DELETE n"],
-            &["commit", "-m", "delete b"],
-            &["checkout", "main"],
         ],
+        &[&["put-edge", "P", "'a'", "KNOWS", "P", "'b'"]],
+        &[&["query", "MATCH (n:P {id: 'b'}) DELETE n"]],
     );
-    assert!(!acetone(&repo, &["merge", "other"]).status.success());
     let items = report_items(&repo);
     assert_eq!(items.len(), 1, "{items:?}");
     let item = &items[0];
@@ -4494,22 +4204,13 @@ fn report_conflict_items_cover_graph_violations_and_schema_keys() {
 
     // Schema-key conflict: both sides redeclare P with different types.
     let repo = dir.path().join("schema");
-    assert!(init(&repo).status.success());
-    run(
+    init(&repo);
+    conflicted_merge(
         &repo,
-        &[
-            &["declare-label", "P", "--key", "id"],
-            &["commit", "-m", "base"],
-            &["branch", "other"],
-            &["declare-label", "P", "--key", "id", "--type", "n:int"],
-            &["commit", "-m", "ours"],
-            &["checkout", "other"],
-            &["declare-label", "P", "--key", "id", "--type", "n:string"],
-            &["commit", "-m", "theirs"],
-            &["checkout", "main"],
-        ],
+        &[&["declare-label", "P", "--key", "id"]],
+        &[&["declare-label", "P", "--key", "id", "--type", "n:int"]],
+        &[&["declare-label", "P", "--key", "id", "--type", "n:string"]],
     );
-    assert!(!acetone(&repo, &["merge", "other"]).status.success());
     let items = report_items(&repo);
     assert_eq!(items.len(), 1, "{items:?}");
     let item = &items[0];
@@ -4600,7 +4301,7 @@ fn log_and_blame_oneline_print_one_line_per_commit() {
 fn discard_resets_the_workspace_and_is_refused_mid_merge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let ok = |args: &[&str]| {
         let out = acetone(&repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
@@ -4621,19 +4322,11 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
     assert!(ok(&["discard"]).contains("nothing to discard"));
 
     // A conflicting merge in progress: discard is refused, nothing moves.
-    ok(&["branch", "feature"]);
-    ok(&["checkout", "feature"]);
-    ok(&["put-node", "Doc", "'d1'", "--prop", "v=2"]);
-    ok(&["commit", "-m", "feature edit"]);
-    ok(&["checkout", "main"]);
-    ok(&["put-node", "Doc", "'d1'", "--prop", "v=1"]);
-    ok(&["commit", "-m", "main edit"]);
-    let merged = acetone(&repo, &["merge", "feature"]);
-    assert!(
-        stdout(&merged).contains("conflict") || stderr(&merged).contains("conflict"),
-        "expected a conflicted merge: {} / {}",
-        stdout(&merged),
-        stderr(&merged)
+    conflicted_merge(
+        &repo,
+        &[],
+        &[&["put-node", "Doc", "'d1'", "--prop", "v=1"]],
+        &[&["put-node", "Doc", "'d1'", "--prop", "v=2"]],
     );
     let refused = acetone(&repo, &["discard"]);
     assert!(!refused.status.success());
@@ -4652,7 +4345,7 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
 fn a_detached_worktree_shows_its_commit_and_history() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (one, two) = (dir.path().join("one"), dir.path().join("two"));
-    assert!(init(&one).status.success());
+    init(&one);
     let run = |repo: &Path, args: &[&str]| {
         let out = acetone(repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
@@ -4740,7 +4433,7 @@ fn a_repository_with_no_graph_says_so() {
 fn fsck_checks_the_commit_of_a_detached_head() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (one, two) = (dir.path().join("one"), dir.path().join("two"));
-    assert!(init(&one).status.success());
+    init(&one);
     for args in [
         &["declare-label", "H", "--key", "n"][..],
         &["query", "CREATE (:H {n: 1})"],
@@ -4809,7 +4502,7 @@ fn fsck_checks_everything_else_when_head_cannot_be_read() {
 
     // A graph of its own: HEAD on a branch that is itself symbolic, then empty.
     let one = dir.path().join("one");
-    assert!(init(&one).status.success());
+    init(&one);
     fill(&one, &[]);
     let git_dir = std::path::PathBuf::from(git(&one, &["rev-parse", "--absolute-git-dir"]));
     lose_manifest(&one, &git_dir, "main");
@@ -4865,29 +4558,26 @@ fn fsck_checks_everything_else_when_head_cannot_be_read() {
 fn a_merge_reports_the_same_conflicts_on_a_detached_head() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("g");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let run = |args: &[&str]| {
         let out = acetone(&repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         stdout(&out)
     };
-    run(&["declare-label", "H", "--key", "n"]);
-    run(&["declare-rel-type", "R"]);
-    run(&["query", "CREATE (:H {n: 2}), (:H {n: 3})"]);
-    run(&["commit", "-m", "base"]);
-    run(&["branch", "other"]);
-    run(&["query", "MATCH (h:H {n: 2}) DELETE h"]);
-    run(&["commit", "-m", "ours"]);
-    run(&["checkout", "other"]);
-    run(&[
-        "query",
-        "MATCH (a:H {n: 3}), (b:H {n: 2}) CREATE (a)-[:R]->(b)",
-    ]);
-    run(&["commit", "-m", "theirs"]);
-    let log = run(&["log"]);
-    let theirs = log.split_whitespace().next().expect("a hash").to_owned();
-    run(&["checkout", "main"]);
-    acetone(&repo, &["merge", "other", "-m", "m"]);
+    conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "H", "--key", "n"],
+            &["declare-rel-type", "R"],
+            &["query", "CREATE (:H {n: 2}), (:H {n: 3})"],
+        ],
+        &[&["query", "MATCH (h:H {n: 2}) DELETE h"]],
+        &[&[
+            "query",
+            "MATCH (a:H {n: 3}), (b:H {n: 2}) CREATE (a)-[:R]->(b)",
+        ]],
+    );
+    let theirs = git_rev_parse(&repo, "refs/heads/other");
 
     let conflicts = || run(&["query", "CALL acetone.conflicts()"]);
     let on_branch = conflicts();
@@ -4913,25 +4603,22 @@ fn a_merge_reports_the_same_conflicts_on_a_detached_head() {
 fn a_conflicted_node_keeps_its_value_on_a_detached_head() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("g");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let run = |args: &[&str]| {
         let out = acetone(&repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         stdout(&out)
     };
-    run(&["declare-label", "H", "--key", "n"]);
-    run(&["query", "CREATE (:H {n: 1, v: 'base'})"]);
-    run(&["commit", "-m", "base"]);
-    run(&["branch", "other"]);
-    run(&["query", "MATCH (h:H) SET h.v = 'ours'"]);
-    run(&["commit", "-m", "ours"]);
-    run(&["checkout", "other"]);
-    run(&["query", "MATCH (h:H) SET h.v = 'theirs'"]);
-    run(&["commit", "-m", "theirs"]);
-    let log = run(&["log"]);
-    let theirs = log.split_whitespace().next().expect("a hash").to_owned();
-    run(&["checkout", "main"]);
-    acetone(&repo, &["merge", "other", "-m", "m"]);
+    conflicted_merge(
+        &repo,
+        &[
+            &["declare-label", "H", "--key", "n"],
+            &["query", "CREATE (:H {n: 1, v: 'base'})"],
+        ],
+        &[&["query", "MATCH (h:H) SET h.v = 'ours'"]],
+        &[&["query", "MATCH (h:H) SET h.v = 'theirs'"]],
+    );
+    let theirs = git_rev_parse(&repo, "refs/heads/other");
 
     let conflicts = || run(&["query", "CALL acetone.conflicts()"]);
     let on_branch = conflicts();
@@ -4945,7 +4632,7 @@ fn a_conflicted_node_keeps_its_value_on_a_detached_head() {
 fn fsck_does_not_mistake_a_damaged_graph_for_no_graph() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("g");
-    assert!(init(&repo).status.success());
+    init(&repo);
     for args in [
         &["declare-label", "H", "--key", "n"][..],
         &["query", "CREATE (:H {n: 1})"],
@@ -4986,7 +4673,7 @@ fn two_worktrees_cannot_undo_each_others_commits() {
     // acetone-dxhx.2, as the manual's "Several worktrees" tells it.
     let dir = tempfile::tempdir().expect("tempdir");
     let (one, two) = (dir.path().join("one"), dir.path().join("two"));
-    assert!(init(&one).status.success());
+    init(&one);
     let run = |repo: &Path, args: &[&str]| {
         let out = acetone(repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
@@ -5056,9 +4743,7 @@ fn gc_deletes_unreachable_objects_when_told_to() {
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         stdout(&out)
     };
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let init = Command::new(bin).arg("init").arg(&repo).output();
-    assert!(init.expect("init").status.success());
+    init(&repo);
     run(&["declare-label", "Host", "--key", "name"]);
     run(&["query", "CREATE (:Host {name: 'a'})"]);
 
@@ -5082,7 +4767,7 @@ fn gc_deletes_unreachable_objects_when_told_to() {
 fn rekey_and_rename_rel_type_refuse_other_work_and_part_of_a_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let ok = |args: &[&str]| {
         let out = acetone(&repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
@@ -5125,7 +4810,7 @@ fn rekey_and_rename_rel_type_refuse_other_work_and_part_of_a_key() {
 fn put_node_and_key_declarations_keep_records_and_keys_in_step() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
-    assert!(init(&repo).status.success());
+    init(&repo);
 
     let out = acetone(&repo, &["put-node", "L", "1"]);
     assert!(!out.status.success());
@@ -5218,7 +4903,7 @@ fn put_node_and_key_declarations_keep_records_and_keys_in_step() {
 fn status_names_an_interrupted_checkout_and_the_way_out() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("g");
-    assert!(init(&repo).status.success());
+    init(&repo);
     let run = |args: &[&str]| {
         let out = acetone(&repo, args);
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));

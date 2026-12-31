@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::common::{acetone, acetone_with_stdin, init, ok, stderr, stdout};
+use crate::common::{acetone, acetone_with_stdin, conflicted_merge, init, ok, stderr};
 
 /// Build a schema with every feature the document carries. The surrogate
 /// label goes in via `apply` itself — the CLI has no imperative surrogate
@@ -396,25 +396,13 @@ fn apply_refuses_while_a_merge_is_unresolved() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    ok(&acetone(&repo, &["declare-label", "Doc", "--key", "id"]));
-    ok(&acetone(&repo, &["commit", "-m", "base"]));
-    ok(&acetone(&repo, &["branch", "side"]));
-
     // Divergent declarations of the same rel type on the two branches.
-    ok(&acetone(
+    conflicted_merge(
         &repo,
-        &["declare-rel-type", "R", "--type", "a:int"],
-    ));
-    ok(&acetone(&repo, &["commit", "-m", "main R"]));
-    ok(&acetone(&repo, &["checkout", "side"]));
-    ok(&acetone(
-        &repo,
-        &["declare-rel-type", "R", "--type", "a:string"],
-    ));
-    ok(&acetone(&repo, &["commit", "-m", "side R"]));
-    ok(&acetone(&repo, &["checkout", "main"]));
-    let merge = acetone(&repo, &["merge", "side", "-m", "merge side"]);
-    assert!(!merge.status.success(), "must conflict: {}", stdout(&merge));
+        &[&["declare-label", "Doc", "--key", "id"]],
+        &[&["declare-rel-type", "R", "--type", "a:int"]],
+        &[&["declare-rel-type", "R", "--type", "a:string"]],
+    );
 
     let doc_path = dir.path().join("schema.json");
     std::fs::write(&doc_path, r#"{"relationship_types":[{"name":"R"}]}"#).expect("write");

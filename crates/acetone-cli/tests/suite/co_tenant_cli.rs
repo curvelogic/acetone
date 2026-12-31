@@ -6,12 +6,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn acetone(repo: &Path, args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_acetone");
-    let mut full = vec!["--repo", repo.to_str().unwrap()];
-    full.extend_from_slice(args);
-    Command::new(bin).args(&full).output().expect("run acetone")
-}
+use crate::common::{acetone, stderr, stdout};
 
 fn git(repo: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -26,13 +21,6 @@ fn git(repo: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("run git")
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8(o.stdout.clone()).expect("utf8")
-}
-fn stderr(o: &Output) -> String {
-    String::from_utf8(o.stderr.clone()).expect("utf8")
 }
 
 /// A git repository with one code commit on `main`.

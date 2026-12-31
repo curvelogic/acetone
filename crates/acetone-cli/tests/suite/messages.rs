@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::common::{acetone, init, stderr, stdout};
+use crate::common::{acetone, conflicted_merge, init, stderr, stdout};
 
 fn refused(repo: &Path, args: &[&str]) -> String {
     let out = acetone(repo, args);
@@ -192,21 +192,13 @@ fn an_import_does_not_start_over_a_merge() {
     let source = dir.path().join("n.csv");
     std::fs::write(&source, "id\n7\n").expect("write");
     let source = source.to_str().expect("path");
-    for args in [
-        &["declare-label", "N", "--key", "id"][..],
-        &["commit", "-m", "base"],
-        &["branch", "other"],
-        &["put-node", "N", "1", "--prop", "v=1"],
-        &["commit", "-m", "ours"],
-        &["checkout", "other"],
-        &["put-node", "N", "1", "--prop", "v=2"],
-        &["commit", "-m", "theirs"],
-        &["checkout", "main"],
-    ] {
-        crate::common::ok(&acetone(&repo, args));
-    }
+    conflicted_merge(
+        &repo,
+        &[&["declare-label", "N", "--key", "id"]],
+        &[&["put-node", "N", "1", "--prop", "v=1"]],
+        &[&["put-node", "N", "1", "--prop", "v=2"]],
+    );
     let import = ["import", "-f", "csv", source, "--label", "N"];
-    assert_eq!(acetone(&repo, &["merge", "other"]).status.code(), Some(3));
     let message = refused(&repo, &import);
     assert!(message.contains("a merge is in progress"), "{message}");
     crate::common::ok(&acetone(&repo, &["resolve", "--all-ours"]));

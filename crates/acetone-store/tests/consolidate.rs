@@ -10,6 +10,8 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, UNIX_EPOCH};
 
 use acetone_store::{
     ChunkStore, CommitStore, ConsolidateOptions, GitStore, GitStoreOptions, Hash, NewCommit,
@@ -230,10 +232,10 @@ fn pack_files(repo: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// truncate-then-rewrite is a crash window that can destroy the repository.
 /// Installing an already-present pack must be a no-op.
 ///
-/// The test makes the installed pack read-only and consolidates again: the old
-/// truncate-in-place install path fails trying to reopen it for writing (turning
-/// the otherwise-silent truncation into an observable error), while the fixed,
-/// idempotent path skips the write entirely and leaves the pack untouched.
+/// The test dates the installed pack long ago and consolidates again. Writing
+/// the pack in place would change its modification time, and replacing it would
+/// change its inode too, even though the bytes come out the same. Neither check
+/// depends on permissions, which do not bind root.
 #[test]
 fn second_consolidation_does_not_truncate_the_live_pack() {
     let (dir, store) = new_store();
@@ -253,31 +255,25 @@ fn second_consolidation_does_not_truncate_the_live_pack() {
     let pack_path = packs.into_iter().next().expect("one pack");
     let bytes_before = std::fs::read(&pack_path).expect("read pack bytes");
 
-    // Make the live pack read-only. A correct, idempotent install never reopens
-    // it; the buggy truncate-in-place install fails here (EACCES) instead of
-    // silently destroying the only copy of the objects.
-    let mut perms = std::fs::metadata(&pack_path).expect("meta").permissions();
-    perms.set_readonly(true);
-    std::fs::set_permissions(&pack_path, perms).expect("chmod read-only");
-
-    // The test's discriminator is EACCES on reopening the pack for writing. If
-    // this environment does not enforce the read-only bit (running as root, or a
-    // permissive filesystem), the buggy path would truncate-then-rewrite
-    // byte-identical bytes without erroring and the test would pass spuriously —
-    // so skip rather than assert a guarantee we cannot observe here. (This
-    // write-mode open does not truncate, so it leaves the pack intact.)
-    if std::fs::OpenOptions::new()
-        .write(true)
-        .open(&pack_path)
-        .is_ok()
-    {
-        eprintln!("skipping: filesystem does not enforce the read-only bit");
-        return;
-    }
+    // Opened for reading only: setting the times needs ownership, not write
+    // access, and an installed pack may be read-only.
+    std::fs::File::open(&pack_path)
+        .and_then(|pack| pack.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000)))
+        .expect("date the pack");
+    let identity = || {
+        let meta = std::fs::metadata(&pack_path).expect("meta");
+        (meta.ino(), meta.modified().expect("mtime"))
+    };
+    let before = identity();
 
     store
         .consolidate(ConsolidateOptions::default())
-        .expect("second consolidate must not reopen the live pack for writing");
+        .expect("second consolidate");
+    assert_eq!(
+        identity(),
+        before,
+        "the live pack must not be written again"
+    );
 
     // Same content-addressed stem (not a spurious second pack), left untouched.
     let packs_after = pack_files(&repo);
@@ -292,8 +288,6 @@ fn second_consolidation_does_not_truncate_the_live_pack() {
         "the live pack must be byte-identical"
     );
 
-    // (A read-only file in a writable dir is still removable, so leaving the
-    // pack read-only does not impede the tempdir's cleanup.)
     // Every object still reads back byte-for-byte across the double gc.
     let store = GitStore::open(&repo).expect("reopen");
     for (hash, data) in &all {

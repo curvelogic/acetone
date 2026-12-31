@@ -1,5 +1,5 @@
 ---
-source: crates/acetone-cli/tests/help_snapshots.rs
+source: crates/acetone-cli/tests/suite/help_snapshots.rs
 expression: stdout(&out)
 ---
 The acetone command-line workbench
