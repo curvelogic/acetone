@@ -23,7 +23,9 @@ stay readable, new ones use it, and no history is rewritten.
    there is one way to write any definition, equal graphs have equal roots, and a
    definition that does not use the field keeps the bytes it had. A row of a
    version-1 schema map is then a version-2 row as it stands, and maps are shared
-   between the versions. Any other change still needs a bump.
+   between the versions. Any other change still needs a bump. An entry does not
+   say which version it is in, so its decoder takes a later field under a
+   version-1 manifest too. No acetone writes that, and nothing would be misread.
 3. **An unknown field is refused, by name**, and never passed over. It may be a
    rule that this acetone would break, and the next write would drop it.
 4. **The version is not part of the graph.** Two manifests that decode equal are
@@ -41,6 +43,10 @@ stay readable, new ones use it, and no history is rewritten.
 - acetone 0.7.0 cannot read a graph once 0.8.0 has written to it. It says
   `unsupported format version 2 (this build reads 1)`. Everyone who shares a
   graph must upgrade first.
+- A staged change that is taken back by writing the old values leaves a clean
+  workspace in version 2. `discard` finds nothing to discard, so 0.7.0 still
+  cannot open the graph until that workspace is replaced, as by a checkout of
+  another version.
 - A no-flag `migrate` of a sound version-1 repository used to change nothing. It
   now gives every commit a new hash. A second run changes nothing.
 - An acetone that does not know a later field refuses the whole schema map, and

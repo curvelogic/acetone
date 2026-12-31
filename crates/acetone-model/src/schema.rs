@@ -760,13 +760,20 @@ impl Fields {
         }
     }
 
-    /// Check that no field is left.
-    fn close(mut self, reader: &mut Reader) -> Result<(), SchemaError> {
-        if self.left > 0 {
-            // No field is named so.
-            self.next(reader, "")?;
+    /// Check that no field is left. One that is comes after every field this
+    /// build knows, whatever its name, so it is not one of them in its place.
+    fn close(self, reader: &mut Reader) -> Result<(), SchemaError> {
+        if self.left == 0 {
+            return Ok(());
         }
-        Ok(())
+        let field = reader.read_text()?;
+        if self.known.contains(&field.as_str()) {
+            return Err(SchemaError::NotCanonical("unexpected field name or order"));
+        }
+        Err(SchemaError::UnknownField {
+            what: self.what,
+            field,
+        })
     }
 }
 
@@ -1055,6 +1062,13 @@ mod tests {
                 ),
                 "{error}"
             );
+            // Any other name at the end, the empty one too, and with no value.
+            for (name, count) in [("", 1), ("", 7), ("key", 1), ("label", 1), ("disc", 1)] {
+                let mut value = good.clone();
+                value[0] += count;
+                write_text(&mut value, name);
+                assert!(SchemaEntry::decode(&entry.map_key(), &value).is_err());
+            }
             // One field short, and one more promised than there is.
             for count in [good[0] - 1, good[0] + 1] {
                 let mut value = good.clone();

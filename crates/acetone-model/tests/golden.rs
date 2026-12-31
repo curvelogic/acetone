@@ -1,6 +1,6 @@
 //! Golden byte-exact fixtures for the normative spec §3.4 encodings.
 //!
-//! These vectors are the **format_version 1 fixtures**. They pin the
+//! These vectors are the **format_version 1 and 2 fixtures**. They pin the
 //! on-disk byte form of keys and values; every root hash in every acetone
 //! repository ultimately depends on them.
 //!
@@ -234,7 +234,7 @@ fn golden_keys_tuples_and_lists() {
 }
 
 // ---------------------------------------------------------------------------
-// Spec §3.3 map layouts (ADR-0008) — format_version 1 fixtures
+// Spec §3.3 map layouts (ADR-0008) — format_version 1 and 2 fixtures
 // ---------------------------------------------------------------------------
 
 fn host_web1() -> NodeKey {

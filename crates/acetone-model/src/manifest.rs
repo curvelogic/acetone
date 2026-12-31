@@ -31,8 +31,8 @@
 //! is strict and total: exactly the canonical bytes, every height and
 //! parameter validated, never a panic on untrusted input.
 //!
-//! **What changed in version 2 (ADR-0132).** Version 1 fixes the fields of this
-//! body and of every schema entry, so any new one needs a bump. From version 2
+//! **What changed in version 2 (ADR-0132).** Version 1 has no rule for new fields
+//! in this body or in a schema entry, so any new one needs a bump. From version 2
 //! a new field may arrive without one, as long as it is left out where it would
 //! hold its default, and refused where it is stored with it. What does not use
 //! a new field then keeps its bytes, and equal contents have equal bytes. A
@@ -43,9 +43,9 @@
 //! **Read-old-write-new (ADR-0048, ADR-0052).** Because the version is
 //! read before the body, [`Manifest::decode`] *dispatches* on it rather
 //! than demanding the current version: [`Manifest::DECODERS`] holds one
-//! retained body reader per format acetone has ever shipped. New writes always emit `FORMAT_VERSION`; older commits are
-//! read through their era's decoder; nothing is rewritten, so a single
-//! repository may hold commits at several versions side by side. A version
+//! retained body reader per format acetone has ever shipped. New writes
+//! always emit `FORMAT_VERSION`; older commits are read through their era's
+//! decoder; nothing is rewritten, so a single repository may hold commits at several versions side by side. A version
 //! with no retained decoder — a repository from a *newer* build — is
 //! rejected, not guessed at.
 
@@ -222,8 +222,8 @@ impl Manifest {
     /// repository may hold commits at several versions side by side and old
     /// commits stay readable with no history rewrite. The result does not say
     /// which version it was: two manifests that decode equal are the same
-    /// graph, though their bytes and hashes differ. A version with no retained decoder
-    /// (a repository written by a *newer* build) is rejected with
+    /// graph, though their bytes and hashes differ. A version with no
+    /// retained decoder (a repository written by a *newer* build) is rejected with
     /// [`ManifestDecodeError::UnsupportedVersion`] rather than misread.
     pub fn decode(bytes: &[u8]) -> Result<Self, ManifestDecodeError> {
         Self::decode_with(bytes, Self::DECODERS)
@@ -273,7 +273,13 @@ impl Manifest {
                 "manifest body must have six fields (seven mid-merge)",
             ));
         }
-        Self::read_fields(reader, fields)
+        Self::read_fields(reader, fields).map_err(|error| match error {
+            // No later acetone adds one here, so a newer build is no help.
+            ManifestDecodeError::UnknownField(_) => {
+                ManifestDecodeError::Shape("a field that version 1 does not have")
+            }
+            error => error,
+        })
     }
 
     /// Decode a version-2 body: version 1's, to which a later acetone may have
@@ -620,9 +626,7 @@ mod tests {
                 assert_eq!(error, ManifestDecodeError::UnknownField(name.into()));
                 assert!(error.to_string().contains("use a newer one"), "{error}");
                 let error = Manifest::decode(&with_field(&m, 1, before, name)).unwrap_err();
-                if conflicts {
-                    assert!(matches!(error, ManifestDecodeError::Shape(_)), "{error}");
-                }
+                assert!(matches!(error, ManifestDecodeError::Shape(_)), "{error}");
             }
         }
     }

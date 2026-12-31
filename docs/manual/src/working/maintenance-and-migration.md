@@ -329,16 +329,18 @@ created tag "attested-2026-07" at 38c6730b2a1f09e6f2f8f35c2ea52a0e6f1d9c44
 ```
 
 The transform it applies today is **re-chunking**: rebuilding every map under
-new chunk-size parameters (a future format-version bump plugs into the same
-engine). Run with no flags it re-chunks under the repository's *current*
-parameters — and here the history-independence invariant makes a quietly
-spectacular guarantee: rebuilding every tree from scratch reproduces
-byte-identical roots, so every commit hash comes out **unchanged**. (The
+new chunk-size parameters. Each commit it writes is in the current storage
+format, so **a commit made by acetone 0.7.0 or earlier gets a new hash, and so
+does every commit after it**, whatever the flags. Run with no flags it re-chunks
+under the repository's *current* parameters — and here the history-independence
+invariant makes a quietly spectacular guarantee: rebuilding every tree from
+scratch reproduces byte-identical roots, so in a history that is all in format 2
+every commit hash comes out **unchanged**. (The
 exceptions are what the repair is for, and `fsck` reports each as an error: a map
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
 [a wrong index or reverse edge map](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
 and a commit that does not anchor all its chunks.)
-A no-flag migrate is therefore a safe
+On such a history a no-flag migrate is therefore a safe
 repair pass:
 
 ```console
@@ -420,9 +422,8 @@ the same there, and to go back, set each branch and tag from its backup with
 
 ### Which do you need?
 
-Almost always: **neither, yet**. The registry is at format 1 like every
-current repository. When a format bump arrives, the default path asks
-nothing of you — old commits keep reading, new commits use the new format.
+Almost always the default, which asks nothing of you: commits in format 1 stay
+readable, and new ones are in format 2.
 Reach for `migrate` only when you positively want a rewritten history:
 retuned chunking, or a standalone repository you prefer format-uniform, and
 you accept new hashes as the price.
