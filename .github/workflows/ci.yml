@@ -56,8 +56,8 @@ jobs:
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace
       # Phase 1 exit script (acetone-63m.8): the scripted end-to-end
-      # session against a real repository. The remote round trip is
-      # skipped in CI (E2E_REMOTE unset); it is evidenced manually.
+      # session against a real repository, with a push and a clone through
+      # a local bare repository.
       - name: phase 1 end-to-end script
         run: ACETONE=target/debug/acetone scripts/phase1-e2e.sh
         env:

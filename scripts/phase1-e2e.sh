@@ -3,14 +3,13 @@
 #
 # Drives the acetone CLI end to end against a real repository: init,
 # plumbing writes, commit, branch, mutate, root-level diff, fsck, native
-# git interop and gc survival — and, when E2E_REMOTE is set to a git URL,
-# a real push/clone round trip that must work against a remote that
+# git interop, gc survival, and a push and clone through a remote that
 # knows nothing about acetone (spec §3.5: "a remote need not know
-# acetone exists").
+# acetone exists"). The remote is a bare repository made by plain git,
+# unless E2E_REMOTE names another: an empty one, which keeps what is pushed.
 #
-# Every step asserts; any failure exits non-zero. CI runs everything
-# except the remote round trip (the GitHub push step is evidenced
-# manually per the bead's acceptance criteria).
+# Every step asserts; any failure exits non-zero. CI runs all of it, with
+# the local remote.
 #
 # Usage:
 #   cargo build --release -p acetone-cli
@@ -100,32 +99,42 @@ git -C "$REPO" gc --prune=now --quiet
     || fail "node data must survive gc"
 "$ACETONE" --repo "$REPO" fsck | grep -q "fsck: clean" || fail "fsck must be clean after gc"
 
-if [ -n "${E2E_REMOTE:-}" ]; then
-    step "remote round trip: push"
-    git -C "$REPO" push --quiet "$E2E_REMOTE" main feature
-
-    step "remote round trip: clone back and verify"
-    CLONE="$WORK/clone.git"
-    git clone --quiet --bare "$E2E_REMOTE" "$CLONE"
-    FSCK_OUT="$(git -C "$CLONE" fsck --strict 2>&1)" \
-        || fail "cloned repository must be connected: $FSCK_OUT"
-    # Workspace refs are local-only (never pushed); recreate the default
-    # workspace in the clone by pointing it at main's manifest blob under the
-    # reserved .acetone/ directory (ADR-0023) — a bare-blob workspace ref,
-    # which acetone still resolves — pure git plumbing, then acetone opens the
-    # clone like any repo.
-    git -C "$CLONE" update-ref refs/acetone/workspaces/default \
-        "$(git -C "$CLONE" rev-parse main:.acetone/manifest)"
-    git -C "$CLONE" symbolic-ref HEAD refs/heads/main
-    "$ACETONE" --repo "$CLONE" get-node Host '"web1"' | grep -q '"os": "linux"' \
-        || fail "clone must serve node data"
-    "$ACETONE" --repo "$CLONE" log | grep -q "initial infrastructure" \
-        || fail "clone must serve history"
-    "$ACETONE" --repo "$CLONE" fsck | grep -q "fsck: clean" \
-        || fail "clone must fsck clean"
-else
-    step "remote round trip SKIPPED (set E2E_REMOTE to a private git URL to run)"
+step "remote round trip: push"
+if [ -z "${E2E_REMOTE:-}" ]; then
+    E2E_REMOTE="$WORK/remote.git"
+    git init --quiet --bare "$E2E_REMOTE"
 fi
+git -C "$REPO" push --quiet "$E2E_REMOTE" main feature
+
+step "remote round trip: clone back and verify"
+# The clone is opened as it comes: a workspace never travels, so what it
+# shows is the branch checked out.
+CLONE="$WORK/clone.git"
+git clone --quiet --bare --branch main "$E2E_REMOTE" "$CLONE"
+FSCK_OUT="$(git -C "$CLONE" fsck --strict 2>&1)" \
+    || fail "cloned repository must be connected: $FSCK_OUT"
+"$ACETONE" --repo "$CLONE" fsck | grep -q "fsck: clean" \
+    || fail "clone must fsck clean"
+"$ACETONE" --repo "$CLONE" get-node Host '"web1"' | grep -q '"os": "linux"' \
+    || fail "clone must serve node data"
+"$ACETONE" --repo "$CLONE" log | grep -q "initial infrastructure" \
+    || fail "clone must serve history"
+"$ACETONE" --repo "$CLONE" status | grep -q "nodes: 3, edges: 1" \
+    || fail "clone must be on main, with 3 nodes and 1 edge"
+
+step "remote round trip: work in the clone and push it back"
+"$ACETONE" --repo "$CLONE" checkout feature
+"$ACETONE" --repo "$CLONE" put-node Host '"web4"' --prop 'os="linux"'
+"$ACETONE" --repo "$CLONE" commit -m "add web4"
+"$ACETONE" --repo "$CLONE" fsck | grep -q "fsck: clean" \
+    || fail "clone must fsck clean after a commit"
+git -C "$CLONE" push --quiet origin feature
+git -C "$REPO" fetch --quiet "$E2E_REMOTE" feature:feature
+"$ACETONE" --repo "$REPO" checkout feature
+"$ACETONE" --repo "$REPO" get-node Host '"web4"' | grep -q '"os": "linux"' \
+    || fail "the commit made in the clone must come back"
+"$ACETONE" --repo "$REPO" fsck | grep -q "fsck: clean" \
+    || fail "fsck must be clean after the fetch"
 
 echo
 echo "PHASE 1 E2E: OK"
