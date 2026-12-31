@@ -26,7 +26,8 @@
 //!   the same at the end of each, and never asks for a cut;
 //! - the rolling hash asks for a cut: every node but the last of each level of
 //!   the tree of height three, whose root is at level 2;
-//! - it has two entries, each so large that the first alone would have done.
+//! - it has two entries, the fewest that can be cut, and the first alone was
+//!   already past the limit.
 //!
 //! The two profiles (ADR-0045, acetone-7bn.18):
 //!
@@ -305,8 +306,8 @@ fn golden_height_three_tree_cut_by_content() {
     assert!(sizes.iter().flatten().all(|size| *size < limit));
 }
 
-/// Values larger than the size limit. A chunk never ends at its first entry,
-/// so each holds two of them.
+/// Values larger than the size limit. A chunk never ends at its first entry
+/// unless it is the last, so of the five the leaves hold two, two and one.
 #[test]
 fn golden_values_past_the_size_limit() {
     let store = MemStore::new();
@@ -320,11 +321,11 @@ fn golden_values_past_the_size_limit() {
          000000046b6579311491ee268c0ce7fba326de73d7dd6a184b893458db\
          000000046b6579331462fab149c71aa4a0b5140f7cf4d431b7780878b2\
          000000046b65793414e7c441ee09ce878e45d66e413f3602383f330533",
-        "inner node over leaves of two entries (format_version 1 and 2)"
+        "inner node over leaves of large values (format_version 1 and 2)"
     );
     assert_eq!(
         root.hash().to_hex(),
         "f893b11d6aa0eff84edb7420a2762b1182334ff8",
-        "root hash over leaves of two entries (format_version 1 and 2)"
+        "root hash over leaves of large values (format_version 1 and 2)"
     );
 }
