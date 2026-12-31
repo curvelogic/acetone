@@ -204,7 +204,7 @@ fn step() -> impl Strategy<Value = Step> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(acetone_testkit::cases(96))]
 
     /// A save is refused for exactly the breaches it answers for, with or
     /// without an index to look values up in, and a refused save changes

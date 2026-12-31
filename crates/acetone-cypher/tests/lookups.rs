@@ -693,7 +693,7 @@ fn condition() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(120))]
+    #![proptest_config(acetone_testkit::cases(120))]
 
     /// Wherever the match starts, the rows are those of a walk from a scan of
     /// the leftmost node: paths, relationship lists and all.

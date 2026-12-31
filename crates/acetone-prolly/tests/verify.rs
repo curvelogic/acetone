@@ -464,7 +464,7 @@ fn shared_subtree_diamond_is_caught_and_terminates() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     /// Arbitrary bytes served as the root chunk: the walk always returns a
     /// (possibly empty) fault list rather than panicking.

@@ -21,5 +21,6 @@ flate2 = { workspace = true }
 crc32fast = { workspace = true }
 
 [dev-dependencies]
+acetone-testkit = { path = "../../testkit" }
 tempfile.workspace = true
 proptest.workspace = true

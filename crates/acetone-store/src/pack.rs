@@ -716,7 +716,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+        #![proptest_config(acetone_testkit::cases(64))]
         #[test]
         fn delta_round_trips_on_arbitrary_bytes(
             base in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..4096),

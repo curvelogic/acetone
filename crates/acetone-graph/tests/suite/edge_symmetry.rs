@@ -31,7 +31,7 @@ fn edge_key(s: u8, t: u8, d: u8) -> EdgeKey {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(acetone_testkit::cases(24))]
     #[test]
     fn edge_maps_stay_symmetric(ops in proptest::collection::vec(op(), 1..40)) {
         let dir = tempfile::tempdir().expect("tempdir");

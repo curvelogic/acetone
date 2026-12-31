@@ -15,6 +15,7 @@ members = [
     "benches",
     "tck",
     "lab",
+    "testkit",
 ]
 
 [profile.release]

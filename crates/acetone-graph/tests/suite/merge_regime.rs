@@ -167,7 +167,7 @@ fn swapped(conflict: MergeConflict) -> MergeConflict {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(80))]
+    #![proptest_config(acetone_testkit::cases(80))]
     #[test]
     fn a_merge_is_what_the_rules_give(base in graph(), (ours, theirs) in sides()) {
         let (ours, theirs) = (base.edited(&ours), base.edited(&theirs));

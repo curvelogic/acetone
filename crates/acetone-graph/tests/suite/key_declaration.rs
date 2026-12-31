@@ -230,7 +230,7 @@ fn held(value: Held) -> NodeRecord {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
 
     /// A declaration is accepted exactly when no surviving node contradicts
     /// it, and then every index is what a rebuild gives (Invariant 5).

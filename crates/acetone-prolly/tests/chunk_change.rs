@@ -62,7 +62,7 @@ fn arb_map() -> impl Strategy<Value = Option<Map>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     #[test]
     fn the_change_is_exact(maps in proptest::collection::vec((arb_map(), arb_map()), 1..4)) {

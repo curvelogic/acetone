@@ -159,7 +159,7 @@ fn blame_with_the_declared_arity_still_works() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
     #[test]
     fn blame_is_exactly_the_touching_commits(touches in prop::collection::vec(any::<bool>(), 1..8)) {
         // Each step commits a *fresh* value to node 1 (touch) or node 2 (not),

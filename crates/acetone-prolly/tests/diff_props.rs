@@ -21,20 +21,6 @@ use proptest::prelude::*;
 use acetone_prolly::{BatchOp, ChunkParams, DiffEntry, Root, apply_batch, bulk_load, diff, empty};
 use common::{Map, MemStore, bulk_entries, fill_bytes, params_and_size};
 
-fn cases(default: u32) -> ProptestConfig {
-    let cases = std::env::var("PROPTEST_CASES")
-        .ok()
-        .map(|v| {
-            v.parse()
-                .expect("PROPTEST_CASES must be a positive integer")
-        })
-        .unwrap_or(default);
-    ProptestConfig {
-        cases,
-        ..ProptestConfig::default()
-    }
-}
-
 fn build(store: &MemStore, map: &Map) -> Root {
     build_with(store, ChunkParams::default(), map)
 }
@@ -150,7 +136,7 @@ fn apply_edits(
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     #[test]
     fn diff_matches_reference_and_is_ordered(
@@ -177,7 +163,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     #[test]
     fn diff_applied_reproduces_target(
@@ -205,7 +191,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     #[test]
     fn diff_is_symmetric_inverse(

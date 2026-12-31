@@ -55,6 +55,7 @@ dependencies = [
  "acetone-graph",
  "acetone-model",
  "acetone-prolly",
+ "acetone-testkit",
  "insta",
  "proptest",
  "tempfile",
@@ -68,6 +69,7 @@ dependencies = [
  "acetone-model",
  "acetone-prolly",
  "acetone-store",
+ "acetone-testkit",
  "nix",
  "proptest",
  "tempfile",
@@ -103,6 +105,7 @@ name = "acetone-prolly"
 version = "0.7.0"
 dependencies = [
  "acetone-store",
+ "acetone-testkit",
  "gix",
  "proptest",
  "tempfile",
@@ -113,6 +116,7 @@ dependencies = [
 name = "acetone-store"
 version = "0.7.0"
 dependencies = [
+ "acetone-testkit",
  "bytes",
  "crc32fast",
  "flate2",
@@ -129,10 +133,19 @@ dependencies = [
  "acetone-cypher",
  "acetone-graph",
  "acetone-model",
+ "acetone-testkit",
  "gherkin",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "acetone-testkit"
+version = "0.7.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

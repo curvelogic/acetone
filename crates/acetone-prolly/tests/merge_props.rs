@@ -20,20 +20,6 @@ use acetone_prolly::{
 };
 use common::{Map, MemStore, bulk_entries, fill_bytes, leaf_ends, params_and_size};
 
-fn cases(default: u32) -> ProptestConfig {
-    let cases = std::env::var("PROPTEST_CASES")
-        .ok()
-        .map(|v| {
-            v.parse()
-                .expect("PROPTEST_CASES must be a positive integer")
-        })
-        .unwrap_or(default);
-    ProptestConfig {
-        cases,
-        ..ProptestConfig::default()
-    }
-}
-
 fn build(store: &MemStore, map: &Map) -> Root {
     build_with(store, ChunkParams::default(), map)
 }
@@ -191,7 +177,7 @@ fn script_ops(script: &EditScript) -> Vec<BatchOp> {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
 
     #[test]
     fn merge_matches_reference_semantics(
@@ -241,7 +227,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(32))]
+    #![proptest_config(acetone_testkit::cases(32))]
 
     #[test]
     fn merge_is_deterministic_across_builds_and_stores(
@@ -279,7 +265,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(32))]
+    #![proptest_config(acetone_testkit::cases(32))]
 
     /// Neither side is preferred: `merge(b, x, y)` and `merge(b, y, x)` give
     /// the same root and the same conflicts with `ours` and `theirs`
@@ -312,7 +298,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     /// Each side deletes part of the run before the last few leaves, so only
     /// the merge has the whole run gone and only its root can be too tall.
@@ -352,7 +338,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
 
     /// When the two sides touch disjoint key sets, the merge is clean and
     /// the merged root is bit-identical to applying both batches directly
@@ -539,7 +525,7 @@ fn merge_of_identical_sides_is_that_side() {
 }
 
 proptest! {
-    #![proptest_config(cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     /// A side that did not change leaves the other as the answer, whatever is
     /// in it, and no tree is read to find that out.

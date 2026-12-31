@@ -219,7 +219,7 @@ fn delete_edges_without_ends(repo: &Repository, tx: &mut Transaction<'_>) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
     #[test]
     fn derived_maps_match_their_sources_after_anything(
         base in prop::collection::vec(op(), 0..12),
