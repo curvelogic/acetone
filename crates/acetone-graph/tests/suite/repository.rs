@@ -468,7 +468,7 @@ fn commit_advances_branch_and_log_walks_history() {
 }
 
 #[test]
-fn commit_requires_a_branch_and_rejects_merge_state() {
+fn an_empty_commit_is_refused_unless_asked_for() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
     let tx = repo.begin_write().expect("begin");
@@ -937,7 +937,7 @@ fn branch_and_checkout_move_the_workspace() {
         other => panic!("expected DirtyWorkspace, got {other:?}"),
     }
 
-    // Unknown branch is a typed error.
+    // A branch name already taken is a typed error.
     match repo.create_branch("feature", None) {
         Err(GraphError::BranchExists { .. }) => {}
         other => panic!("expected BranchExists, got {other:?}"),
@@ -946,12 +946,30 @@ fn branch_and_checkout_move_the_workspace() {
 
 #[test]
 fn lock_file_lives_in_the_per_worktree_git_dir() {
-    // ADR-0014: the writer lock is per-worktree. For a repository with no
-    // linked worktrees, git_dir coincides with common_dir.
+    // ADR-0014: the writer lock is per-worktree, so a write in a linked
+    // worktree takes the lock in that worktree's own git directory.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let lock = WriteLock::acquire(repo.store().git_dir()).expect("acquire");
-    assert!(lock.path().starts_with(repo.store().git_dir()));
+    let tx = repo.begin_write().expect("begin");
+    tx.commit_allow_empty("root", &[], None).expect("commit");
+    repo.create_branch("feature", None).expect("branch");
+    let wt = dir.path().join("wt");
+    git(
+        &dir.path().join("graph.git"),
+        &["worktree", "add", wt.to_str().unwrap(), "feature"],
+    );
+    let linked = Repository::open(&wt).expect("open worktree");
+    let own = linked.store().git_dir();
+    assert_ne!(own, linked.store().common_dir());
+
+    let held = linked.begin_write().expect("begin");
+    match WriteLock::acquire(own) {
+        Err(GraphError::Locked { .. }) => {}
+        other => panic!("expected Locked, got {other:?}"),
+    }
+    let main = WriteLock::acquire(repo.store().git_dir()).expect("main is free");
+    assert_eq!(main.path().parent(), Some(repo.store().git_dir()));
+    drop(held);
 }
 
 #[test]
@@ -1008,7 +1026,8 @@ fn worktrees_are_first_class() {
         "main workspace must not see the worktree's write"
     );
     // The per-worktree workspace refs are distinct git refs.
-    git(&git_path, &["rev-parse", "refs/worktree/acetone/workspace"]);
+    let workspace = |path: &Path| git(path, &["rev-parse", WORKTREE_WORKSPACE_REF]);
+    assert_ne!(workspace(&git_path), workspace(&wt));
 }
 
 #[test]

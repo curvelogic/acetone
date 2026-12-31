@@ -48,9 +48,9 @@ fn unknown_label_guidance(name: &str, suggestion: &Suggestion) -> String {
         suggestion.to_string()
     } else {
         format!(
-            " — declare it first, e.g. `acetone declare-label {} --key <property>`, or with \
-             `--no-key` for a label that nodes bear beside another",
-            acetone_model::display::format_label(name)
+            " — declare it first, e.g. `{}`, or with `--no-key` for a label that nodes \
+             bear beside another",
+            acetone_model::display::format_declare_label(name)
         )
     }
 }
@@ -141,8 +141,8 @@ pub enum BindError {
     // be the wrong fix); without one, the same declare-first hint as the
     // write-time Invariant-#3 path, so the quality of the guidance does not
     // depend on which layer catches the mistake (acetone-cbl.3). The label is
-    // echoed into a suggested shell command, so it is escaped
-    // (`format_label`) — a backtick-quoted Cypher identifier can carry
+    // echoed into a suggested shell command, so it is quoted
+    // (`format_declare_label`) — a backtick-quoted Cypher identifier can carry
     // control characters, which must never reach the terminal raw.
     #[error(
         "unknown label {name:?} (not declared in the schema){}",
@@ -155,10 +155,10 @@ pub enum BindError {
     },
 
     // The relationship type is echoed into a suggested shell command, so it is
-    // escaped (`declare_cmd`) — a backtick-quoted Cypher identifier can carry
+    // quoted (`declare_cmd`) — a backtick-quoted Cypher identifier can carry
     // control characters, which must never reach the terminal raw.
     #[error(
-        "unknown relationship type {name:?} — declare it first with `acetone declare-rel-type {declare_cmd}`{suggestion}"
+        "unknown relationship type {name:?} — declare it first with `{declare_cmd}`{suggestion}"
     )]
     UnknownRelType {
         name: String,

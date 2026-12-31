@@ -41,10 +41,28 @@ regressions double as invariant guards:
   hard-asserted only in the deterministic smoke run; full-scale runs print a
   warning if exceeded rather than aborting.
 
-Absolute magnitudes (chunk counts, heights, repo sizes) are not directly
-comparable to the phase-0 tables: this suite uses `ChunkParams::default()`
-(≈5 KiB mean), which need not match the spike's chunking. The scenario shapes,
-ratios and invariants are what it guards.
+The suite chunks as a new graph does (`default_chunk_params`: 1 KiB minimum,
+about 5 KiB mean, 64 KiB maximum), which is not how the spike did, so chunk
+counts, heights and repo sizes are not directly comparable to the phase-0
+tables. The scenario shapes, ratios and invariants are what it guards.
+
+## Costs through the graph layer
+
+The scenarios above drive the storage layer alone. `tests/graph_costs.rs` builds
+the lab's asset registry (5,000 hosts, some 460 chunks) and counts the chunks
+read and written by queries by key, index and relationship, a `SET`, a commit
+with and without an index to keep up, a diff, a merge and an import. A count is
+the same on every machine, so one that is more than 5 chunks (or 5%, for a merge)
+from what the test expects fails it. That is less than the smallest index takes, so
+reading a whole map where a path would do is caught. **When one fails**, the
+table it prints shows every cost: find out why the operation costs more before
+changing the figure. If it costs less, change the figure.
+
+The same file commits a 1% change twenty times and runs `gc`. At least 80% of
+the chunks written must be stored as deltas (988 of 1,100 are), and the history
+must take under half of the bytes its loose objects took (0.64 MB of 2.1 MB).
+This guards the mechanism that `docs/notes/pack-on-write-validation.md`
+validated, not its 7.1x, which was measured against `git gc` on far larger maps.
 
 ## Running
 
@@ -58,23 +76,14 @@ cargo run -p acetone-bench --release -- --keys 5m   --dir /tmp/acetone-bench
 cargo run -p acetone-bench --release -- --keys 100k --dir /tmp/b --scenarios diff
 ```
 
-CI runs the tiny smoke path, which exercises every scenario and every
+CI runs the tests, whose smoke path exercises every scenario and every
 assertion in a couple of seconds against a throwaway repo:
 
 ```sh
-cargo test -p acetone-bench          # the smoke integration test
+cargo test -p acetone-bench          # the smoke test, and the graph's costs
 cargo run  -p acetone-bench -- --smoke
 ```
 
 The O(n) cross-checks (naive scan diff, history-independence rebuild) default
 on up to 200k keys and can be forced with `--verify` / disabled with
 `--no-verify`.
-
-## Not ported: pack-on-write
-
-The spike's `pack-growth`/`pack-probe` scenarios are **not** here. They rely
-on a hand-rolled delta encoder, pack/index writers and predecessor tracking
-threaded out of the prolly splice — none of which exists in the production
-crates yet. The hypothesis is already validated in the spike and
-`docs/notes/pack-on-write-validation.md`; the production port is bead
-acetone-63m.13, and the pack-on-write regression benchmark should follow it.

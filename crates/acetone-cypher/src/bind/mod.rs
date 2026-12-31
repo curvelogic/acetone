@@ -697,7 +697,7 @@ mod tests {
         let msg = err.to_string();
         assert!(
             msg.contains(
-                "declare it first, e.g. `acetone declare-label \"Person\" --key <property>`, \
+                "declare it first, e.g. `acetone declare-label Person --key <property>`, \
                  or with `--no-key`"
             ),
             "declare hint expected: {msg}"
@@ -764,7 +764,10 @@ mod tests {
             !command.contains('\u{1b}'),
             "escape leaked into suggested command: {command:?}"
         );
-        assert!(command.contains("declare-rel-type \"ev"));
+        assert!(
+            command.starts_with(r"declare-rel-type $'ev\033il'`"),
+            "{command}"
+        );
     }
 
     /// The hints of the first node of the last MATCH, spelled out: `key`, the

@@ -14,7 +14,8 @@ use acetone_graph::repo::Repository;
 use acetone_graph::{GraphError, import};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_store::StoreError;
 
 /// A canned extractor returning a fixed record list.
 struct Mock {
@@ -367,7 +368,11 @@ fn invalid_provenance_fails_before_staging_leaving_workspace_clean() {
         schema: Vec::new(),
         autodeclare: false,
     };
-    assert!(import(&repo, &mut mock, bad).is_err());
+    let error = import(&repo, &mut mock, bad).expect_err("refused");
+    assert!(
+        matches!(error, GraphError::Store(StoreError::InvalidTrailer { .. })),
+        "{error:?}"
+    );
     // Workspace untouched, still on the original branch.
     assert!(!repo.is_dirty().expect("clean"));
     assert_eq!(repo.head_commit().expect("head"), head);
@@ -721,7 +726,10 @@ fn violation_report_is_sorted_and_bounded() {
         Err(GraphError::Import(ImportError::Constraints(v))) => {
             let msg = v.to_string();
             // Bounded: first 20 shown, remainder counted.
-            assert!(msg.contains("25"), "total count: {msg}");
+            assert!(
+                msg.contains("25 constraint violations"),
+                "total count: {msg}"
+            );
             assert!(msg.contains("5 more"), "remainder: {msg}");
             assert!(msg.contains("svc-00"), "{msg}");
             assert!(msg.contains("svc-19"), "{msg}");
@@ -815,51 +823,63 @@ fn declare_peers(repo: &Repository) {
     tx.commit("declare rel", &[], None).expect("commit");
 }
 
-/// The final graph is batch-size independent: the same source at batch
-/// sizes 1, 3 and whole-source yields byte-identical committed manifests
-/// (history independence, Load-Bearing Invariant #1; derived maps, #5).
-fn streamed_batches_yield_identical_manifests() {
-    let mut source: Vec<ImportRecord> = Vec::new();
-    for i in 0..10 {
-        source.push(node_record(
-            "Host",
-            &[
-                ("name", Value::String(format!("h{i:02}"))),
-                ("cores", Value::Int(i)),
-            ],
-        ));
-    }
-    for i in 0..9 {
-        source.push(peers_edge(&format!("h{i:02}"), &format!("h{:02}", i + 1)));
-    }
+/// The final graph depends on neither the batch size nor the order of the
+/// source: the same records give byte-identical manifests (history
+/// independence, Load-Bearing Invariant #1; derived maps, #5). There are
+/// enough of them for every map, the index's included, to span several chunks.
+#[test]
+fn batch_size_and_source_order_do_not_change_the_manifest() {
+    const HOSTS: i64 = 2_000;
+    // Coprime with HOSTS, so multiplying by it visits every host once.
+    let imported = |stride: i64, batch_size: usize| {
+        let at = |i: i64| format!("h{:04}", (i * stride).rem_euclid(HOSTS));
+        let host = |i: i64| {
+            let cores = Value::Int((i * stride).rem_euclid(HOSTS) % 7);
+            node_record("Host", &[("name", Value::String(at(i))), ("cores", cores)])
+        };
+        let mut source: Vec<ImportRecord> = (0..HOSTS).map(host).collect();
+        // A few records come twice, in different batches.
+        source.extend((0..HOSTS).step_by(97).map(host));
+        source.extend((0..HOSTS).map(|i| {
+            let src = (i * stride).rem_euclid(HOSTS);
+            peers_edge(&at(i), &format!("h{:04}", (src * 3 + 1) % HOSTS))
+        }));
 
-    let mut manifests = Vec::new();
-    for batch_size in [Some(1), Some(3), Some(10_000)] {
         let dir = tempfile::tempdir().expect("tmp");
         let repo = init(dir.path());
         declare_host(&repo);
         declare_peers(&repo);
-        let mut mock = Mock {
-            name: "csv".into(),
-            records: source.clone(),
-        };
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_schema(&SchemaEntry::Index {
+            name: "by_cores".into(),
+            def: IndexDef::new("Host", vec!["cores".into()]).expect("index"),
+        })
+        .expect("schema");
+        tx.commit("declare index", &[], None).expect("commit");
         let options = ImportOptions {
-            batch_size,
+            batch_size: Some(batch_size),
             ..opts(None)
         };
-        let outcome = import(&repo, &mut mock, options).expect("import");
-        assert!(matches!(
-            outcome,
-            ImportOutcome::Committed {
-                nodes: 10,
-                edges: 9,
-                ..
+        let mut extractor = VecExtractor::new("csv", source);
+        match import(&repo, &mut extractor, options).expect("import") {
+            ImportOutcome::Committed { nodes, edges, .. } => {
+                assert_eq!((nodes, edges), (HOSTS as usize, HOSTS as usize));
             }
-        ));
-        manifests.push(repo.workspace_manifest().expect("manifest").encode());
+            other => panic!("expected Committed, got {other:?}"),
+        }
+        repo.workspace_manifest().expect("manifest")
+    };
+
+    let whole = imported(1, usize::MAX);
+    let indexed = &whole.indexes["by_cores"];
+    for map in [&whole.nodes, &whole.edges_fwd, &whole.edges_rev, indexed] {
+        assert!(map.height > 1, "one chunk holds a whole map: {map:?}");
     }
-    assert_eq!(manifests[0], manifests[1]);
-    assert_eq!(manifests[1], manifests[2]);
+    for (stride, batch_size) in [(1, 211), (1_201, 64), (-1, 997)] {
+        let other = imported(stride, batch_size);
+        assert_eq!(whole, other, "stride {stride}, batches of {batch_size}");
+        assert_eq!(whole.encode(), other.encode());
+    }
 }
 
 /// An edge whose endpoint only arrives in a later batch violates the
@@ -885,7 +905,11 @@ fn forward_reference_across_batches_errors_and_cleans_up() {
         batch_size: Some(1),
         ..opts(None)
     };
-    assert!(import(&repo, &mut mock, options).is_err());
+    let error = import(&repo, &mut mock, options).expect_err("refused");
+    assert!(
+        matches!(&error, GraphError::DanglingEdge { endpoint, .. } if endpoint.contains("h00")),
+        "{error:?}"
+    );
     assert!(!repo.is_dirty().expect("dirty"));
     assert_eq!(repo.head_commit().expect("head"), head);
 }
@@ -925,7 +949,7 @@ fn unique_constraints_hold_across_batches() {
     };
     match import(&repo, &mut mock, options) {
         Err(GraphError::Import(ImportError::Constraints(v))) => {
-            assert!(v.to_string().contains("ip"), "{v}");
+            assert!(v.to_string().contains("UNIQUE \"Service\".\"ip\""), "{v}");
         }
         other => panic!("expected Constraints error, got {other:?}"),
     }
@@ -1094,7 +1118,14 @@ fn failed_branch_import_removes_created_branch() {
         batch_size: Some(1),
         ..opts(None)
     };
-    assert!(import(&repo, &mut failing, options).is_err());
+    let error = import(&repo, &mut failing, options).expect_err("refused");
+    assert!(
+        matches!(
+            &error,
+            GraphError::Import(ImportError::Extract(why)) if why == "stream broke mid-source"
+        ),
+        "{error:?}"
+    );
     assert_eq!(
         repo.current_branch().expect("branch"),
         Some("refs/heads/main".into())
@@ -1553,7 +1584,6 @@ at_every_batch_size! {
     violating_branch_import_restores_original_branch,
     violation_report_is_sorted_and_bounded,
     untouched_pre_existing_violation_does_not_fail_import,
-    streamed_batches_yield_identical_manifests,
     forward_reference_across_batches_errors_and_cleans_up,
     unique_constraints_hold_across_batches,
     mid_stream_failure_resets_the_workspace,

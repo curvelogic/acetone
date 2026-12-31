@@ -176,8 +176,8 @@ fn stranded_changes_move_to_a_branch_at_their_start_and_merge() {
     let f = both_on_main();
     put(&f.wt, 3);
     put(&f.main, 2);
-    commit(&f.main, "two").expect("commit");
-    assert!(commit(&f.wt, "three").is_err());
+    let two = commit(&f.main, "two").expect("commit");
+    assert_moved(commit(&f.wt, "three"), Some(f.base), Some(two));
 
     // Only a branch at the commit they started from takes them.
     f.wt.create_branch("elsewhere", Some("main"))

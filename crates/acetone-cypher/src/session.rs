@@ -1005,6 +1005,24 @@ impl ProcedureProvider for RepoProcedures<'_> {
                                         edge_entity(&edge_key),
                                     ]);
                                 }
+                                GraphViolation::UndeclaredType { edge } => {
+                                    // A relationship whose type the merge
+                                    // left undeclared (ADR-0131): the type is
+                                    // all there is to say.
+                                    let edge_key =
+                                        EdgeKey::decode_fwd(&edge).map_err(|e| e.to_string())?;
+                                    rows.push(vec![
+                                        Value::String("rel-undeclared-type".into()),
+                                        Value::String(edge_key.rtype().to_string()),
+                                        Value::String(format_edge_key(&edge_key)),
+                                        Value::Null,
+                                        Value::Null,
+                                        Value::Null,
+                                        Value::Null,
+                                        Value::Null,
+                                        edge_entity(&edge_key),
+                                    ]);
+                                }
                                 GraphViolation::StaleKey {
                                     node,
                                     declared,

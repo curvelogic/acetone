@@ -36,14 +36,11 @@ fn phrase_names_survive_declare_create_match_and_fsck() {
         );
         ok(&acetone(&repo, &["query", &create]));
         let read = format!("MATCH (:Entity {{id: 1}})-[:`{phrase}`]->(b) RETURN b.id");
-        let out = ok(&acetone(&repo, &["query", &read]));
-        // "1 row" pins that the TYPE filter matched exactly this edge —
+        let out = ok(&acetone(&repo, &["query", &read, "--format", "csv"]));
+        // One row pins that the TYPE filter matched exactly this edge —
         // every phrase connects the same pair, so a filter-ignoring
         // implementation would return more (PR #248 review minor 4).
-        assert!(
-            out.contains('2') && out.contains("1 row"),
-            "{phrase}: {out}"
-        );
+        assert_eq!(out, "b.id\n2\n", "{phrase}");
     }
     // Negative control: a declared-but-never-created phrase matches nothing.
     ok(&acetone(&repo, &["declare-rel-type", "never used"]));

@@ -20,8 +20,13 @@ name = "bench"
 path = "src/main.rs"
 
 [dependencies]
+acetone-graph.workspace = true
 acetone-store.workspace = true
 acetone-prolly.workspace = true
 
 [dev-dependencies]
+# tests/graph_costs.rs counts what operations on the lab's graph read and write.
+acetone-cypher.workspace = true
+acetone-lab = { path = "../lab" }
+acetone-model.workspace = true
 tempfile.workspace = true

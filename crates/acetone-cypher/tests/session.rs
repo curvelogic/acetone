@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use acetone_cypher::exec::value::Value as RtValue;
-use acetone_cypher::exec::{QueryLimits, QueryResult};
+use acetone_cypher::exec::{ExecError, QueryLimits, QueryResult, ResourceLimit};
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
@@ -156,6 +156,78 @@ fn call_acetone_log_runs_through_the_session_procedures() {
     assert!(
         subjects.contains(&"first commit"),
         "acetone.log should surface the commit subject, got {subjects:?}"
+    );
+}
+
+/// `CALL acetone.conflicts` through the session, in a merge with a property in
+/// conflict and a node that we deleted and they changed.
+#[test]
+fn call_acetone_conflicts_runs_through_the_session_procedures() {
+    const CALL: &str = "CALL acetone.conflicts() \
+         YIELD kind, label, key, property, base, ours, theirs, node \
+         RETURN kind, label, key, property, base, ours, theirs, \
+                labels(node), node.id, node.name \
+         ORDER BY key";
+    let (_d, repo) = repo();
+    seed(&repo);
+    let session = Session::new(&repo);
+    let run = |cypher: &str| session.run(cypher).expect(cypher).result().rows.clone();
+    run("CREATE (:Host {id: 2, name: 'db'})");
+    let base = commit(&repo, "base");
+    repo.create_branch("theirs", Some(&base)).expect("branch");
+
+    run("MATCH (h:Host {id: 1}) SET h.name = 'web-ours'");
+    run("MATCH (h:Host {id: 2}) DELETE h");
+    commit(&repo, "ours");
+    repo.checkout_branch("theirs").expect("checkout");
+    run("MATCH (h:Host {id: 1}) SET h.name = 'web-theirs'");
+    run("MATCH (h:Host {id: 2}) SET h.name = 'db-theirs'");
+    commit(&repo, "theirs");
+    repo.checkout_branch("main").expect("checkout");
+    assert!(run(CALL).is_empty(), "no merge is in progress");
+
+    let merged = repo.merge("theirs", "merge").expect("merge");
+    assert!(
+        matches!(merged, acetone_graph::merge::MergeOutcome::Conflicts(_)),
+        "{merged:?}"
+    );
+    let text = |s: &str| RtValue::String(s.into());
+    let labels = || RtValue::List(vec![text("_Conflict"), text("Host")]);
+    // Values are compared as they print: `Value` has no equality.
+    assert_eq!(
+        format!("{:#?}", run(CALL)),
+        format!(
+            "{:#?}",
+            [
+                // The node as we have it, and the property's three sides.
+                vec![
+                    text("cell"),
+                    text("Host"),
+                    text("\"Host\" [1]"),
+                    text("name"),
+                    text("web"),
+                    text("web-ours"),
+                    text("web-theirs"),
+                    labels(),
+                    RtValue::Int(1),
+                    text("web-ours"),
+                ],
+                // The whole node conflicts, so there is no property to show. We
+                // have no such node, so it is as they have it.
+                vec![
+                    text("cell"),
+                    text("Host"),
+                    text("\"Host\" [2]"),
+                    RtValue::Null,
+                    RtValue::Null,
+                    RtValue::Null,
+                    RtValue::Null,
+                    labels(),
+                    RtValue::Int(2),
+                    text("db-theirs"),
+                ],
+            ]
+        )
     );
 }
 
@@ -374,7 +446,16 @@ fn run_with_honours_an_explicit_governor_budget() {
     let err = Session::new(&repo)
         .run_with("MATCH (h:Host) RETURN h", &BTreeMap::new(), &tight)
         .expect_err("a 1-unit budget must be exceeded");
-    assert!(matches!(err, QueryError::Exec(_)), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            QueryError::Exec(ExecError::ResourceExceeded {
+                limit: ResourceLimit::WorkUnits,
+                ..
+            })
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]

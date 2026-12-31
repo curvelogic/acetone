@@ -349,6 +349,12 @@ fn entry_key(conflict: &MergeConflict) -> Result<Vec<u8>, GraphError> {
                     }
                     push_field(&mut key, node)?;
                 }
+                GraphViolation::UndeclaredType { edge } => {
+                    // 7: a relationship whose type the merge left undeclared
+                    // (ADR-0131). A marker only: `format_version` is unchanged.
+                    key.push(7);
+                    push_field(&mut key, edge)?;
+                }
                 GraphViolation::UniqueViolation {
                     label,
                     property,
@@ -523,6 +529,14 @@ mod tests {
             property: "name".into(),
         });
         assert_ne!(entry_key(&a), entry_key(&b));
+
+        // One relationship can be stale and undeclared across two merges, so
+        // the tags must differ.
+        let undeclared = MergeConflict::Graph(GraphViolation::UndeclaredType {
+            edge: vec![1, 2, 3],
+        });
+        let undeclared = entry_key(&undeclared);
+        assert_eq!(undeclared, [KIND_GRAPH, 7, 0, 0, 0, 3, 1, 2, 3]);
 
         // Stale keys differ by the declared key, however its names split.
         let stale = |declared: Option<&[&str]>| {

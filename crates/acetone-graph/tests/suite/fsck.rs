@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::common::{annotated_tag, init, named_node, record};
 use acetone_graph::fsck::{self, FindingKind, MapId, Origin, Severity};
 use acetone_graph::repo::Repository;
-use acetone_graph::{Rechunk, rewrite_history};
+use acetone_graph::{GraphError, Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::MapRoot;
@@ -277,10 +277,8 @@ fn fsck_runs_on_a_repo_whose_default_workspace_manifest_is_damaged() {
     drop(repo);
 
     // The bug: opening a full Repository now fails-fast on the damaged manifest.
-    assert!(
-        Repository::open(&repo_path).is_err(),
-        "Repository::open fail-fasts on a damaged default workspace manifest"
-    );
+    let error = Repository::open(&repo_path).expect_err("a damaged workspace");
+    assert!(matches!(error, GraphError::Manifest(_)), "{error:?}");
 
     // The fix: fsck::check_path still runs and reports the damage as a finding.
     let report = fsck::check_path(&repo_path).expect("fsck must run on a damaged repo");
@@ -1335,12 +1333,12 @@ fn undeclared_relationship_types_are_named_once_each() {
     let old = "2 relationship(s) have the type \"OLD\", which the schema does not declare; ";
     let mine = "1 relationship(s) have the type \"my type\", which the schema does not declare; ";
     let of_workspace = |what: &str, name: &str| {
-        let remedy = format!("declare it with `acetone declare-rel-type {name:?}`");
+        let remedy = format!("declare it with `acetone declare-rel-type {name}`");
         (true, format!("{what}{remedy}"))
     };
     assert_eq!(
         found(),
-        [of_workspace(old, "OLD"), of_workspace(mine, "my type")]
+        [of_workspace(old, "OLD"), of_workspace(mine, "'my type'")]
     );
 
     declare("my type");
@@ -1402,7 +1400,8 @@ fn an_undeclared_type_in_a_merge_waits_for_the_merge() {
         .expect("the workspace's finding");
     assert!(
         finding.detail.ends_with(
-            "does not declare; finish the merge, then declare it if it is still not declared"
+            "does not declare; resolve the merge's conflicts, then declare it if it is still \
+             not declared"
         ),
         "{finding}"
     );

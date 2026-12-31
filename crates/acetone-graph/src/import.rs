@@ -590,9 +590,9 @@ fn stream_batches(
                         if !opts.autodeclare {
                             return Err(at.record(format!(
                                 "unknown relationship type {rtype:?}: declare it before \
-                                 importing, with `acetone declare-rel-type {}`, or import \
+                                 importing, with `{}`, or import \
                                  with --autodeclare",
-                                acetone_model::display::format_label(&rtype)
+                                acetone_model::display::format_declare_rel_type(&rtype)
                             )));
                         }
                         let def =

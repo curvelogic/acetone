@@ -14,7 +14,8 @@ use std::process::{Command, Output};
 use serde_json::{Value as Json, json};
 
 use crate::common::{
-    Daemon, acetone, command, hello, init, ok, refused, terminal, verb, write_frame,
+    Daemon, acetone, command, conflicted_merge, hello, init, ok, refused, terminal, verb,
+    write_frame,
 };
 
 const NEUTRAL_NAME: &str = "acetone";
@@ -258,6 +259,30 @@ fn cli_clean_merge_commit_author_round_trips() {
             .count(),
         2
     );
+}
+
+/// A merge that stopped on a conflict takes its author from the commit that
+/// finishes it.
+#[test]
+fn cli_commit_that_finishes_a_merge_records_its_author() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    init(&repo);
+    conflicted_merge(
+        &repo,
+        &[&["declare-label", "Doc", "--key", "id"]],
+        &[&["put-node", "Doc", "'d1'", "--prop", "v=1"]],
+        &[&["put-node", "Doc", "'d1'", "--prop", "v=2"]],
+    );
+    ok(&acetone(&repo, &["resolve", "--all-ours"]));
+    let author = "Merger <merge@example.com>";
+    ok(&acetone(
+        &repo,
+        &["commit", "-m", "merged", "--author", author],
+    ));
+    assert_identity(&repo, "Merger", "merge@example.com");
+    let parents = git_format(&repo, &head_hash(&repo), "%p");
+    assert_eq!(parents.split(' ').count(), 2);
 }
 
 #[test]

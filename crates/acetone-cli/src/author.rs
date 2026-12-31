@@ -124,22 +124,31 @@ mod tests {
 
     #[test]
     fn half_an_identity_is_refused() {
-        assert!(resolve_with(None, env(&[("GIT_AUTHOR_NAME", "A")])).is_err());
-        assert!(resolve_with(None, env(&[("GIT_AUTHOR_EMAIL", "a@b")])).is_err());
+        for (set, why) in [
+            (("GIT_AUTHOR_NAME", "A"), "GIT_AUTHOR_EMAIL is not"),
+            (("GIT_AUTHOR_EMAIL", "a@b"), "GIT_AUTHOR_NAME is not"),
+        ] {
+            let error = resolve_with(None, env(&[set])).expect_err("refused");
+            assert!(error.to_string().contains(why), "{error}");
+        }
     }
 
     #[test]
     fn injected_identities_are_refused() {
-        assert!(resolve_with(Some("Eve <e@x>\ncommitter M <m@x>"), env(&[])).is_err());
-        assert!(
-            resolve_with(
-                None,
-                env(&[
-                    ("GIT_AUTHOR_NAME", "Eve"),
-                    ("GIT_AUTHOR_EMAIL", "e@x>\ncommitter M <m@x")
-                ])
-            )
-            .is_err()
+        let flag = resolve_with(Some("Eve <e@x>\ncommitter M <m@x>"), env(&[]));
+        let environment = resolve_with(
+            None,
+            env(&[
+                ("GIT_AUTHOR_NAME", "Eve"),
+                ("GIT_AUTHOR_EMAIL", "e@x>\ncommitter M <m@x"),
+            ]),
         );
+        for given in [flag, environment] {
+            let error = given.expect_err("refused");
+            assert!(
+                format!("{error:#}").contains("email must not contain angle brackets"),
+                "{error:#}"
+            );
+        }
     }
 }

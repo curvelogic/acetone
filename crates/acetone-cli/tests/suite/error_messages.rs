@@ -36,7 +36,7 @@ fn bind_time_unknown_label_without_near_miss_carries_declare_guidance() {
         "names the label: {text}"
     );
     assert!(
-        text.contains("acetone declare-label \"Person\" --key"),
+        text.contains("acetone declare-label Person --key"),
         "tells the user how to declare it: {text}"
     );
 }

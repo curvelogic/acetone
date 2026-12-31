@@ -11,7 +11,7 @@
 //! something the seek guard may rely on, and the reachability corollary: the
 //! whole path exercised through the binary, not the library.
 
-use crate::common::{acetone, conflicted_merge, init, ok, shell, stderr, stdout};
+use crate::common::{acetone, conflicted_merge, init, ok, refused, shell, stderr, stdout};
 
 /// A repository with `Host` declared, keyed on `hostname`.
 fn repo_with_host(dir: &tempfile::TempDir, types: &[&str]) -> std::path::PathBuf {
@@ -163,7 +163,11 @@ fn a_write_contradicting_a_declared_type_is_rejected() {
         &repo,
         &["query", "MATCH (h:Host {hostname:'h1'}) SET h.os = 42"],
     );
-    assert!(!bad_set.status.success(), "mistyped SET must fail");
+    let why = refused(&bad_set);
+    assert!(
+        why.contains("property \"os\" is declared string but holds"),
+        "{why}"
+    );
 
     // Neither failure left anything behind: still one node, still conforming.
     let rows = stdout(&acetone(
@@ -330,9 +334,9 @@ fn a_cli_built_graph_serves_a_string_equality_seek() {
             "csv",
         ],
     ));
-    assert!(
-        seek.contains('a') && seek.contains('c') && !seek.contains('b'),
-        "the pinned seek must find exactly the debian hosts:\n{seek}"
+    assert_eq!(
+        seek, "n\na\nc\n",
+        "the pinned seek must find exactly the debian hosts"
     );
     assert_eq!(
         seek, scan,
@@ -431,7 +435,7 @@ fn declaring_a_type_and_writing_conforming_values_in_one_transaction_succeeds() 
     );
     let text = stdout(&out);
     assert!(
-        text.contains('4'),
+        text.contains("│ 4 │"),
         "declaring a type and writing a conforming value in one session must \
          succeed, got:\n{text}\nstderr:\n{}",
         stderr(&out)
@@ -504,9 +508,10 @@ fn a_key_property_type_is_enforced_and_backfill_checked() {
     let dir2 = tempfile::tempdir().expect("tmp");
     let repo2 = repo_with_host(&dir2, &["hostname:int"]);
     let bad = acetone(&repo2, &["put-node", "Host", "'h3'", "--prop", "os='x'"]);
+    let why = crate::common::refused(&bad);
     assert!(
-        !bad.status.success(),
-        "put-node must not write a key value contradicting its declared type"
+        why.contains("key property \"hostname\": \"h3\" is not a valid int"),
+        "{why}"
     );
 }
 
@@ -552,7 +557,7 @@ fn fsck_reports_a_declared_type_violation() {
         "fsck must not report clean over a declared-type violation, got:\n{text}"
     );
     assert!(
-        text.contains("declared int") || text.contains("os"),
+        text.contains("property \"os\" is declared int but holds a string value"),
         "fsck must name the violation, got:\n{text}"
     );
 }

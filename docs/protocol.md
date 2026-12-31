@@ -389,8 +389,8 @@ the change list's own shape, and `property`, `base`, `ours` and
   key the merged schema declares and the one the node was written under: empty
   for a label declared with no key, null for no declaration;
 - a relationship (`cell` on an edge, `dangling-edge`,
-  `rel-wrong-type`, `rel-stale-discriminator`): `rel_type`, `src`, `dst` and `disc`, matching
-  its `edges[]` entry;
+  `rel-wrong-type`, `rel-stale-discriminator`, `rel-undeclared-type`): `rel_type`, `src`, `dst`
+  and `disc`, matching its `edges[]` entry;
 - a schema-key conflict: `schema_key`, the encoded key in hex.
 
 The items are derived from `CALL acetone.conflicts()`, whose `entity`

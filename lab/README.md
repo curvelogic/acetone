@@ -40,11 +40,16 @@ failing after the first build has completed.
 
 ## Interactive latency (evidence for the Phase 2 report)
 
-At `--scale 50000` (110,200 nodes / 219,985 edges), all five registry
-queries run at interactive latency once the graph is indexed:
+**These are times of the in-memory engine, not of a stored graph.** The run
+first reads the whole graph into a `GraphSnapshot`, and the times leave that
+out. What the CLI and the library do is read a repository through `Session`;
+the `criterion 3` table below measures that.
 
-| query                                             | rows | latency |
-|---------------------------------------------------|-----:|--------:|
+At `--scale 50000` (110,200 nodes / 219,985 edges), all five registry
+queries run at interactive latency in memory:
+
+| query                                             | rows | in memory |
+|---------------------------------------------------|-----:|----------:|
 | certificate expiry sweep                          |  100 |  ~220 ms |
 | orphaned software                                 |  500 |  ~160 ms |
 | supply-chain blast radius (var-length deps)       |    1 |  ~130 ms |

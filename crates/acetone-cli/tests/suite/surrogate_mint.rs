@@ -38,9 +38,11 @@ fn surrogate_declare_create_and_fsck_through_the_binary() {
         &[
             "query",
             &format!("MATCH (n:Note {{_id: '{id}'}}) RETURN n.text"),
+            "--format",
+            "csv",
         ],
     ));
-    assert!(read.contains("hi"), "{read}");
+    assert_eq!(read, "n.text\nhi\n");
 
     let fsck = ok(&acetone(&repo, &["fsck"]));
     assert!(fsck.contains("clean"), "{fsck}");

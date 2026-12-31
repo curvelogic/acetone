@@ -680,7 +680,9 @@ pub const PROCEDURES: &[ProcedureDef] = &[
         // discriminator than the merged schema declares, acetone-7qw.26 —
         // `label` is the relationship type, `property` and `base` the
         // declared discriminator, `ours` the one it was written under, null
-        // for none), `stale-key` (a node written under another key than the
+        // for none), `rel-undeclared-type` (a relationship whose type the merged
+        // schema no longer declares, ADR-0131 — `label` is the type, and the
+        // value columns are null), `stale-key` (a node written under another key than the
         // merged schema declares, ADR-0096 — `property` is null, and `base`
         // and `ours` hold the declared key and the one it was written under,
         // each a list of property names or null), `unique` — re-derived live over the workspace
@@ -709,8 +711,8 @@ pub const PROCEDURES: &[ProcedureDef] = &[
             "kind", "label", "key", "property", "base", "ours", "theirs", "node", "entity",
         ],
         // `kind` is a fixed vocabulary (cell / dangling-edge / missing-required
-        // / wrong-type / rel-wrong-type / rel-stale-discriminator / stale-key
-        // / unique), not repository text, so it is not an identifier yield.
+        // / wrong-type / rel-wrong-type / rel-stale-discriminator
+        // / rel-undeclared-type / stale-key / unique), not repository text, so it is not an identifier yield.
         identifier_yields: &["label", "property"],
     },
 ];

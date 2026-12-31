@@ -448,7 +448,9 @@ fn a_failed_export_removes_the_parents_it_made() {
     let long = "L".repeat(300);
     let (dir, repo, _) = repo_with(&[&["declare-label", &long, "--key", "id"]]);
     let run = export_to(&repo, &dir.path().join("p/q/r"));
+    let why = stderr(&run);
     assert!(!run.status.success(), "{}", stdout(&run));
+    assert!(why.contains("File name too long"), "{why}");
     assert!(!dir.path().join("p").exists());
 }
 

@@ -11,8 +11,7 @@ fn a_query_runs_in_the_shell() {
     init(dir.path());
     let o = shell(dir.path(), "RETURN 1 + 1 AS two;\n:quit\n");
     let s = stdout(&o);
-    assert!(s.contains("two"), "should show the column: {s}");
-    assert!(s.contains('2'), "should show the value: {s}");
+    assert_eq!(s, "┌─────┐\n│ two │\n├─────┤\n│ 2   │\n└─────┘\n1 row\n");
 }
 
 #[test]
@@ -34,7 +33,7 @@ fn declare_then_query_in_the_same_session() {
         "the created node should be queryable: {s}"
     );
     assert!(
-        s.contains("node created") || s.contains("1 row"),
+        s.contains("1 node created") && s.contains("1 row"),
         "the write and read should both run: {s}"
     );
 }
@@ -98,8 +97,10 @@ fn unterminated_final_statement_runs_at_eof() {
     init(dir.path());
     let o = shell(dir.path(), "RETURN 7 AS lucky");
     let s = stdout(&o);
-    assert!(s.contains("lucky"), "column: {s}");
-    assert!(s.contains('7'), "value: {s}");
+    assert_eq!(
+        s,
+        "┌───────┐\n│ lucky │\n├───────┤\n│ 7     │\n└───────┘\n1 row\n"
+    );
 }
 
 #[test]

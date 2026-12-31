@@ -620,7 +620,7 @@ impl<'a> Binder<'a> {
                     }
                     return Err(BindError::UnknownRelType {
                         name: rel_type.clone(),
-                        declare_cmd: acetone_model::display::format_label(rel_type),
+                        declare_cmd: acetone_model::display::format_declare_rel_type(rel_type),
                         span: rel.span,
                         suggestion: self.rel_type_suggestion(rel_type),
                     });
@@ -1107,7 +1107,7 @@ impl<'a> Binder<'a> {
                 {
                     return Err(BindError::UnknownRelType {
                         name: rel_type.clone(),
-                        declare_cmd: acetone_model::display::format_label(rel_type),
+                        declare_cmd: acetone_model::display::format_declare_rel_type(rel_type),
                         span: rel.span,
                         suggestion: self.rel_type_suggestion(rel_type),
                     });

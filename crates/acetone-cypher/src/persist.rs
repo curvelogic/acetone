@@ -759,9 +759,9 @@ fn node_key_and_record(
             PersistError::Identity(format!(
                 "none of the labels {} declares a key, so this node has no identity \
                  (Invariant #3) — declare one first, e.g. \
-                 `acetone declare-label {} --key <property>`",
+                 `{}`",
                 format_labels(&node.labels),
-                format_label(&node.labels[0]),
+                acetone_model::display::format_declare_label(&node.labels[0]),
             ))
         }),
     })?;
@@ -1370,7 +1370,7 @@ mod tests {
             "{msg}"
         );
         assert!(
-            msg.contains("acetone declare-label \"Ghost\" --key <property>"),
+            msg.contains("acetone declare-label Ghost --key <property>"),
             "{msg}"
         );
     }
