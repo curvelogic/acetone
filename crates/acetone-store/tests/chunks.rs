@@ -220,6 +220,31 @@ fn get_says_why_an_object_too_large_to_read_is_refused() {
 }
 
 #[test]
+fn a_handle_counts_the_chunks_it_fetches_and_stores() {
+    let (dir, writer) = new_store();
+    assert_eq!((writer.chunks_read(), writer.chunks_written()), (0, 0));
+    let first = writer.put(b"first").expect("put");
+    let second = writer.put_batch(&[b"second", b"first"]).expect("put")[0];
+    assert_eq!((writer.chunks_read(), writer.chunks_written()), (0, 3));
+
+    let reader = GitStore::open(&repo_path(&dir)).expect("open");
+    for hash in [&first, &second, &first] {
+        reader.get(hash).expect("get").expect("stored");
+    }
+    // The third is remembered.
+    assert_eq!((reader.chunks_read(), reader.chunks_written()), (2, 0));
+    // One that remembers nothing, and starts at none.
+    let verifying = reader.verifying_reads();
+    for _ in 0..2 {
+        verifying.get(&first).expect("get").expect("stored");
+    }
+    assert_eq!(verifying.chunks_read(), 2);
+    let absent = reader.chunk_hasher().put(b"absent").expect("hash");
+    assert_eq!(reader.get(&absent).expect("get"), None);
+    assert_eq!(reader.chunks_read(), 2);
+}
+
+#[test]
 fn an_ordinary_handle_reads_a_chunk_once_and_a_verifying_one_every_time() {
     let (dir, writer) = new_store();
     let hash = writer.put(b"read again").expect("put");

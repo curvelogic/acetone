@@ -49,29 +49,21 @@
 //! `chunks_written()` folded in (+1/commit).
 //!
 //! **Absolute magnitudes are not directly comparable to the phase-0 tables.**
-//! This suite chunks with [`ChunkParams::default`](acetone_prolly::ChunkParams)
-//! (≈5 KiB mean), which is not guaranteed identical to the spike's chunking
-//! (and differs again from the graph layer's production parameters), so chunk
-//! counts, tree heights and repo sizes here may not line up digit-for-digit
-//! with `docs/notes/phase0-benchmarks.md`. What this suite guards is the
-//! *shape*: scenario semantics, ratios (e.g. loose vs packed reads, gc size
-//! reduction), the amplification envelope and the invariants — not exact
-//! numbers. A few spike-only readouts are also dropped as low-value here: the
+//! This suite chunks with the parameters a new graph gets
+//! ([`default_chunk_params`](acetone_graph::repo::default_chunk_params)), not
+//! the spike's, so chunk counts, tree heights and repo sizes do not line up
+//! digit for digit with `docs/notes/phase0-benchmarks.md`. What this suite
+//! guards is the *shape*: scenario semantics, ratios (e.g. loose vs packed
+//! reads, gc size reduction), the amplification envelope and the invariants.
+//! Two spike-only readouts are dropped as low-value here: the
 //! `commit_after_updates` line (subsumed by the growth scenario's
-//! `commit_per_commit`) and the raw `git count-objects` dumps (a git-plumbing
-//! detail; repo size via `du` is the number that matters).
+//! `commit_per_commit`) and the raw `git count-objects` dumps.
 //!
-//! # Out of scope: pack-on-write
+//! # What this suite leaves to `tests/graph_costs.rs`
 //!
-//! The spike's `pack-growth`/`pack-probe` scenarios are **not** ported. They
-//! depend on a hand-rolled delta encoder, pack and index writers, and
-//! predecessor tracking threaded out of the prolly splice — none of which
-//! exists in the production crates (`apply_batch` does not expose the new
-//! chunk → predecessor mapping, and `acetone-store` has no delta/pack
-//! plumbing). The hypothesis is already validated in the spike and
-//! `docs/notes/pack-on-write-validation.md`; the production port is tracked
-//! by bead acetone-63m.13, and the pack-on-write regression benchmark must
-//! follow it.
+//! These scenarios drive the storage layer alone. What a commit, index upkeep,
+//! a merge, an import or a query costs through the graph layer, and how small
+//! `gc` packs the history, is held to budgets in `tests/graph_costs.rs`.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -80,6 +72,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use acetone_graph::repo::default_chunk_params;
 use acetone_prolly::{
     BatchOp, ChunkParams, Root, apply_batch, bulk_load, diff, get, reachable_chunks, scan,
 };
@@ -549,7 +542,7 @@ impl Bench {
             .into());
         }
         let store = CountingStore::create(&cfg.repo)?;
-        let params = ChunkParams::default();
+        let params = default_chunk_params();
         if !cfg.quiet {
             eprintln!("[bench] bulk-loading {} keys...", cfg.n);
         }
