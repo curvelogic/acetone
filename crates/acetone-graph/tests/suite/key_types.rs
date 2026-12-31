@@ -385,6 +385,30 @@ fn a_float_near_an_integer_is_another_node() {
     assert!(declared.is_ok(), "{declared:?}");
 }
 
+/// An earlier version could store a key with fewer values than the label
+/// declares; `fsck` names it, and it does not stop the types from being given.
+#[test]
+fn a_key_that_is_too_short_is_judged_by_what_it_has() {
+    let types = [("a", PropertyType::Float), ("b", PropertyType::Float)];
+    for (keys, equal) in [
+        (vec![int(1)], false),
+        (vec![int(1), float(2.0)], false),
+        (vec![int(1), float(1.0)], true),
+    ] {
+        let (_dir, repo) = old_graph(&keys);
+        store_schema_as_0_7_0(&repo, &[label(&["a", "b"], &[], &[])]);
+        let untyped = declare(&repo, &label(&["a", "b"], &[], &["u"]));
+        assert!(
+            matches!(untyped, Err(GraphError::UntypedKey { .. })),
+            "{untyped:?}"
+        );
+        let declared = declare(&repo, &label(&["a", "b"], &types, &[]));
+        let refused = matches!(declared, Err(GraphError::KeysBecomeEqual { .. }));
+        assert_eq!(refused, equal, "{keys:?}: {declared:?}");
+        assert_eq!(declared.is_ok(), !equal, "{keys:?}: {declared:?}");
+    }
+}
+
 /// Nodes that a merge left equal in a float property do not stop another from
 /// becoming float; nodes that the change makes equal do.
 #[test]
