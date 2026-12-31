@@ -5,13 +5,14 @@
 //! The map is **derived** from `nodes` (Invariant #5). It has one key-only entry
 //! for each secondary label in each node's record, whatever that label is: also
 //! one that no schema declares, and one that is the node's primary label too.
-//! What a save adds and removes and what [`rebuild`] finds go through the same
-//! [`entries`].
+//! A record that does not decode has no entries: [`rebuild`] passes over it, and
+//! `fsck` reports it.
 //!
 //! A version-1 manifest has no such map ([`LabelMap::Unrecorded`]). Its readers
 //! pass over the nodes, and the first write to such a graph makes the map.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use acetone_model::graph_keys::label_entry_prefix;
 use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
@@ -19,6 +20,7 @@ use acetone_model::records::NodeRecord;
 use acetone_prolly::{BatchOp, ChunkParams, Cursor, Root};
 use acetone_store::ChunkStore;
 
+use crate::constraints::Clock;
 use crate::error::GraphError;
 
 /// The key of the entry that says that the node stored under `node` bears
@@ -29,13 +31,10 @@ pub(crate) fn entry_key(label: &str, node: &[u8]) -> Vec<u8> {
     key
 }
 
-/// The keys of the entries of one node, from its encoded key and record.
-pub(crate) fn entries(
-    node: &[u8],
-    record: &[u8],
-) -> Result<impl Iterator<Item = Vec<u8>>, GraphError> {
-    let labels = NodeRecord::decode_secondary_labels(record)?;
-    Ok(labels.into_iter().map(move |label| entry_key(&label, node)))
+/// The labels in a stored record, or none if it is damaged: that must not stop
+/// a write to another node, nor the one that replaces or deletes this one.
+fn stored_labels(record: &[u8]) -> Vec<String> {
+    NodeRecord::decode_secondary_labels(record).unwrap_or_default()
 }
 
 /// The map at `root`, which is not stored if it is empty.
@@ -48,16 +47,20 @@ pub(crate) fn of_root<S: ChunkStore>(store: &S, root: &Root) -> Result<LabelMap,
     })
 }
 
-/// The map that `nodes` gives.
+/// The map that `nodes` gives, unless `deadline` passes first.
 pub(crate) fn rebuild<S: ChunkStore>(
     store: &S,
     params: ChunkParams,
     nodes: &MapRoot,
+    deadline: Option<Instant>,
 ) -> Result<LabelMap, GraphError> {
+    let mut clock = Clock::new(deadline);
     let mut found = Vec::new();
     for item in acetone_prolly::scan(store, &nodes.to_root(params)?, ..)? {
+        clock.poll()?;
         let (key, record) = item?;
-        found.extend(entries(&key, &record)?.map(|entry| (entry, Vec::new())));
+        let labels = stored_labels(&record).into_iter();
+        found.extend(labels.map(|label| (entry_key(&label, &key), Vec::new())));
     }
     if found.is_empty() {
         return Ok(LabelMap::Empty);
@@ -70,12 +73,13 @@ pub(crate) fn rebuild<S: ChunkStore>(
 pub(crate) fn recorded<S: ChunkStore>(
     store: &S,
     manifest: Manifest,
+    deadline: Option<Instant>,
 ) -> Result<Manifest, GraphError> {
     if manifest.secondary_labels != LabelMap::Unrecorded {
         return Ok(manifest);
     }
     Ok(Manifest {
-        secondary_labels: rebuild(store, manifest.chunk_params, &manifest.nodes)?,
+        secondary_labels: rebuild(store, manifest.chunk_params, &manifest.nodes, deadline)?,
         ..manifest
     })
 }
@@ -105,10 +109,9 @@ pub(crate) fn changes<S: ChunkStore>(
             Some(nodes) => nodes.get(key)?,
             None => None,
         };
-        // A damaged record must not stop the write that replaces it. Entries it
-        // had are left for `reindex`, and `fsck` reports them.
-        let old = old.and_then(|old| NodeRecord::decode_secondary_labels(&old).ok());
-        let old = old.unwrap_or_default();
+        // Entries that a damaged record had are left for `reindex`, and `fsck`
+        // reports them.
+        let old = old.map(|old| stored_labels(&old)).unwrap_or_default();
         let new = match record {
             Some(record) => NodeRecord::decode_secondary_labels(record)?,
             None => Vec::new(),

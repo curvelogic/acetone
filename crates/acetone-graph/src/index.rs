@@ -223,7 +223,7 @@ pub(crate) fn rebuild_derived<S: ChunkStore>(
     Ok(Manifest {
         indexes: rebuild_all(store, &manifest, &entries, None)?,
         edges_rev: MapRoot::from_root(&edges_rev),
-        secondary_labels: crate::secondary::rebuild(store, params, &manifest.nodes)?,
+        secondary_labels: crate::secondary::rebuild(store, params, &manifest.nodes, None)?,
         ..manifest
     })
 }

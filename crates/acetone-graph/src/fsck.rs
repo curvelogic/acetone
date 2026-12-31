@@ -1787,8 +1787,10 @@ fn check_manifest(
         check_edge_symmetry(&rev_map, &edges, report);
     }
 
-    // The same for the map of secondary labels, which `nodes` implies.
-    if nodes_decode
+    // The same for the map of secondary labels, which `nodes` implies. Version 1
+    // has none to check, and must not stand for a later version that lacks it.
+    if manifest.secondary_labels != LabelMap::Unrecorded
+        && nodes_decode
         && labels_decode
         && verified.label_maps.insert((
             root_key(&manifest.nodes),

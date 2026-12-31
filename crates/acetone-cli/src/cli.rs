@@ -651,10 +651,10 @@ pub enum Command {
     /// Checks manifest decode, chunk reachability and prolly-tree structure for
     /// every version reachable from workspaces, branches and tags; that the
     /// reverse edge map, every index and the map of secondary labels are
-    /// exactly what the edges and nodes imply (repair with `reindex`); and that the node, edge, reverse edge
-    /// and index maps are stored in canonical form. Breaches of a declared
-    /// constraint are advisories. Exits 4 when any error-severity
-    /// finding exists.
+    /// exactly what the edges and nodes imply (repair with `reindex`); and that
+    /// the node, edge, reverse edge and index maps are stored in canonical form.
+    /// Breaches of a declared constraint are advisories. Exits 4 when any
+    /// error-severity finding exists.
     Fsck {
         /// Emit machine-readable JSON. The JSON shape is unstable pre-1.0 and
         /// may change at any minor release.

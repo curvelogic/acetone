@@ -579,7 +579,7 @@ pub(crate) fn merge_over<S: ChunkStore>(
     let stored = |name: &str, key: &[u8]| crate::sizes::has_index_entry(store, &sides, name, key);
     merged.indexes = crate::index::rebuild_all(store, &merged, &entries, Some(&stored))?;
     // And so is the map of secondary labels.
-    let merged = crate::secondary::recorded(store, merged)?;
+    let merged = crate::secondary::recorded(store, merged, None)?;
 
     // Cell conflicts short-circuit graph validation: the merged graph is
     // partial (what is in conflict is absent), so referential/constraint checks

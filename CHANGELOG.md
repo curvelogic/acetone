@@ -78,9 +78,10 @@ fine.)
   acetone 0.7.0 and earlier cannot read a commit or a workspace that 0.8.0 has
   written: they stop with `unsupported format version 2`. Existing commits are
   read as they are and keep their hashes, and nothing needs migrating. Format 2
-  has the contents of format 1 and a map of secondary labels (ADR-0139), and lets
-  later releases add to a schema definition without a new format. **What to do:** upgrade everyone who shares a
-  graph, daemons and scripts too, before anyone commits to it with 0.8.0. A plain
+  has the contents of format 1 and a map of secondary labels (ADR-0139), and
+  lets later releases add to a schema definition without a new format. **What to
+  do:** upgrade everyone who shares a graph, daemons and scripts too, before
+  anyone commits to it with 0.8.0. A plain
   `acetone migrate`, which used to change no hash in a sound repository, now
   brings a history in format 1 to format 2, so its commits get new hashes: run it
   only if you want that. Library: `FORMAT_VERSION` is 2, and

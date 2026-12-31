@@ -374,15 +374,15 @@ The rest of history keeps its hashes.
 ## A record that does not decode
 
 **Symptom.** `acetone fsck` reports an error saying that a node, a
-relationship, or a schema, index, reverse edge or conflict entry "does not
-decode". Queries that reach the record fail.
+relationship, or a schema, index, reverse edge, secondary label or conflict
+entry "does not decode". Queries that reach the record fail.
 
 **Cause.** The object holding the record is intact, so this is not disk
 damage: whatever wrote the record wrote it wrongly. That is another tool, or a
 fault in acetone.
 
-**Fix.** For an index or reverse edge entry the message says to run
-`acetone reindex`: see
+**Fix.** For an index, reverse edge or secondary label entry the message says to
+run `acetone reindex`: see
 [the next section](#a-wrong-index-or-reverse-edge-map). In any other map the
 record cannot be rebuilt, and a version without it is the way back. `fsck`
 reports a map once, for the first version it finds holding it, and checks the

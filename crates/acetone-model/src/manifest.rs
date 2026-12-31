@@ -61,9 +61,9 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// The current storage format version (spec §10), which every new manifest
-/// has (but see [`Manifest::encode`]). Any change to key encoding, value encoding, chunking parameters, map
-/// layouts or the manifest schema increments it, but for a new optional field
-/// (module docs).
+/// has (but see [`Manifest::encode`]). Any change to key encoding, value
+/// encoding, chunking parameters, map layouts or the manifest schema increments
+/// it, but for a new optional field (module docs).
 pub const FORMAT_VERSION: u32 = 2;
 
 /// A retained body decoder for one format version: reads `body` from a
@@ -352,8 +352,10 @@ impl Manifest {
         Self::read_fields(reader, fields)
     }
 
-    /// Read the fields of version 2, of a body that has `fields` of them, and the end of the input. Strict and total: exactly the bytes
-    /// [`Self::write_body`] produces.
+    /// Read the fields of version 2, of a body that has `fields` of them, and
+    /// the end of the input. Strict and total: exactly the bytes
+    /// [`Self::write_body`] produces. That a stored map of secondary labels is
+    /// not empty cannot be told from its root, so `fsck` checks it.
     fn read_fields(reader: &mut Reader, fields: u64) -> Result<Self, ManifestDecodeError> {
         expect_field(reader, "nodes")?;
         let nodes = read_map_root(reader)?;

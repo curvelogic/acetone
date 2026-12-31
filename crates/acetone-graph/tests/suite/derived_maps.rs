@@ -264,6 +264,26 @@ fn a_map_of_secondary_labels_wrongly_left_out_or_kept_is_an_error() {
     check(kept, &healthy, "it is empty");
 }
 
+/// A version-1 manifest of the same nodes, which has no map to check and is
+/// checked first, does not hide that a version-2 one wrongly lacks it.
+#[test]
+fn a_map_left_out_of_a_commit_is_found_beside_a_version_1_workspace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded(dir.path());
+    let healthy = repo.workspace_manifest().expect("manifest");
+    let with = |secondary_labels| Manifest {
+        secondary_labels,
+        ..healthy.clone()
+    };
+    set_workspace(&repo, &with(LabelMap::Empty));
+    let tx = repo.begin_write().expect("begin");
+    tx.commit("no map", &[], None).expect("commit");
+    set_workspace(&repo, &with(LabelMap::Unrecorded));
+    let finding = only_finding(&repo);
+    assert_eq!(finding.kind, FindingKind::LabelInconsistency);
+    assert!(matches!(finding.origin, fsck::Origin::Commit { .. }));
+}
+
 #[test]
 fn reindex_is_refused_during_a_merge() {
     let dir = tempfile::tempdir().expect("tempdir");

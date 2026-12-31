@@ -1,6 +1,6 @@
 # ADR-0132: Storage format 2, and how later fields join it
 
-*Status: accepted (Phase 14, `acetone-5ji3.1`) · Date: 2026-12-31 · Implements: ADR-0048 · Amends: ADR-0024, ADR-0052, ADR-0106 · Amended by: ADR-0139 (an unchanged workspace may stay in version 1; which manifests are the same graph)*
+*Status: accepted (Phase 14, `acetone-5ji3.1`) · Date: 2026-12-31 · Implements: ADR-0048 · Amends: ADR-0024, ADR-0052, ADR-0106 · Amended by: ADR-0139 (an unchanged workspace may stay in version 1; which manifests are the same graph; `fsck`, not the decoder, reports an empty map of secondary labels)*
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR-0139: A map of the nodes that bear each secondary label
 
-*Status: accepted (Phase 14, `acetone-5ji3.5`) · Date: 2026-12-31 · Amends: ADR-0115 (points 1 and 2), ADR-0132 (points 1 and 4), ADR-0137 (point 2)*
+*Status: accepted (Phase 14, `acetone-5ji3.5`) · Date: 2026-12-31 · Amends: ADR-0115 (points 1 and 2), ADR-0132 (points 1, 2 and 4), ADR-0137 (point 2)*
 
 ## Context
 
@@ -19,11 +19,16 @@ That is format 2, which may gain fields (ADR-0132).
    whatever the label: one that nothing declares, the empty text, or the node's
    primary label again.
 2. **The field is left out when the map is empty**, which is its default. A graph
-   with no secondary labels keeps the manifest it had, byte for byte.
+   with no secondary labels keeps the manifest it had, byte for byte. ADR-0132
+   has a decoder refuse a field that is stored with its default. This decoder
+   cannot: a manifest has only the root of the map, which does not say that the
+   map is empty. So `fsck` reports that.
 3. **The map is derived from `nodes`** (Invariant 5). A save applies what its
    nodes change. A merge, `reindex` and `migrate` build it from `nodes`. `fsck`
    compares the stored root with the one `nodes` gives, and a difference is an
-   error, as for an index. So is an empty map that is stored.
+   error, as for an index. So is an empty map that is stored. A record that does
+   not decode has no entries: `fsck` reports the record, and does not compare the
+   map.
 4. **A match reads the label's own range, then the label's entries, and then only
    the nodes they name.** An entry whose node is not there is passed over, as for
    an index.
@@ -60,7 +65,7 @@ That is format 2, which may gain fields (ADR-0132).
   that share a chunk with one that does. Finding three of 8,000 nodes by a label
   that only they bear reads 6 chunks, and reading every node 227.
 - The first write to a graph that 0.7.0 wrote reads every node, once. The memory
-  that takes is not counted against a statement's limit.
+  that takes is not counted against a statement's limit, but the time is.
 - Each secondary label costs an entry of the length of the label and the node's
   key, and a changed chunk or so in each commit that adds or removes one.
 - A graph made by a build of format 2 from before this decision, if it has
@@ -69,5 +74,7 @@ That is format 2, which may gain fields (ADR-0132).
 - An acetone that does not know the field refuses a graph that has it, by name.
 - Constraints on a label (`UNIQUE` without an index of its own, and changes to a
   label's definition) still pass over all nodes.
-- A damaged record can be replaced or deleted. The labels it bore cannot be read,
-  so entries of theirs stay until `reindex`.
+- A damaged record can be replaced or deleted, and stops no write to another
+  node, whatever version the graph was in. The labels it bore cannot be read, so
+  entries of theirs stay until `reindex`. A map built while the record is there
+  has none, so a match on a secondary label does not meet it and gives no error.

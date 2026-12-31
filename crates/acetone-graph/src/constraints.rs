@@ -703,7 +703,7 @@ impl<'a> Checker<'a> {
         deadline: Option<Instant>,
     ) -> Result<(), GraphError> {
         let params = after.chunk_params;
-        let mut clock = Clock { deadline, reads: 0 };
+        let mut clock = Clock::new(deadline);
         let defs = self.defs;
         let nodes = after.nodes.to_root(params)?;
 
@@ -897,14 +897,18 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// Keeps a check of stored data to a deadline.
-struct Clock {
+/// Keeps a pass over stored data to a deadline.
+pub(crate) struct Clock {
     deadline: Option<Instant>,
     reads: u32,
 }
 
 impl Clock {
-    fn poll(&mut self) -> Result<(), GraphError> {
+    pub(crate) fn new(deadline: Option<Instant>) -> Self {
+        Clock { deadline, reads: 0 }
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<(), GraphError> {
         self.reads = self.reads.wrapping_add(1);
         match self.deadline {
             Some(deadline) if self.reads % 256 == 1 && Instant::now() >= deadline => {

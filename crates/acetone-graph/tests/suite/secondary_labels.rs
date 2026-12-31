@@ -2,8 +2,8 @@
 //! that bear it and no others, and every way of making a version records it.
 
 use crate::common::{
-    assert_sound, host, labelled_record, manifest_at, set_workspace, temp_repo, v_record,
-    workspace_manifest,
+    assert_derived_maps_match, assert_sound, host, labelled_record, manifest_at, set_workspace,
+    temp_repo, v_record, workspace_manifest,
 };
 use acetone_graph::repo::Repository;
 use acetone_graph::{GraphError, Rechunk, rewrite_history};
@@ -12,6 +12,7 @@ use acetone_model::graph_keys::NodeKey;
 use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_prolly::{BatchOp, apply_batch};
+use std::time::Instant;
 
 fn bearing(repo: &Repository, label: &str) -> Vec<NodeKey> {
     let snapshot = repo.workspace_snapshot().expect("snapshot");
@@ -220,6 +221,93 @@ fn a_damaged_record_can_be_replaced_and_deleted() {
     repo.reindex().expect("reindex");
     assert_eq!(workspace_manifest(&repo).secondary_labels, LabelMap::Empty);
     assert_sound(&repo);
+}
+
+/// Nor does it stop a write to another node, a commit, a `reindex` or a
+/// migration, whichever version the graph is in. The map has the labels of the
+/// others.
+#[test]
+fn a_damaged_record_stops_nothing_that_does_not_need_it() {
+    type Change = fn(&Repository);
+    let changes: [(&str, Change); 6] = [
+        ("a write to another node", |repo| {
+            let mut tx = repo.begin_write().expect("begin");
+            tx.put_node(&host(1), &v_record(1)).expect("put");
+            tx.save().expect("save");
+        }),
+        ("the deletion of one of two", |repo| {
+            let mut tx = repo.begin_write().expect("begin");
+            tx.delete_node(&host(2)).expect("delete");
+            tx.save().expect("save");
+        }),
+        ("a commit", |repo| {
+            let tx = repo.begin_write().expect("begin");
+            tx.commit("damaged", &[], None).expect("commit");
+        }),
+        ("an empty commit", |repo| {
+            let tx = repo.begin_write().expect("begin");
+            tx.commit_allow_empty("empty", &[], None).expect("commit");
+        }),
+        ("reindex", |repo| {
+            repo.reindex().expect("reindex");
+        }),
+        ("migrate", |repo| {
+            let tx = repo.begin_write().expect("begin");
+            tx.commit("damaged", &[], None).expect("commit");
+            let params = workspace_manifest(repo).chunk_params;
+            rewrite_history(repo, &Rechunk::new(params)).expect("migrate");
+        }),
+    ];
+    for version_1 in [true, false] {
+        for (what, change) in changes {
+            let what = format!("{what}, version 1: {version_1}");
+            let (_dir, repo) = graph(6, &[2, 3, 4]);
+            if version_1 {
+                as_version_1(&repo);
+            }
+            let garbage = |id| BatchOp::Put(host(id).encode().expect("key"), b"\xff".to_vec());
+            damage(&repo, vec![garbage(2), garbage(4)]);
+            change(&repo);
+            // With the damage gone, `reindex` has nothing to put right but the
+            // entries that version 2 had for it.
+            let mut tx = repo.begin_write().expect("begin");
+            for id in [2, 4] {
+                tx.put_node(&host(id), &v_record(1)).expect("put");
+            }
+            tx.save().expect("save");
+            assert_eq!(bearing(&repo, "Rare"), [host(3)], "{what}");
+            if version_1 {
+                assert_derived_maps_match(&repo);
+            }
+            repo.reindex().expect("reindex");
+            assert_derived_maps_match(&repo);
+        }
+    }
+}
+
+/// Making the map of a version-1 graph reads every node, so it keeps to the time
+/// that a statement has.
+#[test]
+fn the_first_change_to_a_version_1_graph_keeps_to_its_deadline() {
+    let (_dir, repo) = graph(6, &[2]);
+    as_version_1(&repo);
+    let before = workspace_manifest(&repo);
+    let write = |id, deadline| {
+        let mut tx = repo.begin_write().expect("begin");
+        tx.put_node(&host(id), &v_record(1)).expect("put");
+        tx.set_deadline(deadline);
+        tx.save().map(drop)
+    };
+    let passed = Some(Instant::now());
+    assert!(matches!(write(1, passed), Err(GraphError::DeadlinePassed)));
+    assert_eq!(workspace_manifest(&repo), before);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.set_deadline(passed);
+    let empty = tx.commit_allow_empty("empty", &[], None);
+    assert!(matches!(empty, Err(GraphError::DeadlinePassed)));
+    // A graph that has the map has nothing to make, and no nodes to read.
+    write(1, None).expect("save");
+    write(3, passed).expect("save");
 }
 
 /// A graph that 0.7.0 made and never wrote to has nothing to commit.

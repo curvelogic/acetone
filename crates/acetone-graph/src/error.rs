@@ -610,9 +610,10 @@ pub enum GraphError {
     Constraints(crate::constraints::ConstraintViolations),
     /// The deadline given by
     /// [`Transaction::set_deadline`](crate::repo::Transaction::set_deadline)
-    /// passed while a save compared its writes with the stored graph. Nothing
-    /// was saved.
-    #[error("the time allowed ran out while checking constraints; nothing was saved")]
+    /// passed while a save compared its writes with the stored graph, or made
+    /// the map of secondary labels that a version-1 graph lacks. Nothing was
+    /// saved.
+    #[error("the time allowed ran out while reading the stored graph; nothing was saved")]
     DeadlinePassed,
     /// A declaration gives a relationship type a required property, which
     /// nothing enforces (ADR-0121).

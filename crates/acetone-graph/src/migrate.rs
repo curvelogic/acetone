@@ -635,7 +635,7 @@ fn rewrite_locked(
         // a transform need not have done it.
         let new_manifest = transform
             .transform(store, &old_manifest)
-            .and_then(|manifest| crate::secondary::recorded(store, manifest))
+            .and_then(|manifest| crate::secondary::recorded(store, manifest, None))
             .map_err(|e| {
                 GraphError::Migrate(format!("commit {old_id} cannot be rewritten: {e}"))
             })?;

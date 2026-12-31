@@ -4167,7 +4167,9 @@ impl<'r> Transaction<'r> {
     }
 
     /// Give up a save, with [`GraphError::DeadlinePassed`], if `deadline`
-    /// passes while it compares the writes with the stored graph.
+    /// passes while it compares the writes with the stored graph, or while it
+    /// or a commit makes the map of secondary labels that a version-1 graph
+    /// lacks.
     pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.deadline = deadline;
     }
@@ -4478,7 +4480,7 @@ impl<'r> Transaction<'r> {
         let (manifest, manifest_bytes, new_manifest_hash) = if base.is_same_graph(&manifest) {
             (base, base_bytes, self.base_hash)
         } else {
-            let manifest = crate::secondary::recorded(store, manifest)?;
+            let manifest = crate::secondary::recorded(store, manifest, self.deadline)?;
             let bytes = Bytes::from(manifest.encode());
             let hash = store.put(&bytes)?;
             (manifest, bytes, hash)
@@ -4760,7 +4762,8 @@ impl<'r> Transaction<'r> {
 
         // Every new commit is in the current format version, which records the
         // secondary labels. A workspace of the same graph can stay as it is.
-        let manifest = crate::secondary::recorded(&repo.store, self.manifest.clone())?;
+        let manifest =
+            crate::secondary::recorded(&repo.store, self.manifest.clone(), self.deadline)?;
         let manifest_bytes = manifest.encode();
         let manifest_hash = if manifest == self.manifest {
             self.base_hash
