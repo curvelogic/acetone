@@ -79,16 +79,20 @@ jobs:
               failures=$(awk '
                 function show() {
                   if (test) print test
-                  for (i = 0; i < n; i++) print said[i]
+                  for (i = 0; i < n && i < 400; i++) print said[i]
+                  if (n > 400) print "(cut short: the rest is in the artifact)"
                   test = ""; n = 0
                 }
                 /^---- .* stdout ----$/ { show(); test = $0; next }
                 /^failures:$/ { show() }
                 test && / panicked at / { n = 0 }
-                test && n < 60 { said[n++] = substr($0, 1, 2000) }
+                test { said[n++] = substr($0, 1, 2000) }
               ' "$log")
               if [ -n "$failures" ]; then
                 head -c 25000 <<< "$failures"
+                if [ "$(wc -c <<< "$failures")" -gt 25000 ]; then
+                  printf '\n(cut short: the rest is in the artifact)\n'
+                fi
               else
                 tail -n 15 "$log" | head -c 4000
               fi
