@@ -1,10 +1,6 @@
-//! Snapshot corpus for the CLI's user-facing text: `--help` output and the
-//! stderr of common failure paths.
-//!
-//! These baselines deliberately capture today's output — the paragraph-long
-//! command descriptions, the ungrouped command list, the `[String("…")]` key
-//! leaks — so the 0.1.1 help and error-message beads land as reviewed
-//! `cargo insta review` diffs rather than silent changes.
+//! Snapshots of the CLI's user-facing text: `--help` for every command, and
+//! the stderr of common failure paths. A snapshot pins the wording, not its
+//! truth: `help_promises.rs` and the tests of each command do that.
 
 use std::process::{Command, Output};
 
@@ -15,36 +11,25 @@ fn raw(args: &[&str]) -> Output {
     Command::new(BIN).args(args).output().expect("run acetone")
 }
 
-/// Every subcommand whose `--help` we pin. `help` and `shell` are excluded:
-/// `help` is trivial and `shell` would need a controlled TTY.
-const SUBCOMMANDS: &[&str] = &[
-    "init",
-    "status",
-    "commit",
-    "log",
-    "branch",
-    "tag",
-    "checkout",
-    "merge",
-    "declare-label",
-    "declare-rel-type",
-    "declare-index",
-    "reindex",
-    "schema",
-    "export",
-    "put-node",
-    "rekey",
-    "resolve",
-    "diff",
-    "get-node",
-    "put-edge",
-    "list-nodes",
-    "query",
-    "fsck",
-    "gc",
-    "migrate",
-    "import",
-];
+/// Every command below `parent`, nested ones included, as the parser lists them
+/// under `Commands:` in its help.
+fn commands_below(parent: &[String]) -> Vec<Vec<String>> {
+    let mut args: Vec<&str> = parent.iter().map(String::as_str).collect();
+    args.push("--help");
+    let help = stdout(&raw(&args));
+    let listed = help.lines().skip_while(|l| *l != "Commands:").skip(1);
+    let mut found = Vec::new();
+    for line in listed.take_while(|l| !l.is_empty()) {
+        let name = line.split_whitespace().next().expect("a name");
+        if name != "help" {
+            let words = [parent, &[name.to_owned()]].concat();
+            let nested = commands_below(&words);
+            found.push(words);
+            found.extend(nested);
+        }
+    }
+    found
+}
 
 #[test]
 fn top_level_help_snapshot() {
@@ -56,11 +41,16 @@ fn top_level_help_snapshot() {
 #[test]
 fn subcommand_help_snapshot() {
     let mut combined = String::new();
-    for cmd in SUBCOMMANDS {
-        let out = raw(&[cmd, "--help"]);
+    let commands = commands_below(&[]);
+    assert!(commands.contains(&vec!["schema".to_owned(), "apply".to_owned()]));
+    for words in commands {
+        let mut args: Vec<&str> = words.iter().map(String::as_str).collect();
+        args.push("--help");
+        let out = raw(&args);
+        let cmd = words.join(" ");
         assert!(out.status.success(), "acetone {cmd} --help should succeed");
         combined.push_str("========== acetone ");
-        combined.push_str(cmd);
+        combined.push_str(&cmd);
         combined.push_str(" --help ==========\n");
         combined.push_str(&stdout(&out));
         combined.push('\n');
@@ -130,8 +120,7 @@ fn failure_output_snapshot() {
         // A genuinely unknown command (a unique prefix like `st` now resolves
         // to `status` via infer_subcommands, so it is no longer an error).
         ("unknown-subcommand", &["nonesuch"]),
-        // An ambiguous prefix errors with the candidate commands (`c` matches
-        // checkout, commit and the `cypher` alias of query).
+        // A prefix that begins several commands is refused, with suggestions.
         ("ambiguous-prefix", &["c"]),
         (
             "missing-colon-label",

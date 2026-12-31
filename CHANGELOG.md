@@ -1190,6 +1190,15 @@ fine.)
   identity into history. Over the socket both are `invalid-author`
   errors. The CLI's `--author` and `GIT_AUTHOR_*` forms trim surrounding
   spaces first, as git does.
+- **The help says what the program does.** `query --help` no longer calls
+  itself read-only. `graph`, `discard`, `serve` and `rename-rel-type` are in
+  the groups at the foot of `acetone --help`. That footer no longer says that
+  git's `status` and `pull` work on a graph: for a pull, run `git fetch`, then
+  `acetone merge refs/remotes/origin/main`, or for a co-tenant graph
+  `acetone merge refs/remotes/origin/acetone/<graph>/main`. The manual's
+  command reference now takes every command's usage and options from the
+  program, and covers `blame`, `report`, `graph list` and `rename-rel-type`,
+  which it left out.
 - **`serve --help` lists every verb.** It now names `schema`, `discard`
   and `report`.
 - **An interrupted merge can no longer be committed as ordinary work**
