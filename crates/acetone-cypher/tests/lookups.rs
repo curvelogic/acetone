@@ -16,11 +16,13 @@ use acetone_cypher::exec::{
     catalogue_from_schema, execute_with_governor,
 };
 use acetone_cypher::parse;
-use acetone_graph::repo::{InitOptions, Repository};
+use acetone_graph::repo::{InitOptions, Repository, WORKTREE_WORKSPACE_REF};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::manifest::LabelMap;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_prolly::reachable_chunks;
 use proptest::prelude::*;
 use stored_schema::store_schema_as_0_7_0;
 
@@ -463,11 +465,41 @@ fn answer(query: &str, schema: &[SchemaEntry], graph: &dyn GraphSource) -> Vec<S
     rows(&bound, graph).0
 }
 
-/// A lookup reads the keys of the nodes whose primary label it is, so while
-/// any node bears the label as a secondary one, only a scan can say that none
-/// has the key. `import --labels` writes such nodes.
+/// Make the workspace what storage format 1 has: no map of secondary labels.
+fn as_version_1(repo: &Repository) {
+    let store = repo.store();
+    let mut manifest = repo
+        .workspace_snapshot()
+        .expect("snapshot")
+        .manifest()
+        .clone();
+    manifest.secondary_labels = LabelMap::Unrecorded;
+    let roots = [
+        &manifest.schema,
+        &manifest.nodes,
+        &manifest.edges_fwd,
+        &manifest.edges_rev,
+    ];
+    let anchors: Vec<_> = roots
+        .into_iter()
+        .chain(manifest.indexes.values())
+        .flat_map(|root| {
+            let root = root.to_root(manifest.chunk_params).expect("root");
+            reachable_chunks(store, &root).expect("chunks")
+        })
+        .collect();
+    let tree = store
+        .write_workspace_tree(&manifest.encode(), &anchors)
+        .expect("tree");
+    store
+        .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
+        .expect("ref");
+}
+
+/// A node that bears the label as a secondary one is not stored under its key,
+/// and is found all the same (ADR-0140). `import --labels` writes such nodes.
 #[test]
-fn a_missed_key_is_not_absent_while_a_node_bears_the_label_as_a_secondary_one() {
+fn a_node_is_looked_up_by_the_key_of_its_secondary_label() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
     let schema = two_labels(&["k"]);
@@ -486,7 +518,8 @@ fn a_missed_key_is_not_absent_while_a_node_bears_the_label_as_a_secondary_one() 
         &snapshot.edges().expect("edges"),
         &schema,
     );
-    assert!(store.nodes_by_key("N", &[Value::Int(7)]).is_none());
+    let keyed = |k| store.nodes_by_key("N", &[Value::Int(k)]).map(|n| n.len());
+    assert_eq!((keyed(7), keyed(8)), (Some(1), Some(0)));
     // `P` is nobody's secondary label.
     assert!(
         store
@@ -745,12 +778,13 @@ proptest! {
         prop_assert!(store.take_error().is_none());
     }
 
-    /// A key lookup that finds nothing is right: a scan finds nothing either.
-    /// Over the whole version in memory, one that finds something is too.
+    /// A key lookup finds what a scan does, in either storage format and in
+    /// memory, whether the label is a node's primary one or a secondary one.
     #[test]
     fn a_key_lookup_never_says_too_little(
         nodes in proptest::collection::vec((key_value(), any::<bool>()), 0..8),
         pins in proptest::collection::vec(key_value(), 1..6),
+        version_1 in any::<bool>(),
     ) {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo =
@@ -771,7 +805,12 @@ proptest! {
             tx.put_node(&key.expect("key"), &record).expect("node");
         }
         tx.save().expect("save");
+        if version_1 {
+            as_version_1(&repo);
+        }
         let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let recorded = snapshot.manifest().secondary_labels != LabelMap::Unrecorded;
+        prop_assert_ne!(recorded, version_1);
         let store = StoreBackedSource::new(&snapshot, &schema);
         let whole = GraphSnapshot::from_records_with_schema(
             &snapshot.nodes().expect("nodes"),
@@ -797,10 +836,8 @@ proptest! {
             };
             let scanned = matching(whole.nodes_by_labels(&["N".to_owned()]));
             let probe = std::slice::from_ref(&pin);
-            if let Some(found) = store.nodes_by_key("N", probe)
-                && found.is_empty()
-            {
-                prop_assert!(scanned.is_empty(), "{pin:?} in the store");
+            if let Some(found) = store.nodes_by_key("N", probe) {
+                prop_assert_eq!(&matching(found), &scanned, "{:?} in the store", pin);
             }
             if let Some(found) = whole.nodes_by_key("N", probe) {
                 prop_assert_eq!(&matching(found), &scanned, "{:?} in memory", pin);
