@@ -1069,6 +1069,12 @@ fine.)
   shared with code, `gc` no longer compares the project's own files with their
   hashes, which git does. Format impact: none.
 
+- **`acetone gc` packs a history smaller** (acetone-yljb.18, ADR-0138). The trees
+  that list each version's chunks were stored whole, and are now deltas against
+  the version before. On a graph of 10,000 hosts, 20 commits of a 1% change add
+  0.91 MB, down from 1.37; 300 commits of 5 hosts pack to 3.1 MB, down from 5.2.
+  The next `gc` does it for the history you have. Format impact: none.
+
 - **`acetone gc` deletes unreachable objects after a grace period**
   (acetone-i0at.6, ADR-0095). Every save leaves the previous workspace
   unreachable, and `gc` used to leave all of them, so a store grew with each

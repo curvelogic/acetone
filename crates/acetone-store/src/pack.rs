@@ -6,7 +6,8 @@
 //! size correlation with their predecessor — never find the near-identical
 //! prior version to delta against, and history barely compresses (Phase 0,
 //! scenario 6). Acetone *knows* each rewritten chunk's predecessor at write
-//! time; [`crate::GitStore::consolidate`] feeds those pairings here, and this
+//! time, and finds each anchor tree's from the history (ADR-0138);
+//! [`crate::GitStore::consolidate`] feeds those pairings here, and this
 //! module writes a pack in which each object is stored as a REF_DELTA against
 //! its chosen base whenever the delta pays for itself.
 //!
@@ -278,6 +279,8 @@ pub(crate) fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> 
 pub(crate) struct Chain {
     largest: u64,
     deltas: u64,
+    /// How many deltas that is.
+    links: usize,
 }
 
 impl Chain {
@@ -285,6 +288,7 @@ impl Chain {
         Chain {
             largest: size as u64,
             deltas: 0,
+            links: 0,
         }
     }
 
@@ -292,7 +296,12 @@ impl Chain {
         Chain {
             largest: self.largest.max(size as u64),
             deltas: self.deltas + delta as u64,
+            links: self.links + 1,
         }
+    }
+
+    pub(crate) fn links(self) -> usize {
+        self.links
     }
 
     fn bytes_to_read(self) -> u64 {

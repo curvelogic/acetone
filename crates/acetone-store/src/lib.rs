@@ -51,8 +51,9 @@
 //! acetone's own garbage-collecting repack: it rewrites the reachable object
 //! set into one self-contained pack whose entries are deltas against the
 //! predecessors recorded by [`GitStore::record_base_hints`] (which the prolly
-//! layer discovers at write time), recovering roughly a 7× retention win over
-//! `git gc`. It is **representation-only** — every object's bytes and address
+//! layer discovers at write time), or, for the trees that anchor a version's
+//! chunks, against the version before (ADR-0138). It recovers roughly a 7×
+//! retention win over `git gc`. It is **representation-only** — every object's bytes and address
 //! are preserved exactly — so no chunk address or prolly root hash ever
 //! changes.
 //!

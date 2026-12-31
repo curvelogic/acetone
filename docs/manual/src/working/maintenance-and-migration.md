@@ -89,8 +89,8 @@ git's own packing heuristics do not understand content-defined chunks, so
 left to git the store never deltas well. `acetone gc` is acetone's **own**
 consolidation: it rewrites the reachable object set into one self-contained
 packfile, delta-compressing each chunk against the predecessor acetone
-recorded at write time, then prunes the loose copies it has verified are in
-the pack:
+recorded at write time, and each tree that lists a version's chunks against the
+version before it, then prunes the loose copies it has verified are in the pack:
 
 ```console
 $ git count-objects -v | head -4
