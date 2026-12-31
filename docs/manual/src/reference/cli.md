@@ -122,7 +122,8 @@ rule of thumb worth restating here:
 - **Git only** for transport: `clone`, `fetch`, `push`, `remote`. acetone has no
   transport commands of its own; any git remote is backup and transport. Not
   `git pull`, which merges as git does: run `git fetch`, then
-  `acetone merge refs/remotes/origin/main`.
+  `acetone merge refs/remotes/origin/main`. A co-tenant graph has its own
+  branches there: `acetone merge refs/remotes/origin/acetone/<graph>/main`.
 
 ## Everyday commands
 
@@ -561,7 +562,7 @@ acetone declare-index [OPTIONS] --label <LABEL> --property <PROPERTY> <NAME>
 ```
 
 - `<NAME>`: The index name.
-- `-l, --label <LABEL>`: The indexed primary label.
+- `-l, --label <LABEL>`: The label. A node that bears it as a secondary label is indexed too.
 - `--property <PROPERTY>`: An indexed property; repeat, in order, for a composite index.
 - `--json`: Print [JSON](#--json).
 
@@ -705,7 +706,7 @@ acetone import [OPTIONS] <SOURCE>
 - `--branch <BRANCH>`: Import onto this branch in isolation, leaving the current branch unchanged (created if absent, appended to if present).
 - `-m, --message <MESSAGE>`: Commit message (default synthesised from the source and counts).
 - `--author <AUTHOR>`: The import commit's author, as `'Name <email>'`. Defaults to `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` when both are set, else acetone's neutral identity.
-- `--batch-size <BATCH_SIZE>`: How many rows to hold in memory at a time. It does not change the result.
+- `--batch-size <BATCH_SIZE>`: How many rows to write to the store at a time. It does not change the result. CSV and NDJSON are read in such batches too; a JSON file is read whole.
 - `--autodeclare`: Declare a relationship type that the source uses and the schema lacks, in the import's own commit. Off by default: such a type fails the import.
 
 <!-- end generated -->

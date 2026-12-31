@@ -14,7 +14,7 @@ Commands:
   commit            Turn the workspace's staged changes into a commit
   discard           Discard the workspace's uncommitted changes
   log               Show commit history, newest first
-  blame             Show which commits made a node what it is — "why is this fact here" as one line per commit
+  blame             Show which commits made a node what it is — "why is this fact here"
   branch            List branches, create one, or delete one
   tag               List tags, create one, or delete one
   checkout          Switch the checked-out branch
@@ -75,4 +75,5 @@ Relationship to git (an acetone version IS a git commit):
                          own refs; git's show commits and files.
   Git only (transport)   clone, fetch, push, remote: any git remote is backup and
                          transport. Not pull, which merges as git does: fetch,
-                         then `acetone merge refs/remotes/origin/main`.
+                         then `acetone merge refs/remotes/origin/main`, or for a
+                         co-tenant graph `refs/remotes/origin/acetone/<graph>/main`.

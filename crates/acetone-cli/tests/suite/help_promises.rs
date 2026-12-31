@@ -71,6 +71,32 @@ fn git_reads_an_acetone_repository_and_carries_it_but_cannot_merge_it() {
     assert_eq!(ok(&acetone(&repo, &["list-nodes"])), nodes);
 }
 
+/// The pull, for a co-tenant graph: the remote's `main` is the code's.
+#[test]
+fn a_co_tenant_graph_merges_its_own_branch_of_the_remote() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (repo, clone) = (dir.path().join("repo"), dir.path().join("clone"));
+    let (from, to) = (repo.to_str().expect("utf8"), clone.to_str().expect("utf8"));
+    ok(&git(dir.path(), &["init", "-q", "-b", "main", from]));
+    ok(&git(
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "code"],
+    ));
+    ok(&acetone(&repo, &["init", "--co-tenant", "kg"]));
+    ok(&acetone(&repo, HOST));
+    ok(&acetone(&repo, &["commit", "-m", "base"]));
+    ok(&git(dir.path(), &["clone", "-q", from, to]));
+    ok(&acetone(&clone, &["attach"]));
+
+    ok(&acetone(&repo, &["put-node", "Host", "1"]));
+    ok(&acetone(&repo, &["commit", "-m", "one"]));
+    ok(&git(&clone, &["fetch", "-q"]));
+    refused(&acetone(&clone, &["merge", "refs/remotes/origin/main"]));
+    let theirs = "refs/remotes/origin/acetone/kg/main";
+    ok(&acetone(&clone, &["merge", theirs]));
+    assert_eq!(ok(&acetone(&clone, &["list-nodes"])), "\"Host\" [1]\n");
+}
+
 /// `init` with a PATH takes no notice of `--repo`.
 #[test]
 fn init_prefers_its_own_path_to_the_global_one() {
@@ -91,6 +117,11 @@ fn graph_list_is_empty_in_a_standalone_repository() {
     assert_eq!(json.trim(), "[]");
 }
 
+/// Takes hours and holds little: it must meet the time limit, never the one on
+/// memory, however fast the machine.
+const SLOW: &str = "UNWIND range(1, 100000) AS a \
+     WITH a WHERE size([b IN range(1, 100000) WHERE b = 0]) > 0";
+
 /// `--timeout`, on each command that has one: a write that runs over fails, and
 /// changes nothing.
 #[test]
@@ -99,9 +130,8 @@ fn a_write_that_runs_out_of_time_changes_nothing() {
     let repo = dir.path().join("repo");
     init(&repo);
     ok(&acetone(&repo, HOST));
-    let slow = "CREATE (:Host {id: 1}) WITH 1 AS one \
-                UNWIND range(1, 100000) AS a UNWIND range(1, 100000) AS b \
-                WITH a WHERE a = 0 CREATE (:Host {id: a})";
+    let slow = format!("CREATE (:Host {{id: 1}}) WITH 1 AS one {SLOW} CREATE (:Host {{id: a}})");
+    let slow = slow.as_str();
 
     let why = refused(&acetone(&repo, &["query", "--timeout", "1", slow]));
     assert!(why.contains("wall-clock"), "{why}");
@@ -129,10 +159,10 @@ fn a_query_waits_for_its_turn() {
     let socket = dir.path().join("socket");
     let args = ["--timeout", "1", "--max-concurrent", "1"];
     let _daemon = Daemon::start(&repo, &socket, &args, &[]);
-    let slow = "UNWIND range(1, 100000) AS a UNWIND range(1, 100000) AS b \
-                WITH a WHERE a = 0 RETURN a";
+    let slow = format!("{SLOW} RETURN a");
     let ended = [(); 2].map(|()| {
         let mut connection = hello(&socket);
+        let slow = slow.clone();
         std::thread::spawn(move || {
             let request = json!({"id": 1, "verb": "query", "params": {"cypher": slow}});
             let reply = verb(&mut connection, request);

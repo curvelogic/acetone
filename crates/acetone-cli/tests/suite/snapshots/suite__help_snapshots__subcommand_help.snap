@@ -157,7 +157,7 @@ Options:
           Print help (see a summary with '-h')
 
 ========== acetone blame --help ==========
-Show which commits made a node what it is — "why is this fact here" as one line per commit.
+Show which commits made a node what it is — "why is this fact here".
 
 Walks the current branch's first-parent chain and lists, newest first, every commit that introduced, changed or deleted the node, rendered as `log` renders: hash and subject, then any trailers (import provenance) indented beneath. A change merged in through a two-parent merge is attributed to the merge commit, as `git blame --first-parent` would.
 
@@ -477,7 +477,7 @@ Arguments:
 
 Options:
   -l, --label <LABEL>
-          The indexed primary label
+          The label. A node that bears it as a secondary label is indexed too
 
       --repo <REPO>
           Path to the repository, or any subdirectory of it — the enclosing repository is discovered by walking up parents (like `git -C`). Ignored by `init` when it is given its own PATH argument
@@ -626,7 +626,7 @@ Options:
           The import commit's author, as `'Name <email>'`. Defaults to `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` when both are set, else acetone's neutral identity
 
       --batch-size <BATCH_SIZE>
-          How many rows to hold in memory at a time. It does not change the result
+          How many rows to write to the store at a time. It does not change the result. CSV and NDJSON are read in such batches too; a JSON file is read whole
 
       --autodeclare
           Declare a relationship type that the source uses and the schema lacks, in the import's own commit. Off by default: such a type fails the import
@@ -775,7 +775,7 @@ Options:
 ========== acetone fsck --help ==========
 Verify repository integrity.
 
-Checks manifest decode, chunk reachability and prolly-tree structure for every version reachable from workspaces, branches and tags; that the reverse edge map, every index and the map of secondary labels are exactly what the edges and nodes imply (repair with `reindex`); and that the node, edge, reverse edge and index maps are stored in canonical form. Breaches of a declared constraint are advisories. Exits 4 when any error-severity finding exists.
+Checks manifest decode, chunk reachability and prolly-tree structure for every version reachable from workspaces, branches and tags; that the reverse edge map, every index and the map of secondary labels are exactly what the edges and nodes imply (`reindex` repairs the workspace, `migrate` the commits); and that the node, edge, reverse edge and index maps are stored in canonical form. Breaches of a declared constraint are advisories. Exits 4 when any error-severity finding exists.
 
 Usage: acetone fsck [OPTIONS]
 
