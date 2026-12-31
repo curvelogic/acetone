@@ -442,8 +442,8 @@ that holds such a node keeps it, and `fsck` goes on naming that commit.
 
 Up to 0.7.0, `import` and `put-edge` stored a relationship whose type was not
 declared, and so did a merge of a branch that renamed a type with one that had
-added a relationship of the old one. An untyped match finds it, but no query can
-name its type. `fsck` names each such type:
+added a relationship of the old one. An untyped match finds it, but no pattern
+can name its type. `fsck` names each such type:
 
 ```console
 $ acetone fsck
@@ -458,7 +458,13 @@ type.
 
 A merge now stops on each such relationship instead, with a `rel-undeclared-type`
 conflict. Declare the old type again, or delete the relationship, then commit the
-merge. If you declared it, run `acetone rename-rel-type` once more afterwards.
+merge. If you declared it, run `acetone rename-rel-type` once more afterwards. To
+delete it, match any type and compare the name, as a pattern cannot name a type
+that is not declared:
+
+```console
+$ acetone query 'MATCH ()-[r]->() WHERE type(r) = "ON_RACK" DELETE r'
+```
 
 ## Changing schema on a populated graph
 

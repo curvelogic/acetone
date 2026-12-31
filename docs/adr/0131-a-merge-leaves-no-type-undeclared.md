@@ -7,7 +7,7 @@
 `rename-rel-type` moves the relationships of a type and removes its declaration.
 If another branch has meanwhile added a relationship of the old type, the two
 merged without a conflict, and that relationship was left with a type that
-nothing declares. No query could name its type. ADR-0126 made `fsck` report it,
+nothing declares. No pattern could name its type. ADR-0126 made `fsck` report it,
 after the merge was committed.
 
 Three answers were possible: move the relationship to the new type, mention it in
@@ -42,7 +42,8 @@ merge is committed, and cannot be undone from there.
 ## Consequences
 
 - The way on is to declare the old type again, commit the merge and rename the type
-  a second time, or to delete the relationship.
+  a second time, or to delete the relationship: `MATCH ()-[r]->() WHERE type(r) =
+  'OLD' DELETE r`, as a pattern cannot name the type.
 - `GraphViolation` gains a variant, which breaks an exhaustive match.
 - **Format: none.** The entry in the conflicts map uses graph tag 7, a marker that
   no reader decodes (ADR-0058).
