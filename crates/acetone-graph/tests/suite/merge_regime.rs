@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::common::graphs::{
-    Contents, Graph, Record, Records, assert_holds, commit_change, commit_sides, edits, graph,
-    init_indexed,
+    Contents, Graph, Record, Records, assert_holds, commit_change, commit_sides, graph,
+    init_indexed, sides,
 };
 use acetone_graph::merge::{
     CellConflict, ConflictMap, Endpoint, GraphViolation, ManifestMerge, MergeConflict,
@@ -167,9 +167,9 @@ fn swapped(conflict: MergeConflict) -> MergeConflict {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig::with_cases(80))]
     #[test]
-    fn a_merge_is_what_the_rules_give(base in graph(), ours in edits(), theirs in edits()) {
+    fn a_merge_is_what_the_rules_give(base in graph(), (ours, theirs) in sides()) {
         let (ours, theirs) = (base.edited(&ours), base.edited(&theirs));
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = init_indexed(dir.path());
@@ -199,30 +199,64 @@ fn the_generated_merges_cover_every_outcome() {
     let mut runner = TestRunner::deterministic();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for _ in 0..400 {
-        let case = (graph(), edits(), edits()).new_tree(&mut runner);
-        let (base, ours, theirs) = case.expect("case").current();
+        let case = (graph(), sides()).new_tree(&mut runner);
+        let (base, (ours, theirs)) = case.expect("case").current();
         let sides = [base.clone(), base.edited(&ours), base.edited(&theirs)];
         let [b, o, t] = sides.each_ref().map(Graph::contents);
         let (_, conflicts) = model(&b, &o, &t);
         let mut kinds: BTreeSet<&str> = conflicts
             .iter()
             .map(|conflict| match conflict {
-                MergeConflict::Graph(_) => "dangling",
-                MergeConflict::Cell(cell) if cell.property.is_some() => "property",
-                MergeConflict::Cell(_) => "record",
+                MergeConflict::Graph(_) => "dangling edge",
+                MergeConflict::Cell(cell) => match (cell.map, &cell.property) {
+                    (ConflictMap::Nodes, Some(_)) => "node property",
+                    (ConflictMap::Nodes, None) => "whole node",
+                    (_, Some(_)) => "edge property",
+                    (_, None) => "whole edge",
+                },
             })
             .collect();
         if conflicts.is_empty() && o != b && t != b && o != t {
             kinds.insert("clean");
         }
+        if merges_a_record(ConflictMap::Nodes, [&b.nodes, &o.nodes, &t.nodes]) {
+            kinds.insert("merged node");
+        }
+        if merges_a_record(ConflictMap::Edges, [&b.edges, &o.edges, &t.edges]) {
+            kinds.insert("merged edge");
+        }
         for kind in kinds {
             *seen.entry(kind).or_default() += 1;
         }
     }
-    for kind in ["clean", "dangling", "property", "record"] {
+    for kind in [
+        "clean",
+        "dangling edge",
+        "node property",
+        "edge property",
+        "whole node",
+        "whole edge",
+        "merged node",
+        "merged edge",
+    ] {
         let times = seen.get(kind).copied().unwrap_or(0);
-        assert!(times >= 10, "{kind}: {seen:?}");
+        assert!(times >= 20, "{kind}: {seen:?}");
     }
+}
+
+/// Whether both sides changed a record, each its own way, and nothing in it
+/// conflicts.
+fn merges_a_record(map: ConflictMap, [base, ours, theirs]: [&Records; 3]) -> bool {
+    base.iter().any(|(key, record)| {
+        let changed = |side: &Records| side.get(key).filter(|r| *r != record).cloned();
+        let (Some(o), Some(t)) = (changed(ours), changed(theirs)) else {
+            return false;
+        };
+        let only = |record: &Record| Records::from([(key.clone(), record.clone())]);
+        let mut conflicts = Vec::new();
+        merge_records(map, [&only(record), &only(&o), &only(&t)], &mut conflicts);
+        o != t && conflicts.is_empty()
+    })
 }
 
 /// Most of them, that is: a few are nearly empty.

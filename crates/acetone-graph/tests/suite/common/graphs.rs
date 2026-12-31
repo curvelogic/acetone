@@ -22,7 +22,10 @@ use proptest::prelude::*;
 use super::manifest_at;
 
 /// Most edits fall on the first this many nodes, so that two sides meet.
-const HOT: usize = 8;
+const HOT: usize = 5;
+
+/// And most of those to the base's edges on the first this many.
+const HOT_EDGES: usize = 2;
 
 /// The keys a node may have. `N` has one key property and `NB` two, neither of
 /// a declared type.
@@ -87,6 +90,12 @@ impl Record {
         }
     }
 
+    fn set(&mut self, name: &str, value: Given) {
+        self.properties.remove(name);
+        let property = value.map(|value| (name.to_owned(), value));
+        self.properties.extend(property);
+    }
+
     pub fn node_record(&self) -> NodeRecord {
         NodeRecord::new(self.labels.iter().cloned(), self.properties.clone())
     }
@@ -114,7 +123,7 @@ type EdgeId = (usize, u8, usize, u8);
 #[derive(Debug, Clone, Default)]
 pub struct Graph {
     nodes: BTreeMap<usize, Record>,
-    edges: BTreeMap<EdgeId, Given>,
+    edges: BTreeMap<EdgeId, Record>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,9 +134,11 @@ pub enum Edit {
     /// Deletes the node's edges too.
     DeleteNode(usize),
     /// Does nothing unless both ends are there.
-    PutEdge(EdgeId, Given),
-    /// Deletes one of the edges there are.
-    DeleteEdge(prop::sample::Index),
+    PutEdge(EdgeId, Record),
+    /// The edge is one of the base's, by its place there, counted round. The
+    /// edit does nothing if an earlier one deleted it.
+    SetEdgeProperty(usize, &'static str, Given),
+    DeleteEdge(usize),
 }
 
 fn value() -> impl Strategy<Value = Value> {
@@ -145,15 +156,22 @@ fn labels() -> impl Strategy<Value = BTreeSet<String>> {
     prop::collection::btree_set(label, 0..=2)
 }
 
-fn node() -> impl Strategy<Value = Record> {
+fn properties() -> impl Strategy<Value = BTreeMap<String, Value>> {
     let given = || prop::option::weighted(0.7, value());
-    (labels(), given(), given()).prop_map(|(labels, v, w)| {
-        let properties = [("v", v), ("w", w)];
+    (given(), given()).prop_map(|(v, w)| {
         let some = |(name, value): (&str, Given)| Some((name.to_owned(), value?));
-        Record {
-            labels,
-            properties: properties.into_iter().filter_map(some).collect(),
-        }
+        [("v", v), ("w", w)].into_iter().filter_map(some).collect()
+    })
+}
+
+fn node() -> impl Strategy<Value = Record> {
+    (labels(), properties()).prop_map(|(labels, properties)| Record { labels, properties })
+}
+
+fn edge() -> impl Strategy<Value = Record> {
+    properties().prop_map(|properties| Record {
+        labels: BTreeSet::new(),
+        properties,
     })
 }
 
@@ -170,7 +188,7 @@ fn place() -> impl Strategy<Value = usize> {
 pub fn graph() -> impl Strategy<Value = Graph> {
     let with = |share: f64, most: usize| {
         let nodes = prop::collection::vec(prop::option::weighted(share, node()), universe().len());
-        let edges = prop::collection::btree_map(edge_id(), given_weight(), 0..most);
+        let edges = prop::collection::btree_map(edge_id(), edge(), 0..most);
         (nodes, edges).prop_map(|(nodes, mut edges)| {
             let nodes: BTreeMap<usize, Record> = nodes
                 .into_iter()
@@ -184,22 +202,34 @@ pub fn graph() -> impl Strategy<Value = Graph> {
     prop_oneof![4 => with(0.8, 40), 1 => with(0.05, 8)]
 }
 
-fn given_weight() -> impl Strategy<Value = Given> {
-    prop::option::of((0i64..3).prop_map(Value::Int))
-}
-
 pub fn edits() -> impl Strategy<Value = Vec<Edit>> {
-    let property = prop_oneof![Just("v"), Just("w")];
+    let property = || prop_oneof![Just("v"), Just("w")];
+    let given = || prop::option::weighted(0.8, value());
+    let old_edge = || prop_oneof![5 => 0..HOT_EDGES, 1 => 0usize..40];
     let edit = prop_oneof![
-        2 => (place(), node()).prop_map(|(i, node)| Edit::PutNode(i, node)),
-        6 => (place(), property, prop::option::weighted(0.8, value()))
+        1 => (place(), node()).prop_map(|(i, node)| Edit::PutNode(i, node)),
+        6 => (place(), property(), given())
             .prop_map(|(i, name, value)| Edit::SetProperty(i, name, value)),
         2 => (place(), labels()).prop_map(|(i, labels)| Edit::SetLabels(i, labels)),
-        2 => place().prop_map(Edit::DeleteNode),
-        5 => (edge_id(), given_weight()).prop_map(|(id, w)| Edit::PutEdge(id, w)),
-        1 => any::<prop::sample::Index>().prop_map(Edit::DeleteEdge),
+        1 => place().prop_map(Edit::DeleteNode),
+        3 => (edge_id(), edge()).prop_map(|(id, edge)| Edit::PutEdge(id, edge)),
+        10 => (old_edge(), property(), given())
+            .prop_map(|(i, name, value)| Edit::SetEdgeProperty(i, name, value)),
+        1 => old_edge().prop_map(Edit::DeleteEdge),
     ];
-    prop::collection::vec(edit, 0..10)
+    prop::collection::vec(edit, 0..16)
+}
+
+/// The edits of two sides. Now and then one deletes nodes and the other adds
+/// edges, as an edge left without an end is only looked for where nothing else
+/// conflicts, and so is rare by chance.
+pub fn sides() -> impl Strategy<Value = (Vec<Edit>, Vec<Edit>)> {
+    let deletes = prop::collection::vec(place().prop_map(Edit::DeleteNode), 1..3);
+    let put = (edge_id(), edge()).prop_map(|(id, edge)| Edit::PutEdge(id, edge));
+    let puts = prop::collection::vec(put, 1..5);
+    let apart =
+        (deletes, puts, any::<bool>()).prop_map(|(a, b, swap)| if swap { (b, a) } else { (a, b) });
+    prop_oneof![4 => (edits(), edits()), 1 => apart]
 }
 
 impl Graph {
@@ -212,9 +242,7 @@ impl Graph {
                 }
                 Edit::SetProperty(i, name, value) => {
                     if let Some(node) = graph.nodes.get_mut(&i) {
-                        node.properties.remove(name);
-                        node.properties
-                            .extend(value.map(|value| (name.to_owned(), value)));
+                        node.set(name, value);
                     }
                 }
                 Edit::SetLabels(i, labels) => {
@@ -228,14 +256,19 @@ impl Graph {
                         .edges
                         .retain(|(from, _, to, _), _| *from != i && *to != i);
                 }
-                Edit::PutEdge(id, w) => {
+                Edit::PutEdge(id, edge) => {
                     if graph.nodes.contains_key(&id.0) && graph.nodes.contains_key(&id.2) {
-                        graph.edges.insert(id, w);
+                        graph.edges.insert(id, edge);
                     }
                 }
-                Edit::DeleteEdge(which) => {
-                    if !graph.edges.is_empty() {
-                        let id = *which.get(&graph.edges.keys().copied().collect::<Vec<_>>());
+                Edit::SetEdgeProperty(i, name, value) => {
+                    let id = self.edge_at(i);
+                    if let Some(edge) = id.and_then(|id| graph.edges.get_mut(&id)) {
+                        edge.set(name, value);
+                    }
+                }
+                Edit::DeleteEdge(i) => {
+                    if let Some(id) = self.edge_at(i) {
                         graph.edges.remove(&id);
                     }
                 }
@@ -244,17 +277,21 @@ impl Graph {
         graph
     }
 
+    fn edge_at(&self, i: usize) -> Option<EdgeId> {
+        self.edges.keys().cycle().nth(i).copied()
+    }
+
     /// What is to be stored of the graph: everything but the nulls.
     pub fn contents(&self) -> Contents {
-        let stored = |node: &Record| {
-            let mut node = node.clone();
-            node.properties.retain(|_, value| *value != Value::Null);
-            node
+        let stored = |record: &Record| {
+            let mut record = record.clone();
+            record.properties.retain(|_, value| *value != Value::Null);
+            record
         };
         let node = |(i, node): (&usize, &Record)| (node_key(*i), stored(node));
-        let edge = |(id, w): (&EdgeId, &Given)| {
+        let edge = |(id, edge): (&EdgeId, &Record)| {
             let key = edge_key(*id).encode_fwd().expect("encode");
-            (key, edge_contents(w))
+            (key, stored(edge))
         };
         Contents {
             nodes: self.nodes.iter().map(node).collect(),
@@ -278,13 +315,6 @@ fn edge_key((from, rel_type, to, disc): EdgeId) -> EdgeKey {
     };
     let ends = (universe()[from].clone(), universe()[to].clone());
     EdgeKey::new(ends.0, format!("T{rel_type}"), ends.1, disc).expect("edge key")
-}
-
-fn edge_contents(w: &Given) -> Record {
-    Record {
-        properties: w.iter().map(|w| ("w".to_owned(), w.clone())).collect(),
-        ..Record::default()
-    }
 }
 
 /// A repository whose chunks hold a few entries each, with an index on a
@@ -343,9 +373,9 @@ pub fn commit_change(repo: &Repository, from: &Graph, to: &Graph, message: &str)
                 .expect("put node");
         }
     }
-    for (id, w) in &to.edges {
-        if from.edges.get(id) != Some(w) {
-            tx.put_edge(&edge_key(*id), &edge_contents(w).edge_record())
+    for (id, edge) in &to.edges {
+        if from.edges.get(id) != Some(edge) {
+            tx.put_edge(&edge_key(*id), &edge.edge_record())
                 .expect("put edge");
         }
     }
