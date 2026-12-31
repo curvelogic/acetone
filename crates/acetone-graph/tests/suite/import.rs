@@ -51,7 +51,10 @@ impl SourceExtractor for Failing {
 /// have a schema to bind against and a non-unborn branch to build on.
 fn declare_host(repo: &Repository) {
     let mut tx = repo.begin_write().expect("begin");
-    let types = BTreeMap::from([("cores".to_owned(), PropertyType::Int)]);
+    let types = BTreeMap::from([
+        ("name".to_owned(), PropertyType::String),
+        ("cores".to_owned(), PropertyType::Int),
+    ]);
     tx.put_schema(&SchemaEntry::Label {
         name: "Host".into(),
         def: LabelDef::new(vec!["name".into()], types, [], []).expect("label"),
@@ -68,7 +71,7 @@ fn declare_service(repo: &Repository) {
         name: "Service".into(),
         def: LabelDef::new(
             vec!["name".into()],
-            BTreeMap::new(),
+            [("name".to_owned(), PropertyType::String)].into(),
             ["tier".to_owned()],
             ["ip".to_owned()],
         )

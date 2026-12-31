@@ -20,7 +20,7 @@ fn declare_then_query_in_the_same_session() {
     init(dir.path());
     let o = shell(
         dir.path(),
-        ":declare-label Host --key hostname --require os\n\
+        ":declare-label Host --key hostname --type hostname:string --require os\n\
          CREATE (:Host {hostname: 'web1', os: 'linux'});\n\
          MATCH (h:Host) RETURN h.hostname;\n\
          :quit\n",
@@ -44,7 +44,7 @@ fn commit_and_status_in_the_shell() {
     init(dir.path());
     let o = shell(
         dir.path(),
-        ":declare-label Host --key hostname\n\
+        ":declare-label Host --key hostname --type hostname:string\n\
          CREATE (:Host {hostname: 'web1'});\n\
          :commit initial import\n\
          :status\n\
@@ -62,7 +62,7 @@ fn schema_meta_command_shows_declarations() {
     init(dir.path());
     let o = shell(
         dir.path(),
-        ":declare-label Host --key hostname\n\
+        ":declare-label Host --key hostname --type hostname:string\n\
          :declare-rel-type RUNS\n\
          :declare-index by_host --label Host --property hostname\n\
          :schema\n\

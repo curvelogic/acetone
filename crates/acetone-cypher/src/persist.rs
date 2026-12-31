@@ -1240,7 +1240,6 @@ mod tests {
     use super::*;
     use acetone_model::DateTime;
     use acetone_model::schema::SchemaEntry;
-    use std::collections::BTreeMap;
 
     fn node_key_and_record(
         node: &NodeValue,
@@ -1252,8 +1251,13 @@ mod tests {
 
     /// A catalogue with a single label `L` keyed on `id`.
     fn catalogue() -> Catalogue {
-        let def =
-            LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("label def");
+        let def = LabelDef::new(
+            vec!["id".to_string()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label def");
         crate::exec::catalogue_from_schema(vec![SchemaEntry::Label {
             name: "L".to_string(),
             def,
@@ -1564,7 +1568,13 @@ mod time_limit_tests {
             Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
         let schema = [SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         }];
         let changes = WriteChanges {
             upserted_nodes: vec![NodeValue {
@@ -1631,7 +1641,13 @@ mod held_bytes_tests {
         let mut schema = vec![
             SchemaEntry::Label {
                 name: "N".into(),
-                def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+                def: LabelDef::new(
+                    vec!["id".into()],
+                    [("id".to_owned(), PropertyType::String)].into(),
+                    [],
+                    [],
+                )
+                .expect("label"),
             },
             SchemaEntry::RelType {
                 name: "R".into(),
@@ -1774,7 +1790,13 @@ mod held_bytes_tests {
             Repository::init(&dir.path().join("graph.git"), InitOptions::default()).expect("init");
         let label = SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::String)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         };
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&label).expect("schema");

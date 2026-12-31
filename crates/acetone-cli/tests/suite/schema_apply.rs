@@ -112,7 +112,14 @@ fn additions_and_changes_are_reported_and_absences_left_alone() {
     init(&repo);
     ok(&acetone(
         &repo,
-        &["declare-label", "Host", "--key", "hostname"],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "hostname",
+            "--type",
+            "hostname:string",
+        ],
     ));
     ok(&acetone(&repo, &["declare-rel-type", "LEGACY"]));
 
@@ -120,8 +127,8 @@ fn additions_and_changes_are_reported_and_absences_left_alone() {
     // about LEGACY.
     let doc = r#"{
         "labels": [
-            {"name": "Host", "key": ["hostname"], "types": {"cores": "int"}},
-            {"name": "Rack", "key": ["id"]}
+            {"name": "Host", "key": ["hostname"], "types": {"hostname": "string", "cores": "int"}},
+            {"name": "Rack", "key": ["id"], "types": {"id": "int"}}
         ]
     }"#;
     let doc_path = dir.path().join("schema.json");
@@ -149,7 +156,14 @@ fn a_refused_change_rejects_the_whole_document() {
     init(&repo);
     ok(&acetone(
         &repo,
-        &["declare-label", "Host", "--key", "hostname"],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "hostname",
+            "--type",
+            "hostname:string",
+        ],
     ));
     ok(&acetone(
         &repo,
@@ -160,8 +174,8 @@ fn a_refused_change_rejects_the_whole_document() {
     // value), and the valid Rack addition must NOT land either.
     let doc = r#"{
         "labels": [
-            {"name": "Host", "key": ["hostname"], "types": {"cores": "int"}},
-            {"name": "Rack", "key": ["id"]}
+            {"name": "Host", "key": ["hostname"], "types": {"hostname": "string", "cores": "int"}},
+            {"name": "Rack", "key": ["id"], "types": {"id": "int"}}
         ]
     }"#;
     let doc_path = dir.path().join("schema.json");
@@ -185,7 +199,8 @@ fn dry_run_prints_the_plan_and_changes_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    let doc = r#"{"labels": [{"name": "Host", "key": ["hostname"]}]}"#;
+    let doc =
+        r#"{"labels": [{"name": "Host", "key": ["hostname"], "types": {"hostname": "string"}}]}"#;
     let doc_path = dir.path().join("schema.json");
     std::fs::write(&doc_path, doc).expect("write doc");
     let out = ok(&acetone(
@@ -232,7 +247,7 @@ fn stdin_apply_works() {
     let out = acetone_with_stdin(
         &repo,
         &["schema", "apply", "-"],
-        r#"{"labels": [{"name": "Doc", "key": ["id"]}]}"#,
+        r#"{"labels": [{"name": "Doc", "key": ["id"], "types": {"id": "string"}}]}"#,
     );
     assert!(
         out.status.success(),
@@ -253,7 +268,14 @@ fn apply_refuses_what_declare_label_refuses() {
     init(&repo);
     ok(&acetone(
         &repo,
-        &["declare-label", "Host", "--key", "hostname"],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "hostname",
+            "--type",
+            "hostname:string",
+        ],
     ));
     for host in ["'web1'", "'web2'"] {
         ok(&acetone(
@@ -264,8 +286,8 @@ fn apply_refuses_what_declare_label_refuses() {
 
     let doc = r#"{
         "labels": [
-            {"name": "Host", "key": ["hostname"], "unique": ["serial"]},
-            {"name": "Rack", "key": ["id"]}
+            {"name": "Host", "key": ["hostname"], "types": {"hostname": "string"}, "unique": ["serial"]},
+            {"name": "Rack", "key": ["id"], "types": {"id": "int"}}
         ]
     }"#;
     let doc_path = dir.path().join("schema.json");
@@ -279,6 +301,8 @@ fn apply_refuses_what_declare_label_refuses() {
             "Host",
             "--key",
             "hostname",
+            "--type",
+            "hostname:string",
             "--unique",
             "serial",
         ],
@@ -315,13 +339,16 @@ fn omitting_a_facet_drops_it_and_the_plan_names_the_drop() {
             "--key",
             "hostname",
             "--type",
+            "hostname:string",
+            "--type",
             "cores:int",
             "--unique",
             "serial",
         ],
     ));
 
-    let doc = r#"{"labels": [{"name": "Host", "key": ["hostname"]}]}"#;
+    let doc =
+        r#"{"labels": [{"name": "Host", "key": ["hostname"], "types": {"hostname": "string"}}]}"#;
     let doc_path = dir.path().join("schema.json");
     std::fs::write(&doc_path, doc).expect("write doc");
 
@@ -405,7 +432,7 @@ fn apply_refuses_while_a_merge_is_unresolved() {
     // Divergent declarations of the same rel type on the two branches.
     conflicted_merge(
         &repo,
-        &[&["declare-label", "Doc", "--key", "id"]],
+        &[&["declare-label", "Doc", "--key", "id", "--type", "id:int"]],
         &[&["declare-rel-type", "R", "--type", "a:int"]],
         &[&["declare-rel-type", "R", "--type", "a:string"]],
     );

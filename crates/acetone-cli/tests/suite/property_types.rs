@@ -18,6 +18,9 @@ fn repo_with_host(dir: &tempfile::TempDir, types: &[&str]) -> std::path::PathBuf
     let repo = dir.path().join("repo");
     init(&repo);
     let mut args = vec!["declare-label", "Host", "--key", "hostname"];
+    if !types.iter().any(|t| t.starts_with("hostname:")) {
+        args.extend(["--type", "hostname:string"]);
+    }
     for t in types {
         args.push("--type");
         args.push(t);
@@ -79,7 +82,16 @@ fn malformed_type_flags_are_rejected() {
     for (spec, expected) in cases {
         let out = acetone(
             &repo,
-            &["declare-label", "Host", "--key", "hostname", "--type", spec],
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "hostname",
+                "--type",
+                "hostname:string",
+                "--type",
+                spec,
+            ],
         );
         assert!(
             !out.status.success(),
@@ -110,6 +122,8 @@ fn declaring_one_property_twice_is_an_error_not_last_wins() {
             "Host",
             "--key",
             "hostname",
+            "--type",
+            "hostname:string",
             "--type",
             "os:string",
             "--type",
@@ -241,6 +255,8 @@ fn declaring_a_type_over_contradicting_data_is_refused() {
             "--key",
             "hostname",
             "--type",
+            "hostname:string",
+            "--type",
             "os:string",
         ],
     );
@@ -355,7 +371,7 @@ fn the_shell_declare_label_form_takes_types_too() {
 
     let out = shell(
         &repo,
-        ":declare-label Host --key hostname --type os:string\n:schema\n",
+        ":declare-label Host --key hostname --type hostname:string --type os:string\n:schema\n",
     );
     let text = stdout(&out);
     assert!(
@@ -429,7 +445,7 @@ fn declaring_a_type_and_writing_conforming_values_in_one_transaction_succeeds() 
 
     let out = shell(
         &repo,
-        ":declare-label Host --key hostname --type cores:int\n\
+        ":declare-label Host --key hostname --type hostname:string --type cores:int\n\
               CREATE (h:Host {hostname: 'h1', cores: 4})\n\
               MATCH (h:Host) RETURN h.cores AS c\n",
     );
@@ -539,6 +555,8 @@ fn fsck_reports_a_declared_type_violation() {
         "--key",
         "hostname",
         "--type",
+        "hostname:string",
+        "--type",
         "os:int",
     ];
     let data: &[&str] = &["query", "CREATE (h:Host {hostname:'h1', os:'debian'})"];
@@ -628,9 +646,19 @@ fn rel_property_types_round_trip_through_the_cli() {
     let repo = dir.path();
     init(repo);
     assert!(
-        acetone(repo, &["declare-label", "Host", "--key", "hostname"])
-            .status
-            .success(),
+        acetone(
+            repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "hostname",
+                "--type",
+                "hostname:string"
+            ]
+        )
+        .status
+        .success(),
         "declare-label"
     );
     // Declare with a typed property.

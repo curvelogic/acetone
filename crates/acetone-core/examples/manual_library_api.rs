@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
-
 use acetone_core::{InitOptions, Repository, Session};
 // Deep access (unstable): schema DDL has no stable-surface entry point yet.
-use acetone_core::model::schema::{LabelDef, SchemaEntry};
+use acetone_core::model::schema::{LabelDef, PropertyType, SchemaEntry};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A fresh repository in a temporary directory (use `Repository::open`
@@ -11,7 +9,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let repo = Repository::init(&dir, InitOptions::default())?;
 
     // Declare the Host label's natural key, in a write transaction.
-    let def = LabelDef::new(vec!["name".into()], BTreeMap::new(), [], [])?;
+    let def = LabelDef::new(
+        vec!["name".into()],
+        [("name".to_owned(), PropertyType::String)].into(),
+        [],
+        [],
+    )?;
     let mut txn = repo.begin_write()?;
     txn.put_schema(&SchemaEntry::Label {
         name: "Host".into(),

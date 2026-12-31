@@ -1,13 +1,11 @@
 //! `CALL` beside the other clauses of a query (acetone-i8z): with writes,
 //! without `YIELD`, and more than once.
 
-use std::collections::BTreeMap;
-
 use acetone_cypher::bind::BindError;
 use acetone_cypher::exec::QueryResult;
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 
 /// Two commits, "one" with `(:P {id: 1})` and "two" with `(:P {id: 2})` as
 /// well.
@@ -18,7 +16,13 @@ fn repo() -> (tempfile::TempDir, Repository) {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "P".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     txn.save().expect("save");
@@ -55,7 +59,7 @@ fn a_write_can_use_what_a_call_yields() {
     let (_dir, repo) = repo();
     let result = run(
         &repo,
-        "CALL acetone.log() YIELD subject CREATE (n:P {id: subject}) RETURN n.id",
+        "CALL acetone.log() YIELD subject CREATE (n:P {id: CASE subject WHEN 'one' THEN 11 ELSE 12 END, v: subject}) RETURN n.v",
     );
     assert_eq!(cells(&result), [["\"two\""], ["\"one\""]]);
     assert_eq!(result.stats.nodes_created, 2);

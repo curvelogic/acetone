@@ -250,6 +250,11 @@ impl GraphSource for WriteSource<'_> {
     }
 }
 
+/// Definitions as an earlier version stored them.
+#[cfg(test)]
+#[path = "../../../acetone-graph/tests/suite/common/stored_schema.rs"]
+mod stored_schema;
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -261,6 +266,7 @@ mod tests {
     use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef};
     use proptest::prelude::*;
 
+    use super::stored_schema::store_schema_as_0_7_0;
     use super::*;
     use crate::bind::{BindMode, bind};
     use crate::exec::{SingleVersion, WriteChanges, catalogue_from_schema, execute_write};
@@ -290,15 +296,24 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo =
             Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
+        // Only an earlier version declares a key with no type.
+        store_schema_as_0_7_0(
+            &repo,
+            &[SchemaEntry::Label {
+                name: "U".into(),
+                def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+            }],
+        );
         let mut tx = repo.begin_write().expect("begin");
         for (label, typed) in [("L", true), ("M", true), ("U", false)] {
-            let types = typed.then(|| ("k".to_owned(), PropertyType::Int));
-            tx.put_schema(&SchemaEntry::Label {
-                name: label.into(),
-                def: LabelDef::new(vec!["k".into()], types.into_iter().collect(), [], [])
-                    .expect("label"),
-            })
-            .expect("schema");
+            let types = BTreeMap::from([("k".to_owned(), PropertyType::Int)]);
+            if typed {
+                tx.put_schema(&SchemaEntry::Label {
+                    name: label.into(),
+                    def: LabelDef::new(vec!["k".into()], types, [], []).expect("label"),
+                })
+                .expect("schema");
+            }
             tx.put_schema(&SchemaEntry::Index {
                 name: format!("{label}_v"),
                 def: IndexDef::new(label, vec!["v".into()]).expect("index"),

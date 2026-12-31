@@ -7,7 +7,7 @@ use acetone_cypher::exec::write::WriteSummary;
 use acetone_cypher::exec::{ExecError, QueryResult};
 use acetone_cypher::session::{Outcome, QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 /// `(:P {id: 1, v: 5})-[:R {w: 7}]->(:P {id: 2})`, stored.
 fn repo() -> (tempfile::TempDir, Repository) {
@@ -18,7 +18,13 @@ fn repo() -> (tempfile::TempDir, Repository) {
     for label in ["P", "Q"] {
         txn.put_schema(&SchemaEntry::Label {
             name: label.into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
     }

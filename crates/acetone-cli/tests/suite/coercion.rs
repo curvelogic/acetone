@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::common::{acetone, init, stderr, stdout};
+use acetone_model::schema::PropertyType;
+
+use crate::common::{acetone, declare_as_0_7_0, init, stderr, stdout};
 
 fn ok(repo: &Path, args: &[&str]) -> String {
     let out = acetone(repo, args);
@@ -41,7 +43,7 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
             "s:string",
         ],
     );
-    ok(&repo, &["declare-label", "Plain", "--key", "id"]);
+    declare_as_0_7_0(&repo, "Plain", &["id"], &[]);
     ok(&repo, &["commit", "-m", "schema"]);
     (dir, repo)
 }
@@ -271,7 +273,10 @@ fn put_node_refuses_what_import_refuses() {
 fn a_float_key_finds_a_node_stored_under_an_integer() {
     let (_dir, repo) = repo();
     // Integers written before the key was declared a float.
-    ok(&repo, &["declare-label", "F", "--key", "k"]);
+    ok(
+        &repo,
+        &["declare-label", "F", "--key", "k", "--type", "k:int"],
+    );
     ok(&repo, &["query", "CREATE (:F {k: 8}), (:F {k: 9})"]);
     let large = "9007199254740993";
     let absent = "9007199254740995";
@@ -319,13 +324,11 @@ fn a_float_key_finds_a_node_stored_under_an_integer() {
 #[test]
 fn an_integer_and_a_float_key_are_told_apart() {
     let (_dir, repo) = repo();
-    ok(&repo, &["declare-label", "F", "--key", "k"]);
+    declare_as_0_7_0(&repo, "F", &["k"], &[]);
     ok(&repo, &["put-node", "F", "8", "--prop", "x='integer'"]);
     ok(&repo, &["put-node", "F", "8.0", "--prop", "x='float'"]);
-    ok(
-        &repo,
-        &["declare-label", "F", "--key", "k", "--type", "k:float"],
-    );
+    // Now refused: they would have one key.
+    declare_as_0_7_0(&repo, "F", &["k"], &[("k", PropertyType::Float)]);
     ok(&repo, &["commit", "-m", "both"]);
     for (given, shown) in [("8", "integer"), ("8.0", "float"), ("'8'", "float")] {
         let node = ok(&repo, &["get-node", "F", given]);
@@ -353,7 +356,7 @@ fn a_key_with_an_inexact_integer_is_found_by_either_number() {
         let key = ["declare-label", "G", "--key", "a", "--key", "b"];
         ok(&repo, &[&key[..], types].concat());
     };
-    declare(&[]);
+    declare(&["--type", "a:int", "--type", "b:int"]);
     ok(&repo, &["put-node", "G", "[2, 9007199254740993]"]);
     declare(&["--type", "a:float", "--type", "b:float"]);
     for given in ["[2, 9007199254740993]", "[2.0, 9007199254740993]"] {
@@ -453,11 +456,20 @@ fn a_plumbing_argument_is_a_literal() {
 fn a_key_of_several_properties_is_a_list() {
     let (_dir, repo) = repo();
     let declare = |types: &[&str]| {
-        let key = ["declare-label", "Port", "--key", "host", "--key", "no"];
+        let key = [
+            "declare-label",
+            "Port",
+            "--key",
+            "host",
+            "--type",
+            "host:string",
+            "--key",
+            "no",
+        ];
         ok(&repo, &[&key[..], types].concat());
     };
     // A graph that an earlier version wrote: integers under a float key.
-    declare(&[]);
+    declare(&["--type", "no:int"]);
     ok(&repo, &["put-node", "Port", "['b', 3]"]);
     ok(&repo, &["put-node", "Port", "['d', 4]"]);
     ok(&repo, &["commit", "-m", "integer"]);

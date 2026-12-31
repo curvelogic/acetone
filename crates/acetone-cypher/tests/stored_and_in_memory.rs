@@ -169,7 +169,13 @@ fn schema() -> Vec<SchemaEntry> {
     for secondary in ["Admin", "Guest"] {
         entries.push(SchemaEntry::Label {
             name: secondary.into(),
-            def: LabelDef::new(vec!["badge".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["badge".into()],
+                [("badge".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         });
     }
     for (name, discriminator) in [

@@ -2,8 +2,6 @@
 //! (acetone-dxhx.6): they refuse uncommitted changes and a merge in progress
 //! before writing, and each impossible rekey says what is wrong with it.
 
-use std::collections::BTreeMap;
-
 use crate::common::{temp_repo, v_record};
 use acetone_graph::GraphError;
 use acetone_graph::merge::MergeOutcome;
@@ -12,7 +10,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::manifest::Manifest;
 use acetone_model::records::EdgeRecord;
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_store::Hash;
 
 fn node(key: &str) -> NodeKey {
@@ -180,7 +178,17 @@ fn each_impossible_rekey_says_what_is_wrong() {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "P".into(),
-        def: LabelDef::new(vec!["x".into(), "y".into()], BTreeMap::new(), [], []).expect("def"),
+        def: LabelDef::new(
+            vec!["x".into(), "y".into()],
+            [
+                ("x".to_owned(), PropertyType::Int),
+                ("y".to_owned(), PropertyType::Int),
+            ]
+            .into(),
+            [],
+            [],
+        )
+        .expect("def"),
     })
     .expect("schema");
     tx.put_node(&pair(1, 2), &v_record(0)).expect("put");

@@ -11,7 +11,7 @@ use acetone_graph::{Rechunk, rewrite_history};
 use acetone_model::Value;
 use acetone_model::manifest::Manifest;
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_prolly::{ChunkParams, reachable_chunks};
 use acetone_store::{
     AnchorCache, CommitStore, Hash, NewCommit, RefStore, WorkspaceAnchors, WorkspaceStart,
@@ -35,7 +35,13 @@ fn init(dir: &std::path::Path) -> Repository {
     options.chunk_params = ChunkParams::new(64, 6, 1024).expect("params");
     let repo = Repository::init(&dir.join("graph.git"), options).expect("init");
     let mut tx = repo.begin_write().expect("begin");
-    let def = LabelDef::new(vec!["id".into()], BTreeMap::new(), vec![], vec![]).expect("label");
+    let def = LabelDef::new(
+        vec!["id".into()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        vec![],
+        vec![],
+    )
+    .expect("label");
     let name = "Host".into();
     tx.put_schema(&SchemaEntry::Label { name, def })
         .expect("declare label");

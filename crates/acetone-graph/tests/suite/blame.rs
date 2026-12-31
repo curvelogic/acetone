@@ -8,9 +8,8 @@ use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::Repository;
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use proptest::prelude::*;
-use std::collections::BTreeMap;
 
 #[test]
 fn blame_lists_only_the_commits_that_change_the_node() {
@@ -91,7 +90,9 @@ fn a_merge_attributes_a_branch_change_to_the_merge_commit() {
 fn declare(repo: &Repository, name: &str, key: &[&str]) {
     let def = LabelDef::new(
         key.iter().map(|k| (*k).to_owned()).collect(),
-        BTreeMap::new(),
+        key.iter()
+            .map(|k| ((*k).to_owned(), PropertyType::Int))
+            .collect(),
         [],
         [],
     )

@@ -11,7 +11,7 @@ use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 
 /// Two `Doc` nodes joined by TWO parallel `CITES` edges discriminated by
 /// `run` in the KEY while the type declares NO discriminator — the
@@ -28,7 +28,13 @@ fn repo_with_parallel_edges() -> (tempfile::TempDir, Repository) {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "Doc".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     txn.put_schema(&SchemaEntry::RelType {
@@ -142,7 +148,13 @@ fn undiscriminated_edges_are_unaffected() {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "Doc".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     txn.put_schema(&SchemaEntry::RelType {

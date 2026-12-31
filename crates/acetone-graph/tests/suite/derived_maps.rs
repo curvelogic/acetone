@@ -15,7 +15,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, IndexEntry};
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_prolly::{BatchOp, ChunkParams, apply_batch, bulk_load, reachable_chunks, scan};
 use acetone_store::{CommitStore, Hash, NewCommit};
 
@@ -34,7 +34,13 @@ fn seeded(dir: &Path) -> Repository {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "Host".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), vec![], vec![]).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            vec![],
+            vec![],
+        )
+        .expect("label"),
     })
     .expect("declare label");
     tx.put_schema(&SchemaEntry::Index {

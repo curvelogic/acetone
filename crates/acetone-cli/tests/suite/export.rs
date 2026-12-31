@@ -17,11 +17,31 @@ fn ok(o: Output, what: &str) {
 /// Declare the Host/Software/RUNS schema and commit it.
 fn declare_schema(repo: &Path) {
     ok(
-        acetone(repo, &["declare-label", "Host", "--key", "name"]),
+        acetone(
+            repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string",
+            ],
+        ),
         "declare Host",
     );
     ok(
-        acetone(repo, &["declare-label", "Software", "--key", "name"]),
+        acetone(
+            repo,
+            &[
+                "declare-label",
+                "Software",
+                "--key",
+                "name",
+                "--type",
+                "name:string",
+            ],
+        ),
         "declare Software",
     );
     ok(acetone(repo, &["declare-rel-type", "RUNS"]), "declare RUNS");
@@ -337,8 +357,8 @@ fn export_to(repo: &Path, out: &Path) -> Output {
 #[test]
 fn a_label_and_a_relationship_type_never_share_a_file() {
     let (_dir, repo, out) = repo_with(&[
-        &["declare-label", "rel-K", "--key", "id"],
-        &["declare-label", "K", "--key", "id"],
+        &["declare-label", "rel-K", "--key", "id", "--type", "id:int"],
+        &["declare-label", "K", "--key", "id", "--type", "id:int"],
         &["declare-rel-type", "K"],
         &["put-node", "rel-K", "1"],
         &["put-node", "K", "2"],
@@ -373,7 +393,7 @@ fn names_that_some_filesystems_take_for_one_stop_the_export_before_it_writes() {
         ("\u{1fb4}", "\u{3b1}\u{345}\u{301}"),
     ] {
         for declare in [
-            &["declare-label", "--key", "id"][..],
+            &["declare-label", "--key", "id", "--type", "id:string"][..],
             &["declare-rel-type"][..],
         ] {
             let with = |name: &'static str| -> Vec<&str> {
@@ -392,7 +412,14 @@ fn names_that_some_filesystems_take_for_one_stop_the_export_before_it_writes() {
     }
     // A label and a type may: they are in different directories.
     let (_dir, repo, out) = repo_with(&[
-        &["declare-label", "Host", "--key", "id"],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "id",
+            "--type",
+            "id:string",
+        ],
         &["declare-rel-type", "HOST"],
     ]);
     ok(export_to(&repo, &out), "export");
@@ -401,9 +428,9 @@ fn names_that_some_filesystems_take_for_one_stop_the_export_before_it_writes() {
 #[test]
 fn an_export_that_cannot_be_placed_leaves_what_was_there() {
     let (_dir, repo, out) = repo_with(&[
-        &["declare-label", "A", "--key", "id"],
-        &["declare-label", "AA", "--key", "id"],
-        &["declare-label", "B", "--key", "id"],
+        &["declare-label", "A", "--key", "id", "--type", "id:int"],
+        &["declare-label", "AA", "--key", "id", "--type", "id:int"],
+        &["declare-label", "B", "--key", "id", "--type", "id:int"],
         &["declare-rel-type", "R"],
         &["put-node", "A", "1"],
     ]);
@@ -446,7 +473,8 @@ fn an_export_that_cannot_be_placed_leaves_what_was_there() {
 fn a_failed_export_removes_the_parents_it_made() {
     // The name is too long for a file.
     let long = "L".repeat(300);
-    let (dir, repo, _) = repo_with(&[&["declare-label", &long, "--key", "id"]]);
+    let (dir, repo, _) =
+        repo_with(&[&["declare-label", &long, "--key", "id", "--type", "id:string"]]);
     let run = export_to(&repo, &dir.path().join("p/q/r"));
     let why = stderr(&run);
     assert!(!run.status.success(), "{}", stdout(&run));
@@ -460,7 +488,7 @@ fn a_failed_export_removes_the_parents_it_made() {
 #[test]
 fn an_export_never_replaces_a_table_it_has_just_placed() {
     let (_dir, repo, out) = repo_with(&[
-        &["declare-label", "K", "--key", "id"],
+        &["declare-label", "K", "--key", "id", "--type", "id:int"],
         &["declare-rel-type", "K"],
         &["put-node", "K", "1"],
     ]);
@@ -484,7 +512,7 @@ fn an_export_never_replaces_a_table_it_has_just_placed() {
 #[test]
 fn an_export_replaces_a_link_and_not_what_it_points_to() {
     let (dir, repo, out) = repo_with(&[
-        &["declare-label", "K", "--key", "id"],
+        &["declare-label", "K", "--key", "id", "--type", "id:int"],
         &["put-node", "K", "1"],
     ]);
     let target = dir.path().join("target.csv");
@@ -501,7 +529,7 @@ fn an_export_replaces_a_link_and_not_what_it_points_to() {
 #[test]
 fn stdout_holds_the_exported_table_alone() {
     let (_dir, repo, out) = repo_with(&[
-        &["declare-label", "A", "--key", "id"],
+        &["declare-label", "A", "--key", "id", "--type", "id:string"],
         &["declare-rel-type", "R"],
         &["query", "CREATE (a:A {id: ' x '})-[:R {note: 'end '}]->(a)"],
     ]);
@@ -535,7 +563,8 @@ fn stdout_holds_the_exported_table_alone() {
 
 #[test]
 fn a_write_keeps_its_summary_out_of_json_and_csv() {
-    let (_dir, repo, _out) = repo_with(&[&["declare-label", "A", "--key", "id"]]);
+    let (_dir, repo, _out) =
+        repo_with(&[&["declare-label", "A", "--key", "id", "--type", "id:int"]]);
     let run = |id: u8, tail: &str, format: &str| {
         let query = format!("CREATE (a:A {{id: {id}}}) {tail}");
         let out = acetone(&repo, &["query", "-f", format, &query]);

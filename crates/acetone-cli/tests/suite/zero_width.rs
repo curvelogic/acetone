@@ -16,9 +16,12 @@ fn zero_width_in_identifiers_is_escaped_but_values_keep_emoji() {
     let dir = tmp.path();
     init(dir);
     assert!(
-        acetone(dir, &["declare-label", "Team", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            dir,
+            &["declare-label", "Team", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     // A property *key* hiding a ZWSP, and a property *value* holding a
     // legitimate emoji ZWJ sequence (U+200D between the two emoji).
@@ -64,9 +67,19 @@ fn zero_width_in_a_label_is_escaped_on_query_output() {
     init(dir);
     let hostile_label = format!("Te{}am", '\u{200b}');
     assert!(
-        acetone(dir, &["declare-label", &hostile_label, "--key", "id"])
-            .status
-            .success()
+        acetone(
+            dir,
+            &[
+                "declare-label",
+                &hostile_label,
+                "--key",
+                "id",
+                "--type",
+                "id:int"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(dir, &["put-node", &hostile_label, "1"])
@@ -107,9 +120,19 @@ fn projected_identifier_columns_escape_zero_width_in_table_and_csv_not_json() {
     let hostile_prop = format!("na{}me='x'", '\u{200b}');
     let hostile_rtype = format!("LI{}NKS", '\u{200b}');
     assert!(
-        acetone(dir, &["declare-label", &hostile_label, "--key", "id"])
-            .status
-            .success()
+        acetone(
+            dir,
+            &[
+                "declare-label",
+                &hostile_label,
+                "--key",
+                "id",
+                "--type",
+                "id:int"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(
@@ -213,9 +236,12 @@ fn zero_width_in_a_branch_name_is_escaped_on_status_and_branch_list() {
     let dir = tmp.path();
     init(dir);
     assert!(
-        acetone(dir, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            dir,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(dir, &["commit", "-m", "seed"]).status.success(),

@@ -11,7 +11,7 @@ use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 
 fn repo() -> (tempfile::TempDir, Repository) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -25,7 +25,13 @@ fn seed(repo: &Repository) {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "Entity".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     for id in [1, 2] {

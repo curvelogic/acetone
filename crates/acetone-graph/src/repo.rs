@@ -2365,6 +2365,7 @@ impl Repository {
             start,
             manifest,
             schema: Vec::new(),
+            declared: BTreeSet::new(),
             nodes: Vec::new(),
             edges_fwd: Vec::new(),
             edges_rev: Vec::new(),
@@ -3666,6 +3667,9 @@ pub struct Transaction<'r> {
     start: Option<WorkspaceStart>,
     manifest: Manifest,
     schema: Vec<BatchOp>,
+    /// The labels given to [`Transaction::put_schema`], for saving to judge
+    /// their keys.
+    declared: BTreeSet<String>,
     nodes: Vec<BatchOp>,
     edges_fwd: Vec<BatchOp>,
     edges_rev: Vec<BatchOp>,
@@ -3783,18 +3787,24 @@ impl<'r> Transaction<'r> {
     }
 
     /// Insert or replace a schema entry. A relationship type with a required
-    /// property is refused, since nothing enforces one (ADR-0121).
+    /// property is refused, since nothing enforces one (ADR-0121). Saving
+    /// refuses a label that is new or changed and gives a key property no type
+    /// (ADR-0136).
     pub fn put_schema(&mut self, entry: &SchemaEntry) -> Result<(), GraphError> {
         if let SchemaEntry::RelType { name, def } = entry {
             crate::constraints::check_rel_type_def(name, def)?;
+        }
+        if let SchemaEntry::Label { name, .. } = entry {
+            self.declared.insert(name.clone());
         }
         self.put_stored_schema(entry);
         Ok(())
     }
 
     /// As [`put_schema`](Self::put_schema), for a definition made from stored
-    /// ones, which may have a required property on a relationship type.
-    fn put_stored_schema(&mut self, entry: &SchemaEntry) {
+    /// ones, which may have a required property on a relationship type, or a
+    /// label's key property with no type.
+    pub(crate) fn put_stored_schema(&mut self, entry: &SchemaEntry) {
         self.schema
             .push(BatchOp::Put(entry.map_key(), entry.encode_value()));
     }
@@ -4181,7 +4191,20 @@ impl<'r> Transaction<'r> {
         let mut first_declared = BTreeSet::new();
         if schema_changed {
             let old_entries = Snapshot::new(store, self.manifest.clone()).schema_entries()?;
-            let new_entries = Snapshot::new(store, manifest.clone()).schema_entries()?;
+            let after = Snapshot::new(store, manifest.clone());
+            let new_entries = after.schema_entries()?;
+            for (name, def) in &defs.labels {
+                let had = before.labels.get(name);
+                if had == Some(def) {
+                    continue;
+                }
+                if self.declared.contains(name) {
+                    after.check_key_types(name, def)?;
+                }
+                if !self.takes_a_side {
+                    crate::key_types::check_one_identity(&after, name, had, def)?;
+                }
+            }
             let old_keys = crate::index::schema_index_info(&old_entries).1;
             let new_keys = crate::index::schema_index_info(&new_entries).1;
             check_label_key_stability(store, params, &base_nodes, &old_keys, &new_keys)?;
@@ -4971,6 +4994,19 @@ impl<'s> Snapshot<'s> {
             manifest,
             merge_head_ref: WORKTREE_MERGE_HEAD_REF.to_owned(),
             legacy_merge_head_ref: None,
+        }
+    }
+
+    /// Refuse, with [`GraphError::UntypedKey`], a definition of `label` that
+    /// gives a key property no type, as a save that newly declares it would
+    /// (ADR-0136). The error names the type that the values stored here share.
+    pub fn check_key_types(&self, label: &str, def: &LabelDef) -> Result<(), GraphError> {
+        match crate::key_types::untyped_columns(self, label, def)? {
+            columns if columns.is_empty() => Ok(()),
+            columns => Err(GraphError::UntypedKey {
+                label: label.to_owned(),
+                columns,
+            }),
         }
     }
 

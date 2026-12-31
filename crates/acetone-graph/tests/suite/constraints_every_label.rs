@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::common::stored_schema::store_schema_as_0_7_0;
 use crate::common::{diverge, labelled_record, provenance, temp_repo, text};
 use acetone_graph::constraints::ConstraintViolation;
 use acetone_graph::error::GraphError;
@@ -22,8 +23,23 @@ fn keyed(label: &str, key: Value) -> NodeKey {
     NodeKey::new(label, vec![key]).expect("key")
 }
 
-/// Label `name`, keyed by `key`.
+/// Label `name`, keyed by `key`, an integer unless `types` says otherwise.
 fn label(
+    name: &str,
+    key: &str,
+    types: &[(&str, PropertyType)],
+    require: &[&str],
+    unique: &[&str],
+) -> SchemaEntry {
+    let types: Vec<_> = std::iter::once(&(key, PropertyType::Int))
+        .chain(types)
+        .copied()
+        .collect();
+    label_as_given(name, key, &types, require, unique)
+}
+
+/// The same, with only the types given.
+fn label_as_given(
     name: &str,
     key: &str,
     types: &[(&str, PropertyType)],
@@ -97,13 +113,11 @@ fn entry(name: &str, rules: &Rules) -> SchemaEntry {
         .filter_map(|(name, on)| on.then_some(name))
         .collect();
     let unique: &[&str] = if rules.unique_u && !by_u { &["u"] } else { &[] };
-    label(
-        name,
-        if by_u { "u" } else { "id" },
-        &types,
-        &require,
-        unique,
-    )
+    if by_u {
+        label_as_given(name, "u", &types, &require, unique)
+    } else {
+        label(name, "id", &types, &require, unique)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +249,8 @@ fn declaration() -> impl Strategy<Value = (&'static str, Rules)> {
     let rules = (on(), on(), prop::bool::weighted(0.6), a_type(), a_type());
     (prop::sample::select(LABELS.to_vec()), rules).prop_map(
         |(name, (require_a, require_u, unique_u, t, u))| {
+            // Usually a type for a key, which must have one.
+            let u = u.or((keyed_by_u(name) && !require_u).then_some(PropertyType::Int));
             let rules = Rules {
                 require_a,
                 require_u,
@@ -308,10 +324,9 @@ proptest! {
         let (_dir, repo) = temp_repo();
         let mut schema: Schema =
             ["M", "N", "P"].map(|name| (name, Rules::default())).into_iter().collect();
+        let entries: Vec<_> = schema.iter().map(|(name, rules)| entry(name, rules)).collect();
+        store_schema_as_0_7_0(&repo, &entries);
         save(&repo, |tx| {
-            for (name, rules) in &schema {
-                tx.put_schema(&entry(name, rules))?;
-            }
             for (name, _) in ["M", "N"].iter().zip(indexed).filter(|(_, on)| *on) {
                 tx.put_schema(&index(&format!("{name}_u"), name, "u"))?;
             }
@@ -342,6 +357,17 @@ proptest! {
                 }
             }
             let saved = if step.unchecked { tx.save_unchecked() } else { tx.save() };
+            // `P` is stored with no type for its key, and stays so until a
+            // declaration changes it (ADR-0136).
+            let untyped = step.declare.as_ref().filter(|(name, rules)| {
+                let had = schema.get(name).map(|had| entry(name, had));
+                keyed_by_u(name) && rules.u.is_none() && had != Some(entry(name, rules))
+            });
+            if let Some((name, _)) = untyped {
+                let named = matches!(&saved, Err(GraphError::UntypedKey { label, .. }) if label == name);
+                prop_assert!(named, "{:?}: {:?}", saved.map(drop), step);
+                continue;
+            }
             prop_assert_eq!(refused(saved.map(drop)), expected.clone(), "{:?}", step);
             if expected.is_empty() {
                 (nodes, schema) = (wanted, after);
@@ -429,15 +455,15 @@ proptest! {
     ) {
         let (_a, saves) = temp_repo();
         let (_b, imports) = temp_repo();
+        let mut schema: Schema =
+            ["M", "N", "P"].map(|name| (name, Rules::default())).into_iter().collect();
+        for (name, rules) in rules.iter().filter(|(name, _)| *name != "Q") {
+            schema.insert(name, Rules { t: None, u: None, ..rules.clone() });
+        }
+        let schema: Vec<_> = schema.iter().map(|(name, rules)| entry(name, rules)).collect();
         for repo in [&saves, &imports] {
+            store_schema_as_0_7_0(repo, &schema);
             let mut tx = repo.begin_write().expect("begin");
-            for name in ["M", "N", "P"] {
-                tx.put_schema(&entry(name, &Rules::default())).expect("schema");
-            }
-            for (name, rules) in rules.iter().filter(|(name, _)| *name != "Q") {
-                let rules = Rules { t: None, u: None, ..rules.clone() };
-                tx.put_schema(&entry(name, &rules)).expect("schema");
-            }
             for (key, record) in &stored {
                 tx.put_node(key, record).expect("put");
             }

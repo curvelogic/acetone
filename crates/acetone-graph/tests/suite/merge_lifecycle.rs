@@ -9,9 +9,8 @@ use acetone_graph::merge::MergeOutcome;
 use acetone_graph::repo::Repository;
 use acetone_model::Value;
 use acetone_model::records::EdgeRecord;
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_store::{CommitStore, RefStore};
-use std::collections::BTreeMap;
 
 const MERGE_HEAD: &str = "refs/worktree/acetone/merge-head";
 
@@ -168,7 +167,7 @@ fn completion_re_validation_catches_a_merge_that_drops_a_required_property() {
     let repo = init(dir.path());
     let def = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         ["email".to_string()], // existence-required
         [],
     )

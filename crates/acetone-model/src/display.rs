@@ -8,8 +8,11 @@
 //! messages share it, so a node key never leaks Rust `Debug` internals
 //! (`[String("web-01")]`) to a user.
 
+use std::collections::BTreeMap;
+
 use crate::Value;
 use crate::graph_keys::{EdgeKey, NodeKey};
+use crate::schema::{LabelDef, PropertyType};
 
 /// Render a value for human-readable output.
 ///
@@ -108,7 +111,46 @@ pub fn format_declare_rel_type(name: &str) -> String {
 
 /// The command that declares the label `name`, with its key left to fill in.
 pub fn format_declare_label(name: &str) -> String {
-    declare_command("declare-label", name, " --key <property>", "<label>")
+    let key = " --key <property> --type <property>:<type>";
+    declare_command("declare-label", name, key, "<label>")
+}
+
+/// The command that declares the label `name` as `def` does, ready to paste but
+/// for what no argument can hold. A key property that `def` gives no type has
+/// the one from `key_types`, or `<type>` to fill in.
+///
+/// `declare-label` cannot declare a surrogate key, so this is not for one.
+pub fn format_declare_label_as(
+    name: &str,
+    def: &LabelDef,
+    key_types: &BTreeMap<String, PropertyType>,
+) -> String {
+    let mut options = String::from(if def.is_keyless() { " --no-key" } else { "" });
+    let mut option = |flag: &str, value: &str| {
+        // A value that starts with `-` would be read as an option of its own.
+        let gap = if value.starts_with('-') { '=' } else { ' ' };
+        let word = format_shell_word(value).unwrap_or_else(|| "<property>".to_owned());
+        options.push_str(&format!(" --{flag}{gap}{word}"));
+    };
+    for property in def.key() {
+        option("key", property);
+    }
+    for property in def.untyped_key() {
+        match key_types.get(property) {
+            Some(ty) => option("type", &format!("{property}:{}", ty.as_str())),
+            None => option("type", &format!("{property}:<type>")),
+        }
+    }
+    for (property, ty) in def.types() {
+        option("type", &format!("{property}:{}", ty.as_str()));
+    }
+    for property in def.exists() {
+        option("require", property);
+    }
+    for property in def.unique() {
+        option("unique", property);
+    }
+    declare_command("declare-label", name, &options, "<label>")
 }
 
 /// `acetone COMMAND NAME OPTIONS`. A name that starts with `-` goes last, after
@@ -202,16 +244,42 @@ mod tests {
         assert_eq!(format_declare_rel_type("R"), "acetone declare-rel-type R");
         assert_eq!(
             format_declare_label("L"),
-            "acetone declare-label L --key <property>"
+            "acetone declare-label L --key <property> --type <property>:<type>"
         );
         assert_eq!(
             format_declare_label("--x"),
-            "acetone declare-label --key <property> -- --x"
+            "acetone declare-label --key <property> --type <property>:<type> -- --x"
         );
         // No argument holds a NUL, so the name is left to the reader.
         assert_eq!(
             format_declare_rel_type("a\0"),
             "acetone declare-rel-type <type>"
+        );
+    }
+
+    #[test]
+    fn a_declaration_is_repeated_whole_with_the_types_its_key_lacks() {
+        let def = LabelDef::new(
+            vec!["b c".into(), "-a".into(), "d".into()],
+            [
+                ("d".to_owned(), PropertyType::Date),
+                ("os".to_owned(), PropertyType::String),
+            ]
+            .into(),
+            ["os".to_owned()],
+            ["ip".to_owned()],
+        )
+        .expect("label");
+        let known = [("b c".to_owned(), PropertyType::Int)].into();
+        assert_eq!(
+            format_declare_label_as("L", &def, &known),
+            "acetone declare-label L --key 'b c' --key=-a --key d --type 'b c:int' \
+             --type='-a:<type>' --type d:date --type os:string --require os --unique ip"
+        );
+        let keyless = LabelDef::keyless(BTreeMap::new(), [], []).expect("label");
+        assert_eq!(
+            format_declare_label_as("-L", &keyless, &BTreeMap::new()),
+            "acetone declare-label --no-key -- -L"
         );
     }
 

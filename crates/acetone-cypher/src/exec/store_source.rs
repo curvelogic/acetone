@@ -1042,7 +1042,13 @@ mod tests {
             Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
         let schema = [SchemaEntry::Label {
             name: "N".into(),
-            def: LabelDef::new(vec!["k".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["k".into()],
+                [("k".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         }];
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&schema[0]).expect("schema");

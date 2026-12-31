@@ -292,6 +292,10 @@ impl LabelDef {
     /// property names. `exists` and `unique` are constraint property
     /// sets; `unique` must not name key properties (spec §2: UNIQUE
     /// applies to non-key properties — key uniqueness is identity).
+    ///
+    /// `types` should give every key property a type: a transaction that
+    /// declares a label without one is refused (ADR-0136). A definition may
+    /// lack it here, since those stored before that rule do.
     pub fn new(
         key: Vec<String>,
         types: BTreeMap<String, PropertyType>,
@@ -391,6 +395,13 @@ impl LabelDef {
     /// Whether the label has no key ([`LabelDef::keyless`]).
     pub fn is_keyless(&self) -> bool {
         self.key.is_empty()
+    }
+
+    /// The key properties that the label gives no type, in key order. A new
+    /// declaration has none (ADR-0136); one from before may.
+    pub fn untyped_key(&self) -> impl Iterator<Item = &str> {
+        let names = self.key.iter().map(String::as_str);
+        names.filter(|name| !self.types.contains_key(*name))
     }
 
     /// Whether the key is surrogate (`KEY SURROGATE`).

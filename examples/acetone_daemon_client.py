@@ -326,7 +326,7 @@ def main():
 
         # Evolve the schema: read it, add to it, apply it.
         schema = client.schema()
-        schema["labels"].append({"name": "Note", "key": ["id"]})
+        schema["labels"].append({"name": "Note", "key": ["id"], "types": {"id": "string"}})
         applied, plan = client.schema_apply(json.dumps(schema))
         print("schema-applied:", applied, plan)
         client.query("CREATE (:Note {id: 'n1'})")

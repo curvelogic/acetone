@@ -13,7 +13,7 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
     let repo = dir.path().join("repo");
     init(&repo);
     let schema = r#"{
-        "labels": [{"name": "Host", "key": ["name"], "required": ["os"], "unique": ["ip"]}],
+        "labels": [{"name": "Host", "key": ["name"], "types": {"name": "string"}, "required": ["os"], "unique": ["ip"]}],
         "relationship_types": [{"name": "LINK"}, {"name": "SEEN", "discriminator": "by"}]
     }"#;
     ok(&acetone_with_stdin(

@@ -13,7 +13,7 @@ use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, SchemaEntry};
 
 /// Bytes currently allocated through the global allocator.
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -78,7 +78,13 @@ fn a_save_does_not_keep_the_records_of_the_nodes_it_touches() {
     let mut txn = repo.begin_write().expect("begin");
     txn.put_schema(&SchemaEntry::Label {
         name: "N".into(),
-        def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["id".into()],
+            [("id".to_owned(), PropertyType::Int)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     txn.put_schema(&SchemaEntry::Index {

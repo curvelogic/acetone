@@ -12,7 +12,7 @@ use acetone_graph::repo::{Repository, ResolveSide};
 use acetone_model::Value;
 use acetone_model::graph_keys::EdgeKey;
 use acetone_model::records::EdgeRecord;
-use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, SchemaEntry};
 use acetone_prolly::scan;
 use std::collections::BTreeMap;
 
@@ -327,7 +327,13 @@ fn a_cell_merged_indexed_property_stays_index_consistent() {
     // independent oracle.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let def = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("label def");
+    let def = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("label def");
 
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use acetone_cypher::session::{Outcome, Session};
 use acetone_graph::repo::{InitOptions, Repository};
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use proptest::prelude::*;
 
 fn repo() -> (tempfile::TempDir, Repository) {
@@ -17,15 +17,34 @@ fn repo() -> (tempfile::TempDir, Repository) {
     for (name, def) in [
         (
             "P",
-            LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []),
+            LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            ),
         ),
         (
             "Pair",
-            LabelDef::new(vec!["a".into(), "b".into()], BTreeMap::new(), [], []),
+            LabelDef::new(
+                vec!["a".into(), "b".into()],
+                [
+                    ("a".to_owned(), PropertyType::Int),
+                    ("b".to_owned(), PropertyType::Int),
+                ]
+                .into(),
+                [],
+                [],
+            ),
         ),
         (
             "Single",
-            LabelDef::new(vec!["a".into()], BTreeMap::new(), [], []),
+            LabelDef::new(
+                vec!["a".into()],
+                [("a".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            ),
         ),
         ("Note", LabelDef::surrogate(BTreeMap::new(), [], [])),
     ] {

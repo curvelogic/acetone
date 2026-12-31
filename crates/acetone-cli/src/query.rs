@@ -931,7 +931,7 @@ fn parse_meta_args(rest: &str) -> (Vec<String>, std::collections::BTreeMap<Strin
 }
 
 const DECLARE_LABEL_USAGE: &str = "usage: :declare-label <LABEL> (--key <prop>... | --no-key) \
-     [--type <prop>:<type>] [--require <prop>] [--unique <prop>]";
+     [--type <prop>:<type>...] [--require <prop>] [--unique <prop>]";
 
 /// Handle a `:meta` command. Returns Ok(true) to quit the shell. Errors are
 /// reported to the caller and never end the session. `buffer` is the
@@ -967,7 +967,7 @@ fn handle_meta(
             outln!("  :log                          commit history, newest first");
             outln!("  :schema [--at <ref>]          the declared schema");
             outln!(
-                "  :declare-label <L> (--key <p>... | --no-key) [--require <p>...] [--unique <p>...]"
+                "  :declare-label <L> (--key <p>... | --no-key) [--type <p>:<t>...] [--require <p>...] [--unique <p>...]"
             );
             outln!("  :declare-rel-type <TYPE> [--type P:T ...]");
             outln!("  :declare-index <name> --label <L> --property <p>...");

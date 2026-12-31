@@ -467,6 +467,9 @@ fn declare_missing(repo: &Repository, schema: &[SchemaEntry]) -> Result<(), Grap
     let mut txn = repo.begin_write()?;
     for entry in schema {
         match current.get(&entry.map_key()) {
+            // As the exported graph has it: an old one may give a key property
+            // no type, and must read back (ADR-0136).
+            None if matches!(entry, SchemaEntry::Label { .. }) => txn.put_stored_schema(entry),
             None => txn.put_schema(entry)?,
             Some(same) if same == entry => {}
             Some(_) => {

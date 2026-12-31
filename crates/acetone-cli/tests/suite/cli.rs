@@ -13,8 +13,12 @@ use crate::common::{
 };
 
 /// Declare `label` with key `id`: `put-node` refuses an undeclared label.
-fn declare(repo: &Path, label: &str) {
-    let out = acetone(repo, &["declare-label", label, "--key", "id"]);
+fn declare(repo: &Path, label: &str, ty: &str) {
+    let id = format!("id:{ty}");
+    let out = acetone(
+        repo,
+        &["declare-label", label, "--key", "id", "--type", &id],
+    );
     assert!(out.status.success(), "declare-label: {}", stderr(&out));
 }
 
@@ -43,7 +47,7 @@ fn a_scripted_session_runs_from_init_to_fsck() {
     assert!(stderr(&out).contains("nothing to commit"));
 
     // put-node x2.
-    declare(&repo, "Person");
+    declare(&repo, "Person", "int");
     let out = acetone(
         &repo,
         &[
@@ -163,7 +167,7 @@ fn a_scripted_session_runs_from_init_to_fsck() {
     assert!(text.contains("\"Person\" [1]"));
     assert!(text.contains("\"Person\" [2]"));
 
-    declare(&repo, "Place");
+    declare(&repo, "Place", "int");
     let out = acetone(&repo, &["put-node", "Place", "1", "--prop", "name='Paris'"]);
     assert!(out.status.success());
     let out = acetone(&repo, &["list-nodes", "--label", "Person"]);
@@ -235,7 +239,7 @@ fn control_characters_in_labels_are_escaped_not_raw() {
     // A label containing an ANSI escape and a bell must never reach the
     // terminal unescaped (repo data is attacker-writable).
     let evil_label = "Evil\u{1b}[31mRed\u{7}Bell";
-    declare(&repo, evil_label);
+    declare(&repo, evil_label, "int");
     let out = acetone(&repo, &["put-node", evil_label, "1"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
@@ -257,7 +261,7 @@ fn fsck_reports_clean_and_detects_damage() {
     init(&repo);
 
     // Healthy repo, with some committed content: clean, exit 0.
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     let out = acetone(
         &repo,
         &["put-node", "Host", "'web1'", "--prop", "os='linux'"],
@@ -308,9 +312,12 @@ fn fsck_counts_the_faults_it_does_not_list() {
     let repo = dir.path().join("g");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "P", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "P", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     for i in 0..25 {
         let node = format!("CREATE (:P {{id: {i}}})");
@@ -394,7 +401,7 @@ fn log_sanitises_hostile_commit_messages() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     let out = acetone(&repo, &["put-node", "Host", "'web1'"]);
     assert!(out.status.success());
     let out = acetone(&repo, &["commit", "-m", "seed"]);
@@ -511,7 +518,7 @@ fn closed_stdout_pipe_is_a_clean_exit_not_a_panic() {
     init(&repo);
 
     // A commit so `log` has something to print.
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     let out = acetone(
         &repo,
         &["put-node", "Host", "'web1'", "--prop", "os='debian'"],
@@ -669,7 +676,7 @@ fn undeclared_label_match_in_a_schema_free_repo_advises_on_stderr() {
 
     // A real, populated label whose WHERE filters the result to empty must NOT
     // advise: the label exists, so "check for a typo" would be misleading.
-    declare(&repo, "Person");
+    declare(&repo, "Person", "int");
     let seed = acetone(
         &repo,
         &["put-node", "Person", "1", "--prop", "name='Alice'"],
@@ -697,8 +704,8 @@ fn query_command_runs_cypher_over_the_graph() {
     let repo = dir.path().join("repo");
     init(&repo);
 
-    declare(&repo, "Host");
-    declare(&repo, "Software");
+    declare(&repo, "Host", "string");
+    declare(&repo, "Software", "string");
     let out = acetone(&repo, &["declare-rel-type", "RUNS"]);
     assert!(out.status.success(), "{}", stderr(&out));
     for (label, key, prop) in [
@@ -763,7 +770,7 @@ fn query_at_ref_is_whole_query_time_travel() {
     let repo = dir.path().join("repo");
     init(&repo);
 
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     assert!(
         acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
@@ -843,7 +850,7 @@ fn query_output_sanitises_hostile_strings() {
     init(&repo);
 
     let evil_label = "Host\u{1b}[31mHACK";
-    declare(&repo, evil_label);
+    declare(&repo, evil_label, "int");
     let out = acetone(
         &repo,
         &[
@@ -913,7 +920,7 @@ fn shell_log_sanitises_hostile_commit_subjects() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     assert!(
         acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
@@ -941,7 +948,7 @@ fn shell_runs_queries_and_meta_commands() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     assert!(
         acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
@@ -979,7 +986,7 @@ fn query_clause_group_at_reads_a_past_version() {
     let repo = dir.path().join("repo");
     init(&repo);
 
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     assert!(
         acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
@@ -1053,7 +1060,7 @@ fn query_at_resolves_short_tag_names_and_peels_annotated_tags() {
     let repo = dir.path().join("repo");
     init(&repo);
 
-    declare(&repo, "Host");
+    declare(&repo, "Host", "string");
     assert!(
         acetone(&repo, &["put-node", "Host", "'a'", "--prop", "x=1"])
             .status
@@ -1147,8 +1154,22 @@ fn cypher_write_path_persists_and_stays_consistent() {
     init(&repo);
 
     for args in [
-        &["declare-label", "Host", "--key", "name"][..],
-        &["declare-label", "Software", "--key", "name"][..],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ][..],
+        &[
+            "declare-label",
+            "Software",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ][..],
         &["declare-rel-type", "RUNS"][..],
     ] {
         let out = acetone(&repo, args);
@@ -1242,7 +1263,18 @@ fn cypher_write_handles_composite_keys_and_value_types() {
     // A composite (two-column) key and varied property types.
     let out = acetone(
         &repo,
-        &["declare-label", "Reading", "--key", "sensor", "--key", "at"],
+        &[
+            "declare-label",
+            "Reading",
+            "--key",
+            "sensor",
+            "--type",
+            "sensor:string",
+            "--key",
+            "at",
+            "--type",
+            "at:int",
+        ],
     );
     assert!(out.status.success(), "{}", stderr(&out));
 
@@ -1285,6 +1317,8 @@ fn cypher_writes_enforce_schema_constraints() {
             "Host",
             "--key",
             "name",
+            "--type",
+            "name:string",
             "--require",
             "os",
             "--unique",
@@ -1406,7 +1440,14 @@ fn diff_command_shows_classified_changes() {
     let repo = dir.path().join("repo");
     init(&repo);
     for args in [
-        &["declare-label", "Host", "--key", "name"][..],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ][..],
         &["declare-rel-type", "RUNS"][..],
     ] {
         assert!(acetone(&repo, args).status.success());
@@ -1469,8 +1510,22 @@ fn rekey_command_changes_a_nodes_identity() {
     let repo = dir.path().join("repo");
     init(&repo);
     for args in [
-        &["declare-label", "Host", "--key", "name"][..],
-        &["declare-label", "Software", "--key", "name"][..],
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ][..],
+        &[
+            "declare-label",
+            "Software",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ][..],
         &["declare-rel-type", "RUNS"][..],
     ] {
         assert!(acetone(&repo, args).status.success());
@@ -1558,9 +1613,12 @@ fn call_history_procedures_run_through_the_query_path() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["put-node", "N", "1"]).status.success());
     let c1 = commit_hex(&acetone(&repo, &["commit", "-m", "first"]));
@@ -1602,9 +1660,12 @@ fn call_diff_yields_a_queryable_virtual_graph() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
@@ -1642,9 +1703,12 @@ fn call_blame_attributes_node_changes_to_commits() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
@@ -1691,7 +1755,18 @@ fn call_blame_errors_on_composite_key_arity_mismatch() {
     assert!(
         acetone(
             &repo,
-            &["declare-label", "Reading", "--key", "sensor", "--key", "at"]
+            &[
+                "declare-label",
+                "Reading",
+                "--key",
+                "sensor",
+                "--type",
+                "sensor:string",
+                "--key",
+                "at",
+                "--type",
+                "at:int"
+            ]
         )
         .status
         .success()
@@ -1727,7 +1802,7 @@ fn merge_conflict_resolve_and_complete() {
     let text = conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["put-node", "N", "1", "--prop", "name='base'"],
         ],
         &[&["put-node", "N", "1", "--prop", "name='ours'"]],
@@ -1771,7 +1846,7 @@ fn a_write_with_at_is_refused_and_says_where_writes_go() {
     let repo = dir.path().join("repo");
     init(&repo);
     for args in [
-        &["declare-label", "N", "--key", "id"][..],
+        &["declare-label", "N", "--key", "id", "--type", "id:int"][..],
         &["commit", "-m", "base"],
     ] {
         let out = acetone(&repo, args);
@@ -1806,7 +1881,7 @@ fn call_conflicts_exposes_the_merge_conflicts() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["put-node", "N", "1", "--prop", "name='base'"],
         ],
         &[&["put-node", "N", "1", "--prop", "name='ours'"]],
@@ -1868,7 +1943,7 @@ fn call_conflicts_surfaces_base_ours_theirs_side_by_side() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["put-node", "N", "1", "--prop", "name='basev'"],
         ],
         &[&["put-node", "N", "1", "--prop", "name='oursv'"]],
@@ -1913,7 +1988,7 @@ fn branches_that_merged_each_other_are_asked_again_about_what_they_disagree_on()
         run(&args);
         run(&["commit", "-m", "edit"]);
     };
-    run(&["declare-label", "N", "--key", "id"]);
+    run(&["declare-label", "N", "--key", "id", "--type", "id:int"]);
     run(&["put-node", "N", "1", "--prop", "name='old'"]);
     run(&["commit", "-m", "base"]);
     run(&["branch", "side"]);
@@ -1963,7 +2038,7 @@ fn conflicts_node_falls_back_to_theirs_when_ours_deleted() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["put-node", "N", "1", "--prop", "name='base'"],
         ],
         &[&["query", "MATCH (n:N {id: 1}) DELETE n"]],
@@ -2002,7 +2077,7 @@ fn resolution_left_violations_surface_through_resolve_conflicts_and_commit() {
     let text = conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["declare-rel-type", "R"],
             &["put-node", "N", "1", "--prop", "v='base'"],
             &["put-node", "N", "2"],
@@ -2088,7 +2163,7 @@ fn merge_conflict_resolved_by_ordinary_write() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["put-node", "N", "1", "--prop", "name='base'"],
         ],
         &[&["put-node", "N", "1", "--prop", "name='ours'"]],
@@ -2127,7 +2202,7 @@ fn repo_with_two_property_conflicts(repo: &Path) {
     conflicted_merge(
         repo,
         &[
-            &["declare-label", "P", "--key", "id"],
+            &["declare-label", "P", "--key", "id", "--type", "id:int"],
             &["declare-rel-type", "R"],
             &["query", "CREATE (:P {id: 1})-[:R]->(:P {id: 2})"],
             &["query", &set("base")],
@@ -2221,7 +2296,7 @@ fn merge_renders_edge_and_schema_conflicts() {
     let text = conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["declare-rel-type", "R"],
             &["put-node", "N", "1"],
             &["put-node", "N", "2"],
@@ -2231,12 +2306,12 @@ fn merge_renders_edge_and_schema_conflicts() {
         // Edge w=1 and label X keyed on `a`.
         &[
             &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 1"],
-            &["declare-label", "X", "--key", "a"],
+            &["declare-label", "X", "--key", "a", "--type", "a:int"],
         ],
         // Edge w=2 and label X keyed on `b`.
         &[
             &["query", "MATCH (:N {id: 1})-[r:R]->(:N) SET r.w = 2"],
-            &["declare-label", "X", "--key", "b"],
+            &["declare-label", "X", "--key", "b", "--type", "b:int"],
         ],
     );
     assert!(text.contains("2 conflict(s)"), "{text}");
@@ -2262,7 +2337,17 @@ fn shell_persists_write_queries() {
     let repo = dir.path().join("repo");
     init(&repo);
     // A keyed label so a Cypher SET can identify the node (Invariant #3).
-    let out = acetone(&repo, &["declare-label", "Host", "--key", "name"]);
+    let out = acetone(
+        &repo,
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
+    );
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(
         &repo,
@@ -2301,9 +2386,19 @@ fn create_of_a_duplicate_edge_is_rejected() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["declare-rel-type", "RUNS"])
@@ -2471,7 +2566,7 @@ fn migrate_with_no_flags_preserves_history() {
     let dir = tempfile::tempdir().expect("tmp");
     let repo = dir.path();
     init(repo);
-    declare(repo, "Host");
+    declare(repo, "Host", "string");
     assert!(
         acetone(
             repo,
@@ -2525,7 +2620,17 @@ fn migrate_keeps_the_old_history_until_told_otherwise() {
             .expect("sh");
         assert!(out.status.success(), "{command}: {}", stderr(&out));
     };
-    ok(&repo, &["declare-label", "Host", "--key", "name"]);
+    ok(
+        &repo,
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
+    );
     ok(&repo, &["put-node", "Host", "'web-01'"]);
     ok(&repo, &["commit", "-m", "seed"]);
     ok(&repo, &["tag", "v1", "-m", "first"]);
@@ -2613,7 +2718,14 @@ fn migrate_says_what_it_finished() {
             .map(|(name, hash)| (name.to_owned(), hash.to_owned()))
             .collect()
     };
-    ok(&["declare-label", "Host", "--key", "name"]);
+    ok(&[
+        "declare-label",
+        "Host",
+        "--key",
+        "name",
+        "--type",
+        "name:string",
+    ]);
     ok(&["commit", "-m", "seed"]);
     let before = refs();
     ok(&["migrate", "--mask-bits", "13"]);
@@ -2679,6 +2791,8 @@ fn schema_command_shows_and_time_travels() {
                 "Host",
                 "--key",
                 "hostname",
+                "--type",
+                "hostname:int",
                 "--require",
                 "os",
                 "--unique",
@@ -2812,6 +2926,8 @@ fn seed_json_repo(repo: &Path) {
             "Host",
             "--key",
             "name",
+            "--type",
+            "name:string",
             "--require",
             "os",
             "--unique",
@@ -2933,7 +3049,7 @@ fn list_nodes_json_is_an_array_of_node_objects() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     seed_json_repo(&repo);
-    declare(&repo, "Place");
+    declare(&repo, "Place", "string");
     assert!(
         acetone(
             &repo,
@@ -3024,7 +3140,7 @@ fn json_output_escapes_hostile_property_values() {
     let repo = dir.path().join("repo");
     init(&repo);
     // ESC (C0), DEL (0x7f) and a C1 control (0x9b) in a property value.
-    declare(&repo, "Host");
+    declare(&repo, "Host", "int");
     assert!(
         acetone(
             &repo,
@@ -3063,7 +3179,17 @@ fn retrofit_declare_over_violating_data_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
-    let out = acetone(&repo, &["declare-label", "Service", "--key", "name"]);
+    let out = acetone(
+        &repo,
+        &[
+            "declare-label",
+            "Service",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
+    );
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(
         &repo,
@@ -3083,6 +3209,8 @@ fn retrofit_declare_over_violating_data_is_refused() {
             "Service",
             "--key",
             "name",
+            "--type",
+            "name:string",
             "--require",
             "tier",
         ],
@@ -3100,6 +3228,8 @@ fn retrofit_declare_over_violating_data_is_refused() {
             "Service",
             "--key",
             "name",
+            "--type",
+            "name:string",
             "--unique",
             "ip",
         ],
@@ -3132,6 +3262,8 @@ fn retrofit_declare_over_violating_data_is_refused() {
             "Service",
             "--key",
             "name",
+            "--type",
+            "name:string",
             "--require",
             "tier",
             "--unique",
@@ -3156,6 +3288,8 @@ fn put_node_enforces_declared_constraints() {
             "Service",
             "--key",
             "name",
+            "--type",
+            "name:string",
             "--require",
             "tier",
             "--unique",
@@ -3255,9 +3389,19 @@ fn commit_hex_from_log(repo: &Path) -> String {
 fn merged_history(repo: &Path) -> (String, String, String, String) {
     init(repo);
     assert!(
-        acetone(repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(repo, &["query", "CREATE (:Host {name:'web1'})"])
@@ -3423,9 +3567,19 @@ fn branch_takes_a_start_point_and_supports_deletion() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["query", "CREATE (:Host {name:'web1'})"])
@@ -3547,9 +3701,19 @@ fn tag_creates_lists_and_deletes_through_the_graph_namespace() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["query", "CREATE (:Host {name:'web1'})"])
@@ -3696,7 +3860,7 @@ fn call_conflicts_surfaces_a_merged_rel_type_breach() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "Host", "--key", "id"],
+            &["declare-label", "Host", "--key", "id", "--type", "id:int"],
             &["declare-rel-type", "LINKS"],
         ],
         // Nodes and the string-weighted edge, legal here.
@@ -3750,9 +3914,12 @@ fn blame_answers_why_is_this_fact_here() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
@@ -3804,9 +3971,12 @@ fn blame_json_mirrors_log_rows() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["put-node", "N", "1"]).status.success());
     let c1 = commit_hex(&acetone(&repo, &["commit", "-m", "add 1"]));
@@ -3829,9 +3999,12 @@ fn blame_distinguishes_absent_from_uncommitted() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["put-node", "N", "1"]).status.success());
     assert!(acetone(&repo, &["commit", "-m", "seed"]).status.success());
@@ -3858,9 +4031,12 @@ fn report_shows_property_level_changes() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["put-node", "N", "1", "--prop", "name='alice'"])
@@ -3934,7 +4110,7 @@ fn report_includes_conflicts_during_a_merge() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "N", "--key", "id"],
+            &["declare-label", "N", "--key", "id", "--type", "id:int"],
             &["put-node", "N", "1", "--prop", "v=0"],
         ],
         &[&["query", "MATCH (n:N {id: 1}) SET n.v = 1"]],
@@ -3960,9 +4136,12 @@ fn report_refuses_a_bad_refspec() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["commit", "-m", "base"]).status.success());
     let out = acetone(&repo, &["report", "nonesuch", "main", "--json"]);
@@ -3982,9 +4161,12 @@ fn diff_accepts_ancestry_refspecs() {
     let repo = dir.path().join("repo");
     init(&repo);
     assert!(
-        acetone(&repo, &["declare-label", "N", "--key", "id"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &["declare-label", "N", "--key", "id", "--type", "id:int"]
+        )
+        .status
+        .success()
     );
     assert!(acetone(&repo, &["put-node", "N", "1"]).status.success());
     assert!(acetone(&repo, &["commit", "-m", "one"]).status.success());
@@ -4037,7 +4219,16 @@ fn attach_reattaches_a_cloned_co_tenant_graph() {
     assert!(
         acetone(
             &origin,
-            &["--graph", "g", "declare-label", "N", "--key", "id"]
+            &[
+                "--graph",
+                "g",
+                "declare-label",
+                "N",
+                "--key",
+                "id",
+                "--type",
+                "id:int"
+            ]
         )
         .status
         .success()
@@ -4088,7 +4279,18 @@ fn repo_with_node_and_edge_conflicts(repo: &Path) {
     conflicted_merge(
         repo,
         &[
-            &["declare-label", "Person", "--key", "org", "--key", "n"],
+            &[
+                "declare-label",
+                "Person",
+                "--key",
+                "org",
+                "--type",
+                "org:string",
+                "--key",
+                "n",
+                "--type",
+                "n:int",
+            ],
             &["declare-rel-type", "KNOWS"],
             &[
                 "query",
@@ -4228,7 +4430,7 @@ fn report_conflict_items_cover_graph_violations_and_schema_keys() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "P", "--key", "id"],
+            &["declare-label", "P", "--key", "id", "--type", "id:string"],
             &["declare-rel-type", "KNOWS"],
             &["put-node", "P", "'a'"],
             &["put-node", "P", "'b'"],
@@ -4252,9 +4454,27 @@ fn report_conflict_items_cover_graph_violations_and_schema_keys() {
     init(&repo);
     conflicted_merge(
         &repo,
-        &[&["declare-label", "P", "--key", "id"]],
-        &[&["declare-label", "P", "--key", "id", "--type", "n:int"]],
-        &[&["declare-label", "P", "--key", "id", "--type", "n:string"]],
+        &[&["declare-label", "P", "--key", "id", "--type", "id:string"]],
+        &[&[
+            "declare-label",
+            "P",
+            "--key",
+            "id",
+            "--type",
+            "id:string",
+            "--type",
+            "n:int",
+        ]],
+        &[&[
+            "declare-label",
+            "P",
+            "--key",
+            "id",
+            "--type",
+            "id:string",
+            "--type",
+            "n:string",
+        ]],
     );
     let items = report_items(&repo);
     assert_eq!(items.len(), 1, "{items:?}");
@@ -4352,7 +4572,7 @@ fn discard_resets_the_workspace_and_is_refused_mid_merge() {
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         stdout(&out)
     };
-    ok(&["declare-label", "Doc", "--key", "id"]);
+    ok(&["declare-label", "Doc", "--key", "id", "--type", "id:string"]);
     ok(&["put-node", "Doc", "'d1'", "--prop", "v=0"]);
     ok(&["commit", "-m", "base"]);
 
@@ -4396,7 +4616,10 @@ fn a_detached_worktree_shows_its_commit_and_history() {
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         stdout(&out)
     };
-    run(&one, &["declare-label", "H", "--key", "n"]);
+    run(
+        &one,
+        &["declare-label", "H", "--key", "n", "--type", "n:int"],
+    );
     run(&one, &["query", "CREATE (:H {n: 1})"]);
     run(&one, &["commit", "-m", "first"]);
     let first = run(&one, &["log"]);
@@ -4480,7 +4703,7 @@ fn fsck_checks_the_commit_of_a_detached_head() {
     let (one, two) = (dir.path().join("one"), dir.path().join("two"));
     init(&one);
     for args in [
-        &["declare-label", "H", "--key", "n"][..],
+        &["declare-label", "H", "--key", "n", "--type", "n:int"][..],
         &["query", "CREATE (:H {n: 1})"],
         &["commit", "-m", "one"],
     ] {
@@ -4528,7 +4751,7 @@ fn fsck_checks_everything_else_when_head_cannot_be_read() {
     };
     let fill = |repo: &Path, graph: &[&str]| {
         for args in [
-            &["declare-label", "H", "--key", "n"][..],
+            &["declare-label", "H", "--key", "n", "--type", "n:int"][..],
             &["query", "CREATE (:H {n: 1})"],
             &["commit", "-m", "one"],
         ] {
@@ -4612,7 +4835,7 @@ fn a_merge_reports_the_same_conflicts_on_a_detached_head() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "H", "--key", "n"],
+            &["declare-label", "H", "--key", "n", "--type", "n:int"],
             &["declare-rel-type", "R"],
             &["query", "CREATE (:H {n: 2}), (:H {n: 3})"],
         ],
@@ -4657,7 +4880,7 @@ fn a_conflicted_node_keeps_its_value_on_a_detached_head() {
     conflicted_merge(
         &repo,
         &[
-            &["declare-label", "H", "--key", "n"],
+            &["declare-label", "H", "--key", "n", "--type", "n:int"],
             &["query", "CREATE (:H {n: 1, v: 'base'})"],
         ],
         &[&["query", "MATCH (h:H) SET h.v = 'ours'"]],
@@ -4679,7 +4902,7 @@ fn fsck_does_not_mistake_a_damaged_graph_for_no_graph() {
     let repo = dir.path().join("g");
     init(&repo);
     for args in [
-        &["declare-label", "H", "--key", "n"][..],
+        &["declare-label", "H", "--key", "n", "--type", "n:int"][..],
         &["query", "CREATE (:H {n: 1})"],
         &["commit", "-m", "one"],
     ] {
@@ -4734,7 +4957,10 @@ fn two_worktrees_cannot_undo_each_others_commits() {
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         stdout(&out).trim().to_string()
     };
-    run(&one, &["declare-label", "H", "--key", "n"]);
+    run(
+        &one,
+        &["declare-label", "H", "--key", "n", "--type", "n:int"],
+    );
     run(&one, &["query", "CREATE (:H {n: 1})"]);
     run(&one, &["commit", "-m", "one"]);
     let start = git(&one, &["rev-parse", "main"]);
@@ -4790,7 +5016,14 @@ fn gc_deletes_unreachable_objects_when_told_to() {
         stdout(&out)
     };
     init(&repo);
-    run(&["declare-label", "Host", "--key", "name"]);
+    run(&[
+        "declare-label",
+        "Host",
+        "--key",
+        "name",
+        "--type",
+        "name:string",
+    ]);
     run(&["query", "CREATE (:Host {name: 'a'})"]);
 
     assert!(!run(&["gc", "--keep-unreachable"]).contains("unreachable"));
@@ -4832,8 +5065,26 @@ fn rekey_and_rename_rel_type_refuse_other_work_and_part_of_a_key() {
             stderr(&out)
         );
     };
-    ok(&["declare-label", "H", "--key", "name"]);
-    ok(&["declare-label", "P", "--key", "x", "--key", "y"]);
+    ok(&[
+        "declare-label",
+        "H",
+        "--key",
+        "name",
+        "--type",
+        "name:string",
+    ]);
+    ok(&[
+        "declare-label",
+        "P",
+        "--key",
+        "x",
+        "--type",
+        "x:int",
+        "--key",
+        "y",
+        "--type",
+        "y:int",
+    ]);
     ok(&["declare-rel-type", "OLD"]);
     ok(&[
         "query",
@@ -4885,9 +5136,13 @@ fn put_node_and_key_declarations_keep_records_and_keys_in_step() {
         tx.save().expect("save");
     }
     let schema = dir.path().join("schema.json");
-    std::fs::write(&schema, r#"{"labels": [{"name": "L", "key": ["p"]}]}"#).expect("write");
+    std::fs::write(
+        &schema,
+        r#"{"labels": [{"name": "L", "key": ["p"], "types": {"p": "int"}}]}"#,
+    )
+    .expect("write");
     for args in [
-        &["declare-label", "L", "--key", "p"][..],
+        &["declare-label", "L", "--key", "p", "--type", "p:int"][..],
         &["schema", "apply", schema.to_str().unwrap()],
     ] {
         let out = acetone(&repo, args);
@@ -4905,7 +5160,10 @@ fn put_node_and_key_declarations_keep_records_and_keys_in_step() {
         &["declare-index", "ix", "--label", "L", "--property", "id"],
     );
     assert!(out.status.success(), "{}", stderr(&out));
-    let out = acetone(&repo, &["declare-label", "L", "--key", "id"]);
+    let out = acetone(
+        &repo,
+        &["declare-label", "L", "--key", "id", "--type", "id:int"],
+    );
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(
         &repo,
@@ -4966,7 +5224,7 @@ fn status_names_an_interrupted_checkout_and_the_way_out() {
     let at = || -> serde_json::Value {
         serde_json::from_str(&run(&["status", "--json"])).expect("JSON")
     };
-    run(&["declare-label", "H", "--key", "n"]);
+    run(&["declare-label", "H", "--key", "n", "--type", "n:int"]);
     run(&["commit", "-m", "schema"]);
     run(&["branch", "other"]);
     run(&["checkout", "other"]);

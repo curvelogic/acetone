@@ -7,7 +7,13 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::JoinHandle;
 
+use acetone_graph::repo::Repository;
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use serde_json::{Value as Json, json};
+
+/// Definitions as an earlier version stored them.
+#[path = "../../../acetone-graph/tests/suite/common/stored_schema.rs"]
+mod stored_schema;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_acetone");
 
@@ -59,6 +65,50 @@ pub fn init(repo: &Path) -> String {
         .output()
         .expect("run acetone init");
     ok(&out)
+}
+
+/// Declare `label` as 0.7.0 could, which now is refused where a property of
+/// `key` has no type (ADR-0136).
+pub fn declare_as_0_7_0(repo: &Path, label: &str, key: &[&str], types: &[(&str, PropertyType)]) {
+    let key = key.iter().map(|name| (*name).to_owned()).collect();
+    let types = types.iter().map(|(n, ty)| ((*n).to_owned(), *ty)).collect();
+    let entry = SchemaEntry::Label {
+        name: label.to_owned(),
+        def: LabelDef::new(key, types, [], []).expect("label"),
+    };
+    store_schema_as_0_7_0(repo, &[entry]);
+}
+
+/// Store `entries` as they are, as 0.7.0 did.
+pub fn store_schema_as_0_7_0(repo: &Path, entries: &[SchemaEntry]) {
+    let repo = Repository::open(repo).expect("open");
+    stored_schema::store_schema_as_0_7_0(&repo, entries);
+}
+
+/// Run in `bash`, with the tested binary as `acetone`, the command that
+/// `message` gives between backticks from `start` on, with each of `fill`
+/// replaced by what stands beside it.
+#[track_caller]
+pub fn paste(repo: &Path, message: &str, start: &str, fill: &[(&str, &str)]) {
+    let bin = tempfile::tempdir().expect("tempdir");
+    std::os::unix::fs::symlink(BIN, bin.path().join("acetone")).expect("link");
+    let old = std::env::var("PATH").expect("PATH");
+    let path = format!("{}:{old}", bin.path().display());
+    let from = message.find(&format!("`{start}")).expect("a command") + 1;
+    let command = &message[from..];
+    // The command ends at the last backtick: a name may hold one.
+    let command = &command[..command.rfind('`').expect("its end")];
+    let command = fill
+        .iter()
+        .fold(command.to_owned(), |c, (a, b)| c.replace(a, b));
+    let out = Command::new("bash")
+        .args(["-c", &command])
+        .env("PATH", &path)
+        .current_dir(repo)
+        .output()
+        .expect("bash");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{command}: {said}");
 }
 
 /// Commit what `base` does on `main`, then what `ours` does on `main` and

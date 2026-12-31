@@ -9,18 +9,18 @@ use acetone_core::model::records::NodeRecord;
 use serde_json::{Value as Json, json};
 
 use crate::common::{
-    Daemon, acetone, acetone_with_stdin, hello, init, ok, read_frame, refused, stderr, verb,
-    write_frame,
+    Daemon, acetone, acetone_with_stdin, declare_as_0_7_0, hello, init, ok, read_frame, refused,
+    stderr, verb, write_frame,
 };
 use crate::export::assert_same_roots;
 
 const SCHEMA: &str = r#"{
     "labels": [
-        {"name": "Host", "key": ["site", "name"], "types": {"site": "string", "cores": "int"},
+        {"name": "Host", "key": ["site", "name"], "types": {"site": "string", "name": "string", "cores": "int"},
          "required": ["cores"], "unique": ["serial"]},
         {"name": "Team", "key": ["name"]},
         {"name": "Note", "surrogate": true},
-        {"name": "Unused", "key": ["id"]}
+        {"name": "Unused", "key": ["id"], "types": {"id": "int"}}
     ],
     "relationship_types": [
         {"name": "OWNS", "types": {"since": "date"}},
@@ -64,11 +64,15 @@ fn add_labels(repo: &Path) {
 }
 
 /// A repository in a directory of its own, with `schema` and `queries` run,
-/// other labels put on some nodes, and all of it committed.
+/// other labels put on some nodes, and all of it committed. A `Team` whose key
+/// has no type is as an earlier version declared it (ADR-0136).
 fn graph(schema: &str, queries: &[&str]) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init(&repo);
+    if schema.contains(r#"{"name": "Team", "key": ["name"]}"#) {
+        declare_as_0_7_0(&repo, "Team", &["name"], &[]);
+    }
     ok(&acetone_with_stdin(
         &repo,
         &["schema", "apply", "-"],
@@ -138,7 +142,13 @@ fn an_export_rebuilds_the_graph_in_an_empty_repository() {
                 "{said}"
             );
             assert_same_roots(from.path(), to.path());
-            assert!(ok(&acetone(&target, &["fsck"])).contains("clean"));
+            // The label that had no type for its key still has none.
+            let fsck = ok(&acetone(&target, &["fsck"]));
+            assert!(
+                fsck.contains(r#"label "Team" gives no type to "name" in its key"#)
+                    && fsck.contains("0 error(s), 1 advisory(ies)"),
+                "{fsck}"
+            );
             // One commit, and a second import changes nothing.
             let log = ok(&acetone(&target, &["log", "--json"]));
             let log: Json = serde_json::from_str(&log).expect("JSON");
@@ -216,7 +226,7 @@ fn an_import_adds_to_a_schema_and_never_changes_it() {
 
     // What else the target has stays, and `--branch` keeps it all apart.
     let (_to, target) = graph(
-        r#"{"labels": [{"name": "Team", "key": ["name"]}, {"name": "Mine", "key": ["id"]}]}"#,
+        r#"{"labels": [{"name": "Team", "key": ["name"]}, {"name": "Mine", "key": ["id"], "types": {"id": "int"}}]}"#,
         &["CREATE (:Mine {id: 1}), (:Team {name: 'ops', was: 1})"],
     );
     ok(&import(&target, &out, &["--branch", "restored"]));
@@ -233,7 +243,7 @@ fn an_import_adds_to_a_schema_and_never_changes_it() {
     );
 
     let (_to, target) = graph(
-        r#"{"labels": [{"name": "Team", "key": ["name"], "required": ["lead"]}]}"#,
+        r#"{"labels": [{"name": "Team", "key": ["name"], "types": {"name": "string"}, "required": ["lead"]}]}"#,
         &[],
     );
     let error = refused(&import(&target, &out, &[]));
@@ -440,7 +450,8 @@ fn a_directory_takes_no_mapping_and_a_file_needs_a_format() {
 #[test]
 fn a_type_as_a_file_and_one_as_a_directory_do_not_meet() {
     let (dir, repo) = graph(
-        r#"{"labels": [{"name": "A", "key": ["id"]}, {"name": "B", "key": ["id"]}],
+        r#"{"labels": [{"name": "A", "key": ["id"], "types": {"id": "int"}},
+                       {"name": "B", "key": ["id"], "types": {"id": "int"}}],
             "relationship_types": [{"name": "R"}, {"name": "R.json"}]}"#,
         &[
             "CREATE (a:A {id: 1}), (b:B {id: 1}), (a)-[:R]->(b), (a)-[:`R.json`]->(b), (b)-[:`R.json`]->(a)",
@@ -518,8 +529,8 @@ fn the_daemon_says_what_import_has_to_be_told() {
 #[test]
 fn a_table_answers_to_every_label_it_names() {
     const RULES: &str = r#"{"labels": [
-        {"name": "Host", "key": ["id"]},
-        {"name": "Audited", "key": ["ref"], "types": {"n": "int", "f": "float", "id": "int"},
+        {"name": "Host", "key": ["id"], "types": {"id": "string"}},
+        {"name": "Audited", "key": ["ref"], "types": {"ref": "int", "n": "int", "f": "float", "id": "int"},
          "required": ["by"], "unique": ["tag"]}
     ]}"#;
     let (dir, repo) = empty();

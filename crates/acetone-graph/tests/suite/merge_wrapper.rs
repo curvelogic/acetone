@@ -18,7 +18,7 @@ use crate::common::{
 use acetone_graph::GraphError;
 use acetone_graph::merge::{ConflictMap, MergeConflict, MergeOutcome};
 use acetone_graph::repo::{Repository, ResolveSide};
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_store::{ChunkStore, CommitStore};
 
 // --- (1) merging from a bare commit hash -------------------------------------
@@ -194,7 +194,13 @@ fn divergent_schema_declarations_conflict_on_the_schema_map() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "X".into(),
-            def: LabelDef::new(vec![key.into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec![key.into()],
+                [(key.to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         tx.commit(message, &[], None).expect("commit");

@@ -34,6 +34,7 @@ mod floats;
 pub mod fsck;
 pub mod import;
 pub mod index;
+mod key_types;
 pub mod lock;
 pub mod merge;
 mod merge_base;
@@ -49,6 +50,7 @@ pub use import::{
     EndpointRef, ImportError, ImportOptions, ImportOutcome, ImportRecord, Provenance,
     SourceExtractor, SourceField, run as import,
 };
+pub use key_types::UntypedColumn;
 pub use lock::WriteLock;
 pub use merge_base::ConflictBase;
 pub use migrate::{

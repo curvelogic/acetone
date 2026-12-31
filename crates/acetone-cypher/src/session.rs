@@ -1260,7 +1260,13 @@ mod version_tests {
         let mut txn = repo.begin_write().expect("begin");
         txn.put_schema(&SchemaEntry::Label {
             name: "P".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), acetone_model::schema::PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("schema");
         txn.commit("one", &[], None).expect("commit");

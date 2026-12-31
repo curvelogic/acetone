@@ -18,7 +18,6 @@ use acetone_graph::repo::{Repository, ResolveSide};
 use acetone_model::Value;
 use acetone_model::records::EdgeRecord;
 use acetone_store::CommitStore;
-use std::collections::BTreeMap;
 
 /// The PR #178 scenario: base has nodes 1 and 2 (node 1 carries `v`); theirs
 /// deletes node 2 and sets `v=2`; ours adds edge 1→2 and sets `v=1`. The merge
@@ -227,7 +226,7 @@ fn a_stale_merge_head_derives_no_conflicts() {
     // node below (missing its required property — the graph layer does not
     // enforce constraints on ordinary writes) would be falsely reported as a
     // merge conflict.
-    use acetone_model::schema::{LabelDef, SchemaEntry};
+    use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
     use acetone_store::RefStore;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -235,7 +234,7 @@ fn a_stale_merge_head_derives_no_conflicts() {
 
     let def = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         ["email".to_string()], // existence-required
         [],
     )

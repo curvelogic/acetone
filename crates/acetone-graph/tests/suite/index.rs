@@ -12,14 +12,20 @@ use acetone_graph::repo::Repository;
 use acetone_model::Value;
 use acetone_model::manifest::{Manifest, MapRoot};
 use acetone_model::records::NodeRecord;
-use acetone_model::schema::{IndexDef, LabelDef, SchemaEntry};
+use acetone_model::schema::{IndexDef, LabelDef, PropertyType, SchemaEntry};
 use acetone_store::{ChunkStore, RefStore};
 
 fn declare_host_label(repo: &Repository) {
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
         name: "Host".into(),
-        def: LabelDef::new(vec!["name".into()], BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(
+            vec!["name".into()],
+            [("name".to_owned(), PropertyType::String)].into(),
+            [],
+            [],
+        )
+        .expect("label"),
     })
     .expect("schema");
     tx.commit("declare Host", &[], None).expect("commit");
@@ -177,7 +183,13 @@ fn nan_valued_property_is_not_indexed() {
         let mut tx = repo.begin_write().expect("begin");
         tx.put_schema(&SchemaEntry::Label {
             name: "M".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::String)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("s");
         tx.put_schema(&SchemaEntry::Index {

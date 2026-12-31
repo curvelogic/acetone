@@ -378,11 +378,12 @@ pub enum Command {
         no_key: bool,
         /// Declare a property's type as `<property>:<type>`; repeat.
         ///
-        /// Types: bool, int, float, string, bytes, date, time, datetime,
-        /// duration, list. A declared type is enforced on write and checked
-        /// against existing data at declare time (ADR-0066), and it is what
-        /// lets an index seek serve a string equality pin: without it such a
-        /// query declines to a scan.
+        /// Every property of the key needs one (ADR-0136). Types: bool, int,
+        /// float, string, bytes, date, time, datetime, duration, list. A
+        /// declared type is enforced on write and checked against existing
+        /// data at declare time (ADR-0066), and it is what lets an index seek
+        /// serve a string equality pin: without it such a query declines to a
+        /// scan.
         #[arg(long = "type", value_name = "PROPERTY:TYPE")]
         r#type: Vec<String>,
         /// A property that must be present (existence constraint); repeat.

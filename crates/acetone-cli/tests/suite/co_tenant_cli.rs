@@ -121,7 +121,7 @@ fn a_co_tenant_graph_writes_only_under_its_own_refs() {
 
     let run = |args: &[&str]| ok(&acetone(&repo, args));
     run(&["init", "--co-tenant", "g"]);
-    run(&["declare-label", "N", "--key", "id"]);
+    run(&["declare-label", "N", "--key", "id", "--type", "id:int"]);
     run(&["put-node", "N", "1"]);
     run(&["commit", "-m", "one"]);
     run(&["branch", "side"]);
@@ -225,9 +225,19 @@ fn tag_in_co_tenant_mode_lands_in_the_graph_namespace_and_resolves_by_short_name
             .success()
     );
     assert!(
-        acetone(&repo, &["declare-label", "Host", "--key", "name"])
-            .status
-            .success()
+        acetone(
+            &repo,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "name",
+                "--type",
+                "name:string"
+            ]
+        )
+        .status
+        .success()
     );
     assert!(
         acetone(&repo, &["query", "CREATE (:Host {name:'web1'})"])
@@ -313,7 +323,16 @@ fn multi_graph_cli_selection_and_listing() {
     assert!(
         acetone(
             &repo,
-            &["--graph", "alpha", "declare-label", "Doc", "--key", "id"]
+            &[
+                "--graph",
+                "alpha",
+                "declare-label",
+                "Doc",
+                "--key",
+                "id",
+                "--type",
+                "id:string"
+            ]
         )
         .status
         .success(),
@@ -348,7 +367,16 @@ fn multi_graph_cli_selection_and_listing() {
     assert!(
         acetone(
             &repo,
-            &["--graph", "beta", "declare-label", "Doc", "--key", "id"]
+            &[
+                "--graph",
+                "beta",
+                "declare-label",
+                "Doc",
+                "--key",
+                "id",
+                "--type",
+                "id:string"
+            ]
         )
         .status
         .success()
@@ -430,7 +458,17 @@ fn a_graph_with_a_reserved_name_still_opens_and_can_be_renamed() {
         stdout(&out)
     };
     ok(acetone(&repo, &["init", "--co-tenant", "seed"]));
-    ok(acetone(&repo, &["declare-label", "Host", "--key", "name"]));
+    ok(acetone(
+        &repo,
+        &[
+            "declare-label",
+            "Host",
+            "--key",
+            "name",
+            "--type",
+            "name:string",
+        ],
+    ));
     ok(acetone(&repo, &["query", "CREATE (:Host {name:'web1'})"]));
     ok(acetone(&repo, &["commit", "-m", "first"]));
     ok(acetone(&repo, &["tag", "v1"]));
@@ -531,7 +569,7 @@ fn a_bare_clone_refuses_init_and_attaches_its_own_branches() {
             .success()
     );
     for args in [
-        &["declare-label", "N", "--key", "id"][..],
+        &["declare-label", "N", "--key", "id", "--type", "id:int"][..],
         &["put-node", "N", "1"],
         &["commit", "-m", "one node"],
     ] {

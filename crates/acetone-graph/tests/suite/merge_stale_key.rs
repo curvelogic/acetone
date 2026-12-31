@@ -17,16 +17,18 @@ use acetone_graph::repo::{Repository, ResolveSide, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::manifest::{Manifest, MapRoot};
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, SchemaEntry};
 use acetone_prolly::{BatchOp, apply_batch};
 use proptest::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 fn s_key(names: &[&str]) -> SchemaEntry {
+    let types = names.iter().map(|n| ((*n).to_owned(), PropertyType::Int));
+    let types = types.collect();
     let names = names.iter().map(|n| (*n).to_owned()).collect();
     SchemaEntry::Label {
         name: "S".into(),
-        def: LabelDef::new(names, BTreeMap::new(), [], []).expect("label"),
+        def: LabelDef::new(names, types, [], []).expect("label"),
     }
 }
 
@@ -49,7 +51,13 @@ fn diverge_from(repo: &Repository, base: Step<'_>, ours: &[Step<'_>], theirs: &[
     commit(repo, "root", &|tx| {
         tx.put_schema(&SchemaEntry::Label {
             name: "Root".into(),
-            def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []).expect("label"),
+            def: LabelDef::new(
+                vec!["id".into()],
+                [("id".to_owned(), PropertyType::Int)].into(),
+                [],
+                [],
+            )
+            .expect("label"),
         })
         .expect("root");
         base(tx);
@@ -135,7 +143,12 @@ fn nodes_of_other_labels_are_left_alone() {
         &|tx| {
             declare(tx, &["id"]);
             for name in others {
-                let def = LabelDef::new(vec!["id".into()], BTreeMap::new(), [], []);
+                let def = LabelDef::new(
+                    vec!["id".into()],
+                    [("id".to_owned(), PropertyType::Int)].into(),
+                    [],
+                    [],
+                );
                 tx.put_schema(&SchemaEntry::Label {
                     name: name.into(),
                     def: def.expect("label"),
@@ -467,8 +480,13 @@ fn an_unchanged_key_merges_cleanly() {
         &[&|tx| {
             tx.put_schema(&SchemaEntry::Label {
                 name: "S".into(),
-                def: LabelDef::new(vec!["id".into()], BTreeMap::new(), [], ["u".into()])
-                    .expect("label"),
+                def: LabelDef::new(
+                    vec!["id".into()],
+                    [("id".to_owned(), PropertyType::Int)].into(),
+                    [],
+                    ["u".into()],
+                )
+                .expect("label"),
             })
             .expect("constrain");
             put(tx, 8, &[]);

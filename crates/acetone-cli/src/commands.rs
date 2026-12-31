@@ -2007,6 +2007,11 @@ pub(crate) fn schema_apply_core(
         {
             acetone_core::graph::constraints::check_rel_type_def(name, def)?;
         }
+        if let SchemaEntry::Label { name, def } = entry
+            && existing != Some(entry)
+        {
+            snapshot.check_key_types(name, def)?;
+        }
         match existing {
             None => {
                 on_plan(format!("{kind} {}: add", format_label(&name)));

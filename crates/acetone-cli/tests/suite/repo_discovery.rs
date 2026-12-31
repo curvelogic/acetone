@@ -20,8 +20,12 @@ fn acetone_in(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
 }
 
 /// Declare `label` with key `id`: `put-node` refuses an undeclared label.
-fn declare(repo: &Path, label: &str) {
-    let out = acetone(repo, &["declare-label", label, "--key", "id"]);
+fn declare(repo: &Path, label: &str, ty: &str) {
+    let id = format!("id:{ty}");
+    let out = acetone(
+        repo,
+        &["declare-label", label, "--key", "id", "--type", &id],
+    );
     assert!(out.status.success(), "declare-label: {}", stderr(&out));
 }
 
@@ -151,7 +155,7 @@ fn init_does_not_discover_enclosing_repository() {
 
     // Writing to the inner repository from its own path is independent of the
     // outer one. Put a node in inner and confirm outer never sees it.
-    declare(&inner, "Marker");
+    declare(&inner, "Marker", "string");
     let out = acetone(&inner, &["put-node", "Marker", "'inner'"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = acetone(&inner, &["status"]);

@@ -14,9 +14,19 @@ use crate::common::{acetone, init, stdout};
 fn repo_with_hostile_value(dir: &Path) -> String {
     init(dir);
     assert!(
-        acetone(dir, &["declare-label", "Host", "--key", "hostname"])
-            .status
-            .success()
+        acetone(
+            dir,
+            &[
+                "declare-label",
+                "Host",
+                "--key",
+                "hostname",
+                "--type",
+                "hostname:string"
+            ]
+        )
+        .status
+        .success()
     );
     // The property value: "safe\u{202e}reversed". Injected via a Cypher
     // literal so it lands as a real property value in the graph.

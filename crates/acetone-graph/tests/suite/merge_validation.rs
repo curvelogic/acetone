@@ -235,7 +235,7 @@ fn cross_branch_unique_collision_is_a_conflict() {
     let repo = init(dir.path());
     let def = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         [],
         ["email".to_string()],
     )
@@ -290,7 +290,7 @@ fn distinct_unique_values_merge_cleanly() {
     let repo = init(dir.path());
     let def = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         [],
         ["email".to_string()],
     )
@@ -323,10 +323,16 @@ fn schema_tightening_flags_a_pre_existing_node_missing_the_new_required_property
     // `email`. Merged: the schema requires it, the node lacks it -> breach.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let lax = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("lax");
+    let lax = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("lax");
     let strict = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         ["email".to_string()],
         [],
     )
@@ -373,7 +379,7 @@ fn a_single_merge_can_report_both_a_dangling_edge_and_a_unique_collision() {
     let repo = init(dir.path());
     let def = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         [],
         ["email".to_string()],
     )
@@ -427,7 +433,7 @@ fn modifying_a_node_to_drop_a_required_property_is_a_conflict() {
     let repo = init(dir.path());
     let def = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         ["email".to_string()],
         [],
     )
@@ -473,7 +479,7 @@ fn a_pre_existing_unique_collision_is_not_attributed_to_a_disjoint_merge() {
     let repo = init(dir.path());
     let def = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::new(),
+        [("id".to_owned(), PropertyType::Int)].into(),
         [],
         ["email".to_string()],
     )
@@ -586,7 +592,13 @@ fn merging_an_indexed_repository_rebuilds_the_index_not_refuses_it() {
     // merge rebuilds them from the merged nodes, exactly as it rebuilds edges_rev.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let def = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("label def");
+    let def = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("label def");
     let (b, o, t) = diverged_manifests(
         &repo,
         |tx| {
@@ -633,7 +645,13 @@ fn repository_merge_of_an_indexed_repo_commits_and_stays_fsck_clean() {
     // nodes (fsck's index-consistency check passes).
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let def = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("label def");
+    let def = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("label def");
 
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
@@ -678,7 +696,13 @@ fn resolving_a_cell_conflict_on_an_indexed_property_keeps_the_index_consistent()
     // Invariant #5) must be clean at both points.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let def = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("label def");
+    let def = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("label def");
 
     let mut tx = repo.begin_write().expect("begin");
     tx.put_schema(&SchemaEntry::Label {
@@ -759,10 +783,19 @@ fn schema_retyping_flags_a_node_whose_value_contradicts_the_new_type() {
     // merged state breaches.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let untyped = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("untyped");
+    let untyped = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("untyped");
     let typed = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::from([("port".to_string(), PropertyType::Int)]),
+        BTreeMap::from([
+            ("id".to_owned(), PropertyType::Int),
+            ("port".to_string(), PropertyType::Int),
+        ]),
         [],
         [],
     )
@@ -817,10 +850,19 @@ fn a_conforming_value_under_a_retyped_property_merges_cleanly() {
     // test above and still be wrong.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let untyped = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("untyped");
+    let untyped = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("untyped");
     let typed = LabelDef::new(
         vec!["id".to_string()],
-        BTreeMap::from([("port".to_string(), PropertyType::Int)]),
+        BTreeMap::from([
+            ("id".to_owned(), PropertyType::Int),
+            ("port".to_string(), PropertyType::Int),
+        ]),
         [],
         [],
     )
@@ -876,12 +918,21 @@ fn retyping_alone_flags_an_untouched_pre_existing_node() {
     // outright.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let untyped = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("untyped");
+    let untyped = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("untyped");
     let typed = SchemaEntry::Label {
         name: "N".to_string(),
         def: LabelDef::new(
             vec!["id".to_string()],
-            BTreeMap::from([("port".to_string(), PropertyType::Int)]),
+            BTreeMap::from([
+                ("id".to_owned(), PropertyType::Int),
+                ("port".to_string(), PropertyType::Int),
+            ]),
             [],
             [],
         )
@@ -948,12 +999,21 @@ fn a_pre_existing_type_violation_is_not_attributed_to_a_disjoint_merge() {
     // fabricated directly, as this file already does for a dangling edge.
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init(dir.path());
-    let untyped = LabelDef::new(vec!["id".to_string()], BTreeMap::new(), [], []).expect("untyped");
+    let untyped = LabelDef::new(
+        vec!["id".to_string()],
+        [("id".to_owned(), PropertyType::Int)].into(),
+        [],
+        [],
+    )
+    .expect("untyped");
     let typed = SchemaEntry::Label {
         name: "N".to_string(),
         def: LabelDef::new(
             vec!["id".to_string()],
-            BTreeMap::from([("port".to_string(), PropertyType::Int)]),
+            BTreeMap::from([
+                ("id".to_owned(), PropertyType::Int),
+                ("port".to_string(), PropertyType::Int),
+            ]),
             [],
             [],
         )

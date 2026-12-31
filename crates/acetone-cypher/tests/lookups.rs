@@ -22,6 +22,11 @@ use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use proptest::prelude::*;
+use stored_schema::store_schema_as_0_7_0;
+
+/// Definitions as an earlier version stored them.
+#[path = "../../acetone-graph/tests/suite/common/stored_schema.rs"]
+mod stored_schema;
 
 /// Counts what reaches the stored graph.
 struct Counting<'a> {
@@ -466,10 +471,8 @@ fn a_missed_key_is_not_absent_while_a_node_bears_the_label_as_a_secondary_one() 
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
     let schema = two_labels(&["k"]);
+    store_schema_as_0_7_0(&repo, &schema);
     let mut tx = repo.begin_write().expect("begin");
-    for entry in &schema {
-        tx.put_schema(entry).expect("schema");
-    }
     tx.put_node(
         &NodeKey::new("P", vec![MV::Int(1)]).expect("key"),
         &NodeRecord::new(["N".to_owned()], ints(&[("k", 7)])),
@@ -566,10 +569,8 @@ fn a_missed_key_is_not_absent_during_a_merge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
     let declare = |key: &[&str]| {
-        let mut tx = repo.begin_write().expect("begin");
-        for entry in two_labels(key) {
-            tx.put_schema(&entry).expect("schema");
-        }
+        store_schema_as_0_7_0(&repo, &two_labels(key));
+        let tx = repo.begin_write().expect("begin");
         tx.commit("declare", &[], None).expect("commit")
     };
     let base = declare(&["k"]);
@@ -604,10 +605,8 @@ fn a_key_of_another_version_is_not_looked_up_in_this_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
     let schema = two_labels(&["k"]);
+    store_schema_as_0_7_0(&repo, &schema);
     let mut tx = repo.begin_write().expect("begin");
-    for entry in &schema {
-        tx.put_schema(entry).expect("schema");
-    }
     // Each one's `j` is the other's key, or no key at all.
     for (k, j) in [(1, 2), (2, 9)] {
         tx.put_node(
@@ -757,10 +756,8 @@ proptest! {
         let repo =
             Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
         let schema = two_labels(&["k"]);
+        store_schema_as_0_7_0(&repo, &schema);
         let mut tx = repo.begin_write().expect("begin");
-        for entry in &schema {
-            tx.put_schema(entry).expect("schema");
-        }
         for (p, (k, primary)) in nodes.into_iter().enumerate() {
             let (key, record) = if primary {
                 (NodeKey::new("N", vec![k]), NodeRecord::new([], BTreeMap::new()))
