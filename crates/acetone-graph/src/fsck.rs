@@ -32,12 +32,15 @@
 //!    and no undeclared one is.
 //! 6. **Secondary labels** (error): the `secondary_labels` map is exactly the
 //!    one `nodes` implies (ADR-0139).
+//! 7. **Mistyped labels** (error): the manifest's list of the labels that a node
+//!    contradicts is the one `nodes` and `schema` imply (ADR-0141).
 //!
 //!    Checks 4 to 6 work out the root the source map implies, in memory, and
 //!    compare roots, so a missing entry, a wrong value and a tree that is not
 //!    canonical are all caught. A query reads these maps, so a wrong one
-//!    gives wrong answers. `acetone reindex` rebuilds them all.
-//! 7. **History-independence spot-check** (error): the primary content maps
+//!    gives wrong answers, as does a wrong list of mistyped labels. `acetone
+//!    reindex` rebuilds them all.
+//! 8. **History-independence spot-check** (error): the primary content maps
 //!    are the canonical prolly tree for their contents — rebuilding a map from
 //!    what it holds reproduces its root (Invariant #1). A mismatch is damage
 //!    or a foreign, non-canonical writer.
@@ -81,7 +84,9 @@ use acetone_prolly::{
 use acetone_store::{ChunkStore, CommitStore, GitStore, Hash, RefStore, StoreError};
 
 use crate::conflicts::WorkspaceConflict;
-use crate::constraints::{ConstraintViolation, REPORT_LIMIT};
+use crate::constraints::{
+    ConstraintViolation, Definitions, REPORT_LIMIT, contradicted_labels, cut,
+};
 use crate::error::GraphError;
 use crate::merge::ConflictMap;
 use crate::refns::GraphRefNamespace;
@@ -132,6 +137,9 @@ pub enum FindingKind {
     /// The map of secondary labels is not the one `nodes` implies (a derived-map
     /// divergence, Invariant #5). Repairable with `acetone reindex`.
     LabelInconsistency,
+    /// The list of labels that a node contradicts is not the one `nodes` and
+    /// `schema` imply (ADR-0141). Repairable with `acetone reindex`.
+    MistypedInconsistency,
     /// A map's stored prolly tree is not the canonical tree for its contents:
     /// rebuilding the map from what it holds yields a different root
     /// (Invariant #1 — history independence). Real damage or a foreign writer.
@@ -168,10 +176,8 @@ pub enum FindingKind {
     /// before enforcement — or by a foreign tool — may carry breaches; fsck
     /// names them without failing, because the data is structurally intact.
     ///
-    /// A declared-type breach is the one worth seeking out: `store_source`'s
-    /// seek guard trusts the declaration, so a node contradicting it can make
-    /// an index seek return fewer rows than the equivalent scan. `fsck` is the
-    /// only tool that surfaces such a breach once it exists.
+    /// A declared-type breach on a node costs speed too: a lookup of a text value
+    /// scans the label until the breach is mended (ADR-0141).
     ConstraintViolation,
 }
 
@@ -197,6 +203,7 @@ impl FindingKind {
             FindingKind::EdgeAsymmetry => "wrong reverse edge map",
             FindingKind::IndexInconsistency => "wrong index",
             FindingKind::LabelInconsistency => "wrong map of secondary labels",
+            FindingKind::MistypedInconsistency => "wrong list of mistyped labels",
             FindingKind::HistoryIndependence => "map not in canonical form",
             FindingKind::DanglingEdge => "relationship without an end node",
             FindingKind::AnchorIncomplete => "incomplete anchor tree",
@@ -589,6 +596,9 @@ struct Verified {
     /// The `nodes` roots and maps of secondary labels that have been compared,
     /// with the chunk parameters.
     label_maps: BTreeSet<(RootKey, Option<RootKey>, ChunkParams)>,
+    /// The `schema` and `nodes` roots and lists of mistyped labels that have been
+    /// compared.
+    mistyped: BTreeSet<(RootKey, RootKey, BTreeSet<String>)>,
     /// `(schema, nodes)` root pairs whose declared-constraint advisory has
     /// already run — a pure function of those two maps' contents
     /// (acetone-9gw).
@@ -1744,6 +1754,7 @@ fn check_manifest(
         (nodes_decode && schema_decodes, "indexes"),
         (nodes_decode && labels_decode, "secondary labels"),
         (nodes_decode && schema_decodes, "node constraints and keys"),
+        (nodes_decode && schema_decodes, "mistyped labels"),
         (edges_decode && schema_decodes, "relationship types"),
         (nodes_ok, "canonical form of nodes"),
         (fwd_ok, "canonical form of edges_fwd"),
@@ -1800,6 +1811,21 @@ fn check_manifest(
         && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
     {
         check_secondary_labels(store, origin, &manifest, &nodes, report);
+    }
+
+    // And for the list of mistyped labels, which `nodes` and `schema` imply.
+    if manifest.secondary_labels != LabelMap::Unrecorded
+        && nodes_decode
+        && schema_decodes
+        && verified.mistyped.insert((
+            root_key(&manifest.schema),
+            root_key(&manifest.nodes),
+            manifest.mistyped_labels.clone(),
+        ))
+        && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
+        && let Some(schema) = verified.schema.entries(&schema_map, decode_schema, report)
+    {
+        check_mistyped_labels(origin, &manifest, &schema, &nodes, report);
     }
 
     // Referential integrity (ADR-0028, Invariant #3): every forward edge must
@@ -2245,7 +2271,7 @@ fn check_constraint_violations(
     let labels = schema
         .iter()
         .filter(|entry| matches!(entry, SchemaEntry::Label { .. }));
-    let defs = crate::constraints::Definitions::of(labels.cloned());
+    let defs = Definitions::of(labels.cloned());
     if defs.labels.is_empty() {
         return;
     }
@@ -2577,6 +2603,50 @@ fn check_secondary_labels(
     );
 }
 
+/// The list of labels that a node contradicts must be the one `nodes` and
+/// `schema` imply (ADR-0141): a reader relies on the declared types of the rest.
+fn check_mistyped_labels(
+    origin: &Origin,
+    manifest: &Manifest,
+    schema: &[SchemaEntry],
+    nodes: &[(NodeKey, NodeRecord)],
+    report: &mut Findings,
+) {
+    let labels = Definitions::of(schema.iter().cloned()).labels;
+    let implied: BTreeSet<String> = nodes
+        .iter()
+        .flat_map(|(key, record)| contradicted_labels(&labels, key, record))
+        .map(str::to_owned)
+        .collect();
+    let stored = &manifest.mistyped_labels;
+    let shown = |labels: &BTreeSet<String>, others: &BTreeSet<String>| {
+        let only: Vec<_> = labels.difference(others).collect();
+        let first = only.first().map(|label| cut(display::format_label(label)));
+        first.map(|first| match only.len() {
+            1 => first,
+            n => format!("{first} and {} more", n - 1),
+        })
+    };
+    let faults: Vec<String> = [
+        ("missing", shown(&implied, stored)),
+        ("not mistyped", shown(stored, &implied)),
+    ]
+    .into_iter()
+    .filter_map(|(what, labels)| labels.map(|labels| format!("{what}: {labels}")))
+    .collect();
+    if !faults.is_empty() {
+        report.push(
+            FindingKind::MistypedInconsistency,
+            origin,
+            None,
+            format!(
+                "the list of mistyped labels disagrees with nodes and schema: {}; {REINDEX_HINT}",
+                faults.join("; ")
+            ),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2636,6 +2706,7 @@ mod tests {
             edges_rev: absent,
             indexes: Default::default(),
             conflicts: None,
+            mistyped_labels: BTreeSet::new(),
             secondary_labels: LabelMap::Empty,
         };
         let bytes = manifest.encode();

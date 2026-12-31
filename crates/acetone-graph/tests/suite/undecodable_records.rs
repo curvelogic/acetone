@@ -284,8 +284,9 @@ fn many_undecodable_entries_are_named_up_to_a_limit_and_counted() {
 /// A check that needs a damaged map is named as not done, for each map.
 #[test]
 fn what_damage_keeps_from_being_checked_is_named() {
-    let nodes = "relationship end nodes, indexes, secondary labels, node constraints and keys";
-    let schema = "indexes, node constraints and keys, relationship types";
+    let nodes = "relationship end nodes, indexes, secondary labels, node constraints and keys, \
+                 mistyped labels";
+    let schema = "indexes, node constraints and keys, mistyped labels, relationship types";
     let edges = "reverse edges, relationship end nodes, relationship types";
     let index = format!("index {INDEX:?}");
     let cases = [

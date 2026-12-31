@@ -13,7 +13,7 @@
 //! different format era — can read the version *first* and stop. That
 //! outer shape is stable across format bumps; everything inside `body`
 //! belongs to the version. In versions 1 and 2 `body` is a canonical text-keyed
-//! map with the same fields, but for the last, which only version 2 has:
+//! map with the same fields, but for the last two, which only version 2 has:
 //!
 //! | field              | contents                                            |
 //! |--------------------|-----------------------------------------------------|
@@ -24,6 +24,7 @@
 //! | `edges_fwd`        | map root                                            |
 //! | `edges_rev`        | map root                                            |
 //! | `chunk_params`     | `[min_bytes, mask_bits, max_bytes]`                 |
+//! | `mistyped_labels`  | label names, **left out when there are none**       |
 //! | `secondary_labels` | map root, **left out when the map is empty**        |
 //!
 //! (Table rows in canonical key order as encoded.) Chunk hashes are
@@ -57,7 +58,7 @@ use crate::cbor::{
 use crate::values::ValueDecodeError;
 use acetone_prolly::{ChunkParams, Hash, MAX_HEIGHT, ProllyError, Root};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// The current storage format version (spec §10), which every new manifest
@@ -178,6 +179,12 @@ pub struct Manifest {
     /// Root of the `conflicts` map — present only in a merge-in-progress
     /// workspace (spec §6).
     pub conflicts: Option<MapRoot>,
+    /// The labels with a node that contradicts a type they declare (ADR-0141).
+    /// A reader must not rely on the declared types of these. It is derived from
+    /// `nodes` and `schema`. Version 1 does not record it: while
+    /// [`secondary_labels`](Self::secondary_labels) is
+    /// [`LabelMap::Unrecorded`], this is empty and says nothing.
+    pub mistyped_labels: BTreeSet<String>,
     /// Which nodes bear a label as a secondary one.
     pub secondary_labels: LabelMap,
 }
@@ -204,14 +211,16 @@ impl Manifest {
     }
 
     /// Whether two manifests are of the same graph. They are if they are equal,
-    /// and also if they differ only in that one, of format version 1, does not
-    /// record the secondary labels: the other's come from the same nodes.
+    /// and also if they differ only in that one, of format version 1, records
+    /// neither the secondary labels nor the mistyped ones: the other's come from
+    /// the same nodes and schema.
     pub fn is_same_graph(&self, other: &Manifest) -> bool {
         let unrecorded = |m: &Manifest| m.secondary_labels == LabelMap::Unrecorded;
         if unrecorded(self) == unrecorded(other) {
             return self == other;
         }
         let without = |m: &Manifest| Manifest {
+            mistyped_labels: BTreeSet::new(),
             secondary_labels: LabelMap::Unrecorded,
             ..m.clone()
         };
@@ -222,11 +231,23 @@ impl Manifest {
     /// outer `[format_version, body]` envelope.
     fn write_body(&self, out: &mut Vec<u8>) {
         let labels = self.secondary_labels.root();
-        let fields = 6 + u64::from(self.conflicts.is_some()) + u64::from(labels.is_some());
+        // Version 1 has no place for them, and says nothing of them.
+        let mistyped = match self.secondary_labels {
+            LabelMap::Unrecorded => Vec::new(),
+            LabelMap::Empty | LabelMap::Stored(_) => {
+                let mut names: Vec<&String> = self.mistyped_labels.iter().collect();
+                names.sort_by(|a, b| canonical_str_cmp(a, b));
+                names
+            }
+        };
+        let fields = 6
+            + u64::from(self.conflicts.is_some())
+            + u64::from(!mistyped.is_empty())
+            + u64::from(labels.is_some());
         write_head(out, MAJOR_MAP, fields);
         // Canonical key order (verified against canonical_str_cmp in
         // tests): nodes, schema, indexes, conflicts?, edges_fwd,
-        // edges_rev, chunk_params, secondary_labels?.
+        // edges_rev, chunk_params, mistyped_labels?, secondary_labels?.
         write_text(out, "nodes");
         write_map_root(out, &self.nodes);
         write_text(out, "schema");
@@ -264,6 +285,13 @@ impl Manifest {
             MAJOR_UNSIGNED,
             u64::from(self.chunk_params.max_bytes()),
         );
+        if !mistyped.is_empty() {
+            write_text(out, "mistyped_labels");
+            write_head(out, MAJOR_ARRAY, mistyped.len() as u64);
+            for name in mistyped {
+                write_text(out, name);
+            }
+        }
         if let Some(labels) = labels {
             write_text(out, "secondary_labels");
             write_map_root(out, labels);
@@ -336,7 +364,7 @@ impl Manifest {
             ManifestDecodeError::UnknownField(_) => NOT_IN_VERSION_1,
             error => error,
         })?;
-        if manifest.secondary_labels != LabelMap::Empty {
+        if manifest.secondary_labels != LabelMap::Empty || !manifest.mistyped_labels.is_empty() {
             return Err(NOT_IN_VERSION_1);
         }
         Ok(Manifest {
@@ -345,8 +373,8 @@ impl Manifest {
         })
     }
 
-    /// Decode a version-2 body: version 1's fields and `secondary_labels`, to
-    /// which a later acetone may have added others.
+    /// Decode a version-2 body: version 1's fields, `mistyped_labels` and
+    /// `secondary_labels`, to which a later acetone may have added others.
     fn decode_v2_body(reader: &mut Reader) -> Result<Self, ManifestDecodeError> {
         let fields = reader.read_head(MAJOR_MAP)?;
         Self::read_fields(reader, fields)
@@ -411,14 +439,26 @@ impl Manifest {
         let chunk_params = ChunkParams::new(min_bytes, mask_bits, max_bytes)
             .map_err(|e| ManifestDecodeError::InvalidParams(e.to_string()))?;
         let mut known = 6 + u64::from(conflicts.is_some());
+        let mut mistyped_labels = BTreeSet::new();
         let mut secondary_labels = LabelMap::Empty;
-        if fields > known {
-            expect_field(reader, "secondary_labels")?;
+        // The name of the next field, if there is one.
+        let next = |reader: &mut Reader, known: u64| match fields > known {
+            true => reader.read_text().map(Some),
+            false => Ok(None),
+        };
+        let mut name = next(reader, known)?;
+        if name.as_deref() == Some("mistyped_labels") {
+            mistyped_labels = read_label_names(reader)?;
+            known += 1;
+            name = next(reader, known)?;
+        }
+        if name.as_deref() == Some("secondary_labels") {
             secondary_labels = LabelMap::Stored(read_map_root(reader)?);
             known += 1;
+            name = next(reader, known)?;
         }
-        if fields > known {
-            check_field(&reader.read_text()?, "")?;
+        if let Some(name) = name {
+            check_field(&name, "")?;
         }
         if fields != known {
             return Err(ManifestDecodeError::Shape("wrong number of body fields"));
@@ -434,9 +474,36 @@ impl Manifest {
             edges_rev,
             indexes,
             conflicts,
+            mistyped_labels,
             secondary_labels,
         })
     }
+}
+
+/// Read a list of label names: at least one, in canonical order, each once.
+fn read_label_names(reader: &mut Reader) -> Result<BTreeSet<String>, ManifestDecodeError> {
+    let count = reader.read_head(MAJOR_ARRAY)?;
+    if count == 0 {
+        return Err(ManifestDecodeError::NotCanonical(
+            "an empty list of mistyped labels must be left out",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    let mut previous: Option<String> = None;
+    // Each name takes a byte or more, so a false count ends with the input.
+    for _ in 0..count {
+        let name = reader.read_text()?;
+        if let Some(previous) = &previous
+            && canonical_str_cmp(previous, &name) != Ordering::Less
+        {
+            return Err(ManifestDecodeError::NotCanonical(
+                "mistyped labels must be strictly ascending",
+            ));
+        }
+        names.insert(name.clone());
+        previous = Some(name);
+    }
+    Ok(names)
 }
 
 fn write_map_root(out: &mut Vec<u8>, root: &MapRoot) {
@@ -473,7 +540,7 @@ fn expect_field(reader: &mut Reader, name: &'static str) -> Result<(), ManifestD
 }
 
 /// The fields of a manifest body, in canonical order.
-const BODY_FIELDS: [&str; 8] = [
+const BODY_FIELDS: [&str; 9] = [
     "nodes",
     "schema",
     "indexes",
@@ -481,6 +548,7 @@ const BODY_FIELDS: [&str; 8] = [
     "edges_fwd",
     "edges_rev",
     "chunk_params",
+    "mistyped_labels",
     "secondary_labels",
 ];
 
@@ -552,6 +620,7 @@ mod tests {
                 hash: hash(7),
                 height: 1,
             }),
+            mistyped_labels: BTreeSet::new(),
             secondary_labels: LabelMap::Empty,
         }
     }
@@ -600,6 +669,61 @@ mod tests {
                 other.nodes.height += 1;
                 assert!(!a.is_same_graph(&other));
             }
+        }
+    }
+
+    fn mistyped(m: &Manifest, names: &[&str]) -> Manifest {
+        Manifest {
+            mistyped_labels: names.iter().map(|name| (*name).to_owned()).collect(),
+            ..m.clone()
+        }
+    }
+
+    /// The list is part of version 2 alone, and one that has it is another graph
+    /// than one that does not.
+    #[test]
+    fn mistyped_labels_are_recorded_in_version_2() {
+        for conflicts in [false, true] {
+            let [unrecorded, empty, stored] = with_labels(manifest(conflicts));
+            for m in [&empty, &stored] {
+                let listed = mistyped(m, &["bb", "a", "z"]);
+                let bytes = listed.encode();
+                assert_eq!(bytes[1], 2);
+                assert_eq!(Manifest::decode(&bytes).expect("decode"), listed);
+                assert!(!listed.is_same_graph(m));
+                assert!(listed.is_same_graph(&unrecorded));
+                assert!(unrecorded.is_same_graph(&listed));
+                for len in 0..bytes.len() {
+                    assert!(Manifest::decode(&bytes[..len]).is_err());
+                }
+                let mut version_1 = bytes.clone();
+                version_1[1] = 1;
+                let error = Manifest::decode(&version_1).unwrap_err();
+                assert!(matches!(error, ManifestDecodeError::Shape(_)), "{error}");
+                let error = Manifest::decode(&with_field(&listed, 2, "", "later")).unwrap_err();
+                assert_eq!(error, ManifestDecodeError::UnknownField("later".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_of_mistyped_labels_has_one_form() {
+        let listed = mistyped(&manifest(false), &["a", "z", "bb"]);
+        let bytes = listed.encode();
+        let name = b"mistyped_labels";
+        let at = bytes.windows(name.len()).position(|w| w == name);
+        let at = at.expect("the field") + name.len();
+        assert_eq!(bytes[at..], *b"\x83\x61a\x61z\x62bb");
+        for (wrong, why) in [
+            (&b"\x80"[..], "empty"),
+            (b"\x82\x61z\x61a", "order"),
+            (b"\x82\x62bb\x61a", "order: a shorter name comes first"),
+            (b"\x82\x61a\x61a", "twice"),
+            (b"\x9b\xff\xff\xff\xff\xff\xff\xff\xff\x61a", "count"),
+            (b"\x81\x01", "no text"),
+        ] {
+            let bytes = [&bytes[..at], wrong].concat();
+            assert!(Manifest::decode(&bytes).is_err(), "{why}");
         }
     }
 

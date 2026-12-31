@@ -19,7 +19,7 @@ Storage format 2 now lists the nodes that bear each secondary label (ADR-0139).
    as its primary label or a secondary one. A lookup and a scan give the same
    rows, but for what an earlier version stored under a key that contradicts the
    schema or the node's record: where another node has the key, a lookup still
-   leaves such a node out (`acetone-7qw.16`).
+   leaves such a node out (`acetone-ujss.14`).
 2. **The nodes that bear the label only as a secondary one are read once for a
    query**, when it first looks that label up, and filed by their values of the
    label's key. Later lookups of the label use what was filed. A version's map

@@ -149,7 +149,7 @@ fn the_first_change_to_a_version_1_graph_records_the_map() {
 }
 
 /// An empty commit of a version-1 workspace is a new commit, so it has the map.
-/// The workspace is of the same graph and stays as it is.
+/// The workspace comes with it, or matches would go on reading every node.
 #[test]
 fn an_empty_commit_of_a_version_1_workspace_records_the_map() {
     let (_dir, repo) = graph(6, &[2, 4]);
@@ -159,7 +159,7 @@ fn an_empty_commit_of_a_version_1_workspace_records_the_map() {
     tx.commit_allow_empty("empty", &[], None).expect("commit");
     assert_eq!(manifest_at(&repo, "main").secondary_labels, map);
     let workspace = workspace_manifest(&repo).secondary_labels;
-    assert_eq!(workspace, LabelMap::Unrecorded);
+    assert_eq!(workspace, map);
     assert!(!repo.is_dirty().expect("dirty"));
     assert_sound(&repo);
 }

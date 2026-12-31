@@ -82,6 +82,9 @@ use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
 /// assertion nothing checked. Enforcement binds every *writer*: a save judges
 /// what it writes, and pre-existing data whenever a type is newly declared or
 /// changed (ADR-0129; `save_unchecked` does too), and a merge its changed keys.
+/// Data from before that, or from a history rewrite, can still contradict its
+/// declaration, and a version says which labels that is so of
+/// ([`StoreBackedSource::types_hold`], ADR-0141).
 ///
 /// One readable state sits outside every writer's reach, by design: a
 /// conflicted merge persists its merged manifest as the workspace before
@@ -136,6 +139,9 @@ pub struct StoreBackedSource<'s> {
     /// The declared labels with a node that a key lookup may not see, read
     /// once if a lookup finds nothing.
     unseen: OnceCell<HashSet<String>>,
+    /// The labels that a node contradicts, read once if a lookup of a text value
+    /// asks ([`Self::types_hold`]).
+    mistyped: OnceCell<BTreeSet<String>>,
     /// For each declared label, the nodes that bear it only as a secondary one,
     /// by their values of its key: read when the label is first looked up.
     /// `None` within where they cannot be kept, and only a scan can tell.
@@ -245,6 +251,7 @@ impl<'s> StoreBackedSource<'s> {
             error: Cell::new(None),
             node_count: Cell::new(None),
             unseen: OnceCell::new(),
+            mistyped: OnceCell::new(),
             limits: ReadLimits::default(),
         }
     }
@@ -285,6 +292,23 @@ impl<'s> StoreBackedSource<'s> {
             }
         };
         Some(candidate_cap(rows))
+    }
+
+    /// Whether every node that bears `label` holds what the label declares, so
+    /// that [`string_probe_is_exact`] can be asked of its types (ADR-0141).
+    /// False if that cannot be told: the scan then answers, and reports a failed
+    /// read or a passed deadline itself.
+    ///
+    /// In storage format 1 this reads every node, so ask it last.
+    fn types_hold(&self, label: &str) -> bool {
+        if self.mistyped.get().is_none()
+            && let Ok(mistyped) = self.snapshot.mistyped_labels(self.limits.deadline)
+        {
+            let _ = self.mistyped.set(mistyped);
+        }
+        self.mistyped
+            .get()
+            .is_some_and(|mistyped| !mistyped.contains(label))
     }
 
     /// Whether a lookup sees every node that `label` is the primary label of,
@@ -475,7 +499,7 @@ impl<'s> StoreBackedSource<'s> {
             // property's declared type rules out a deferred value.
             Value::String(s) => {
                 let declared = info.property_types.get(component).copied().flatten();
-                if string_probe_is_exact(declared) {
+                if string_probe_is_exact(declared) && self.types_hold(&info.label) {
                     Some(vec![ModelValue::String(s.clone())])
                 } else {
                     None
@@ -892,7 +916,7 @@ impl StoreBackedSource<'_> {
                 // is, cost a full 110,200-node scan.
                 Value::String(s) => {
                     let declared = key_types.get(component).copied().flatten();
-                    if !string_probe_is_exact(declared) {
+                    if !string_probe_is_exact(declared) || !self.types_hold(label) {
                         return None;
                     }
                     vec![ModelValue::String(s.clone())]

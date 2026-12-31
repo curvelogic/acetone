@@ -34,7 +34,8 @@ followed, so nothing ref-shaped escapes the sweep — it verifies:
   named the exact edge the commit error would not);
 - **derived data** — the reverse edge map is exactly the one `edges_fwd`
   implies, and each index and the map of secondary labels exactly the one the
-  nodes map implies;
+  nodes map implies; and the version names exactly the labels that have a
+  [value of another type](schema-and-indexes.md#two-places-that-trust-is-qualified);
 - **schema constraints** — nodes breaching a declared `--require` or
   `--unique` constraint are named, per version, and so are relationships
   [without the discriminator](parallel-relationships.md#a-relationship-without-its-discriminator)

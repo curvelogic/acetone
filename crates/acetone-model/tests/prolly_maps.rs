@@ -194,6 +194,7 @@ fn build_manifest(store: &MemStore, f: &Fixture) -> Manifest {
         )]
         .into(),
         conflicts: None,
+        mistyped_labels: Default::default(),
         secondary_labels: LabelMap::Empty,
     }
 }
@@ -382,6 +383,7 @@ fn manifest_hash_is_deterministic_and_history_independent() {
         )]
         .into(),
         conflicts: None,
+        mistyped_labels: Default::default(),
         secondary_labels: LabelMap::Empty,
     };
 

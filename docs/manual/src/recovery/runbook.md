@@ -22,7 +22,7 @@ A quick index:
 | `fsck` names a file under `objects/pack` | [Damaged pack file](#a-damaged-pack-file) |
 | `fsck` says a chunk is absent from the store | [Missing object](#a-missing-object) |
 | `fsck` says a map is not the canonical tree | [Map not in canonical form](#a-map-not-in-canonical-form) |
-| `fsck` says an index, `edges_rev` or `secondary_labels` disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
+| `fsck` says an index, `edges_rev`, `secondary_labels` or the list of mistyped labels disagrees | [Wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map) |
 | `fsck` reports a ref/commit error or advisory | [Damaged refs](#damaged-refs) |
 | `status` suddenly says `(no commits yet)` | [HEAD names a missing branch](#head-names-a-branch-that-does-not-exist) |
 | `status` says the workspace is at another commit | [Interrupted checkout or merge](#an-interrupted-checkout-or-merge) |
@@ -78,7 +78,7 @@ canonical tree for its contents
 [does not decode](#a-record-that-does-not-decode), and an edge
 referencing an absent endpoint.
 A derived map (an index, the reverse edge map, the map of secondary labels)
-disagreeing with its source is an error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
+or the list of mistyped labels disagreeing with its source is an error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
 So is a chunk that its version does not anchor (*incomplete anchor tree*): it is
 still there, but a `git gc` could delete it. Run `acetone reindex` for one in the
 workspace, `acetone migrate` for one in a commit.
@@ -267,9 +267,9 @@ depends on it:
 ```console
 $ acetone fsck
 [error] workspace refs/worktree/acetone/workspace / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/./objects/58/18042db18265933ce2a15c0aff7c69a69c27c6": Could not decode zip stream: I/O error (InvalidInput): corrupt deflate stream: incorrect data check: Invalid input data
-[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, mistyped labels, canonical form of nodes
 [error] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main) / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/./objects/58/18042db18265933ce2a15c0aff7c69a69c27c6": Could not decode zip stream: I/O error (InvalidInput): corrupt deflate stream: incorrect data check: Invalid input data
-[advisory] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
+[advisory] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, mistyped labels, canonical form of nodes
 fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
@@ -370,9 +370,9 @@ rather than unreadable — `fsck` distinguishes the two:
 ```console
 $ acetone fsck
 [error] workspace refs/worktree/acetone/workspace / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: referenced by the tree but absent from the store
-[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, mistyped labels, canonical form of nodes
 [error] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main) / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: referenced by the tree but absent from the store
-[advisory] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
+[advisory] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, mistyped labels, canonical form of nodes
 fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
@@ -461,10 +461,11 @@ or restore from a [backup](#backup-and-restore).
 ## A wrong index or reverse edge map
 
 **Symptom.** `acetone fsck` reports an error saying an index "disagrees with
-nodes", that "edges_rev disagrees with edges_fwd", or that "secondary_labels
-disagrees with nodes". Queries that use the index, that follow relationships
-backwards, or that match a label nodes bear beside their primary one, may return
-wrong rows.
+nodes", that "edges_rev disagrees with edges_fwd", that "secondary_labels
+disagrees with nodes", or that "the list of mistyped labels disagrees with nodes
+and schema". Queries that use the index, that follow relationships
+backwards, that match a label nodes bear beside their primary one, or that look up
+a text value, may return wrong rows.
 
 **Cause.** acetone writes these maps in the same transaction as the data they
 are derived from, so a mismatch comes from another tool, from damage, or from

@@ -117,6 +117,9 @@ use crate::repo::{
 /// version's manifest to a new manifest, writing any new chunks to `store`. It
 /// MUST be a pure function of the input version so the migration is
 /// deterministic (identical repository + transform ⇒ identical new hashes).
+///
+/// The migration itself works out `Manifest::mistyped_labels` for what the
+/// transform returns, and the map of secondary labels if that is unrecorded.
 pub trait FormatTransform {
     /// Transform `old` into the new manifest, writing new chunks to `store`.
     fn transform(&self, store: &GitStore, old: &Manifest) -> Result<Manifest, GraphError>;
@@ -184,6 +187,7 @@ impl FormatTransform for Rechunk {
                 nodes: rechunk(&old.nodes)?,
                 edges_fwd: rechunk(&old.edges_fwd)?,
                 edges_rev: old.edges_rev,
+                mistyped_labels: BTreeSet::new(),
                 secondary_labels: LabelMap::Unrecorded,
                 indexes: BTreeMap::new(),
                 conflicts: old.conflicts.as_ref().map(rechunk).transpose()?,
@@ -632,10 +636,14 @@ fn rewrite_locked(
         })?;
         let old_manifest = Manifest::decode(&commit.manifest)?;
         // Recording the labels is what makes a version-1 manifest version 2, and
-        // a transform need not have done it.
+        // a transform need not have done it. Nor need it have looked at what its
+        // new maps do to the declared types, and nothing else would (ADR-0141).
         let new_manifest = transform
             .transform(store, &old_manifest)
-            .and_then(|manifest| crate::secondary::recorded(store, manifest, None))
+            .and_then(|manifest| match manifest.secondary_labels {
+                LabelMap::Unrecorded => crate::secondary::recorded(store, manifest, None),
+                _ => crate::mistyped::judged(store, manifest, None),
+            })
             .map_err(|e| {
                 GraphError::Migrate(format!("commit {old_id} cannot be rewritten: {e}"))
             })?;

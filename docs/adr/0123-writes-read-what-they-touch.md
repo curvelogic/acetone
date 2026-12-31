@@ -71,7 +71,7 @@ Merging 10,000 new keys into 50,000 nodes takes 0.6 s.
 - **A write now finds by key what a read does.** Where a node has the key, one
   that bears the label only as a secondary one is no longer found beside it
   (`acetone-ujss.11`), nor one whose record contradicts the key it is stored
-  under (`acetone-7qw.16`), unless the statement has loaded the graph. The
+  under (`acetone-ujss.14`), unless the statement has loaded the graph. The
   write saw both before. Cypher can create neither; `import --labels` can
   write the first, and earlier versions could write the second.
 - The whole graph, once loaded, does not count towards the memory limit, as it

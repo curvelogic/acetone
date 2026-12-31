@@ -39,6 +39,7 @@ pub mod lock;
 pub mod merge;
 mod merge_base;
 pub mod migrate;
+mod mistyped;
 mod names;
 pub mod projection;
 pub mod refns;

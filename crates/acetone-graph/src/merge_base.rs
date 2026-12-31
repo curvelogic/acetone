@@ -211,8 +211,10 @@ impl<'r> History<'r> {
         for base in bases {
             // The address it would have now: the stored one would order the same
             // graphs differently in another format version (ADR-0132). And one
-            // version records secondary labels where another does not (ADR-0139).
+            // version records secondary labels where another does not (ADR-0139),
+            // and mistyped ones (ADR-0141).
             let manifest = Manifest {
+                mistyped_labels: BTreeSet::new(),
                 secondary_labels: LabelMap::Empty,
                 ..self.repo.manifest_at_commit(&base)?
             }
