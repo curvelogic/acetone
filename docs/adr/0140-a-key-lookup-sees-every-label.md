@@ -38,6 +38,7 @@ Storage format 2 now lists the nodes that bear each secondary label (ADR-0139).
    workspace may then hold nodes under the key that one branch declared, beside
    the other's declaration (ADR-0096). A label with such a node is scanned, where
    a lookup that found one node used to leave the other out.
+   An index lookup can still leave one out then (`acetone-ujss.13`).
 
 ## Alternatives
 
