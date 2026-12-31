@@ -62,7 +62,12 @@ list gets none. `fsck` checks the list, and `reindex` and `migrate` mend it.
 - There a lookup by key gives way to a scan, which reports it, if any node's record
   is damaged.
 - A label on the list has no lookups by key at all, of numbers either, until the
-  fault is mended; nor has an index on a property of its key.
+  fault is mended; nor has an index on a property of its key. As the list does not say
+  which fault a label has, text is not looked up by any index on the label either
+  (ADR-0141).
+- A lookup by key that finds nothing still passes over the nodes, in format 2 too: the
+  list judges a node with a damaged record by its key alone, and the pass meets one
+  whose labels cannot be read, so that the scan reports it.
 - During a merge a lookup by key no longer passes over the nodes first, in format 2.
 - The manifest's encoding does not change, and a sound graph keeps its manifest byte
   for byte. A graph made by a build of format 2 from before this decision, if it has

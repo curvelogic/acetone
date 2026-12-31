@@ -113,8 +113,9 @@ struct IndexInfo {
     /// discriminator for whether a string pin is safe to seek (see the
     /// module docs), per component.
     property_types: Vec<Option<PropertyType>>,
-    /// The labels with one of the properties in their key.
-    keyed_labels: Vec<String>,
+    /// The labels with one of the properties in their key, worked out when a
+    /// lookup first asks: most queries use few of the indexes.
+    keyed_labels: OnceCell<Vec<String>>,
 }
 
 /// A [`GraphSource`] that reads lazily from a stored [`Snapshot`].
@@ -235,11 +236,7 @@ impl<'s> StoreBackedSource<'s> {
                         label: def.label().to_owned(),
                         properties: def.properties().to_vec(),
                         property_types,
-                        keyed_labels: key_names
-                            .iter()
-                            .filter(|(_, key)| key.iter().any(|p| def.properties().contains(p)))
-                            .map(|(label, _)| label.clone())
-                            .collect(),
+                        keyed_labels: OnceCell::new(),
                     },
                 );
             }
@@ -339,7 +336,12 @@ impl<'s> StoreBackedSource<'s> {
     /// The index takes a key property from the key, and a query from the record
     /// where that has one, so only a property in some label's key is in doubt.
     fn index_holds(&self, info: &IndexInfo) -> bool {
-        info.keyed_labels.iter().all(|label| self.keys_hold(label))
+        let keyed_labels = info.keyed_labels.get_or_init(|| {
+            let keyed = |key: &[String]| key.iter().any(|p| info.properties.contains(p));
+            let labels = self.key_names.iter().filter(|(_, key)| keyed(key));
+            labels.map(|(label, _)| label.clone()).collect()
+        });
+        keyed_labels.iter().all(|label| self.keys_hold(label))
     }
 
     /// Whether a lookup sees every node that `label` is the primary label of,
@@ -652,6 +654,10 @@ impl GraphSource for StoreBackedSource<'_> {
             }
         }
         out.extend(borne.iter().filter_map(|id| self.node(id)));
+        // The list of mistyped labels says that no node here reads as having
+        // the key, but not of one whose record is damaged. The pass meets one
+        // whose labels cannot be read, and the scan then reports it, where this
+        // would say that there is none.
         (!out.is_empty() || self.keys_are_as_declared(label)).then_some(out)
     }
 

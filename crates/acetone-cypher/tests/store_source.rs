@@ -198,6 +198,19 @@ fn a_query_on_a_label_leaves_other_nodes_unread() {
     }
 }
 
+/// A node of the label that cannot be read may have the key that no other has, so
+/// a lookup of it does not say that there is none (ADR-0142).
+#[test]
+fn a_missed_key_is_not_absent_beside_a_node_that_cannot_be_read() {
+    let (_d, repo) = repo();
+    seed(&repo);
+    add_unreadable_nodes_of(&repo, true, &["Host"]);
+    let session = Session::new(&repo);
+    let run = |query: &str| session.run(query).map(drop);
+    run("MATCH (n:Host {id: 'a'}) RETURN n").expect("another node has the key");
+    run("MATCH (n:Host {id: 'none'}) RETURN n").expect_err("damage");
+}
+
 /// A write reads what it touches, and no more (ADR-0123).
 #[test]
 fn a_write_by_key_leaves_other_nodes_unread() {
@@ -404,10 +417,15 @@ fn a_statement_that_merges_many_keys_scans_for_none() {
 }
 
 /// Four nodes whose records cannot be read, before `Host` in key order and
-/// after it, and an `Extra` that is also a `Host`. Either the map of secondary
+/// after it, by length and by letter, and an `Extra` that is also a `Host`. Either the map of secondary
 /// labels says so (`mapped`), or the graph is in storage format 1, which has no
 /// such map, and the labels in each record can still be read.
 fn add_unreadable_nodes(repo: &Repository, mapped: bool) {
+    let labels = ["A", "Aaaaaaaaaaaaa", "Z", "Zzzzzzzzzzzzz"];
+    add_unreadable_nodes_of(repo, mapped, &labels);
+}
+
+fn add_unreadable_nodes_of(repo: &Repository, mapped: bool, unreadable_labels: &[&str]) {
     use acetone_model::graph_keys::LabelEntry;
     use acetone_model::manifest::{LabelMap, MapRoot};
     use acetone_prolly::{BatchOp, apply_batch, bulk_load, reachable_chunks};
@@ -421,10 +439,10 @@ fn add_unreadable_nodes(repo: &Repository, mapped: bool) {
     }
     unreadable.extend(b"\xff not properties");
     let also_host = NodeRecord::new(["Host".to_owned()], BTreeMap::new());
-    // Before `Host` in key order and after it, by length and by letter.
-    let mut puts: Vec<_> = ["A", "Aaaaaaaaaaaaa", "Z", "Zzzzzzzzzzzzz"]
+    let mut puts: Vec<_> = unreadable_labels
+        .iter()
         .map(|label| BatchOp::Put(of(label).encode().expect("key"), unreadable.clone()))
-        .into();
+        .collect();
     puts.push(BatchOp::Put(
         of("Extra").encode().expect("key"),
         also_host.encode().expect("record"),

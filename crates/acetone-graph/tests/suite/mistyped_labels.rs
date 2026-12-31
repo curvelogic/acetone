@@ -525,7 +525,11 @@ proptest! {
                 prop_assert!(
                     matches!(
                         taken,
-                        Ok(_) | Err(GraphError::Constraints(_) | GraphError::NodeContradictsKey(_))
+                        Ok(_) | Err(
+                            GraphError::Constraints(_)
+                                | GraphError::NodeContradictsKey(_)
+                                | GraphError::KeyDeclarationContradicted { .. }
+                        )
                     ),
                     "{taken:?}"
                 );
