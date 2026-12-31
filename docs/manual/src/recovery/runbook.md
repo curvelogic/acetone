@@ -79,7 +79,9 @@ A ref of acetone's own that cannot be read, under `refs/acetone/` or
 the git directory (for a linked worktree, in the one that `git rev-parse
 --git-dir` names there). Put it back from a backup. A `merge-head`, the record of
 an unfinished merge, you can do without: delete the file, run `acetone merge
---abort`, and merge again.
+--abort`, and merge again. If it says that no merge is in progress, you had
+resolved every conflict: run `acetone discard` instead, then merge again. Do not
+commit before that, or the merge is recorded as an ordinary change.
 
 `fsck` lists the first 20 findings of a kind in a map and counts the rest in one
 line, which names the first version it leaves out. The totals at the end include
