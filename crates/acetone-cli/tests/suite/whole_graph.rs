@@ -565,7 +565,13 @@ fn a_table_answers_to_every_label_it_names() {
         assert!(error.contains(part), "{error}");
     }
     let error = refused(&load(&format!("5,bob,c,five,,{audited}\n")));
-    assert!(error.contains(r#""five" is not a valid int"#), "{error}");
+    assert!(
+        error.contains(r#""five" is not a valid int (declared by its label "Audited")"#),
+        "{error}"
+    );
+    let error = refused(&load("x,bob,c,1,,[]\n"));
+    assert!(error.contains(r#""x" is not a valid int"#), "{error}");
+    assert!(!error.contains("by its label"), "{error}");
 
     for format in ["json", "csv"] {
         let out = dir.path().join(format);

@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use acetone_model::Value;
+use acetone_model::display::format_label;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::keys::equality_key;
 use acetone_model::records::{EdgeRecord, NodeRecord};
@@ -31,6 +32,7 @@ use acetone_store::{Hash, Signature};
 
 use crate::constraints::{labels_borne, node_value};
 use crate::error::GraphError;
+use crate::floats::secondary_that;
 use crate::repo::Repository;
 
 /// Extractor- and mapping-side failures. Kept coarse (two message-carrying
@@ -606,9 +608,12 @@ fn stream_batches(
                     let discriminator =
                         edge_discriminator(&rtype, def, discriminator, &properties, &at)?;
                     let props = match def {
-                        Some(def) => {
-                            coerce_props(properties, |name| def.types().get(name).copied(), &at)?
-                        }
+                        Some(def) => coerce_props(
+                            properties,
+                            |name| def.types().get(name).copied(),
+                            |_| None,
+                            &at,
+                        )?,
                         None => properties,
                     };
                     let edge = EdgeKey::new(src_key, rtype, dst_key, discriminator)
@@ -962,7 +967,19 @@ fn node_key_and_record(
         let others = secondary.iter().filter_map(|name| labels.get(name));
         LabelDef::agreed_type(std::iter::once(def).chain(others), property)
     };
-    let properties = coerce_props(properties, declared, at)?;
+    let by = |property: &str| {
+        let types = |name: &str| {
+            let def = if name == label {
+                Some(def)
+            } else {
+                labels.get(name)
+            };
+            def.is_some_and(|def| def.types().contains_key(property))
+        };
+        let borne = std::iter::once(label).chain(secondary.iter().map(String::as_str));
+        secondary_that(borne, types)
+    };
+    let properties = coerce_props(properties, declared, by, at)?;
 
     let mut key_values = Vec::with_capacity(key_names.len());
     for name in key_names {
@@ -1100,19 +1117,29 @@ fn edge_discriminator(
     Ok(value)
 }
 
-/// Coerce every property that has a declared type; pass the rest through.
-fn coerce_props(
+/// Coerce every property that has a declared type; pass the rest through. A
+/// refusal names the secondary label that the type is `by`.
+fn coerce_props<'a>(
     properties: BTreeMap<String, Value>,
     declared: impl Fn(&str) -> Option<PropertyType>,
+    by: impl Fn(&str) -> Option<&'a str>,
     at: &Locator<'_>,
 ) -> Result<BTreeMap<String, Value>, GraphError> {
     let mut out = BTreeMap::new();
     for (name, value) in properties {
-        let coerced = at.coerce(
-            value,
-            declared(&name).as_ref(),
-            SourceField::Property(&name),
-        )?;
+        let coerced = match declared(&name) {
+            Some(ty) => ty.coerce(value).map_err(|error| {
+                let field = SourceField::Property(&name);
+                match by(&name) {
+                    Some(label) => {
+                        let label = format_label(label);
+                        at.field(field, format!("{error} (declared by its label {label})"))
+                    }
+                    None => at.field(field, error),
+                }
+            })?,
+            None => value,
+        };
         out.insert(name, coerced);
     }
     Ok(out)

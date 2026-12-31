@@ -440,8 +440,9 @@ fine.)
   refused as ambiguous. A save that writes a `UNIQUE` value with no index, and a
   new declaration, now read through all the nodes and not one label's.
   **What to do:** if you use secondary labels, run `fsck`, which names the nodes
-  that breach a rule of one, and correct them with `SET`; nothing else is stopped
-  by them. Give a `UNIQUE` property of a large graph an index. Library, breaking:
+  that breach a rule of one, and correct them with `SET`, in a query that matches
+  the node by its primary label (matched by another, that label's key properties
+  cannot be set); nothing else is stopped by them. Give a `UNIQUE` property of a large graph an index. Library, breaking:
   `ConstraintViolation::MissingRequired` and `WrongType` gain `label`. New:
   `LabelDef::agreed_type`. Format impact: none.
 

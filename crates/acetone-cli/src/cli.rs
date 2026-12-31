@@ -360,7 +360,7 @@ pub enum Command {
     },
 
     // ---- Schema ----
-    /// Declare a primary label's key and constraints (schema).
+    /// Declare a label's key, property types and constraints (schema).
     ///
     /// Declares the ordered key property names that give nodes of this label
     /// their identity. Required before Cypher `CREATE`/`MERGE` can persist

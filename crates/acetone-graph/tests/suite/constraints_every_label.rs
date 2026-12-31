@@ -577,10 +577,11 @@ fn an_integer_is_stored_as_the_labels_agree() {
     let error = save(&repo, |tx| {
         tx.put_node(&keyed("Host", Value::Int(2)), &inexact)
     });
-    assert!(
-        matches!(error, Err(GraphError::InexactFloat { .. })),
-        "{error:?}"
-    );
+    let Err(error @ GraphError::InexactFloat { .. }) = error else {
+        panic!("{error:?}");
+    };
+    let says = r#"node "Host" [2] with the label "Rated": property "r" is declared float"#;
+    assert!(error.to_string().contains(says), "{error}");
     let report = acetone_graph::fsck(&repo).expect("fsck");
     assert!(report.findings.is_empty(), "{:?}", report.findings);
 }

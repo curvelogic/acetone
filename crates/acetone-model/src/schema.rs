@@ -808,6 +808,30 @@ mod tests {
         assert!(matches!(err, SchemaError::InvalidKey(_)), "{err}");
     }
 
+    #[test]
+    fn labels_agree_on_a_type_or_have_none() {
+        use PropertyType::{Bool, Float, Int, String as Text};
+        let agreed = |types: &[Option<PropertyType>]| {
+            let defs: Vec<LabelDef> = types
+                .iter()
+                .map(|ty| ty.map(|ty| ("p".to_owned(), ty)).into_iter().collect())
+                .map(|types| LabelDef::new(vec!["id".into()], types, [], []).expect("label"))
+                .collect();
+            LabelDef::agreed_type(&defs, "p")
+        };
+        for (types, want) in [
+            (&[][..], None),
+            (&[None, None], None),
+            (&[None, Some(Text), None, Some(Text)], Some(Text)),
+            (&[Some(Int), Some(Float)], Some(Int)),
+            (&[Some(Float), Some(Int), Some(Float)], Some(Int)),
+            (&[Some(Int), Some(Text)], None),
+            (&[Some(Bool), Some(Text), Some(Bool)], None),
+        ] {
+            assert_eq!(agreed(types), want, "{types:?}");
+        }
+    }
+
     fn label_entry() -> SchemaEntry {
         SchemaEntry::Label {
             name: "Host".into(),

@@ -874,6 +874,21 @@ fn hold_unique_values(
     Ok(())
 }
 
+/// The first secondary label that types `property`, if the primary does not.
+fn typed_by_secondary<'a>(
+    catalogue: &Catalogue,
+    key: &NodeKey,
+    record: &'a NodeRecord,
+    property: &str,
+) -> Option<&'a str> {
+    let types = |label: &str| {
+        let def = catalogue.label(label);
+        def.is_some_and(|def| def.types().contains_key(property))
+    };
+    let mut others = record.secondary_labels().iter().map(String::as_str);
+    others.find(|label| !types(key.label()) && types(label))
+}
+
 /// Refuse an integer that a property of the node, which its labels declare
 /// `float`, cannot hold. Its key was checked as it was made, or is as it was stored.
 fn check_exact_node(
@@ -887,7 +902,15 @@ fn check_exact_node(
     }
     for (property, value) in record.properties() {
         let declared = LabelDef::agreed_type(defs.clone(), property);
-        check_exact(declared, property, value, ("node", key.label()))?;
+        check_exact(declared, property, value, ("node", key.label())).map_err(|mut error| {
+            // The refusal names the label if it is a secondary one (ADR-0130).
+            if let PersistError::Graph(GraphError::InexactFloat { place, .. }) = &mut error
+                && let Some(label) = typed_by_secondary(catalogue, key, record, property)
+            {
+                place.push_str(&format!(" with the label {}", format_label(label)));
+            }
+            error
+        })?;
     }
     Ok(())
 }

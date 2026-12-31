@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use acetone_model::Value;
 use acetone_model::coerce::{CoercionError, equal_number};
-use acetone_model::display::{format_edge_key, format_node_key};
+use acetone_model::display::{format_edge_key, format_label, format_node_key};
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
@@ -120,12 +120,12 @@ fn refusal(place: String, property: &str, reason: CoercionError) -> GraphError {
 fn settle_properties(
     declared: impl Fn(&str) -> Option<PropertyType>,
     properties: &mut BTreeMap<String, Value>,
-    place: impl Fn() -> String,
+    place: impl Fn(&str) -> String,
 ) -> Result<(), GraphError> {
     for (name, value) in properties {
         if matches!(value, Value::Int(_)) {
             *value = stored_form(declared(name), value.clone())
-                .map_err(|reason| refusal(place(), name, reason))?;
+                .map_err(|reason| refusal(place(name), name, reason))?;
         }
     }
     Ok(())
@@ -223,6 +223,16 @@ impl<'a> Staged<'a> {
 /// Keys that were changed, from the bytes staged to the bytes to write.
 pub(crate) type Renamed = HashMap<Vec<u8>, Vec<u8>>;
 
+/// The first secondary label that `declares` something of a node, for a refusal
+/// to name (ADR-0130): none if the primary label, the first of `borne`, does.
+pub(crate) fn secondary_that<'a>(
+    borne: impl IntoIterator<Item = &'a str>,
+    declares: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let at = borne.into_iter().enumerate().find(|(_, l)| declares(l));
+    at.filter(|(at, _)| *at > 0).map(|(_, label)| label)
+}
+
 /// The type that the labels a node bears agree on for one of its properties.
 pub(crate) fn agreed_type(
     labels: &BTreeMap<String, LabelDef>,
@@ -284,7 +294,18 @@ pub(crate) fn settle_nodes(
             settle_properties(
                 |name| agreed_type(&declared.labels, &key, &decoded, name),
                 &mut properties,
-                || format!("node {}", format_node_key(&key)),
+                |name| {
+                    let mut borne = labels_borne(&key, &decoded);
+                    let types = |label: &str| {
+                        let def = declared.labels.get(label);
+                        def.is_some_and(|def| def.types().contains_key(name))
+                    };
+                    let with = match secondary_that(&mut borne, types) {
+                        Some(label) => format!(" with the label {}", format_label(label)),
+                        None => String::new(),
+                    };
+                    format!("node {}{with}", format_node_key(&key))
+                },
             )?;
             properties.extend(of_key);
             if properties != *decoded.properties() {
@@ -365,7 +386,7 @@ pub(crate) fn settle_edges(
             settle_properties(
                 |name| def.types().get(name).copied(),
                 &mut properties,
-                || format!("relationship {}", format_edge_key(&key)),
+                |_| format!("relationship {}", format_edge_key(&key)),
             )?;
             if properties != *decoded.properties() {
                 *record = EdgeRecord::new(properties).encode()?;

@@ -230,7 +230,8 @@ too, and a refusal names the label:
 node "Host" ["db1"] is missing required property "owner", required by its label "Audited"
 ```
 
-Only the *key* of a secondary label asks nothing of the node. `UNIQUE` compares
+Only the *key* of a secondary label asks nothing of the node. To change a
+property that is part of it, match the node by its primary label. `UNIQUE` compares
 all the nodes that bear the label, so on a large graph give the property an
 [index](#indexes): without one, each save that writes such a value reads through
 all the nodes.
