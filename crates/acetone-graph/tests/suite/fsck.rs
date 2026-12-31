@@ -1335,12 +1335,12 @@ fn undeclared_relationship_types_are_named_once_each() {
     let old = "2 relationship(s) have the type \"OLD\", which the schema does not declare; ";
     let mine = "1 relationship(s) have the type \"my type\", which the schema does not declare; ";
     let of_workspace = |what: &str, name: &str| {
-        let remedy = format!("declare it with `acetone declare-rel-type {name:?}`");
+        let remedy = format!("declare it with `acetone declare-rel-type {name}`");
         (true, format!("{what}{remedy}"))
     };
     assert_eq!(
         found(),
-        [of_workspace(old, "OLD"), of_workspace(mine, "my type")]
+        [of_workspace(old, "OLD"), of_workspace(mine, "'my type'")]
     );
 
     declare("my type");
@@ -1402,7 +1402,8 @@ fn an_undeclared_type_in_a_merge_waits_for_the_merge() {
         .expect("the workspace's finding");
     assert!(
         finding.detail.ends_with(
-            "does not declare; finish the merge, then declare it if it is still not declared"
+            "does not declare; resolve the merge's conflicts, then declare it if it is still \
+             not declared"
         ),
         "{finding}"
     );

@@ -2200,21 +2200,24 @@ fn check_undeclared_types(
             Some(MapId::EdgesFwd),
             None,
             || {
-                let rtype = display::format_label(rtype);
                 let remedy = match origin {
                     Origin::Commit { .. } => {
                         "a commit cannot be corrected, only a later one".to_owned()
                     }
                     // A declaration in conflict is not in the schema, and
                     // making one now would settle the conflict.
-                    _ if merging => "finish the merge, then declare it if it is still \
-                                     not declared"
+                    _ if merging => "resolve the merge's conflicts, then declare it if it \
+                                     is still not declared"
                         .to_owned(),
-                    _ => format!("declare it with `acetone declare-rel-type {rtype}`"),
+                    _ => format!(
+                        "declare it with `{}`",
+                        display::format_declare_rel_type(rtype)
+                    ),
                 };
                 format!(
-                    "{count} relationship(s) have the type {rtype}, which the schema does \
-                     not declare; {remedy}"
+                    "{count} relationship(s) have the type {}, which the schema does \
+                     not declare; {remedy}",
+                    display::format_label(rtype)
                 )
             },
         );

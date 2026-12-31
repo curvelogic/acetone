@@ -13,7 +13,7 @@ use acetone_graph::repo::{InitOptions, Repository, ResolveSide, Transaction};
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{LabelDef, SchemaEntry};
+use acetone_model::schema::{LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_model::values::encode_value;
 use acetone_store::{ChunkStore, CommitStore, Hash, NewCommit};
 use proptest::prelude::*;
@@ -389,6 +389,43 @@ fn a_disputed_declaration_leaves_its_nodes_alone() {
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
     assert_eq!(conflicts[0].map, ConflictMap::Schema);
     assert_eq!(made.value(1, "v"), Some(2));
+}
+
+/// Nor every relationship of a type whose declaration is.
+#[test]
+fn a_disputed_type_leaves_its_relationships_alone() {
+    let declare_type = |property: &'static str| {
+        move |tx: &mut Transaction<'_>| {
+            let types = [(property.to_owned(), PropertyType::Int)].into();
+            let def = RelTypeDef::new(None, types, []).expect("type");
+            let name = edge(1, 2).rtype().to_owned();
+            tx.put_schema(&SchemaEntry::RelType { name, def })
+                .expect("declare");
+        }
+    };
+    let link = |v: i64| {
+        move |tx: &mut Transaction<'_>| {
+            let record = EdgeRecord::new([("v".to_owned(), Value::Int(v))].into());
+            tx.put_edge(&edge(1, 2), &record).expect("edge");
+        }
+    };
+    let made = criss_cross(
+        &|tx| {
+            put(1, &[])(tx);
+            put(2, &[])(tx);
+        },
+        &|tx| {
+            declare_type("v")(tx);
+            link(1)(tx);
+        },
+        &declare_type("w"),
+        &nothing,
+        &nothing,
+    );
+    commit(&made.repo, "side", &link(2));
+    let conflicts = made.merge("main", "side");
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert_eq!(conflicts[0].map, ConflictMap::Schema);
 }
 
 /// `rounds` crossings, one on top of another. In each, both branches first

@@ -151,7 +151,7 @@ fn put_edge_refuses_an_undeclared_type_unless_asked_to_declare_it() {
     assert!(
         error.contains(
             "unknown relationship type \"my type\" (not declared in the schema): declare it \
-             first, with `acetone declare-rel-type \"my type\"`, or give --autodeclare"
+             first, with `acetone declare-rel-type 'my type'`, or give --autodeclare"
         ),
         "{error}"
     );
@@ -218,7 +218,7 @@ fn import_refuses_an_undeclared_type_unless_asked_to_declare_it() {
     assert!(
         error.contains(
             "row 1 (line 1): unknown relationship type \"MENTORS\": declare it before importing, \
-             with `acetone declare-rel-type \"MENTORS\"`, or import with --autodeclare"
+             with `acetone declare-rel-type MENTORS`, or import with --autodeclare"
         ),
         "{error}"
     );
@@ -257,36 +257,131 @@ fn import_refuses_an_undeclared_type_unless_asked_to_declare_it() {
     crate::export::assert_same_roots(dir.path(), other.path());
 }
 
-/// One branch renames a type, and the other adds a relationship of the old one:
-/// the merge leaves it undeclared. `fsck` says so, and each remedy that the
-/// manual gives works.
+/// One branch renames a type, and the other adds a relationship of the old one.
+/// The merge stops with a conflict on the relationship, whichever side did the
+/// rename, and each way on that it gives works (acetone-3r0z.7, ADR-0131).
 #[test]
-fn fsck_names_a_type_that_a_merge_left_undeclared() {
-    for (remedy, rtype) in [
-        (&["declare-rel-type", "OLD"][..], "OLD"),
-        (&["rename-rel-type", "OLD", "NEW", "-m", "move"], "NEW"),
+fn a_relationship_of_a_renamed_type_is_a_conflict() {
+    // The rename commits, so give the branch something more to commit.
+    let rename: &[&[&str]] = &[
+        &["rename-rel-type", "OLD", "NEW", "-m", "rename"],
+        &["put-node", "Entity", "3"],
+    ];
+    let add: &[&[&str]] = &[&["put-edge", "Entity", "1", "OLD", "Entity", "2"]];
+    let declare: &[&[&str]] = &[&["declare-rel-type", "OLD"], &["commit", "-m", "done"]];
+    let delete: &[&[&str]] = &[
+        &["query", "MATCH ()-[r]->() WHERE type(r) = 'OLD' DELETE r"],
+        &["commit", "-m", "done"],
+    ];
+    for (ours, theirs) in [(rename, add), (add, rename)] {
+        for (way_on, left) in [(declare, 1), (delete, 0)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let repo = seeded_repo(&dir);
+            let run = |args: &[&str]| ok(&acetone(&repo, args));
+            let base: &[&[&str]] = &[
+                &["declare-rel-type", "OLD"],
+                &["put-edge", "Entity", "2", "OLD", "Entity", "1"],
+            ];
+            let merged = conflicted_merge(&repo, base, ours, theirs);
+            let named = "relationship \"Entity\" [1] -\"OLD\"-> \"Entity\" [2] is of a type \
+                         that the merged schema no longer declares; declare it again with \
+                         `acetone declare-rel-type OLD`, or delete the relationship";
+            assert!(merged.contains(named), "{merged}");
+            assert!(merged.contains("1 conflict(s)"), "{merged}");
+            let rows = run(&[
+                "query",
+                "CALL acetone.conflicts() YIELD kind, label, property, base, ours, theirs, \
+                 node, entity RETURN kind, label, coalesce(property, base, ours, theirs, node) \
+                 IS NULL AS bare, entity.rel_type AS rtype, entity.src.key[0] AS src",
+                "--format",
+                "csv",
+            ]);
+            assert_eq!(
+                rows.lines().skip(1).collect::<Vec<_>>(),
+                ["rel-undeclared-type,OLD,true,OLD,1"],
+                "{rows}"
+            );
+            let report = run(&["report", "main", "other", "--json"]);
+            let report: serde_json::Value = serde_json::from_str(&report).expect("JSON");
+            let end = |id: i64| serde_json::json!({"label": "Entity", "key": [id]});
+            assert_eq!(
+                report["conflicts"]["items"],
+                serde_json::json!([{
+                    "kind": "rel-undeclared-type", "rel_type": "OLD", "src": end(1),
+                    "dst": end(2), "disc": null, "property": null, "base": null,
+                    "ours": null, "theirs": null,
+                }]),
+                "{report}"
+            );
+            let error = refused(&acetone(&repo, &["commit", "-m", "too soon"]));
+            assert!(error.contains(named), "{error}");
+            let fsck = run(&["fsck"]);
+            let advice = "which the schema does not declare; resolve the merge's conflicts, \
+                          then declare it if it is still not declared";
+            assert!(fsck.contains(advice), "{fsck}");
+
+            for step in way_on {
+                run(step);
+            }
+            assert!(run(&["fsck"]).contains("fsck: clean"));
+            let of = |rtype: &str| {
+                let read = "MATCH ()-[r]->() WHERE type(r) = 'TYPE' RETURN count(r) AS found";
+                found(&repo, &read.replace("TYPE", rtype))
+            };
+            assert_eq!((of("OLD"), of("NEW")), (left, 1));
+            if left == 1 {
+                run(&["rename-rel-type", "OLD", "NEW", "-m", "again"]);
+                assert_eq!((of("OLD"), of("NEW")), (0, 2));
+            }
+        }
+    }
+}
+
+/// A command that a message suggests names the same thing when it is pasted
+/// into a shell, whatever is in the name (acetone-3r0z.8).
+#[cfg(unix)]
+#[test]
+fn a_suggested_command_survives_the_shell() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded_repo(&dir);
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("mkdir");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_acetone"), bin.join("acetone")).expect("link");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").expect("PATH"));
+    let paste = |message: &str| {
+        let from = message.find("`acetone declare-").expect("a command") + 1;
+        let command = &message[from..];
+        // The command ends at the last backtick: a name may hold one.
+        let command = &command[..command.rfind('`').expect("its end")];
+        let command = command.replace("<property>", "id");
+        let out = std::process::Command::new("bash")
+            .args(["-c", &command])
+            .env("PATH", &path)
+            .current_dir(&repo)
+            .output()
+            .expect("bash");
+        assert!(out.status.success(), "{command}: {}", stderr(&out));
+    };
+    for name in [
+        "plain",
+        "two words",
+        "$HOME `id` \"$(id)\" \\ !!",
+        "it's",
+        "-m",
+        "caf\u{e9}",
+        "e\u{1b}[31m'\\\u{202e}1",
     ] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo = seeded_repo(&dir);
-        let run = |args: &[&str]| ok(&acetone(&repo, args));
-        run(&["declare-rel-type", "OLD"]);
-        run(&["commit", "-m", "base"]);
-        run(&["branch", "other"]);
-        run(&["rename-rel-type", "OLD", "NEW", "-m", "rename"]);
-        run(&["checkout", "other"]);
-        run(&["put-edge", "Entity", "1", "OLD", "Entity", "2"]);
-        run(&["commit", "-m", "add"]);
-        run(&["checkout", "main"]);
-        run(&["merge", "other"]);
-        let named = "workspace refs/worktree/acetone/workspace / edges_fwd: 1 relationship(s) \
-                     have the type \"OLD\", which the schema does not declare; declare it with \
-                     `acetone declare-rel-type \"OLD\"`";
-        let out = run(&["fsck"]);
-        assert!(out.contains(named), "{out}");
-        run(remedy);
-        let out = run(&["fsck"]);
-        assert!(!out.contains("workspace"), "{out}");
-        let read = format!("MATCH ()-[r:{rtype}]->() RETURN count(r) AS found");
-        assert_eq!(found(&repo, &read), 1);
+        let edge = ["put-edge", "--", "Entity", "1", name, "Entity", "2"];
+        let error = refused(&acetone(&repo, &edge));
+        assert!(
+            !error.contains('\u{1b}') && !error.contains('\u{202e}'),
+            "{error:?}"
+        );
+        paste(&error);
+        ok(&acetone(&repo, &edge));
+
+        let node = ["put-node", "--", name, "1"];
+        paste(&refused(&acetone(&repo, &node)));
+        ok(&acetone(&repo, &node));
     }
 }
