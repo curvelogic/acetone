@@ -30,12 +30,14 @@
 //! 5. **Indexes** (error): every declared `idx/<name>` map is exactly the map
 //!    `nodes` implies (Invariant #5), every declared index is present,
 //!    and no undeclared one is.
+//! 6. **Secondary labels** (error): the `secondary_labels` map is exactly the
+//!    one `nodes` implies (ADR-0139).
 //!
-//!    Checks 4 and 5 work out the root the source map implies, in memory, and
+//!    Checks 4 to 6 work out the root the source map implies, in memory, and
 //!    compare roots, so a missing entry, a wrong value and a tree that is not
 //!    canonical are all caught. A query reads these maps, so a wrong one
-//!    gives wrong answers. `acetone reindex` rebuilds both kinds.
-//! 6. **History-independence spot-check** (error): the primary content maps
+//!    gives wrong answers. `acetone reindex` rebuilds them all.
+//! 7. **History-independence spot-check** (error): the primary content maps
 //!    are the canonical prolly tree for their contents — rebuilding a map from
 //!    what it holds reproduces its root (Invariant #1). A mismatch is damage
 //!    or a foreign, non-canonical writer.
@@ -68,9 +70,9 @@ use std::rc::Rc;
 use acetone_model::Value;
 use acetone_model::coerce::equal_number;
 use acetone_model::display;
-use acetone_model::graph_keys::{EdgeKey, IndexEntry, NodeKey};
+use acetone_model::graph_keys::{EdgeKey, IndexEntry, LabelEntry, NodeKey};
 use acetone_model::keys::decode_key;
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{KIND_INDEX, KIND_LABEL, KIND_RTYPE, SchemaEntry};
 use acetone_prolly::{
@@ -127,6 +129,9 @@ pub enum FindingKind {
     /// divergence, Invariant #5), is missing, or has no declaration. An
     /// advisory up to 0.7.0. Repairable with `acetone reindex`.
     IndexInconsistency,
+    /// The map of secondary labels is not the one `nodes` implies (a derived-map
+    /// divergence, Invariant #5). Repairable with `acetone reindex`.
+    LabelInconsistency,
     /// A map's stored prolly tree is not the canonical tree for its contents:
     /// rebuilding the map from what it holds yields a different root
     /// (Invariant #1 — history independence). Real damage or a foreign writer.
@@ -191,6 +196,7 @@ impl FindingKind {
             FindingKind::UndecodableRecord => "entry that does not decode",
             FindingKind::EdgeAsymmetry => "wrong reverse edge map",
             FindingKind::IndexInconsistency => "wrong index",
+            FindingKind::LabelInconsistency => "wrong map of secondary labels",
             FindingKind::HistoryIndependence => "map not in canonical form",
             FindingKind::DanglingEdge => "relationship without an end node",
             FindingKind::AnchorIncomplete => "incomplete anchor tree",
@@ -254,6 +260,8 @@ pub enum MapId {
     EdgesRev,
     /// A declared index map `idx/<name>`.
     Index(String),
+    /// The `secondary_labels` map.
+    SecondaryLabels,
     /// The `conflicts` map (present only mid-merge).
     Conflicts,
 }
@@ -266,6 +274,7 @@ impl fmt::Display for MapId {
             MapId::EdgesFwd => f.write_str("edges_fwd"),
             MapId::EdgesRev => f.write_str("edges_rev"),
             MapId::Index(name) => write!(f, "index {name}"),
+            MapId::SecondaryLabels => f.write_str("secondary_labels"),
             MapId::Conflicts => f.write_str("conflicts"),
         }
     }
@@ -557,6 +566,7 @@ struct Verified {
     edges: DecodedMap<(EdgeKey, EdgeRecord)>,
     edges_rev: DecodedMap<()>,
     index_entries: DecodedMap<()>,
+    secondary_labels: DecodedMap<()>,
     conflicts: DecodedMap<()>,
     /// `(edges_fwd, edges_rev)` root pairs, with the chunk parameters, whose
     /// comparison has already run: its outcome is a pure function of those
@@ -576,6 +586,9 @@ struct Verified {
     /// function of the schema (index definitions), the nodes map, the named
     /// index map and the chunk parameters.
     indexes: BTreeSet<(RootKey, RootKey, RootKey, String, ChunkParams)>,
+    /// The `nodes` roots and maps of secondary labels that have been compared,
+    /// with the chunk parameters.
+    label_maps: BTreeSet<(RootKey, Option<RootKey>, ChunkParams)>,
     /// `(schema, nodes)` root pairs whose declared-constraint advisory has
     /// already run — a pure function of those two maps' contents
     /// (acetone-9gw).
@@ -789,6 +802,13 @@ fn decode_index(key: &[u8], _: &[u8]) -> Result<(), String> {
     IndexEntry::decode(key).map(drop).map_err(|err| {
         let key = raw_key(key);
         format!("index entry {key} does not decode: {err}; {REINDEX_HINT}")
+    })
+}
+
+fn decode_label_entry(key: &[u8], _: &[u8]) -> Result<(), String> {
+    LabelEntry::decode(key).map(drop).map_err(|err| {
+        let key = raw_key(key);
+        format!("secondary label entry {key} does not decode: {err}; {REINDEX_HINT}")
     })
 }
 
@@ -1474,6 +1494,7 @@ fn check_anchor_completeness(
     ]
     .into_iter()
     .chain(manifest.indexes.values())
+    .chain(manifest.secondary_labels.root())
     .chain(manifest.conflicts.iter());
     let mut chunks = HashSet::new();
     for map_root in maps.clone() {
@@ -1674,6 +1695,21 @@ fn check_manifest(
             sound_indexes.push(name.clone());
         }
     }
+    let labels_decode = manifest.secondary_labels.root().is_none_or(|root| {
+        verify_map(
+            store,
+            origin,
+            MapId::SecondaryLabels,
+            root,
+            &manifest,
+            verified,
+            report,
+        ) && verified.secondary_labels.check(
+            &at(MapId::SecondaryLabels, root),
+            decode_label_entry,
+            report,
+        )
+    });
     if let Some(conflicts) = &manifest.conflicts
         && verify_map(
             store,
@@ -1706,6 +1742,7 @@ fn check_manifest(
         (edges_decode && rev_decodes, "reverse edges"),
         (nodes_decode && edges_decode, "relationship end nodes"),
         (nodes_decode && schema_decodes, "indexes"),
+        (nodes_decode && labels_decode, "secondary labels"),
         (nodes_decode && schema_decodes, "node constraints and keys"),
         (edges_decode && schema_decodes, "relationship types"),
         (nodes_ok, "canonical form of nodes"),
@@ -1748,6 +1785,19 @@ fn check_manifest(
         && let Some(edges) = verified.edges.entries(&edges_map, decode_edge, report)
     {
         check_edge_symmetry(&rev_map, &edges, report);
+    }
+
+    // The same for the map of secondary labels, which `nodes` implies.
+    if nodes_decode
+        && labels_decode
+        && verified.label_maps.insert((
+            root_key(&manifest.nodes),
+            manifest.secondary_labels.root().map(root_key),
+            manifest.chunk_params,
+        ))
+        && let Some(nodes) = verified.nodes.entries(&nodes_map, decode_node, report)
+    {
+        check_secondary_labels(store, origin, &manifest, &nodes, report);
     }
 
     // Referential integrity (ADR-0028, Invariant #3): every forward edge must
@@ -2482,6 +2532,49 @@ fn check_edge_symmetry(map: &MapAt<'_>, forward: &[(EdgeKey, EdgeRecord)], repor
     );
 }
 
+/// The map of secondary labels must be the one `nodes` implies (Invariant #5),
+/// and be left out if that is empty (ADR-0139). Version 1 has none.
+fn check_secondary_labels(
+    store: &GitStore,
+    origin: &Origin,
+    manifest: &Manifest,
+    nodes: &[(NodeKey, NodeRecord)],
+    report: &mut Findings,
+) {
+    let stored = match manifest.secondary_labels {
+        LabelMap::Unrecorded => return,
+        LabelMap::Empty => None,
+        LabelMap::Stored(root) => Some(root),
+    };
+    let expected: Result<Vec<_>, GraphError> = nodes
+        .iter()
+        .flat_map(|(key, record)| record.secondary_labels().iter().map(move |l| (key, l)))
+        .map(|(key, label)| Ok(crate::secondary::entry_key(label, &key.encode()?)))
+        .collect();
+    let fault = expected.and_then(|expected| match stored {
+        None if expected.is_empty() => Ok(None),
+        None => Ok(Some(format!("entries: {} missing", expected.len()))),
+        Some(root) => {
+            let empty = expected.is_empty();
+            let fault = derived_map_fault(store, manifest.chunk_params, &root, expected)?;
+            Ok(fault.or_else(|| empty.then(|| "it is stored, though it is empty".to_owned())))
+        }
+    });
+    let detail = match fault {
+        Ok(None) => return,
+        Ok(Some(fault)) => {
+            format!("secondary_labels disagrees with nodes: {fault}; {REINDEX_HINT}")
+        }
+        Err(err) => format!("secondary_labels could not be compared with nodes: {err}"),
+    };
+    report.push(
+        FindingKind::LabelInconsistency,
+        origin,
+        Some(MapId::SecondaryLabels),
+        detail,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2541,6 +2634,7 @@ mod tests {
             edges_rev: absent,
             indexes: Default::default(),
             conflicts: None,
+            secondary_labels: LabelMap::Empty,
         };
         let bytes = manifest.encode();
         let commit = absent.hash;

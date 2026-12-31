@@ -414,9 +414,9 @@ NaN-blind. A node whose indexed value no entry can hold (a list nested about
 ### `acetone reindex`
 
 Rebuild the workspace's derived maps from their sources: every declared index
-from the nodes map, and the reverse edge map from the forward one. A no-op
-when they are already right. Repairs an index or reverse edge map that `fsck`
-reports in the workspace; commit the result. It also anchors the workspace's
+and the map of secondary labels from the nodes map, and the reverse edge map from
+the forward one. A no-op when they are already right. Repairs any of them that
+`fsck` reports in the workspace; commit the result. It also anchors the workspace's
 chunks afresh, for one that `fsck` reports as not anchored. For any of these in
 a committed version, run
 [`acetone migrate`](#acetone-migrate---min-bytes-n---mask-bits-n---max-bytes-n).
@@ -637,8 +637,8 @@ Verify repository integrity: that every pack file and its index match their
 checksums; that every object read hashes to its name, manifest decode, chunk
 reachability and prolly-tree structure for every version reachable from
 workspaces, branches, tags and a detached `HEAD`; that every record decodes;
-that the reverse edge map and every index are exactly what the edges and nodes
-imply; and that the node, edge, reverse edge and index maps are stored in
+that the reverse edge map, every index and the map of secondary labels are
+exactly what the edges and nodes imply; and that the node, edge, reverse edge and index maps are stored in
 canonical form. All of those are errors. Declared-constraint breaches, nodes that
 contradict their label's key, and relationships
 [without the discriminator](../working/parallel-relationships.md#a-relationship-without-its-discriminator)
@@ -671,7 +671,7 @@ reclaim space.
 
 Rewrite all history under new chunk parameters, producing new hashes
 (ADR-0025). It re-encodes every version in the current storage format, version 2,
-rebuilding its indexes and reverse edge map
+rebuilding its derived maps
 from the nodes and edges, and rebuilds the commit graph, preserving each
 commit's message, `README.md`, author and committer. Each flag defaults to the
 repository's current value, so a no-flag `migrate` re-chunks under the same
@@ -680,7 +680,7 @@ except where a commit, or one before it, is in
 [an earlier storage format](../working/maintenance-and-migration.md#format-versions-and-acetone-migrate),
 a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
-[an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
+[a derived map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
 or a commit did not anchor all its chunks).
 Requires a clean, non-merging workspace, which it resets to the rewritten
 head, and refuses while another worktree has a workspace. It keeps each branch

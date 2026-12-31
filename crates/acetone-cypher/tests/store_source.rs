@@ -175,42 +175,46 @@ fn visiting_nodes_agrees_with_the_scan() {
 /// not, and no others: the others here cannot be read (ADR-0115).
 #[test]
 fn a_query_on_a_label_leaves_other_nodes_unread() {
-    let (_d, repo) = repo();
-    seed(&repo);
-    add_unreadable_nodes(&repo);
+    for mapped in [true, false] {
+        let (_d, repo) = repo();
+        seed(&repo);
+        add_unreadable_nodes(&repo, mapped);
 
-    let session = Session::new(&repo);
-    let count = |query: &str| match session.run(query) {
-        Ok(Outcome::Read(result)) => result.rows.len(),
-        Ok(Outcome::Write(_)) => panic!("{query}: a read"),
-        Err(e) => panic!("{query}: {e}"),
-    };
-    assert_eq!(count("MATCH (n:Host) RETURN n"), 4);
-    assert_eq!(count("MATCH (n:Host) RETURN n LIMIT 2"), 2);
-    assert_eq!(
-        count("MATCH (m:Host {id: 'a'}) MATCH (n:Host) RETURN n, m"),
-        4
-    );
-    session
-        .run("MATCH (n) RETURN n")
-        .expect_err("a query on every node reads them all");
+        let session = Session::new(&repo);
+        let count = |query: &str| match session.run(query) {
+            Ok(Outcome::Read(result)) => result.rows.len(),
+            Ok(Outcome::Write(_)) => panic!("{query}: a read"),
+            Err(e) => panic!("{query}: {e}"),
+        };
+        assert_eq!(count("MATCH (n:Host) RETURN n"), 4);
+        assert_eq!(count("MATCH (n:Host) RETURN n LIMIT 2"), 2);
+        assert_eq!(
+            count("MATCH (m:Host {id: 'a'}) MATCH (n:Host) RETURN n, m"),
+            4
+        );
+        session
+            .run("MATCH (n) RETURN n")
+            .expect_err("a query on every node reads them all");
+    }
 }
 
 /// A write reads what it touches, and no more (ADR-0123).
 #[test]
 fn a_write_by_key_leaves_other_nodes_unread() {
-    let (_d, repo) = repo();
-    seed(&repo);
-    add_unreadable_nodes(&repo);
-    let session = Session::new(&repo);
-    for write in [
-        "MATCH (n:Host {id: 'a'}) SET n.note = 'x'",
-        "CREATE (:Host {id: 'new'})",
-        "CREATE (:Host {id: 'n1'}) MERGE (n:Host {id: 'a'}) SET n.note = 'y'",
-        "MATCH (n:Host {id: 'new'}) DELETE n",
-    ] {
-        if let Err(e) = session.run(write) {
-            panic!("{write}: {e}");
+    for mapped in [true, false] {
+        let (_d, repo) = repo();
+        seed(&repo);
+        add_unreadable_nodes(&repo, mapped);
+        let session = Session::new(&repo);
+        for write in [
+            "MATCH (n:Host {id: 'a'}) SET n.note = 'x'",
+            "CREATE (:Host {id: 'new'})",
+            "CREATE (:Host {id: 'n1'}) MERGE (n:Host {id: 'a'}) SET n.note = 'y'",
+            "MATCH (n:Host {id: 'new'}) DELETE n",
+        ] {
+            if let Err(e) = session.run(write) {
+                panic!("{write}: {e}");
+            }
         }
     }
 }
@@ -221,7 +225,7 @@ fn a_write_by_key_leaves_other_nodes_unread() {
 fn a_write_whose_read_failed_saves_nothing() {
     let (_d, repo) = repo();
     seed(&repo);
-    add_unreadable_nodes(&repo);
+    add_unreadable_nodes(&repo, true);
     let session = Session::new(&repo);
     let before = repo.workspace_manifest().expect("manifest").encode();
     for write in [
@@ -245,7 +249,7 @@ fn a_failed_read_of_another_version_is_an_error() {
     let (_d, repo) = repo();
     seed(&repo);
     let good = repo.workspace_manifest().expect("manifest").encode();
-    add_unreadable_nodes(&repo);
+    add_unreadable_nodes(&repo, true);
     let bad = repo
         .begin_write()
         .expect("begin")
@@ -288,7 +292,7 @@ fn a_save_that_cannot_read_the_graph_points_nowhere() {
     })
     .expect("schema");
     txn.save().expect("save");
-    add_unreadable_nodes(&repo);
+    add_unreadable_nodes(&repo, true);
     match Session::new(&repo).run("CREATE (:A {k: 1})") {
         Err(acetone_cypher::session::QueryError::Persist(refused)) => {
             assert!(refused.span.is_none(), "{refused:?}");
@@ -307,7 +311,7 @@ fn a_write_to_an_older_node_that_cannot_be_read_now_says_so() {
     txn.put_node(&key, &NodeRecord::new([], BTreeMap::new()))
         .expect("node");
     txn.commit("readable", &[], None).expect("commit");
-    add_unreadable_nodes(&repo);
+    add_unreadable_nodes(&repo, true);
     let write = "MATCH (n) AT 'HEAD' WHERE labels(n) = ['A'] SET n.note = 'x'";
     match Session::new(&repo).run(write) {
         Err(acetone_cypher::session::QueryError::Graph(_)) => {}
@@ -400,16 +404,21 @@ fn a_statement_that_merges_many_keys_scans_for_none() {
 }
 
 /// Four nodes whose records cannot be read, before `Host` in key order and
-/// after it, and an `Extra` that is also a `Host`.
-fn add_unreadable_nodes(repo: &Repository) {
-    use acetone_model::manifest::MapRoot;
-    use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
+/// after it, and an `Extra` that is also a `Host`. Either the map of secondary
+/// labels says so (`mapped`), or the graph is in storage format 1, which has no
+/// such map, and the labels in each record can still be read.
+fn add_unreadable_nodes(repo: &Repository, mapped: bool) {
+    use acetone_model::graph_keys::LabelEntry;
+    use acetone_model::manifest::{LabelMap, MapRoot};
+    use acetone_prolly::{BatchOp, apply_batch, bulk_load, reachable_chunks};
 
     let of = |label: &str| NodeKey::new(label, vec![MV::Int(1)]).expect("key");
-    let mut unreadable = NodeRecord::new([], BTreeMap::new())
-        .encode()
-        .expect("record");
-    unreadable.pop();
+    let mut unreadable = Vec::new();
+    if !mapped {
+        let record = NodeRecord::new([], BTreeMap::new());
+        unreadable = record.encode().expect("record");
+        unreadable.pop();
+    }
     unreadable.extend(b"\xff not properties");
     let also_host = NodeRecord::new(["Host".to_owned()], BTreeMap::new());
     // Before `Host` in key order and after it, by length and by letter.
@@ -426,6 +435,16 @@ fn add_unreadable_nodes(repo: &Repository) {
     let nodes = manifest.nodes.to_root(params).expect("root");
     let nodes = apply_batch(repo.store(), &nodes, puts).expect("batch");
     manifest.nodes = MapRoot::from_root(&nodes);
+    let entry = LabelEntry::new("Host", of("Extra"))
+        .encode()
+        .expect("entry");
+    let entries = vec![(entry, Vec::new())];
+    let labels = bulk_load(repo.store(), params, entries).expect("load");
+    manifest.secondary_labels = if mapped {
+        LabelMap::Stored(MapRoot::from_root(&labels))
+    } else {
+        LabelMap::Unrecorded
+    };
     let mut anchors = Vec::new();
     for root in [
         &manifest.schema,
@@ -435,6 +454,7 @@ fn add_unreadable_nodes(repo: &Repository) {
     ]
     .into_iter()
     .chain(manifest.indexes.values())
+    .chain(manifest.secondary_labels.root())
     {
         let root = root.to_root(params).expect("root");
         anchors.extend(reachable_chunks(repo.store(), &root).expect("chunks"));

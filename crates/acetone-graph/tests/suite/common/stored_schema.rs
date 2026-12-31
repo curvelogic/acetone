@@ -25,7 +25,11 @@ pub fn store_schema_as_0_7_0(repo: &Repository, entries: &[SchemaEntry]) {
         &manifest.nodes,
         &manifest.edges_fwd,
         &manifest.edges_rev,
-    ] {
+    ]
+    .into_iter()
+    .chain(manifest.indexes.values())
+    .chain(manifest.secondary_labels.root())
+    {
         let root = root.to_root(params).expect("root");
         anchors.extend(reachable_chunks(store, &root).expect("reachable"));
     }

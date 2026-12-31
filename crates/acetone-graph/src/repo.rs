@@ -58,7 +58,7 @@ use crate::names::{check_new_ref_name, is_full_hash, reserved_graph_name};
 use crate::refns::GraphRefNamespace;
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, RelTypeDef, SchemaEntry};
 use acetone_prolly::{BatchOp, ChunkParams, Root, chunk_set_change, collect_reachable_chunks};
@@ -2013,6 +2013,7 @@ impl Repository {
                     edges_rev: MapRoot::from_root(&empty),
                     indexes: Default::default(),
                     conflicts: None,
+                    secondary_labels: LabelMap::Empty,
                 };
                 self.store.put(&blank.encode())?
             }
@@ -3180,8 +3181,9 @@ fn is_blank(store: &GitStore, manifest: &Manifest) -> Result<bool, GraphError> {
         edges_rev: MapRoot::from_root(&empty),
         indexes: Default::default(),
         conflicts: None,
+        secondary_labels: LabelMap::Empty,
     };
-    Ok(*manifest == blank)
+    Ok(manifest.is_same_graph(&blank))
 }
 
 /// Reconcile the `rtype` schema entries of a rename `old` → `new`, returning
@@ -3363,6 +3365,7 @@ fn provision_empty_workspace(
         edges_rev: MapRoot::from_root(&empty),
         indexes: Default::default(),
         conflicts: None,
+        secondary_labels: LabelMap::Empty,
     };
     // The workspace ref points at a workspace tree that anchors the manifest's
     // chunk set, so uncommitted state survives a foreign gc (huo). For the
@@ -3626,13 +3629,13 @@ fn manifest_chunk(store: &GitStore, hash: &Hash) -> Result<Bytes, GraphError> {
 
 /// Whether two manifest blobs are of the same graph. Equal hashes are, and so
 /// are two that differ only in the format version they were written in
-/// (ADR-0132), which is why no hash comparison will do. One that cannot be read
-/// is the same only as itself.
+/// ([`Manifest::is_same_graph`]), which is why no hash comparison will do. One
+/// that cannot be read is the same only as itself.
 fn same_graph(store: &GitStore, a: &Hash, b: &Hash) -> bool {
     a == b
         || matches!(
             (read_manifest_chunk(store, a), read_manifest_chunk(store, b)),
-            (Ok(a), Ok(b)) if a == b
+            (Ok(a), Ok(b)) if a.is_same_graph(&b)
         )
 }
 
@@ -3966,6 +3969,50 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
+    /// Refuse a write that gives a node a secondary label whose entry in the map
+    /// of them is over the size limit, unless the node has that label already
+    /// ([`check_sizes`](Self::check_sizes)).
+    fn check_label_sizes(&self, schema: &MapRoot) -> Result<(), GraphError> {
+        let store = &self.repo.store;
+        let last = last_ops(&self.nodes);
+        for (at, op) in self.nodes.iter().enumerate() {
+            let BatchOp::Put(key, value) = op else {
+                continue;
+            };
+            // Text takes at most twice its length and ten bytes in a key, so this
+            // rules out every node of ordinary size unread.
+            if key.len() + 2 * value.len() + 10 <= acetone_model::MAX_ENTRY_KEY_BYTES
+                || last[key.as_slice()] != at
+            {
+                continue;
+            }
+            for label in NodeRecord::decode_secondary_labels(value)? {
+                let entry = crate::secondary::entry_key(&label, key);
+                if !crate::sizes::is_large(&entry, &[]) {
+                    continue;
+                }
+                let mut held = false;
+                for manifest in self.held_manifests()? {
+                    let nodes = manifest.nodes.to_root(manifest.chunk_params)?;
+                    if let Some(record) = acetone_prolly::get(store, &nodes, key)? {
+                        // A damaged record holds nothing.
+                        held |= NodeRecord::decode_secondary_labels(&record)
+                            .is_ok_and(|labels| labels.contains(&label));
+                    }
+                }
+                if !held {
+                    let schema = schema.to_root(self.manifest.chunk_params)?;
+                    let defs = Definitions::of(crate::merge::schema_entries(store, &schema)?);
+                    let node = NodeKey::decode(key)?;
+                    return Err(
+                        crate::sizes::large_label_entry(label, node, entry.len(), &defs).into(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Store floats where `schema` declares them: put every staged integer in a
     /// float property or key column in its stored form (ADR-0116).
     ///
@@ -4064,6 +4111,24 @@ impl<'r> Transaction<'r> {
         Ok(MapRoot::from_root(&new_root))
     }
 
+    /// The map of secondary labels with `ops` applied. One that is not recorded
+    /// is left so: [`Self::persist_manifest`] makes it, if there is a change to
+    /// persist.
+    fn apply_labels(&self, ops: Vec<BatchOp>) -> Result<LabelMap, GraphError> {
+        let labels = self.manifest.secondary_labels;
+        if ops.is_empty() || labels == LabelMap::Unrecorded {
+            return Ok(labels);
+        }
+        let store = &self.repo.store;
+        let params = self.manifest.chunk_params;
+        let root = match labels.root() {
+            Some(root) => *root,
+            None => MapRoot::from_root(&acetone_prolly::empty(store, params)?),
+        };
+        let root = Self::apply_map(store, params, &root, ops)?.to_root(params)?;
+        crate::secondary::of_root(store, &root)
+    }
+
     /// Apply the staged mutations: new map roots, new manifest chunk,
     /// atomic workspace advance (compare-and-swap against the manifest
     /// this transaction loaded). Returns the new manifest.
@@ -4134,6 +4199,7 @@ impl<'r> Transaction<'r> {
         self.settle_floats(&new_schema)?;
         // `edges_rev` has the keys of `edges_fwd`, in another order.
         self.check_sizes(ConflictMap::Nodes, &self.nodes, &new_schema)?;
+        self.check_label_sizes(&new_schema)?;
         self.check_sizes(ConflictMap::Edges, &self.edges_fwd, &new_schema)?;
         // Captured before the staged node ops are consumed below, for derived
         // index maintenance (spec §3.3): the pre-transaction `nodes` root, the
@@ -4226,6 +4292,7 @@ impl<'r> Transaction<'r> {
         } else {
             Default::default()
         };
+        let label_ops = crate::secondary::changes(store, &self.manifest, &self.nodes)?;
         let mut checker = Checker::for_save(&defs, &before, self.takes_a_side || self.unchecked);
         self.check_staged(&defs, &mut checker)?;
         let mut manifest = Manifest {
@@ -4251,6 +4318,7 @@ impl<'r> Transaction<'r> {
             )?,
             indexes: base_indexes.clone(),
             conflicts,
+            secondary_labels: self.apply_labels(label_ops)?,
         };
         // Guard node identity (Invariant #3): a schema change must not alter a
         // label's key tuple while nodes bearing that label already exist — that
@@ -4406,12 +4474,14 @@ impl<'r> Transaction<'r> {
         // An unchanged graph keeps the manifest it has, of whatever format
         // version: a save that changes nothing must write nothing.
         let base_bytes = manifest_chunk(store, &self.base_hash)?;
-        let (manifest_bytes, new_manifest_hash) = if Manifest::decode(&base_bytes)? == manifest {
-            (base_bytes, self.base_hash)
+        let base = Manifest::decode(&base_bytes)?;
+        let (manifest, manifest_bytes, new_manifest_hash) = if base.is_same_graph(&manifest) {
+            (base, base_bytes, self.base_hash)
         } else {
+            let manifest = crate::secondary::recorded(store, manifest)?;
             let bytes = Bytes::from(manifest.encode());
             let hash = store.put(&bytes)?;
-            (bytes, hash)
+            (manifest, bytes, hash)
         };
         // Advance the per-worktree ref to a fresh workspace tree that
         // anchors the new manifest's chunk set (huo). Skip only when the
@@ -4688,11 +4758,19 @@ impl<'r> Transaction<'r> {
             }
         }
 
-        let manifest_bytes = self.manifest.encode();
-        // The workspace anchors this very manifest, unless there is none yet
-        // and the workspace is the branch tip.
+        // Every new commit is in the current format version, which records the
+        // secondary labels. A workspace of the same graph can stay as it is.
+        let manifest = crate::secondary::recorded(&repo.store, self.manifest.clone())?;
+        let manifest_bytes = manifest.encode();
+        let manifest_hash = if manifest == self.manifest {
+            self.base_hash
+        } else {
+            repo.store.chunk_hasher().put(&manifest_bytes)?
+        };
+        // The workspace mostly anchors this very manifest, unless there is none
+        // yet and the workspace is the branch tip.
         let base = self.base_ref_value.as_ref().or(parent.as_ref());
-        let anchors = anchor_tree_for(&repo.store, &self.base_hash, &self.manifest, base)?;
+        let anchors = anchor_tree_for(&repo.store, &manifest_hash, &manifest, base)?;
         // `ours` (the branch tip) first; a completing merge adds `theirs`.
         let mut parents: Vec<Hash> = parent.into_iter().collect();
         if let Some(theirs) = merge_head {
@@ -4959,6 +5037,9 @@ pub(crate) fn manifest_chunk_set(
     add(&manifest.nodes)?;
     add(&manifest.edges_fwd)?;
     add(&manifest.edges_rev)?;
+    if let Some(labels) = manifest.secondary_labels.root() {
+        add(labels)?;
+    }
     for map_root in manifest.indexes.values() {
         add(map_root)?;
     }
@@ -5017,6 +5098,10 @@ fn anchor_tree_from(
         pair(Some(&old.edges_fwd), Some(&manifest.edges_fwd))?,
         pair(Some(&old.edges_rev), Some(&manifest.edges_rev))?,
         pair(old.conflicts.as_ref(), manifest.conflicts.as_ref())?,
+        pair(
+            old.secondary_labels.root(),
+            manifest.secondary_labels.root(),
+        )?,
     ];
     let names: BTreeSet<_> = old.indexes.keys().chain(manifest.indexes.keys()).collect();
     for name in names {
@@ -5293,10 +5378,11 @@ impl<'s> Snapshot<'s> {
     /// secondary one, each read as it is asked for. No labels means every node.
     ///
     /// First come those whose primary label is the first of `labels`, then the
-    /// others, each part in key order. Only a node's record says which
-    /// secondary labels it bears, so the second part passes over every other
-    /// node, but reads no further into its record than those labels
-    /// (ADR-0115). A caller that stops within the first part never starts it.
+    /// others, each part in key order. A map says which nodes bear that label as
+    /// a secondary one, so no other node is read (ADR-0139). Only a version in
+    /// storage format 1 has no such map: there the second part passes over every
+    /// other node, but reads no further into its record than its labels. A
+    /// caller that stops within the first part never starts the second.
     pub fn nodes_bearing<'a>(
         &'a self,
         labels: &'a [String],
@@ -5312,6 +5398,11 @@ impl<'s> Snapshot<'s> {
             Some(first) => label_range(first),
             None => (Bound::Unbounded, Bound::Unbounded),
         };
+        let secondary = match (first, &self.manifest.secondary_labels) {
+            (Some(first), LabelMap::Stored(root)) => Some((first, *root)),
+            _ => None,
+        };
+        let pass_over = self.manifest.secondary_labels == LabelMap::Unrecorded;
         let before = match &own.0 {
             Bound::Included(from) => Some((Bound::Unbounded, Bound::Excluded(from.clone()))),
             _ => None,
@@ -5324,9 +5415,17 @@ impl<'s> Snapshot<'s> {
             Ok((key, record)) => bears_all(key, record),
             Err(_) => true,
         });
-        let others = before
+        let borne = secondary.into_iter().flat_map(move |(label, root)| {
+            let (entries, failed) = match self.raw_nodes_by_secondary(label, root) {
+                Ok(entries) => (Some(entries), None),
+                Err(e) => (None, Some(Err(e))),
+            };
+            failed.into_iter().chain(entries.into_iter().flatten())
+        });
+        let passed_over = before
             .into_iter()
             .chain(after)
+            .filter(move |_| pass_over)
             // Opened only when the part before it has been read.
             .flat_map(move |range| {
                 let (entries, failed) = match self.raw_nodes(range) {
@@ -5334,19 +5433,53 @@ impl<'s> Snapshot<'s> {
                     Err(e) => (None, Some(Err(e))),
                 };
                 failed.into_iter().chain(entries.into_iter().flatten())
-            })
-            .filter_map(move |item| {
-                let read = |(key, value): (acetone_prolly::Bytes, acetone_prolly::Bytes)| {
-                    let secondary = NodeRecord::decode_secondary_labels(&value)?;
-                    if !first.is_some_and(|first| secondary.contains(first)) {
-                        return Ok(None);
-                    }
-                    let node = (NodeKey::decode(&key)?, NodeRecord::decode(&value)?);
-                    Ok(bears_all(&node.0, &node.1).then_some(node))
-                };
-                item.and_then(read).transpose()
             });
+        let others = borne.chain(passed_over).filter_map(move |item| {
+            let read = |(key, value): (acetone_prolly::Bytes, acetone_prolly::Bytes)| {
+                let secondary = NodeRecord::decode_secondary_labels(&value)?;
+                if !first.is_some_and(|first| secondary.contains(first)) {
+                    return Ok(None);
+                }
+                let node = (NodeKey::decode(&key)?, NodeRecord::decode(&value)?);
+                Ok(bears_all(&node.0, &node.1).then_some(node))
+            };
+            item.and_then(read).transpose()
+        });
         Ok(own.chain(others))
+    }
+
+    /// The node-map entries, as stored, that `root`, the map of secondary
+    /// labels, lists for `label`, but for those whose primary label is the same.
+    fn raw_nodes_by_secondary(
+        &self,
+        label: &str,
+        root: MapRoot,
+    ) -> Result<
+        impl Iterator<Item = Result<(acetone_prolly::Bytes, acetone_prolly::Bytes), GraphError>> + '_,
+        GraphError,
+    > {
+        let prefix = acetone_model::graph_keys::label_entry_prefix(label);
+        let own = acetone_model::graph_keys::node_label_prefix(label);
+        let end = acetone_model::graph_keys::prefix_successor(&prefix);
+        let range = (
+            Bound::Included(prefix.as_slice()),
+            end.as_deref().map_or(Bound::Unbounded, Bound::Excluded),
+        );
+        let entries = acetone_prolly::scan(self.store, &self.root(&root)?, range)?;
+        // In key order, so a chunk with several of the nodes is read once.
+        let mut nodes = acetone_prolly::Cursor::new(self.store, &self.root(&self.manifest.nodes)?);
+        Ok(entries.filter_map(move |entry| {
+            let read = || {
+                let node = entry?.0.slice(prefix.len()..);
+                if node.starts_with(&own) {
+                    return Ok(None);
+                }
+                // A node that is not there cannot match. `fsck` reports the
+                // entry.
+                Ok(nodes.get(&node)?.map(|record| (node, record)))
+            };
+            read().transpose()
+        }))
     }
 
     /// The nodes with keys in `range`, decoded.

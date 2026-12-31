@@ -329,6 +329,39 @@ fn the_index_entries_a_write_makes_are_counted() {
     }
 }
 
+/// So does the map of secondary labels: with the label and the node's key, once
+/// for each label (ADR-0139).
+#[test]
+fn the_secondary_label_entries_a_write_makes_are_counted() {
+    let limits = |mib: u64| QueryLimits::default().with_max_memory_bytes(mib * MIB);
+    let key = "x".repeat(100_000);
+    let parameters = BTreeMap::from([("text".to_owned(), Value::String(key))]);
+    // Without secondary labels each step fits.
+    let labels: String = (0..20).map(|i| format!(":L{i}")).collect();
+    let plain = "UNWIND range(1, 10) AS i CREATE (:N {id: $text + i})";
+    let set = format!("MATCH (n:N) SET n{labels}");
+    let remove = format!("MATCH (n:N) REMOVE n{labels}");
+    let (_dir, repo) = repo();
+    let types = BTreeMap::from([("id".to_owned(), PropertyType::String)]);
+    let keyless = |i| SchemaEntry::Label {
+        name: format!("L{i}"),
+        def: LabelDef::keyless(BTreeMap::new(), [], []).expect("def"),
+    };
+    declare(&repo, &[label("N", types)]);
+    declare(&repo, &(0..20).map(keyless).collect::<Vec<_>>());
+    let session = Session::new(&repo);
+    let run = |cypher: &str, mib| session.run_with(cypher, &parameters, &limits(mib));
+    run(plain, 15).expect("no labels");
+    run("MATCH (n:N) SET n.a = 1", 15).expect("no labels");
+    for cypher in [set.as_str(), remove.as_str()] {
+        let before = manifest(&repo);
+        let error = run(cypher, 15).expect_err(cypher);
+        assert!(error.to_string().contains("memory"), "{error}");
+        assert_eq!(manifest(&repo), before, "{cypher}");
+        run(cypher, 200).expect(cypher);
+    }
+}
+
 /// Counting the entries comes before the save, and refuses what the save would.
 #[test]
 fn a_value_no_index_entry_can_hold_is_refused() {

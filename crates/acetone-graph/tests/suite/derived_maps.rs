@@ -6,17 +6,17 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::common::host;
+use crate::common::{host, map_chunks, set_workspace};
 use acetone_graph::fsck::{self, Finding, FindingKind, MapId, Severity};
 use acetone_graph::merge::MergeOutcome;
-use acetone_graph::repo::{InitOptions, Repository, WORKTREE_WORKSPACE_REF};
+use acetone_graph::repo::{InitOptions, Repository};
 use acetone_graph::{GraphError, Rechunk, rewrite_history};
 use acetone_model::Value;
-use acetone_model::graph_keys::{EdgeKey, IndexEntry};
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::graph_keys::{EdgeKey, IndexEntry, LabelEntry};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
-use acetone_prolly::{BatchOp, ChunkParams, apply_batch, bulk_load, reachable_chunks, scan};
+use acetone_prolly::{BatchOp, ChunkParams, apply_batch, bulk_load, scan};
 use acetone_store::{CommitStore, Hash, NewCommit};
 
 const INDEX: &str = "host_region";
@@ -24,10 +24,11 @@ const NODES: i64 = 200;
 
 fn region(name: &str) -> NodeRecord {
     let props = BTreeMap::from([("region".to_owned(), Value::String(name.into()))]);
-    NodeRecord::new([], props)
+    NodeRecord::new(["Placed".to_owned()], props)
 }
 
-/// A committed graph with one index and one edge per node, big enough that
+/// A committed graph with one index, and one edge and one secondary label per
+/// node, big enough that
 /// each derived map spans several chunks.
 fn seeded(dir: &Path) -> Repository {
     let repo = Repository::init(&dir.join("graph.git"), InitOptions::default()).expect("init");
@@ -92,6 +93,8 @@ fn stale_key(map: &MapId) -> Vec<u8> {
     let key = if *map == MapId::EdgesRev {
         let edge = EdgeKey::new(host(0), "LINK", host(1), Value::Null);
         edge.expect("edge key").encode_rev()
+    } else if *map == MapId::SecondaryLabels {
+        LabelEntry::new("Elsewhere", host(0)).encode()
     } else {
         let value = vec![Value::String("nowhere".into())];
         let entry = IndexEntry::new("Host", vec!["region".into()], value, host(0));
@@ -137,44 +140,21 @@ fn damaged(repo: &Repository, map: &MapId, fault: Fault) -> Manifest {
     let slot = match map {
         MapId::EdgesRev => &mut manifest.edges_rev,
         MapId::Index(name) => manifest.indexes.get_mut(name).expect("index map"),
+        MapId::SecondaryLabels => match &mut manifest.secondary_labels {
+            LabelMap::Stored(root) => root,
+            other => panic!("{other:?}"),
+        },
         other => panic!("{other} is not a derived map"),
     };
     *slot = damage(repo, params, map, slot, fault);
     manifest
 }
 
-/// Every chunk of `manifest`'s maps.
-fn chunks(repo: &Repository, manifest: &Manifest) -> Vec<Hash> {
-    let mut anchors = Vec::new();
-    let maps = [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ];
-    for map in maps.into_iter().chain(manifest.indexes.values()) {
-        let root = map.to_root(manifest.chunk_params).expect("root");
-        anchors.extend(reachable_chunks(repo.store(), &root).expect("chunks"));
-    }
-    anchors.sort();
-    anchors.dedup();
-    anchors
-}
-
-fn set_workspace(repo: &Repository, manifest: &Manifest) {
-    let store = repo.store();
-    let tree = store
-        .write_workspace_tree(&manifest.encode(), &chunks(repo, manifest))
-        .expect("workspace tree");
-    store
-        .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
-        .expect("workspace ref");
-}
-
 fn cases() -> impl Iterator<Item = (MapId, FindingKind, Fault, &'static str)> {
     let maps = [
         (MapId::EdgesRev, FindingKind::EdgeAsymmetry),
         (MapId::Index(INDEX.into()), FindingKind::IndexInconsistency),
+        (MapId::SecondaryLabels, FindingKind::LabelInconsistency),
     ];
     maps.into_iter().flat_map(|(map, kind)| {
         FAULTS.map(|(fault, says)| {
@@ -239,6 +219,49 @@ fn a_history_rewrite_repairs_derived_maps_in_committed_versions() {
         assert!(fsck::check(&repo).expect("fsck").is_clean(), "{map}");
         assert_eq!(repo.workspace_manifest().expect("manifest"), healthy);
     }
+}
+
+/// The map of secondary labels is left out exactly when it is empty. Left out of
+/// a graph that has such labels, a query would miss nodes.
+#[test]
+fn a_map_of_secondary_labels_wrongly_left_out_or_kept_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = seeded(dir.path());
+    let healthy = repo.workspace_manifest().expect("manifest");
+    let check = |bad: Manifest, healthy: &Manifest, says: &str| {
+        set_workspace(&repo, &bad);
+        let finding = only_finding(&repo);
+        assert_eq!(finding.kind, FindingKind::LabelInconsistency);
+        assert_eq!(finding.map, Some(MapId::SecondaryLabels));
+        assert_eq!(finding.severity, Severity::Error);
+        assert!(finding.detail.contains(says), "{finding}");
+        assert!(finding.detail.contains("acetone reindex"), "{finding}");
+        repo.reindex().expect("reindex");
+        assert_eq!(repo.workspace_manifest().expect("manifest"), *healthy);
+        assert!(fsck::check(&repo).expect("fsck").is_clean());
+    };
+    let left_out = Manifest {
+        secondary_labels: LabelMap::Empty,
+        ..healthy.clone()
+    };
+    check(left_out, &healthy, "200 missing");
+
+    // With no secondary label left, the map goes.
+    let mut tx = repo.begin_write().expect("begin");
+    for id in 0..NODES {
+        let props = region("one").properties().clone();
+        tx.put_node(&host(id), &NodeRecord::new([], props))
+            .expect("node");
+    }
+    tx.commit("no labels", &[], None).expect("commit");
+    let healthy = repo.workspace_manifest().expect("manifest");
+    assert_eq!(healthy.secondary_labels, LabelMap::Empty);
+    let empty = acetone_prolly::empty(repo.store(), healthy.chunk_params).expect("empty");
+    let kept = Manifest {
+        secondary_labels: LabelMap::Stored(MapRoot::from_root(&empty)),
+        ..healthy.clone()
+    };
+    check(kept, &healthy, "it is empty");
 }
 
 #[test]
@@ -363,7 +386,7 @@ fn edge_maps_are_checked_again_under_other_chunk_parameters() {
     // these parameters, so the commit is made in the store.
     let store = repo.store();
     let bytes = manifest.encode();
-    let anchors = chunks(&repo, &manifest);
+    let anchors: Vec<Hash> = map_chunks(&repo, &manifest).into_iter().collect();
     let mut new = NewCommit::new(&bytes, "", "other parameters");
     new.anchors = &anchors;
     let commit = store.create_commit(&new).expect("commit");

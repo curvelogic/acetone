@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use acetone_model::Value;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_prolly::{diff, get};
 use acetone_store::{Bytes, ChunkHasher, ChunkStore, CommitStore, GitStore, Hash, StoreError};
@@ -210,8 +210,13 @@ impl<'r> History<'r> {
         let mut by_content = Vec::with_capacity(bases.len());
         for base in bases {
             // The address it would have now: the stored one would order the same
-            // graphs differently in another format version (ADR-0132).
-            let manifest = self.repo.manifest_at_commit(&base)?.encode();
+            // graphs differently in another format version (ADR-0132). And one
+            // version records secondary labels where another does not (ADR-0139).
+            let manifest = Manifest {
+                secondary_labels: LabelMap::Empty,
+                ..self.repo.manifest_at_commit(&base)?
+            }
+            .encode();
             let address = self.repo.store().chunk_hasher().put(&manifest)?;
             by_content.push((address, base));
         }

@@ -441,13 +441,13 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Rebuild every declared index and the reverse edge map.
+    /// Rebuild every index and other derived map.
     ///
     /// Rebuilds the workspace's derived maps from their sources (spec §3.3):
-    /// every declared index from the nodes, and the reverse edge map from the
-    /// forward one. A no-op when they are already right. Repairs an index or
-    /// reverse edge map that `fsck` reports in the workspace; commit the
-    /// result. Also anchors the workspace's chunks afresh, for one that `fsck`
+    /// every declared index and the map of secondary labels from the nodes, and
+    /// the reverse edge map from the forward one. A no-op when they are already
+    /// right. Repairs any of them that `fsck` reports in the workspace; commit
+    /// the result. Also anchors the workspace's chunks afresh, for one that `fsck`
     /// reports as not anchored. For any of these in a committed version, run
     /// `migrate`, which repairs them throughout history. Refused during a
     /// merge.
@@ -650,8 +650,8 @@ pub enum Command {
     ///
     /// Checks manifest decode, chunk reachability and prolly-tree structure for
     /// every version reachable from workspaces, branches and tags; that the
-    /// reverse edge map and every index are exactly what the edges and nodes
-    /// imply (repair with `reindex`); and that the node, edge, reverse edge
+    /// reverse edge map, every index and the map of secondary labels are
+    /// exactly what the edges and nodes imply (repair with `reindex`); and that the node, edge, reverse edge
     /// and index maps are stored in canonical form. Breaches of a declared
     /// constraint are advisories. Exits 4 when any error-severity
     /// finding exists.
@@ -698,7 +698,7 @@ pub enum Command {
     /// re-chunks under the same parameters (a repair: hashes come out
     /// unchanged by history-independence, except where a commit or one before
     /// it is in an earlier storage format, a map was not stored in canonical
-    /// form, an index or reverse edge map was wrong, or a commit did not anchor
+    /// form, a derived map was wrong, or a commit did not anchor
     /// all its chunks);
     /// override a subset to re-chunk.
     Migrate {

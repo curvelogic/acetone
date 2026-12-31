@@ -48,8 +48,8 @@ or the violation class for graph-level conflicts). Queryable, so conflict
 triage is just querying.
 
 **derived map** — a map exactly reproducible from its sources: `edges_rev`
-(from the forward edge map) and every index (from the nodes map). `acetone
-reindex` rebuilds them and must reproduce identical roots — a load-bearing
+(from the forward edge map), and every index and the map of secondary labels
+(from the nodes map). `acetone reindex` rebuilds them and must reproduce identical roots — a load-bearing
 invariant.
 
 **discriminator** — the fourth component of a relationship's identity
@@ -91,8 +91,8 @@ NaN-blind.
 
 **manifest** — the small canonical record that *is* a graph version: the
 root hashes of its constituent maps (`schema`, `nodes`, `edges_fwd`,
-`edges_rev`, indexes, and during a merge `conflicts`) plus format metadata
-such as `format_version` and chunk parameters.
+`edges_rev`, indexes, `secondary_labels`, and during a merge `conflicts`) plus
+format metadata such as `format_version` and chunk parameters.
 
 **memcomparable** — the order-preserving key encoding: type-tagged bytes
 arranged so that byte order equals logical order, making range scans equal

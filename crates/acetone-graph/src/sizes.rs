@@ -44,6 +44,14 @@ pub enum LargeEntry {
         /// The node.
         node: NodeKey,
     },
+    /// A node's entry in the list of the nodes that bear a secondary label,
+    /// which holds the label and the node's key.
+    SecondaryLabel {
+        /// The label.
+        label: String,
+        /// The node.
+        node: NodeKey,
+    },
     /// The name of a label, relationship type or index.
     DeclaredName(String),
     /// The declaration of a label, relationship type or index of this name.
@@ -104,6 +112,14 @@ impl std::fmt::Display for TooLarge {
                     "the entry of {} in index {}",
                     node(key),
                     shown(format_label(index))
+                ),
+                "with the node's key it takes ",
+            ),
+            LargeEntry::SecondaryLabel { label, node: key } => (
+                format!(
+                    "secondary label {} of {}",
+                    shown(format_label(label)),
+                    node(key)
                 ),
                 "with the node's key it takes ",
             ),
@@ -274,6 +290,24 @@ pub(crate) fn large_index_entry(
         node: node.clone(),
     };
     Ok(Some(refusal(entry, size, limit, parts.into_iter())))
+}
+
+/// The refusal of the entry, of `size` bytes, that says that `node` bears
+/// `label` as a secondary one.
+pub(crate) fn large_label_entry(
+    label: String,
+    node: NodeKey,
+    size: usize,
+    defs: &Definitions,
+) -> TooLarge {
+    let names = defs.labels.get(node.label()).map(LabelDef::key);
+    let mut parts = node_key_parts(&node, names);
+    parts.push((None, label.len()));
+    let entry = LargeEntry::SecondaryLabel {
+        label,
+        node: node.clone(),
+    };
+    refusal(entry, size, MAX_ENTRY_KEY_BYTES, parts.into_iter())
 }
 
 /// Whether one of `manifests` has this entry in its index `name`.

@@ -9,7 +9,7 @@ use acetone_model::Value;
 use acetone_model::graph_keys::{
     EdgeKey, IndexEntry, NodeKey, edge_endpoint_prefix, node_label_prefix, prefix_successor,
 };
-use acetone_model::manifest::{Manifest, MapRoot};
+use acetone_model::manifest::{LabelMap, Manifest, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
 use acetone_prolly::{BatchOp, ChunkParams, Root, apply_batch, bulk_load, empty, get, scan};
@@ -194,6 +194,7 @@ fn build_manifest(store: &MemStore, f: &Fixture) -> Manifest {
         )]
         .into(),
         conflicts: None,
+        secondary_labels: LabelMap::Empty,
     }
 }
 
@@ -381,6 +382,7 @@ fn manifest_hash_is_deterministic_and_history_independent() {
         )]
         .into(),
         conflicts: None,
+        secondary_labels: LabelMap::Empty,
     };
 
     assert_eq!(

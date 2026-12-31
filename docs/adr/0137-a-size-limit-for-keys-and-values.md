@@ -1,6 +1,6 @@
 # ADR-0137: A size limit for keys and values
 
-*Status: accepted (Phase 14, `acetone-5ji3.4`) · Date: 2026-12-31*
+*Status: accepted (Phase 14, `acetone-5ji3.4`) · Date: 2026-12-31 · Amended by: ADR-0139 (the limit covers the map of secondary labels)*
 
 ## Context
 

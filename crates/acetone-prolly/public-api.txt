@@ -384,6 +384,35 @@ impl<T> core::convert::From<T> for acetone_prolly::Conflict
 pub fn acetone_prolly::Conflict::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_prolly::Conflict
 pub type acetone_prolly::Conflict::Output = T
+pub struct acetone_prolly::Cursor<'s, S>
+impl<'s, S: acetone_store::store::ChunkStore> acetone_prolly::Cursor<'s, S>
+pub fn acetone_prolly::Cursor<'s, S>::get(&mut self, &[u8]) -> core::result::Result<core::option::Option<bytes::bytes::Bytes>, acetone_prolly::ProllyError>
+pub fn acetone_prolly::Cursor<'s, S>::new(&'s S, &acetone_prolly::Root) -> Self
+impl<'s, S> !core::marker::Freeze for acetone_prolly::Cursor<'s, S>
+impl<'s, S> core::marker::Send for acetone_prolly::Cursor<'s, S> where S: core::marker::Sync
+impl<'s, S> core::marker::Sync for acetone_prolly::Cursor<'s, S> where S: core::marker::Sync
+impl<'s, S> core::marker::Unpin for acetone_prolly::Cursor<'s, S>
+impl<'s, S> core::marker::UnsafeUnpin for acetone_prolly::Cursor<'s, S>
+impl<'s, S> core::panic::unwind_safe::RefUnwindSafe for acetone_prolly::Cursor<'s, S> where S: core::panic::unwind_safe::RefUnwindSafe
+impl<'s, S> core::panic::unwind_safe::UnwindSafe for acetone_prolly::Cursor<'s, S> where S: core::panic::unwind_safe::RefUnwindSafe
+impl<T, U> core::convert::Into<U> for acetone_prolly::Cursor<'s, S> where U: core::convert::From<T>
+pub fn acetone_prolly::Cursor<'s, S>::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_prolly::Cursor<'s, S> where U: core::convert::Into<T>
+pub type acetone_prolly::Cursor<'s, S>::Error = core::convert::Infallible
+pub fn acetone_prolly::Cursor<'s, S>::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_prolly::Cursor<'s, S> where U: core::convert::TryFrom<T>
+pub type acetone_prolly::Cursor<'s, S>::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_prolly::Cursor<'s, S>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for acetone_prolly::Cursor<'s, S> where T: 'static + ?core::marker::Sized
+pub fn acetone_prolly::Cursor<'s, S>::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_prolly::Cursor<'s, S> where T: ?core::marker::Sized
+pub fn acetone_prolly::Cursor<'s, S>::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_prolly::Cursor<'s, S> where T: ?core::marker::Sized
+pub fn acetone_prolly::Cursor<'s, S>::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for acetone_prolly::Cursor<'s, S>
+pub fn acetone_prolly::Cursor<'s, S>::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_prolly::Cursor<'s, S>
+pub type acetone_prolly::Cursor<'s, S>::Output = T
 pub struct acetone_prolly::Diff<'s, S>
 impl<S: acetone_store::store::ChunkStore> core::iter::traits::iterator::Iterator for acetone_prolly::Diff<'_, S>
 pub type acetone_prolly::Diff<'_, S>::Item = core::result::Result<acetone_prolly::DiffEntry, acetone_prolly::ProllyError>

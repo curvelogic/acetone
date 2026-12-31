@@ -229,6 +229,51 @@ impl<T> core::convert::From<T> for acetone_model::graph_keys::IndexEntry
 pub fn acetone_model::graph_keys::IndexEntry::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_model::graph_keys::IndexEntry
 pub type acetone_model::graph_keys::IndexEntry::Output = T
+pub struct acetone_model::graph_keys::LabelEntry
+impl acetone_model::graph_keys::LabelEntry
+pub fn acetone_model::graph_keys::LabelEntry::decode(&[u8]) -> core::result::Result<Self, acetone_model::graph_keys::GraphKeyError>
+pub fn acetone_model::graph_keys::LabelEntry::encode(&self) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::graph_keys::GraphKeyError>
+pub fn acetone_model::graph_keys::LabelEntry::label(&self) -> &str
+pub fn acetone_model::graph_keys::LabelEntry::new(impl core::convert::Into<alloc::string::String>, acetone_model::graph_keys::NodeKey) -> Self
+pub fn acetone_model::graph_keys::LabelEntry::node(&self) -> &acetone_model::graph_keys::NodeKey
+impl core::clone::Clone for acetone_model::graph_keys::LabelEntry
+pub fn acetone_model::graph_keys::LabelEntry::clone(&self) -> acetone_model::graph_keys::LabelEntry
+impl core::cmp::PartialEq for acetone_model::graph_keys::LabelEntry
+pub fn acetone_model::graph_keys::LabelEntry::eq(&self, &acetone_model::graph_keys::LabelEntry) -> bool
+impl core::fmt::Debug for acetone_model::graph_keys::LabelEntry
+pub fn acetone_model::graph_keys::LabelEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for acetone_model::graph_keys::LabelEntry
+impl core::marker::Freeze for acetone_model::graph_keys::LabelEntry
+impl core::marker::Send for acetone_model::graph_keys::LabelEntry
+impl core::marker::Sync for acetone_model::graph_keys::LabelEntry
+impl core::marker::Unpin for acetone_model::graph_keys::LabelEntry
+impl core::marker::UnsafeUnpin for acetone_model::graph_keys::LabelEntry
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_model::graph_keys::LabelEntry
+impl core::panic::unwind_safe::UnwindSafe for acetone_model::graph_keys::LabelEntry
+impl<T, U> core::convert::Into<U> for acetone_model::graph_keys::LabelEntry where U: core::convert::From<T>
+pub fn acetone_model::graph_keys::LabelEntry::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_model::graph_keys::LabelEntry where U: core::convert::Into<T>
+pub type acetone_model::graph_keys::LabelEntry::Error = core::convert::Infallible
+pub fn acetone_model::graph_keys::LabelEntry::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_model::graph_keys::LabelEntry where U: core::convert::TryFrom<T>
+pub type acetone_model::graph_keys::LabelEntry::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_model::graph_keys::LabelEntry::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_model::graph_keys::LabelEntry where T: core::clone::Clone
+pub type acetone_model::graph_keys::LabelEntry::Owned = T
+pub fn acetone_model::graph_keys::LabelEntry::clone_into(&self, &mut T)
+pub fn acetone_model::graph_keys::LabelEntry::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_model::graph_keys::LabelEntry where T: 'static + ?core::marker::Sized
+pub fn acetone_model::graph_keys::LabelEntry::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_model::graph_keys::LabelEntry where T: ?core::marker::Sized
+pub fn acetone_model::graph_keys::LabelEntry::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_model::graph_keys::LabelEntry where T: ?core::marker::Sized
+pub fn acetone_model::graph_keys::LabelEntry::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_model::graph_keys::LabelEntry where T: core::clone::Clone
+pub unsafe fn acetone_model::graph_keys::LabelEntry::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_model::graph_keys::LabelEntry
+pub fn acetone_model::graph_keys::LabelEntry::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_model::graph_keys::LabelEntry
+pub type acetone_model::graph_keys::LabelEntry::Output = T
 pub struct acetone_model::graph_keys::NodeKey
 impl acetone_model::graph_keys::NodeKey
 pub fn acetone_model::graph_keys::NodeKey::decode(&[u8]) -> core::result::Result<Self, acetone_model::graph_keys::GraphKeyError>
@@ -280,6 +325,7 @@ pub fn acetone_model::graph_keys::edge_endpoint_prefix(&acetone_model::graph_key
 pub fn acetone_model::graph_keys::edge_endpoint_type_prefix(&acetone_model::graph_keys::NodeKey, &str) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::graph_keys::GraphKeyError>
 pub fn acetone_model::graph_keys::index_prefix(&str, &[alloc::string::String]) -> alloc::vec::Vec<u8>
 pub fn acetone_model::graph_keys::index_value_prefix(&str, &[alloc::string::String], &[acetone_model::Value]) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::graph_keys::GraphKeyError>
+pub fn acetone_model::graph_keys::label_entry_prefix(&str) -> alloc::vec::Vec<u8>
 pub fn acetone_model::graph_keys::node_label_prefix(&str) -> alloc::vec::Vec<u8>
 pub fn acetone_model::graph_keys::prefix_successor(&[u8]) -> core::option::Option<alloc::vec::Vec<u8>>
 pub mod acetone_model::json
@@ -471,6 +517,56 @@ pub fn acetone_model::keys::encode_key_into(&mut alloc::vec::Vec<u8>, &[acetone_
 pub fn acetone_model::keys::equality_key(&acetone_model::Value) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn acetone_model::keys::key_cmp(&[acetone_model::Value], &[acetone_model::Value]) -> core::cmp::Ordering
 pub mod acetone_model::manifest
+pub enum acetone_model::manifest::LabelMap
+pub acetone_model::manifest::LabelMap::Empty
+pub acetone_model::manifest::LabelMap::Stored(acetone_model::manifest::MapRoot)
+pub acetone_model::manifest::LabelMap::Unrecorded
+impl acetone_model::manifest::LabelMap
+pub fn acetone_model::manifest::LabelMap::root(&self) -> core::option::Option<&acetone_model::manifest::MapRoot>
+impl core::clone::Clone for acetone_model::manifest::LabelMap
+pub fn acetone_model::manifest::LabelMap::clone(&self) -> acetone_model::manifest::LabelMap
+impl core::cmp::Eq for acetone_model::manifest::LabelMap
+impl core::cmp::PartialEq for acetone_model::manifest::LabelMap
+pub fn acetone_model::manifest::LabelMap::eq(&self, &acetone_model::manifest::LabelMap) -> bool
+impl core::fmt::Debug for acetone_model::manifest::LabelMap
+pub fn acetone_model::manifest::LabelMap::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for acetone_model::manifest::LabelMap
+impl core::marker::StructuralPartialEq for acetone_model::manifest::LabelMap
+impl core::marker::Freeze for acetone_model::manifest::LabelMap
+impl core::marker::Send for acetone_model::manifest::LabelMap
+impl core::marker::Sync for acetone_model::manifest::LabelMap
+impl core::marker::Unpin for acetone_model::manifest::LabelMap
+impl core::marker::UnsafeUnpin for acetone_model::manifest::LabelMap
+impl core::panic::unwind_safe::RefUnwindSafe for acetone_model::manifest::LabelMap
+impl core::panic::unwind_safe::UnwindSafe for acetone_model::manifest::LabelMap
+impl<Q, K> equivalent::Equivalent<K> for acetone_model::manifest::LabelMap where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::manifest::LabelMap::equivalent(&self, &K) -> bool
+impl<Q, K> hashbrown::Equivalent<K> for acetone_model::manifest::LabelMap where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn acetone_model::manifest::LabelMap::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for acetone_model::manifest::LabelMap where U: core::convert::From<T>
+pub fn acetone_model::manifest::LabelMap::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_model::manifest::LabelMap where U: core::convert::Into<T>
+pub type acetone_model::manifest::LabelMap::Error = core::convert::Infallible
+pub fn acetone_model::manifest::LabelMap::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_model::manifest::LabelMap where U: core::convert::TryFrom<T>
+pub type acetone_model::manifest::LabelMap::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_model::manifest::LabelMap::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for acetone_model::manifest::LabelMap where T: core::clone::Clone
+pub type acetone_model::manifest::LabelMap::Owned = T
+pub fn acetone_model::manifest::LabelMap::clone_into(&self, &mut T)
+pub fn acetone_model::manifest::LabelMap::to_owned(&self) -> T
+impl<T> core::any::Any for acetone_model::manifest::LabelMap where T: 'static + ?core::marker::Sized
+pub fn acetone_model::manifest::LabelMap::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_model::manifest::LabelMap where T: ?core::marker::Sized
+pub fn acetone_model::manifest::LabelMap::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_model::manifest::LabelMap where T: ?core::marker::Sized
+pub fn acetone_model::manifest::LabelMap::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for acetone_model::manifest::LabelMap where T: core::clone::Clone
+pub unsafe fn acetone_model::manifest::LabelMap::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for acetone_model::manifest::LabelMap
+pub fn acetone_model::manifest::LabelMap::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_model::manifest::LabelMap
+pub type acetone_model::manifest::LabelMap::Output = T
 pub enum acetone_model::manifest::ManifestDecodeError
 pub acetone_model::manifest::ManifestDecodeError::Cbor(acetone_model::values::ValueDecodeError)
 pub acetone_model::manifest::ManifestDecodeError::EmptyIndexName
@@ -541,9 +637,11 @@ pub acetone_model::manifest::Manifest::edges_rev: acetone_model::manifest::MapRo
 pub acetone_model::manifest::Manifest::indexes: alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::manifest::MapRoot>
 pub acetone_model::manifest::Manifest::nodes: acetone_model::manifest::MapRoot
 pub acetone_model::manifest::Manifest::schema: acetone_model::manifest::MapRoot
+pub acetone_model::manifest::Manifest::secondary_labels: acetone_model::manifest::LabelMap
 impl acetone_model::manifest::Manifest
 pub fn acetone_model::manifest::Manifest::decode(&[u8]) -> core::result::Result<Self, acetone_model::manifest::ManifestDecodeError>
 pub fn acetone_model::manifest::Manifest::encode(&self) -> alloc::vec::Vec<u8>
+pub fn acetone_model::manifest::Manifest::is_same_graph(&self, &acetone_model::manifest::Manifest) -> bool
 impl core::clone::Clone for acetone_model::manifest::Manifest
 pub fn acetone_model::manifest::Manifest::clone(&self) -> acetone_model::manifest::Manifest
 impl core::cmp::Eq for acetone_model::manifest::Manifest

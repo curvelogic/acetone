@@ -43,6 +43,7 @@ mod names;
 pub mod projection;
 pub mod refns;
 pub mod repo;
+mod secondary;
 mod sizes;
 
 pub use error::{DirectoryContents, GraphError};

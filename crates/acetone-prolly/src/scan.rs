@@ -284,3 +284,67 @@ impl<S: ChunkStore> Iterator for Scan<'_, S> {
         }
     }
 }
+
+/// Point lookups that keep the path to the last one. A chunk that several
+/// lookups in a row need is read once, so lookups in key order read each chunk
+/// at most once, and only those that a key asked for leads to.
+pub struct Cursor<'s, S> {
+    store: &'s S,
+    root: Located,
+    /// The inner nodes on the way to `leaf`.
+    stack: Vec<Frame>,
+    /// The entries of the leaf that `stack` leads to, once it has been read.
+    leaf: Option<Vec<(Bytes, Bytes)>>,
+}
+
+impl<'s, S: ChunkStore> Cursor<'s, S> {
+    /// A cursor over the map at `root`. Reads nothing yet.
+    pub fn new(store: &'s S, root: &Root) -> Self {
+        Cursor {
+            store,
+            root: Located::root(root),
+            stack: Vec::new(),
+            leaf: None,
+        }
+    }
+
+    /// The value of `key`, as [`get`](crate::get) gives it.
+    pub fn get(&mut self, key: &[u8]) -> Result<Option<Bytes>, ProllyError> {
+        let toward = |refs: &[NodeRef]| refs.partition_point(|r| r.last_key.as_ref() < key);
+        // Keep the path as far as it leads to `key`.
+        for depth in 0..self.stack.len() {
+            let frame = &mut self.stack[depth];
+            let idx = toward(&frame.refs);
+            if idx != frame.idx {
+                frame.idx = idx;
+                self.stack.truncate(depth + 1);
+                self.leaf = None;
+                break;
+            }
+        }
+        while self.leaf.is_none() {
+            let at = match self.stack.last() {
+                // Past the last key.
+                Some(frame) if frame.idx == frame.refs.len() => return Ok(None),
+                Some(frame) => frame.node.child(&frame.refs, frame.idx),
+                None => self.root.clone(),
+            };
+            match at.read(self.store)? {
+                Node::Inner(refs) => {
+                    let idx = toward(&refs);
+                    self.stack.push(Frame {
+                        node: at,
+                        refs,
+                        idx,
+                    });
+                }
+                Node::Leaf(entries) => self.leaf = Some(entries),
+            }
+        }
+        let leaf = self.leaf.as_deref().unwrap_or_default();
+        Ok(leaf
+            .binary_search_by(|(k, _)| k.as_ref().cmp(key))
+            .ok()
+            .map(|at| leaf[at].1.clone()))
+    }
+}

@@ -12,6 +12,8 @@
 //!
 //! - [`bulk_load`] / [`empty`] — build a map, returning its [`Root`];
 //! - [`get`] — point lookup, loading only one root→leaf path;
+//! - [`Cursor`] — many point lookups, reading a chunk that serves several in a
+//!   row only once;
 //! - [`scan`] / [`scan_rev`] — ordered range scans, forward and reverse;
 //! - [`apply_batch`] — batched insert/delete producing a new root,
 //!   reusing every untouched chunk;
@@ -62,7 +64,7 @@ pub use chunker::{ChunkParams, MAX_CHUNK_MAX_BYTES};
 pub use diff::{Diff, DiffEntry, diff};
 pub use error::ProllyError;
 pub use merge::{Conflict, MergeOutcome, merge};
-pub use scan::{Scan, scan, scan_rev};
+pub use scan::{Cursor, Scan, scan, scan_rev};
 pub use tree::{apply_batch, apply_batch_recording, build_sorted, bulk_load, empty, get};
 pub use verify::{ChunkFault, ChunkFaultKind, verify_reachable};
 pub use walk::{ChunkWalker, collect_reachable_chunks, estimate_entries, reachable_chunks};

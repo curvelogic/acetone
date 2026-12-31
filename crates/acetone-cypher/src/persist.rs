@@ -36,8 +36,9 @@ use acetone_graph::{GraphError, LargeEntry, TooLarge};
 use acetone_model::Value as ModelValue;
 use acetone_model::coerce::equal_number;
 use acetone_model::display::{format_key_tuple, format_label, format_labels, format_node_identity};
-use acetone_model::graph_keys::{EdgeKey, GraphKeyError, NodeKey};
+use acetone_model::graph_keys::{EdgeKey, GraphKeyError, NodeKey, label_entry_prefix};
 use acetone_model::keys::equality_key;
+use acetone_model::manifest::LabelMap;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType};
 
@@ -361,11 +362,13 @@ pub(crate) fn persist_changes_within(
         // A deleted base node's id is the memcomparable node-key encoding.
         let key = NodeKey::decode(id.bytes())?;
         index_entries.add(base, &key, None)?;
+        governor.hold(label_entry_bytes(base, &key, None)?)?;
         txn.delete_node(&key)?;
     }
     let mut stage = |node: &NodeValue, key: NodeKey, record: NodeRecord| -> Result<(), Refusal> {
         governor.poll_clock()?;
         index_entries.add(base, &key, Some(&record))?;
+        governor.hold(label_entry_bytes(base, &key, Some(&record))?)?;
         txn.put_node(&key, &record)?;
         if let Some(named) = changes.named_node_properties.get(&node.id) {
             // Kept by the transaction, and then by the save.
@@ -531,6 +534,37 @@ impl<'a> IndexEntries<'a> {
         });
         Some(changed.saturating_add(applying.max()?))
     }
+}
+
+/// Bytes of the entries for secondary labels (ADR-0139) that change when the
+/// node at `key` becomes `after`. The save works them out while the staged
+/// records are still there.
+fn label_entry_bytes(
+    base: &Snapshot<'_>,
+    key: &NodeKey,
+    after: Option<&NodeRecord>,
+) -> Result<u64, PersistError> {
+    let before = match base.manifest().secondary_labels {
+        LabelMap::Stored(_) => base.get_node(key)?,
+        LabelMap::Unrecorded | LabelMap::Empty => None,
+    };
+    let before = before
+        .as_ref()
+        .map_or(&[][..], NodeRecord::secondary_labels);
+    let after = after.map_or(&[][..], NodeRecord::secondary_labels);
+    if before == after {
+        return Ok(0);
+    }
+    let node = key.encode()?;
+    let bytes = |labels: &[String], other: &[String]| {
+        let changed = labels.iter().filter(|label| !other.contains(label));
+        changed.fold(0u64, |sum, label| {
+            let entry = [label_entry_prefix(label), node.clone()].concat();
+            sum.saturating_add(key_bytes(&entry))
+        })
+    };
+    let added = bytes(after, before).saturating_mul(1 + SAVED_KEY_COPIES);
+    Ok(bytes(before, after).saturating_add(added))
 }
 
 /// How many more copies of a relationship's key, or of an index entry, the save

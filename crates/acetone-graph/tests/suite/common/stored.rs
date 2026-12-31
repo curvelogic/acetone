@@ -1,13 +1,14 @@
 //! Records as an earlier version stored them, which a transaction would change.
 
-use acetone_graph::repo::{Repository, WORKTREE_WORKSPACE_REF};
+use super::set_workspace;
+use acetone_graph::repo::Repository;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::manifest::MapRoot;
+use acetone_model::manifest::{LabelMap, MapRoot};
 use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_prolly::{BatchOp, apply_batch, reachable_chunks};
+use acetone_prolly::{BatchOp, apply_batch};
 
 /// Store `nodes` and `edges` as they are, with nulls and with integers where a
-/// float is declared, as 0.7.0 did, and commit them.
+/// float is declared, as 0.7.0 did in storage format 1, and commit them.
 pub fn store_as_0_7_0(
     repo: &Repository,
     nodes: &[(NodeKey, NodeRecord)],
@@ -46,22 +47,8 @@ pub fn store_as_0_7_0(
             .map(|(k, _)| (k.encode_rev().expect("key"), Vec::new()))
             .collect(),
     );
-    let mut anchors = Vec::new();
-    for root in [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ] {
-        let root = root.to_root(params).expect("root");
-        anchors.extend(reachable_chunks(store, &root).expect("reachable"));
-    }
-    let tree = store
-        .write_workspace_tree(&manifest.encode(), &anchors)
-        .expect("tree");
-    store
-        .overwrite_ref(WORKTREE_WORKSPACE_REF, &tree)
-        .expect("ref");
+    manifest.secondary_labels = LabelMap::Unrecorded;
+    set_workspace(repo, &manifest);
     let tx = repo.begin_write().expect("begin");
     tx.commit("as 0.7.0 stored it", &[], None).expect("commit");
 }

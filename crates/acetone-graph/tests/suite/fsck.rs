@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::common::{annotated_tag, init, named_node, record};
+use crate::common::{annotated_tag, init, map_chunks, named_node, record};
 use acetone_graph::fsck::{self, FindingKind, MapId, Origin, Severity};
 use acetone_graph::repo::Repository;
 use acetone_graph::{GraphError, Rechunk, rewrite_history};
@@ -29,25 +29,7 @@ fn write_anchored_workspace(
     refname: &str,
 ) {
     let store = repo.store();
-    let params = manifest.chunk_params;
-    let mut anchors: Vec<Hash> = Vec::new();
-    let roots = [
-        &manifest.schema,
-        &manifest.nodes,
-        &manifest.edges_fwd,
-        &manifest.edges_rev,
-    ]
-    .into_iter()
-    .chain(manifest.indexes.values())
-    .chain(manifest.conflicts.iter());
-    for root in roots {
-        let root = root.to_root(params).expect("root");
-        for chunk in reachable_chunks(store, &root).expect("reachable") {
-            anchors.push(chunk);
-        }
-    }
-    anchors.sort();
-    anchors.dedup();
+    let anchors: Vec<Hash> = map_chunks(repo, manifest).into_iter().collect();
     let tree = store
         .write_workspace_tree(&manifest.encode(), &anchors)
         .expect("workspace tree");
@@ -1969,4 +1951,37 @@ fn many_nodes_that_contradict_a_key_are_counted() {
     let findings = key_findings(&repo);
     assert_eq!(findings.len(), 21);
     assert!(findings[20].detail.starts_with("… and 3 more of this kind"));
+}
+
+/// So does the map of secondary labels: a commit that anchors all but its chunk
+/// is named, beside one of the same graph that anchors it.
+#[test]
+fn an_unanchored_map_of_secondary_labels_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = init(dir.path());
+    let mut tx = repo.begin_write().expect("begin");
+    let labelled = NodeRecord::new(["Extra".to_owned()], Default::default());
+    tx.put_node(&named_node("Host", "a"), &labelled)
+        .expect("put");
+    tx.commit("labelled", &[], None).expect("commit");
+    let manifest = repo.workspace_manifest().expect("manifest");
+    let labels = manifest.secondary_labels.root().expect("a map").hash;
+    let mut anchors = map_chunks(&repo, &manifest);
+    assert!(anchors.remove(&labels));
+    let anchors: Vec<Hash> = anchors.into_iter().collect();
+    let bytes = manifest.encode();
+    let mut partial = NewCommit::new(&bytes, "s", "all but one");
+    partial.anchors = &anchors;
+    let store = repo.store();
+    let tip = store.create_commit(&partial).expect("create commit");
+    store
+        .write_ref("refs/heads/partial", None, &tip)
+        .expect("branch ref");
+
+    let report = fsck::check(&repo).expect("fsck");
+    let incomplete = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::AnchorIncomplete);
+    assert_eq!(incomplete.count(), 1, "{:?}", report.findings);
 }

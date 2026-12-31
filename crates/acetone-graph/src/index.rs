@@ -210,8 +210,8 @@ pub(crate) fn build_full<S: ChunkStore>(
 }
 
 /// `manifest` with every derived map rebuilt from its source: each declared
-/// index from `nodes`, and `edges_rev` from `edges_fwd` (Invariant #5). The
-/// incoming derived maps are not read.
+/// index and the map of secondary labels from `nodes`, and `edges_rev` from
+/// `edges_fwd` (Invariant #5). The incoming derived maps are not read.
 pub(crate) fn rebuild_derived<S: ChunkStore>(
     store: &S,
     manifest: Manifest,
@@ -223,6 +223,7 @@ pub(crate) fn rebuild_derived<S: ChunkStore>(
     Ok(Manifest {
         indexes: rebuild_all(store, &manifest, &entries, None)?,
         edges_rev: MapRoot::from_root(&edges_rev),
+        secondary_labels: crate::secondary::rebuild(store, params, &manifest.nodes)?,
         ..manifest
     })
 }
