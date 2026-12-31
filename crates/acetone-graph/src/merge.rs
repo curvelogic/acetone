@@ -230,6 +230,14 @@ pub enum GraphViolation {
         /// declared).
         minted: Option<Vec<String>>,
     },
+    /// A merged edge of a type that the merged schema does not declare, though
+    /// the side it came from did (ADR-0131). One branch renamed the type, which
+    /// removes the old declaration, and the other wrote the edge under the old
+    /// name. Left alone, no query could name its type.
+    UndeclaredType {
+        /// The offending forward edge key (encoded).
+        edge: Vec<u8>,
+    },
     /// Two or more merged nodes of `label` share a value for a UNIQUE
     /// property (spec §2). `nodes` are the colliding node keys (encoded),
     /// in key order.
@@ -428,6 +436,18 @@ impl std::fmt::Display for GraphViolation {
                     key(declared)
                 )
             }
+            GraphViolation::UndeclaredType { edge } => {
+                let declare = match EdgeKey::decode_fwd(edge) {
+                    Ok(k) => acetone_model::display::format_declare_rel_type(k.rtype()),
+                    Err(_) => "acetone declare-rel-type".to_owned(),
+                };
+                write!(
+                    f,
+                    "relationship {} is of a type that the merged schema no longer declares; \
+                     declare it again with `{declare}`, or delete the relationship",
+                    display_edge_key(edge)
+                )
+            }
             GraphViolation::UniqueViolation {
                 label,
                 property,
@@ -602,7 +622,9 @@ pub(crate) fn merge_ancestors<S: ChunkStore>(
         // declaration, not about them.
         let stale = matches!(
             violation,
-            GraphViolation::StaleKey { .. } | GraphViolation::StaleDiscriminator { .. }
+            GraphViolation::StaleKey { .. }
+                | GraphViolation::StaleDiscriminator { .. }
+                | GraphViolation::UndeclaredType { .. }
         );
         if !(stale && schema_disputed) {
             disputes.add_violation(violation);
@@ -1022,6 +1044,16 @@ pub(crate) fn validate_merged<S: ChunkStore>(
         &mut violations,
     )?;
 
+    // Relationship types the merge left undeclared (ADR-0131).
+    undeclared_types(
+        store,
+        &defs.rel_types,
+        ours,
+        theirs,
+        &merged_edges,
+        &mut violations,
+    )?;
+
     // Node keys (ADR-0096): the merge-time mirror of `check_label_key_stability`.
     stale_keys(
         store,
@@ -1115,6 +1147,56 @@ fn stale_discriminators<S: ChunkStore>(
         }
     }
     violations.extend(stale.into_values());
+    Ok(())
+}
+
+/// Report every merged edge whose type the side it came from declared and the
+/// merged schema does not (ADR-0131).
+///
+/// An edge whose side did not declare its type either was undeclared before the
+/// merge, which `fsck` reports. So was one that both sides hold, as the side that
+/// dropped the declaration held it without one. One written under a discriminator is
+/// `stale_discriminators`' business. Costs a schema read per side, and one scan
+/// of a side's forward edges only when the merge dropped a type it declares.
+/// Emitted in edge-key order, each edge once.
+fn undeclared_types<S: ChunkStore>(
+    store: &S,
+    merged_rel_types: &BTreeMap<String, RelTypeDef>,
+    ours: &Manifest,
+    theirs: &Manifest,
+    merged_edges: &Root,
+    violations: &mut Vec<GraphViolation>,
+) -> Result<(), GraphError> {
+    let mut undeclared: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for (side, other) in [(ours, theirs), (theirs, ours)] {
+        let side_types = rel_type_defs(store, &side.schema.to_root(side.chunk_params)?)?;
+        let dropped: BTreeSet<&str> = side_types
+            .iter()
+            .filter(|(name, def)| {
+                def.discriminator().is_none() && !merged_rel_types.contains_key(*name)
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if dropped.is_empty() {
+            continue;
+        }
+        let other_edges = other.edges_fwd.to_root(other.chunk_params)?;
+        for item in scan(store, &side.edges_fwd.to_root(side.chunk_params)?, ..)? {
+            let (raw_key, _) = item?;
+            let edge = EdgeKey::decode_fwd(&raw_key)?;
+            if dropped.contains(edge.rtype())
+                && get(store, &other_edges, &raw_key)?.is_none()
+                && get(store, merged_edges, &raw_key)?.is_some()
+            {
+                undeclared.insert(raw_key.to_vec());
+            }
+        }
+    }
+    violations.extend(
+        undeclared
+            .into_iter()
+            .map(|edge| GraphViolation::UndeclaredType { edge }),
+    );
     Ok(())
 }
 

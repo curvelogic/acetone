@@ -40,6 +40,7 @@ mod merge_manifests;
 mod merge_regime;
 mod merge_resolution_validation;
 mod merge_stale_key;
+mod merge_undeclared_type;
 mod merge_validation;
 mod merge_wrapper;
 mod migrate;

@@ -318,7 +318,7 @@ import instead:
 
 ```console
 $ acetone import --format csv ../runs_on.csv --edge RUNS_IN --from Service=service --to Host=host
-error: importing: import mapping: row 1 (line 2): unknown relationship type "RUNS_IN": declare it before importing, with `acetone declare-rel-type "RUNS_IN"`, or import with --autodeclare
+error: importing: import mapping: row 1 (line 2): unknown relationship type "RUNS_IN": declare it before importing, with `acetone declare-rel-type RUNS_IN`, or import with --autodeclare
 ```
 
 **A missing key column.** This `hosts-nokey.csv` calls its first column

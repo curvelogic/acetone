@@ -85,7 +85,8 @@ impl Disputes {
             GraphViolation::EdgeWrongType { edge, property, .. } => {
                 self.add_property(ConflictMap::Edges, edge, property);
             }
-            GraphViolation::StaleDiscriminator { edge, .. } => {
+            GraphViolation::StaleDiscriminator { edge, .. }
+            | GraphViolation::UndeclaredType { edge } => {
                 self.add_record(ConflictMap::Edges, edge);
             }
             GraphViolation::StaleKey { node, .. } => {

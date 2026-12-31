@@ -203,7 +203,7 @@ too (no options — just the name):
 
 ```console
 $ acetone query 'MATCH (i:Interface {host: "db1", name: "eth0"}), (h:Host {name: "db1"}) CREATE (i)-[:ON_HOST]->(h)'
-error: line 1, column 83: unknown relationship type "ON_HOST" — declare it first with `acetone declare-rel-type "ON_HOST"`
+error: line 1, column 83: unknown relationship type "ON_HOST" — declare it first with `acetone declare-rel-type ON_HOST`
 $ acetone declare-rel-type ON_HOST
 declared relationship type "ON_HOST"
 $ acetone query 'MATCH (i:Interface {host: "db1", name: "eth0"}), (h:Host {name: "db1"}) CREATE (i)-[:ON_HOST]->(h)'
@@ -441,13 +441,13 @@ that holds such a node keeps it, and `fsck` goes on naming that commit.
 ### A relationship type that nothing declares
 
 Up to 0.7.0, `import` and `put-edge` stored a relationship whose type was not
-declared. An untyped match finds it, but no query can name its type. The same is
-left when one branch renames a type and another, merged later, has added a
-relationship of the old one. `fsck` names each such type:
+declared, and so did a merge of a branch that renamed a type with one that had
+added a relationship of the old one. An untyped match finds it, but no query can
+name its type. `fsck` names each such type:
 
 ```console
 $ acetone fsck
-[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: 2 relationship(s) have the type "ON_RACK", which the schema does not declare; declare it with `acetone declare-rel-type "ON_RACK"`
+[advisory] workspace refs/worktree/acetone/workspace / edges_fwd: 2 relationship(s) have the type "ON_RACK", which the schema does not declare; declare it with `acetone declare-rel-type ON_RACK`
 fsck: 0 error(s), 1 advisory(ies)
 ```
 
@@ -455,6 +455,10 @@ Declare the type, or, if the name is an old or a misspelt one, move the
 relationships to the right type: `acetone rename-rel-type ON_RACK IN_RACK
 -m "..."`, with `--merge` if the same nodes are already joined by one of that
 type.
+
+A merge now stops on each such relationship instead, with a `rel-undeclared-type`
+conflict. Declare the old type again, or delete the relationship, then commit the
+merge. If you declared it, run `acetone rename-rel-type` once more afterwards.
 
 ## Changing schema on a populated graph
 
@@ -586,7 +590,7 @@ it is not a label at all:
 
 ```console
 $ acetone query --at refs/tags/inventory-v1 'MATCH (i:Interface) RETURN count(i)'
-error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label "Interface" --key <property>`
+error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label Interface --key <property>`
 ```
 
 (`acetone schema` takes `--at` too, printing the declarations of exactly

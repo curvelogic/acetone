@@ -62,6 +62,8 @@ pub type acetone_model::coerce::CoercionError::Output = T
 pub fn acetone_model::coerce::equal_number(&acetone_model::Value) -> core::option::Option<acetone_model::Value>
 pub fn acetone_model::coerce::parse_integer(&str) -> core::option::Option<core::result::Result<i64, acetone_model::coerce::CoercionError>>
 pub mod acetone_model::display
+pub fn acetone_model::display::format_declare_label(&str) -> alloc::string::String
+pub fn acetone_model::display::format_declare_rel_type(&str) -> alloc::string::String
 pub fn acetone_model::display::format_edge_key(&acetone_model::graph_keys::EdgeKey) -> alloc::string::String
 pub fn acetone_model::display::format_float(f64) -> alloc::string::String
 pub fn acetone_model::display::format_key_tuple(&[acetone_model::Value]) -> alloc::string::String
@@ -69,6 +71,7 @@ pub fn acetone_model::display::format_label(&str) -> alloc::string::String
 pub fn acetone_model::display::format_labels(&[alloc::string::String]) -> alloc::string::String
 pub fn acetone_model::display::format_node_identity(&str, &[acetone_model::Value]) -> alloc::string::String
 pub fn acetone_model::display::format_node_key(&acetone_model::graph_keys::NodeKey) -> alloc::string::String
+pub fn acetone_model::display::format_shell_word(&str) -> core::option::Option<alloc::string::String>
 pub fn acetone_model::display::format_value(&acetone_model::Value) -> alloc::string::String
 pub mod acetone_model::graph_keys
 pub enum acetone_model::graph_keys::GraphKeyError

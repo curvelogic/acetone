@@ -64,6 +64,65 @@ pub fn format_label(s: &str) -> String {
     format!("{s:?}")
 }
 
+/// Render an argument of a suggested command so that a shell reads back exactly
+/// `s`. [`format_label`] is for display only: a shell expands `$` and backticks
+/// inside double quotes.
+///
+/// A plain word is left bare, and anything else goes in single quotes. A string
+/// that holds a character unfit for a terminal uses `$'…'` (POSIX.1-2024; bash,
+/// zsh and ksh have long had it) with those characters as octal bytes. `None`
+/// if `s` holds a NUL, which no argument can.
+pub fn format_shell_word(s: &str) -> Option<String> {
+    if s.contains('\0') {
+        return None;
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+,".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        return Some(s.to_owned());
+    }
+    // What `{:?}` escapes, but for the quotes and the backslash.
+    let unfit = |c: char| !matches!(c, '\'' | '"' | '\\') && c.escape_debug().len() > 1;
+    if !s.chars().any(unfit) {
+        return Some(format!("'{}'", s.replace('\'', r"'\''")));
+    }
+    let mut out = String::from("$'");
+    for c in s.chars() {
+        match c {
+            '\'' | '\\' => out.extend(['\\', c]),
+            c if unfit(c) => {
+                for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                    out.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    Some(out)
+}
+
+/// The command that declares the relationship type `name`, ready to paste.
+pub fn format_declare_rel_type(name: &str) -> String {
+    declare_command("declare-rel-type", name, "", "<type>")
+}
+
+/// The command that declares the label `name`, with its key left to fill in.
+pub fn format_declare_label(name: &str) -> String {
+    declare_command("declare-label", name, " --key <property>", "<label>")
+}
+
+/// `acetone COMMAND NAME OPTIONS`. A name that starts with `-` goes last, after
+/// `--`, or it would be read as an option. One that no argument can hold is
+/// left as `placeholder`.
+fn declare_command(command: &str, name: &str, options: &str, placeholder: &str) -> String {
+    let word = format_shell_word(name).unwrap_or_else(|| placeholder.to_owned());
+    if name.starts_with('-') {
+        format!("acetone {command}{options} -- {word}")
+    } else {
+        format!("acetone {command} {word}{options}")
+    }
+}
+
 /// Render a list of labels as `["A", "B"]`, each escaped like [`format_label`]
 /// so attacker-writable labels cannot inject terminal control sequences.
 pub fn format_labels(labels: &[String]) -> String {
@@ -117,6 +176,43 @@ mod tests {
         assert_eq!(format_value(&Value::Int(42)), "42");
         assert_eq!(format_value(&Value::Bool(true)), "true");
         assert_eq!(format_value(&Value::Null), "null");
+    }
+
+    #[test]
+    fn a_shell_word_is_quoted_only_when_it_must_be() {
+        for (name, word) in [
+            ("OLD", "OLD"),
+            ("", "''"),
+            ("a b", "'a b'"),
+            ("$x`y`\"!", "'$x`y`\"!'"),
+            ("it's", r"'it'\''s'"),
+            ("~", "'~'"),
+            ("a\\b", r"'a\b'"),
+            ("\n1", r"$'\0121'"),
+            ("'\\\u{1b}", r"$'\'\\\033'"),
+            ("\u{202e}", r"$'\342\200\256'"),
+        ] {
+            assert_eq!(format_shell_word(name).as_deref(), Some(word), "{name:?}");
+        }
+        assert_eq!(format_shell_word("a\0b"), None);
+    }
+
+    #[test]
+    fn a_declare_command_names_what_it_can() {
+        assert_eq!(format_declare_rel_type("R"), "acetone declare-rel-type R");
+        assert_eq!(
+            format_declare_label("L"),
+            "acetone declare-label L --key <property>"
+        );
+        assert_eq!(
+            format_declare_label("--x"),
+            "acetone declare-label --key <property> -- --x"
+        );
+        // No argument holds a NUL, so the name is left to the reader.
+        assert_eq!(
+            format_declare_rel_type("a\0"),
+            "acetone declare-rel-type <type>"
+        );
     }
 
     #[test]
