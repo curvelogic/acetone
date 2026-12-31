@@ -831,7 +831,7 @@ fn a_save() -> impl Strategy<Value = Save> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..acetone_testkit::cases(96) })]
 
     /// Each number names one node and one relationship, whichever way each
     /// write gives it. A stored integer stays one until it is deleted, what is

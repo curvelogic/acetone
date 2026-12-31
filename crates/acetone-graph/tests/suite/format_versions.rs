@@ -425,7 +425,7 @@ fn apply(repo: &Repository, message: &str, ops: &[Op]) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
 
     /// Whichever commits are in version 1, a merge has the outcome and the
     /// graph that it has with all of them in version 2, both ways round.

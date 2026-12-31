@@ -16,6 +16,7 @@ acetone-graph.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+acetone-testkit = { path = "../../testkit" }
 # acetone-prolly: to store a record no writer would, and so tell which nodes a
 # query reads.
 acetone-prolly.workspace = true

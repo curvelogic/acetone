@@ -21,20 +21,6 @@ use acetone_prolly::{
 };
 use common::{Map, MemStore, bulk_entries};
 
-fn cases(default: u32) -> ProptestConfig {
-    let cases = std::env::var("PROPTEST_CASES")
-        .ok()
-        .map(|v| {
-            v.parse()
-                .expect("PROPTEST_CASES must be a positive integer")
-        })
-        .unwrap_or(default);
-    ProptestConfig {
-        cases,
-        ..ProptestConfig::default()
-    }
-}
-
 /// A store holding one multi-level tree, plus every chunk address grouped
 /// by whether it decodes as a leaf or an inner node.
 struct Fixture {
@@ -431,7 +417,7 @@ fn diff_and_merge_report_damage() {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     /// Arbitrary bytes served as the root chunk: every operation returns
     /// (any) Result rather than panicking. Structural nonsense errors;

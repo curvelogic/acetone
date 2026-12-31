@@ -683,7 +683,7 @@ fn cells() -> impl Strategy<Value = Cells> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
 
     /// A criss-cross merge conflicts on exactly the values that a merge over
     /// the merged ancestors does, and takes every other one from it. So none

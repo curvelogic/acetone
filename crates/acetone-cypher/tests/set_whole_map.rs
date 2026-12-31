@@ -137,7 +137,7 @@ fn entry() -> impl Strategy<Value = Option<&'static str>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(acetone_testkit::cases(256))]
 
     /// Invariant 3: whatever map is written, onto a stored or a created node,
     /// each part of its key stays as it was or the statement is refused and

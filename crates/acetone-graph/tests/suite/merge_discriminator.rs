@@ -319,7 +319,7 @@ fn edges_of_a_type_the_side_never_declared_are_reported_both_ways() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(12))]
+    #![proptest_config(acetone_testkit::cases(12))]
 
     /// Invariant #4 over the route: for any set of edges the writing side
     /// adds and any set the declaring side adds under the new

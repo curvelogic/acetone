@@ -478,7 +478,7 @@ fn an_unchanged_key_merges_cleanly() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(12))]
+    #![proptest_config(acetone_testkit::cases(12))]
 
     /// Invariant #4: whatever each side adds, the merge reports exactly the
     /// nodes written under the old key, in key order, each once, the same way

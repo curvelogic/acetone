@@ -1,0 +1,147 @@
+name: Weekly tests
+
+# The property tests with thousands of cases each, where a push runs a few
+# dozen, and then the query fuzzer (tck/tests/fuzz.rs) with a million (ADR-0135).
+# A failure opens one issue, or adds to the one that is open.
+#
+# The repository is public, so what a run finds is public too.
+
+on:
+  schedule:
+    - cron: '23 4 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-tests
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  long-run:
+    name: long run
+    runs-on: ubuntu-latest
+    # The two long steps have limits of their own, which leave time to say what
+    # they found.
+    timeout-minutes: 180
+    outputs:
+      found: ${{ steps.found.outputs.found }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - run: mkdir -p found
+
+      - name: Property tests
+        timeout-minutes: 120
+        shell: bash # with pipefail, so that tee does not hide a failure
+        env:
+          PROPTEST_CASES: 2048
+          # By default a property may throw away 1,024 cases however many it runs.
+          PROPTEST_MAX_GLOBAL_REJECTS: 100000
+        run: cargo test --workspace --no-fail-fast 2>&1 | tee found/properties.log
+
+      - name: Fuzz the query path
+        # A failure above does not stop this from looking.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        shell: bash
+        env:
+          PROPTEST_CASES: 1000000
+        run: cargo test -p acetone-tck --test fuzz 2>&1 | tee found/fuzz.log
+
+      - name: Say what failed
+        id: found
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          # A crash or a hang takes the whole test process down, so it leaves no
+          # list of failures: the end of the log says where it was, and this
+          # file has the query.
+          cp target/tmp/fuzz-last-query.txt found/ 2>/dev/null || true
+          git ls-files --modified --others --exclude-standard -- \
+            '*.proptest-regressions' '*proptest-regressions/*' |
+            xargs -r cp --parents -t found
+          {
+            echo 'found<<END-OF-WHAT-FAILED'
+            for log in found/*.log; do
+              echo "== $log"
+              # Of each test that failed, what it said last: making a failure
+              # smaller can print a thousand, and ends with the smallest.
+              failures=$(awk '
+                function show() {
+                  if (test) print test
+                  for (i = 0; i < n && i < 400; i++) print said[i]
+                  if (n > 400) print "(cut short: the rest is in the artifact)"
+                  test = ""; n = 0
+                }
+                /^---- .* stdout ----$/ { show(); test = $0; next }
+                /^failures:$/ { show() }
+                test && / panicked at / { n = 0 }
+                test { said[n++] = substr($0, 1, 2000) }
+              ' "$log")
+              if [ -n "$failures" ]; then
+                head -c 25000 <<< "$failures"
+                if [ "$(wc -c <<< "$failures")" -gt 25000 ]; then
+                  printf '\n(cut short: the rest is in the artifact)\n'
+                fi
+              else
+                tail -n 15 "$log" | head -c 4000
+              fi
+              echo
+            done | iconv -c -f utf-8 -t utf-8 # a cut can fall inside a character
+            echo 'END-OF-WHAT-FAILED'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Keep what failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: what-failed
+          path: found
+          retention-days: 90
+
+  report:
+    name: report a failure
+    needs: long-run
+    # A run on another branch is somebody trying something. One that is cancelled
+    # counts, as that is how a job that runs out of time ends.
+    if: ${{ always() && needs.long-run.result != 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOUND: ${{ needs.long-run.outputs.found }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: The weekly tests failed
+        run: |
+          {
+            echo "[This run]($RUN) of the weekly tests failed, at $GITHUB_SHA."
+            echo "Its artifact \`what-failed\` has the logs, the seeds of the"
+            echo "properties that failed, and the last query the fuzzer ran."
+            echo
+            echo '~~~~~~text'
+            printf '%s\n' "${FOUND:-The run ended before it could say what failed.}"
+            echo '~~~~~~'
+          } > body.md
+          open=$(gh api -X GET "repos/$GITHUB_REPOSITORY/issues" \
+            -f state=open -f creator='github-actions[bot]' -F per_page=100 \
+            --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ -n "$open" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$open/comments" -F body=@body.md --silent
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -F body=@body.md --silent
+          fi

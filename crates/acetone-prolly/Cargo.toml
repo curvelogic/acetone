@@ -13,6 +13,7 @@ acetone-store.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+acetone-testkit = { path = "../../testkit" }
 # proptest: the normative history-independence / merge-determinism suites.
 proptest.workspace = true
 # tempfile: temporary git repositories for GitStore integration tests.

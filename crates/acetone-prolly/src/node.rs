@@ -584,7 +584,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(2048))]
+        #![proptest_config(acetone_testkit::cases(2048))]
 
         /// `find` refuses exactly the chunks `read` refuses, for the same
         /// reason, and otherwise says what the whole node says.

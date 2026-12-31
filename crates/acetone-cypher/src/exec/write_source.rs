@@ -415,7 +415,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(300))]
+        #![proptest_config(acetone_testkit::cases(300))]
 
         /// A statement changes the same things whether its lookups are served
         /// or scanned for, and whenever the graph is loaded.

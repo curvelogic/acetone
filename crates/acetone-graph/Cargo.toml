@@ -16,6 +16,7 @@ nix.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+acetone-testkit = { path = "../../testkit" }
 # proptest: edges_fwd/edges_rev symmetry under arbitrary mutation
 # sequences (spec §3.3 transactionality).
 proptest.workspace = true

@@ -19,7 +19,7 @@
 //! Case counts (64/160/96/32 per property below) are tuned so the whole
 //! suite runs in well under a minute in debug mode. Each `proptest!` block
 //! takes its count from the `PROPTEST_CASES` environment variable when set
-//! (see [`cases`]), so a soak run is e.g.:
+//! (see `acetone_testkit::cases`), so a soak run is e.g.:
 //!
 //! ```text
 //! PROPTEST_CASES=1000 cargo test --test history_independence
@@ -46,29 +46,6 @@ use common::{
     Map, MemStore, Rng, any_params, bulk_entries, fill_bytes, leaf_ends, params_and_size,
     shipped_params,
 };
-
-// ---------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------
-
-/// Per-test case count: `PROPTEST_CASES` env var if set, else `default`.
-/// Defaults are per-property budgets chosen for a fast local run;
-/// `PROPTEST_CASES` cranks every property to the same (higher) count for a
-/// soak run. A malformed value is a harness bug: fail loudly rather than
-/// silently soaking at the default.
-fn cases(default: u32) -> ProptestConfig {
-    let cases = std::env::var("PROPTEST_CASES")
-        .ok()
-        .map(|v| {
-            v.parse()
-                .expect("PROPTEST_CASES must be a positive integer")
-        })
-        .unwrap_or(default);
-    ProptestConfig {
-        cases,
-        ..ProptestConfig::default()
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Strategies: target map contents
@@ -254,7 +231,7 @@ fn scan_all(store: &MemStore, root: &Root) -> Vec<(Vec<u8>, Vec<u8>)> {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     /// Any number of distinct randomly generated histories — different
     /// insertion orders, different batch partitions, wrong-value updates,
@@ -292,7 +269,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(160))]
+    #![proptest_config(acetone_testkit::cases(160))]
 
     /// Applying a random batch and then its exact inverse restores the
     /// original root hash (no residue from the intermediate state).
@@ -346,7 +323,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(96))]
+    #![proptest_config(acetone_testkit::cases(96))]
 
     /// All routes to the empty map agree: a fresh empty bulk load, building
     /// then deleting everything in one batch, and deleting everything in
@@ -457,7 +434,7 @@ fn chunk_params_are_format_defining() {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(32))]
+    #![proptest_config(acetone_testkit::cases(32))]
 
     /// Content-addressing sanity: the same target content, built via a bulk
     /// load in one fresh store and via a randomised history in another,
@@ -490,7 +467,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(24))]
+    #![proptest_config(acetone_testkit::cases(24))]
 
     /// History independence is a property of the algorithm, not of the
     /// default parameters: randomised histories converge on the bulk-load
@@ -687,7 +664,7 @@ fn delete_range(params: ChunkParams, map: &Map, head: &Cut, tail: &Cut) -> (Root
 }
 
 proptest! {
-    #![proptest_config(cases(128))]
+    #![proptest_config(acetone_testkit::cases(128))]
 
     /// One batch that deletes a contiguous run of keys, including a leading
     /// or trailing run, leaves the tree a fresh build of the rest gives.
@@ -726,7 +703,7 @@ fn deleting_all_but_an_only_child_leaf_gives_a_leaf_root() {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(cases(96))]
+    #![proptest_config(acetone_testkit::cases(96))]
 
     /// `build_sorted` gives the root `bulk_load` does, and never reads.
     #[test]

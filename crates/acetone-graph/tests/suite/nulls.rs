@@ -141,7 +141,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(acetone_testkit::cases(24))]
 
     /// A graph written with nulls has the roots of one written without them,
     /// by a transaction and by import. A null in a list is a value of the list.

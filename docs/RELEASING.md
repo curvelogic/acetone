@@ -123,7 +123,7 @@ acetone-store  →  acetone-prolly  →  acetone-model  →  acetone-cypher
               →  acetone-graph   →  acetone-core   (→ acetone-cli last)
 ```
 
-`acetone-bench`, `acetone-tck` and `acetone-lab` are internal and stay
+`acetone-bench`, `acetone-tck`, `acetone-lab` and `acetone-testkit` are internal and stay
 `publish = false`. Each publishable crate already carries complete metadata
 (name, version, `license`, `description`, `repository`) and versioned path
 dependencies, so `cargo publish --dry-run -p acetone-store` verifies the leaf;

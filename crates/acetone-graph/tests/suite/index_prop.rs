@@ -7,7 +7,7 @@ use crate::common::{assert_sound, workspace_manifest};
 use proptest::prelude::*;
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(acetone_testkit::cases(48))]
     #[test]
     fn maps_kept_up_to_date_match_a_rebuild(
         base in graph(),

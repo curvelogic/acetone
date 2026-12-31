@@ -296,7 +296,7 @@ fn step() -> impl Strategy<Value = Step> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(192))]
+    #![proptest_config(acetone_testkit::cases(192))]
 
     /// A save is refused for exactly the breaches it answers for, of every
     /// label, with or without indexes to look values up in.
@@ -416,7 +416,7 @@ fn nodes_to_import() -> impl Strategy<Value = Vec<(NodeKey, NodeRecord)>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(acetone_testkit::cases(96))]
 
     /// An import is refused for what a save of the same nodes is refused for,
     /// however it is cut into batches.

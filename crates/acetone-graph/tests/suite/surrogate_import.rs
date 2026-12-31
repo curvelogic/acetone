@@ -178,7 +178,7 @@ fn one_id_given_on_two_branches_is_one_node() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
+    #![proptest_config(acetone_testkit::cases(32))]
 
     /// Whatever the batch size, a row without an `_id` makes one new node and a
     /// row with one makes that node. And only the minting is random: the nodes

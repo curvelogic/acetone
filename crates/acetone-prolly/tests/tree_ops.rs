@@ -400,22 +400,8 @@ fn resolve_bound(b: &GenBound, map: &Map) -> Bound<Vec<u8>> {
     }
 }
 
-fn scan_cases(default: u32) -> ProptestConfig {
-    let cases = std::env::var("PROPTEST_CASES")
-        .ok()
-        .map(|v| {
-            v.parse()
-                .expect("PROPTEST_CASES must be a positive integer")
-        })
-        .unwrap_or(default);
-    ProptestConfig {
-        cases,
-        ..ProptestConfig::default()
-    }
-}
-
 proptest! {
-    #![proptest_config(scan_cases(64))]
+    #![proptest_config(acetone_testkit::cases(64))]
 
     /// For arbitrary bounds — inside, between and outside the key space,
     /// inclusive/exclusive/unbounded, including inverted ranges — the

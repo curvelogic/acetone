@@ -86,7 +86,7 @@ fn in_a_query(value: &Stored) -> Value {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2000))]
+    #![proptest_config(acetone_testkit::cases(2000))]
     #[test]
     fn encoded_keys_sort_as_a_query_does((a, b) in tuples(values())) {
         let encoded = encode_key(&a).expect("encode").cmp(&encode_key(&b).expect("encode"));
