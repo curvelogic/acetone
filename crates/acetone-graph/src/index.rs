@@ -160,14 +160,35 @@ fn record_at<S: ChunkStore>(
     }
 }
 
+/// Whether the index of this name already has an entry with this key. A new one
+/// over the size limit is refused (ADR-0137).
+pub(crate) type HasEntry<'a> = &'a dyn Fn(&str, &[u8]) -> Result<bool, GraphError>;
+
+/// Refuse an entry over the size limit, unless it is there already.
+fn check_size(
+    name: &str,
+    def: &IndexDef,
+    label_keys: &LabelKeys,
+    node: &NodeKey,
+    entry: &[u8],
+    stored: HasEntry<'_>,
+) -> Result<(), GraphError> {
+    match crate::sizes::large_index_entry(name, def, node, label_keys, entry)? {
+        Some(refusal) if !stored(name, entry)? => Err(refusal.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Build one index map from scratch over every node in `nodes` (used for a
-/// newly-declared index and by `reindex`).
+/// newly-declared index and by `reindex`). With `stored`, an entry over the size
+/// limit is refused.
 pub(crate) fn build_full<S: ChunkStore>(
     store: &S,
     params: ChunkParams,
     nodes: &MapRoot,
-    def: &IndexDef,
+    (name, def): (&str, &IndexDef),
     label_keys: &LabelKeys,
+    stored: Option<HasEntry<'_>>,
 ) -> Result<MapRoot, GraphError> {
     let root = nodes.to_root(params)?;
     let mut ops = Vec::new();
@@ -176,6 +197,9 @@ pub(crate) fn build_full<S: ChunkStore>(
         let node_key = NodeKey::decode(&key)?;
         let record = NodeRecord::decode(&value)?;
         if let Some(entry) = index_entry_key(&node_key, Some(&record), def, label_keys)? {
+            if let Some(stored) = stored {
+                check_size(name, def, label_keys, &node_key, &entry, stored)?;
+            }
             ops.push(BatchOp::Put(entry, Vec::new()));
         }
     }
@@ -197,7 +221,7 @@ pub(crate) fn rebuild_derived<S: ChunkStore>(
     let edges_rev =
         crate::merge::rebuild_reverse(store, &manifest.edges_fwd.to_root(params)?, params)?;
     Ok(Manifest {
-        indexes: rebuild_all(store, &manifest, &entries)?,
+        indexes: rebuild_all(store, &manifest, &entries, None)?,
         edges_rev: MapRoot::from_root(&edges_rev),
         ..manifest
     })
@@ -205,20 +229,21 @@ pub(crate) fn rebuild_derived<S: ChunkStore>(
 
 /// Rebuild every declared index map for `manifest` from its `nodes` map.
 /// Deterministic and history-independent, so it reproduces exactly the roots
-/// incremental maintenance would (Invariant #5).
+/// incremental maintenance would (Invariant #5). `stored` is as in
+/// [`build_full`].
 pub(crate) fn rebuild_all<S: ChunkStore>(
     store: &S,
     manifest: &Manifest,
     entries: &[SchemaEntry],
+    stored: Option<HasEntry<'_>>,
 ) -> Result<BTreeMap<String, MapRoot>, GraphError> {
     let (index_defs, label_keys) = schema_index_info(entries);
     let params = manifest.chunk_params;
     let mut out = BTreeMap::new();
     for (name, def) in index_defs {
-        out.insert(
-            name,
-            build_full(store, params, &manifest.nodes, &def, &label_keys)?,
-        );
+        let nodes = &manifest.nodes;
+        let root = build_full(store, params, nodes, (&name, &def), &label_keys, stored)?;
+        out.insert(name, root);
     }
     Ok(out)
 }
@@ -229,7 +254,8 @@ pub(crate) fn rebuild_all<S: ChunkStore>(
 /// is the pre-transaction `nodes` root and `new_nodes` the post-transaction
 /// one. An index already present in `base_indexes` is updated by delta over the
 /// touched keys; an index newly declared this transaction (no base root) is
-/// built in full from `new_nodes`.
+/// built in full from `new_nodes`. An entry over the size limit is refused
+/// unless it is `stored` already.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn maintain<S: ChunkStore>(
     store: &S,
@@ -240,6 +266,7 @@ pub(crate) fn maintain<S: ChunkStore>(
     base_indexes: &BTreeMap<String, MapRoot>,
     index_defs: &[(String, IndexDef)],
     label_keys: &LabelKeys,
+    stored: HasEntry<'_>,
 ) -> Result<BTreeMap<String, MapRoot>, GraphError> {
     // One pass over the touched nodes, reading each one's records once and
     // keeping only the entries they give: the records together can be far
@@ -260,6 +287,9 @@ pub(crate) fn maintain<S: ChunkStore>(
                 }
                 let change =
                     changed_entries(&node_key, before.as_ref(), after.as_ref(), def, label_keys)?;
+                if let Some(added) = &change.added {
+                    check_size(name, def, label_keys, &node_key, added, stored)?;
+                }
                 ops.extend(change.removed.map(BatchOp::Delete));
                 ops.extend(change.added.map(|key| BatchOp::Put(key, Vec::new())));
             }
@@ -275,7 +305,14 @@ pub(crate) fn maintain<S: ChunkStore>(
                 &base_root.to_root(params)?,
                 ops,
             )?),
-            None => build_full(store, params, new_nodes, def, label_keys)?,
+            None => build_full(
+                store,
+                params,
+                new_nodes,
+                (name, def),
+                label_keys,
+                Some(stored),
+            )?,
         };
         out.insert(name.clone(), root);
     }

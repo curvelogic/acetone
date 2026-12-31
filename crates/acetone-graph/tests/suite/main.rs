@@ -56,6 +56,7 @@ mod rel_type_required;
 mod repository;
 mod rewrite_guards;
 mod shared_branch;
+mod sizes;
 mod surrogate_import;
 mod tags;
 mod undecodable_records;

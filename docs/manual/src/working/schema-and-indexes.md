@@ -517,6 +517,31 @@ that is not declared:
 $ acetone query 'MATCH ()-[r]->() WHERE type(r) = "ON_RACK" DELETE r'
 ```
 
+### How large a node may be
+
+All of a node's properties together, with its secondary labels, may take up to
+8 MiB as stored. So may the properties of a relationship. A key may take up to
+1 MiB: a relationship's holds the keys of both its nodes, and an index entry
+holds the indexed values and the node's key. A write that goes over is refused,
+and the error names the largest property:
+
+```text
+node "Doc" ["guide"] is too large to store: its labels and properties together take 9437197 bytes, and the limit is 8388608 (8 MiB). The largest part is property "body"
+```
+
+Keep a large document outside the graph, and store where it is.
+
+A merge can go over the limit when each branch added a large property to one
+node. It is refused and changes nothing: shorten one of them on either branch,
+commit, and merge again.
+
+Versions up to 0.7.0 had no limit. A larger value that one of them stored can
+still be read, and other writes and merges go on around it. The next change to
+that node must bring it within the limit, and so must a merge in which each
+branch added something to that node. `resolve` may refuse such a node for the same
+reason. Take the other side, or `SET` the conflicted property and a shorter large one in
+one query.
+
 ## Changing schema on a populated graph
 
 Schema declarations are ordinary workspace writes: they take effect
@@ -637,7 +662,9 @@ range queries fall back to scans in this release.
 
 An indexed property cannot hold a list nested about 128 deep, because an index
 entry has no room for it. acetone refuses the write, or the index declaration
-if the value is already stored, and names the node.
+if the value is already stored, and names the node. An indexed value also counts
+towards the 1 MiB that [a key may take](#how-large-a-node-may-be), so do not index
+long text.
 
 ## Schema is versioned too
 

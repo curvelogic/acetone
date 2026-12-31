@@ -1599,5 +1599,7 @@ impl<T> core::convert::From<T> for acetone_model::Time
 pub fn acetone_model::Time::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_model::Time
 pub type acetone_model::Time::Output = T
+pub const acetone_model::MAX_ENTRY_KEY_BYTES: usize
+pub const acetone_model::MAX_ENTRY_VALUE_BYTES: usize
 pub const acetone_model::MAX_OFFSET_MINUTES: i16
 pub const acetone_model::NANOS_PER_DAY: u64

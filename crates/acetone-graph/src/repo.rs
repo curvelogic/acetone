@@ -3902,6 +3902,70 @@ impl<'r> Transaction<'r> {
         Ok(())
     }
 
+    /// The graphs whose entries this transaction may write as they are, whatever
+    /// their size (ADR-0137): the workspace's, and the two sides of a merge in
+    /// progress.
+    fn held_manifests(&self) -> Result<Vec<Manifest>, GraphError> {
+        let mut held = vec![self.manifest.clone()];
+        if let Some(theirs) = self.repo.merge_head()? {
+            for side in [self.repo.merge_ours()?, theirs] {
+                held.push(self.repo.manifest_at_commit(&side)?);
+            }
+        }
+        Ok(held)
+    }
+
+    /// Refuse a write to `map` whose key or value is over the size limit
+    /// (ADR-0137), unless what it writes is stored already. Only the last write
+    /// of each key counts. `schema` gives a key's properties their names.
+    ///
+    /// Taking a side of a conflict puts that side's values beside what the merge
+    /// took from the other, so it has a merge's rule: a value no larger than one
+    /// stored is let through.
+    fn check_sizes(
+        &self,
+        map: ConflictMap,
+        ops: &[BatchOp],
+        schema: &MapRoot,
+    ) -> Result<(), GraphError> {
+        let is_large = |op: &BatchOp| match op {
+            BatchOp::Put(key, value) => crate::sizes::is_large(key, value),
+            BatchOp::Delete(_) => false,
+        };
+        if !ops.iter().any(is_large) {
+            return Ok(());
+        }
+        let last = last_ops(ops);
+        let held = self.held_manifests()?;
+        let schema = schema.to_root(self.manifest.chunk_params)?;
+        let defs = Definitions::of(crate::merge::schema_entries(&self.repo.store, &schema)?);
+        for (at, op) in ops.iter().enumerate() {
+            let BatchOp::Put(key, value) = op else {
+                continue;
+            };
+            if last[key.as_slice()] != at || !is_large(op) {
+                continue;
+            }
+            let mut has_key = false;
+            let mut has_value = false;
+            for manifest in &held {
+                let root = map.of(manifest).to_root(manifest.chunk_params)?;
+                if let Some(stored) = acetone_prolly::get(&self.repo.store, &root, key)? {
+                    has_key = true;
+                    has_value |= stored[..] == value[..]
+                        || (self.takes_a_side && value.len() <= stored.len());
+                }
+            }
+            if !has_key && let Some(refusal) = crate::sizes::large_key(map, key, value, &defs)? {
+                return Err(refusal.into());
+            }
+            if !has_value && let Some(refusal) = crate::sizes::large_value(map, key, value)? {
+                return Err(refusal.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Store floats where `schema` declares them: put every staged integer in a
     /// float property or key column in its stored form (ADR-0116).
     ///
@@ -4064,9 +4128,13 @@ impl<'r> Transaction<'r> {
         // conforming values in one save must succeed).
         let schema_changed = !self.schema.is_empty();
         let schema_ops = std::mem::take(&mut self.schema);
+        self.check_sizes(ConflictMap::Schema, &schema_ops, &self.manifest.schema)?;
         let new_schema = Self::apply_map(store, params, &self.manifest.schema, schema_ops.clone())?;
         // Before anything reads the staged keys: this may change them.
         self.settle_floats(&new_schema)?;
+        // `edges_rev` has the keys of `edges_fwd`, in another order.
+        self.check_sizes(ConflictMap::Nodes, &self.nodes, &new_schema)?;
+        self.check_sizes(ConflictMap::Edges, &self.edges_fwd, &new_schema)?;
         // Captured before the staged node ops are consumed below, for derived
         // index maintenance (spec §3.3): the pre-transaction `nodes` root, the
         // node keys written this save, the pre-transaction index roots, and
@@ -4267,6 +4335,18 @@ impl<'r> Transaction<'r> {
             } else {
                 base_indexes.clone()
             };
+            let held = std::cell::OnceCell::new();
+            let stored = |name: &str, key: &[u8]| {
+                let held = match held.get() {
+                    Some(held) => held,
+                    None => {
+                        let read = self.held_manifests()?;
+                        held.get_or_init(|| read)
+                    }
+                };
+                let held: Vec<&Manifest> = held.iter().collect();
+                crate::sizes::has_index_entry(store, &held, name, key)
+            };
             manifest.indexes = crate::index::maintain(
                 store,
                 params,
@@ -4276,6 +4356,7 @@ impl<'r> Transaction<'r> {
                 &base_for_maintain,
                 &index_defs,
                 &label_keys,
+                &stored,
             )?;
         }
         // The constraints again, for what the writes and the new declarations
