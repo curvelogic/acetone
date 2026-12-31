@@ -579,6 +579,7 @@ pub fn acetone_store::GitStore::open(&std::path::Path) -> core::result::Result<S
 pub fn acetone_store::GitStore::open_discovering(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_discovering_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_with(&std::path::Path, acetone_store::GitStoreOptions) -> core::result::Result<Self, acetone_store::StoreError>
+pub fn acetone_store::GitStore::other_worktrees(&self) -> core::result::Result<alloc::vec::Vec<acetone_store::OtherWorktree>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::other_worktrees_on(&self, &str, &str) -> core::result::Result<alloc::vec::Vec<std::path::PathBuf>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::other_worktrees_with_ref(&self, &[&str]) -> core::result::Result<alloc::vec::Vec<(std::path::PathBuf, alloc::vec::Vec<alloc::string::String>)>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::overwrite_ref(&self, &str, &acetone_store::Hash) -> core::result::Result<(), acetone_store::StoreError>
@@ -847,6 +848,34 @@ impl<T> core::convert::From<T> for acetone_store::NewCommit<'a>
 pub fn acetone_store::NewCommit<'a>::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_store::NewCommit<'a>
 pub type acetone_store::NewCommit<'a>::Output = T
+pub struct acetone_store::OtherWorktree
+pub acetone_store::OtherWorktree::name: alloc::string::String
+pub acetone_store::OtherWorktree::store: core::result::Result<acetone_store::GitStore, acetone_store::StoreError>
+impl !core::marker::Freeze for acetone_store::OtherWorktree
+impl !core::marker::Send for acetone_store::OtherWorktree
+impl !core::marker::Sync for acetone_store::OtherWorktree
+impl core::marker::Unpin for acetone_store::OtherWorktree
+impl core::marker::UnsafeUnpin for acetone_store::OtherWorktree
+impl !core::panic::unwind_safe::RefUnwindSafe for acetone_store::OtherWorktree
+impl !core::panic::unwind_safe::UnwindSafe for acetone_store::OtherWorktree
+impl<T, U> core::convert::Into<U> for acetone_store::OtherWorktree where U: core::convert::From<T>
+pub fn acetone_store::OtherWorktree::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_store::OtherWorktree where U: core::convert::Into<T>
+pub type acetone_store::OtherWorktree::Error = core::convert::Infallible
+pub fn acetone_store::OtherWorktree::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_store::OtherWorktree where U: core::convert::TryFrom<T>
+pub type acetone_store::OtherWorktree::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_store::OtherWorktree::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for acetone_store::OtherWorktree where T: 'static + ?core::marker::Sized
+pub fn acetone_store::OtherWorktree::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_store::OtherWorktree where T: ?core::marker::Sized
+pub fn acetone_store::OtherWorktree::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_store::OtherWorktree where T: ?core::marker::Sized
+pub fn acetone_store::OtherWorktree::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for acetone_store::OtherWorktree
+pub fn acetone_store::OtherWorktree::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_store::OtherWorktree
+pub type acetone_store::OtherWorktree::Output = T
 pub struct acetone_store::PackFault
 pub acetone_store::PackFault::kind: acetone_store::PackFaultKind
 pub acetone_store::PackFault::path: std::path::PathBuf

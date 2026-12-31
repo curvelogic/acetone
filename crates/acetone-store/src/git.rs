@@ -214,6 +214,15 @@ pub struct AnchorCache {
     shards: HashMap<Hash, Arc<BTreeSet<Hash>>>,
 }
 
+/// Another worktree of a repository ([`GitStore::other_worktrees`]).
+pub struct OtherWorktree {
+    /// What git puts before the name of a private ref to mean the one in this
+    /// worktree: `main-worktree` or `worktrees/<id>`.
+    pub name: String,
+    /// A handle on the worktree, or why it could not be opened.
+    pub store: Result<GitStore, StoreError>,
+}
+
 /// What a workspace ref's object offers as gc anchors (acetone-2ck.11).
 #[derive(Debug)]
 pub enum WorkspaceAnchors {
@@ -311,9 +320,17 @@ impl GitStore {
     /// every read.
     pub fn verifying_reads(&self) -> Self {
         GitStore {
-            repo: self.repo.clone(),
-            max_chunk_size: self.max_chunk_size,
             verify_reads: true,
+            ..self.handle_on(self.repo.clone())
+        }
+    }
+
+    /// A handle on `repo` with this one's size cap, which remembers nothing.
+    fn handle_on(&self, repo: gix::Repository) -> Self {
+        GitStore {
+            repo,
+            max_chunk_size: self.max_chunk_size,
+            verify_reads: false,
             read_cache: None,
             packs: Default::default(),
             settled: Default::default(),
@@ -817,12 +834,15 @@ impl GitStore {
             return Ok(None);
         };
         let hash = Hash::from_oid(entry.oid);
-        let bytes = self
-            .get(&hash)?
-            .ok_or_else(|| StoreError::corrupt("workspace base", "the blob is missing"))?;
-        WorkspaceStart::parse(&bytes)
-            .map(Some)
-            .ok_or_else(|| StoreError::corrupt("workspace base", "not a commit hash"))
+        let bytes = self.get(&hash)?.ok_or_else(|| {
+            StoreError::corrupt("workspace base", format!("the blob {hash} is missing"))
+        })?;
+        WorkspaceStart::parse(&bytes).map(Some).ok_or_else(|| {
+            StoreError::corrupt(
+                "workspace base",
+                format!("the blob {hash} does not hold a commit hash"),
+            )
+        })
     }
 
     /// The workspace tree at `ref_value` with its recorded start replaced and
@@ -1501,6 +1521,43 @@ impl GitStore {
             if on_branch(&worktree, &shown, true)? {
                 found.push(shown);
             }
+        }
+        Ok(found)
+    }
+
+    /// The other worktrees of this repository, the main one first, each with a
+    /// handle that reads its private refs and `HEAD`. A linked worktree counts
+    /// whether or not its directory still exists, until `git worktree prune`
+    /// forgets it.
+    pub fn other_worktrees(&self) -> Result<Vec<OtherWorktree>, StoreError> {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let same = |a: &Path, b: &Path| real(a) == real(b);
+        let mut found = Vec::new();
+        if !same(self.repo.common_dir(), self.repo.git_dir()) {
+            let main = gix::open_opts(self.repo.common_dir(), Self::isolated_open_options())
+                .map_err(|e| StoreError::backend("opening main worktree", e));
+            found.push(OtherWorktree {
+                name: "main-worktree".to_owned(),
+                store: main.map(|repo| self.handle_on(repo)),
+            });
+        }
+        for proxy in self
+            .repo
+            .worktrees()
+            .map_err(|e| StoreError::backend("listing worktrees", e))?
+        {
+            if same(proxy.git_dir(), self.repo.git_dir()) {
+                continue;
+            }
+            let id = proxy.git_dir().file_name().unwrap_or_default();
+            let name = format!("worktrees/{}", id.to_string_lossy());
+            let linked = proxy
+                .into_repo_with_possibly_inaccessible_worktree()
+                .map_err(|e| StoreError::backend("opening worktree", e));
+            found.push(OtherWorktree {
+                name,
+                store: linked.map(|repo| self.handle_on(repo)),
+            });
         }
         Ok(found)
     }

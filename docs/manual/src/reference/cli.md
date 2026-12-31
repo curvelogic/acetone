@@ -960,7 +960,10 @@ acetone fsck [OPTIONS]
 Verify repository integrity: that every pack file and its index match their
 checksums; that every object read hashes to its name, manifest decode, chunk
 reachability and prolly-tree structure for every version reachable from
-workspaces, branches, tags and a detached `HEAD`; that every record decodes;
+branches, tags and the workspace and detached `HEAD` of every
+[worktree](../working/history-branch-merge.md#several-worktrees), whichever one it
+runs in; that every record decodes; that each workspace's [record of the commit it
+started from](../recovery/runbook.md#a-lost-workspace-base) can be read;
 that the reverse edge map, every index and the map of secondary labels are
 exactly what the edges and nodes imply; that the list of labels with a node that
 contradicts a declared type is right; and that the node, edge, reverse edge

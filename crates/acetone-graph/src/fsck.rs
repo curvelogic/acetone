@@ -3,9 +3,10 @@
 //!
 //! [`check`] first compares every pack and pack index with its checksum
 //! ([`GitStore::check_packs`]), because one damaged file makes each object in
-//! it look missing. Then it walks every version a repository can reach — each
-//! workspace manifest under `refs/acetone/workspaces/*`, and every commit
-//! reachable from `refs/heads/*` and `refs/tags/*` (a lightweight tag is walked
+//! it look missing. Then it walks every version a repository can reach — the
+//! workspace of each worktree, whichever one it runs in (ADR-0143), and every
+//! commit reachable from `refs/heads/*`, `refs/tags/*` and each worktree's
+//! detached `HEAD` (a lightweight tag is walked
 //! like a branch; an annotated tag is peeled to its target commit, which is
 //! then verified like any other — acetone-8t3). Symbolic refs under every walked
 //! namespace are resolved and verified the same way; one that resolves to
@@ -40,7 +41,9 @@
 //!    canonical are all caught. A query reads these maps, so a wrong one
 //!    gives wrong answers, as does a wrong list of mistyped labels. `acetone
 //!    reindex` rebuilds them all.
-//! 8. **History-independence spot-check** (error): the primary content maps
+//! 8. **Workspace base** (error): what a workspace records of the commit it
+//!    started from can be read (ADR-0089). The commit itself may be gone.
+//! 9. **History-independence spot-check** (error): the primary content maps
 //!    are the canonical prolly tree for their contents — rebuilding a map from
 //!    what it holds reproduces its root (Invariant #1). A mismatch is damage
 //!    or a foreign, non-canonical writer.
@@ -92,9 +95,9 @@ use crate::merge::ConflictMap;
 use crate::refns::GraphRefNamespace;
 use crate::repo::{
     Repository, Snapshot, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX,
-    WORKTREE_GRAPH_ANCHOR_PREFIX,
+    WORKTREE_GRAPH_ANCHOR_PREFIX, WORKTREE_WORKSPACE_REF,
 };
-use acetone_store::{AnchorCache, PackFaultKind, WorkspaceAnchors};
+use acetone_store::{AnchorCache, OtherWorktree, PackFaultKind, WorkspaceAnchors};
 
 /// How serious a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +115,9 @@ pub enum FindingKind {
     /// A manifest blob is missing, the wrong object kind, or does not
     /// decode under the strict decoder.
     Manifest,
+    /// The record of the commit that a workspace started from (ADR-0089) is
+    /// missing or cannot be read, so its changes cannot be committed.
+    WorkspaceBase,
     /// A ref target or ancestor reachable from `refs/heads/*` is not a
     /// readable acetone commit.
     Commit,
@@ -195,6 +201,7 @@ impl FindingKind {
     fn describe(&self) -> &'static str {
         match self {
             FindingKind::Manifest => "manifest",
+            FindingKind::WorkspaceBase => "workspace base",
             FindingKind::Commit => "commit",
             FindingKind::MissingChunk => "missing chunk",
             FindingKind::CorruptChunk => "corrupt chunk",
@@ -220,12 +227,13 @@ impl FindingKind {
 pub enum Origin {
     /// A workspace manifest, named by its full ref.
     Workspace {
-        /// The `refs/acetone/workspaces/*` ref.
+        /// The ref. One that is private to another worktree starts, as git has
+        /// it, with `main-worktree/` or `worktrees/<id>/`.
         reference: String,
     },
-    /// A commit reachable from a branch.
+    /// A commit reachable from a branch, a tag or a detached `HEAD`.
     Commit {
-        /// The branch ref the commit was reached from.
+        /// The ref the commit was reached from.
         reference: String,
         /// The commit's address.
         commit: Hash,
@@ -849,8 +857,8 @@ fn decode_conflict(key: &[u8], _: &[u8]) -> Result<(), String> {
 
 /// Verify a repository's chunk reachability and manifest integrity.
 ///
-/// Checks every workspace manifest (`refs/acetone/workspaces/*`) and every
-/// commit reachable from `refs/heads/*` and `refs/tags/*`. See the module
+/// Checks the workspace of every worktree, and every commit reachable from a
+/// branch, a tag or a worktree's detached `HEAD`. See the module
 /// docs for the finding taxonomy and totality guarantees. A clean
 /// repository returns an [`FsckReport`] with no findings.
 pub fn check(repo: &Repository) -> Result<FsckReport, GraphError> {
@@ -991,6 +999,9 @@ fn holds_graph_named(
     {
         return Ok(true);
     }
+    if matches!(store.any_worktree_has_ref(&[ns.workspace_ref()]), Ok(true)) {
+        return Ok(true);
+    }
     for prefix in [ns.branch_prefix(), ns.tag_prefix()] {
         if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
             return Ok(true);
@@ -1008,6 +1019,14 @@ pub(crate) fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
         if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
             return Ok(false);
         }
+    }
+    // Another worktree's workspace may be the only one. One that cannot be
+    // read is for the check to report.
+    if !matches!(
+        store.any_worktree_has_ref(&[WORKTREE_WORKSPACE_REF]),
+        Ok(false)
+    ) {
+        return Ok(false);
     }
     // A clone may have a detached HEAD and no branch or tag at all.
     let mut tips = match store.head_commit_id("HEAD") {
@@ -1052,8 +1071,10 @@ fn check_store(
     // Every object body read below is compared with its address.
     let store = &store.verifying_reads().remembering_reads(READ_CACHE_BYTES);
     let mut verified = Verified::default();
+    let others = store.other_worktrees()?;
     check_workspaces(
         store,
+        &others,
         ns.workspace_ref(),
         ns.legacy_workspace_ref(),
         &mut verified,
@@ -1061,29 +1082,39 @@ fn check_store(
     )?;
     // A detached HEAD may be all that leads to its commit. One at a commit
     // that holds no graph is somebody's code, beside a graph on a branch.
+    // Git keeps one for each worktree, a co-tenant graph one for them all.
     let head = ns.head_ref();
-    let checked_out = store
-        .read_head(head)
-        .and_then(|branch| Ok((branch, store.head_commit_id(head)?)));
-    let detached = match checked_out {
-        Ok((None, Some(at))) if !store.is_commit_without_graph(&at) => Some((head.to_owned(), at)),
-        Ok(_) => None,
-        // The branches and tags are checked all the same.
-        Err(err) => {
-            report.not_checked(
+    let mut heads = vec![(head.to_owned(), store)];
+    if head == "HEAD" {
+        // One that could not be opened is reported with its workspace.
+        let opened = others.iter().filter_map(|other| {
+            let theirs = other.store.as_ref().ok()?;
+            Some((format!("{}/{head}", other.name), theirs))
+        });
+        heads.extend(opened);
+    }
+    let mut detached = Vec::new();
+    for (reference, worktree) in heads {
+        let checked_out = worktree
+            .read_head(head)
+            .and_then(|branch| Ok((branch, worktree.head_commit_id(head)?)));
+        match checked_out {
+            Ok((None, Some(at))) if !store.is_commit_without_graph(&at) => {
+                detached.push((reference, at));
+            }
+            Ok(_) => {}
+            // The branches and tags are checked all the same.
+            Err(err) => report.not_checked(
                 Severity::Error,
-                &Origin::Ref {
-                    reference: head.to_owned(),
-                },
+                &Origin::Ref { reference },
                 None,
                 format!("what is checked out cannot be read: {err}"),
-            );
-            None
+            ),
         }
-    };
+    }
     let (branches, tags) = (ns.branch_prefix(), ns.tag_prefix());
     check_commit_tips(store, branches, detached, false, &mut verified, report)?;
-    check_commit_tips(store, tags, None, true, &mut verified, report)?;
+    check_commit_tips(store, tags, Vec::new(), true, &mut verified, report)?;
     Ok(())
 }
 
@@ -1146,8 +1177,12 @@ fn check_packs(store: &GitStore) -> FsckReport {
 /// checked too, so a not-yet-migrated co-tenant workspace is verified.
 /// Any legacy shared `refs/acetone/workspaces/*` refs (a pre-ADR-0014
 /// repository) are still enumerated and checked.
+///
+/// The same two refs are checked in each of the `others`, the repository's
+/// other worktrees, and one that cannot be read is reported (ADR-0143).
 fn check_workspaces(
     store: &GitStore,
+    others: &[OtherWorktree],
     workspace_ref: &str,
     legacy_workspace_ref: Option<&str>,
     verified: &mut Verified,
@@ -1189,9 +1224,8 @@ fn check_workspaces(
         }
     }
     // ADR-0044 durability anchors are workspace trees too, and they are
-    // the only common-dir-visible record of OTHER worktrees' workspaces —
-    // enumerating them closes fsck's cross-worktree blind spot (PR #217
-    // review finding 4). Symbolic ones are resolved like workspace refs:
+    // checked for themselves, since gc keeps a workspace's chunks by them.
+    // Symbolic ones are resolved like workspace refs:
     // silence is the sin fsck must avoid.
     // Both anchor namespaces (acetone-j6ui.4): legacy/standalone flat
     // anchors and co-tenant per-graph ones.
@@ -1237,22 +1271,75 @@ fn check_workspaces(
             .iter()
             .filter(|(reference, _)| reference == workspace_ref)
             .chain(anchor_refs.iter().filter(|(reference, _)| {
-                // First path component = the worktree id — per-graph
-                // anchors (`<worktree>/<graph>` on their own prefix,
-                // acetone-j6ui.4) and legacy flat anchors parse
-                // identically, in lock-step with gc's sweep.
-                let suffix = reference
-                    .strip_prefix(WORKTREE_ANCHOR_PREFIX)
-                    .or_else(|| reference.strip_prefix(WORKTREE_GRAPH_ANCHOR_PREFIX))
-                    .unwrap_or(reference);
-                let id = suffix.split('/').next().unwrap_or(suffix);
                 // A removed worktree's anchor: gc will sweep it, so it
                 // guarantees nothing.
-                worktrees_dir.join(id).exists()
+                worktrees_dir.join(anchored_worktree(reference)).exists()
             }));
         for (_, ref_hash) in live_sources {
             if let Ok(WorkspaceAnchors::Anchored(set)) = store.workspace_anchors(ref_hash) {
                 coverage.extend(set);
+            }
+        }
+    }
+    // This worktree's own anchor says nothing more than its workspace does.
+    if store.git_dir() != store.common_dir() {
+        let own = store.git_dir().file_name().and_then(|id| id.to_str());
+        anchor_refs.retain(|(anchor, anchored)| {
+            own != Some(anchored_worktree(anchor))
+                || !refs.iter().any(|(reference, hash)| {
+                    hash == anchored
+                        && (reference == workspace_ref
+                            || Some(reference.as_str()) == legacy_workspace_ref)
+                })
+        });
+    }
+    for other in others {
+        let theirs = match &other.store {
+            Ok(theirs) => theirs,
+            Err(err) => {
+                let origin = Origin::Workspace {
+                    reference: format!("{}/{workspace_ref}", other.name),
+                };
+                let detail = format!("the worktree cannot be opened, so it was not checked: {err}");
+                report.not_checked(Severity::Error, &origin, None, detail);
+                continue;
+            }
+        };
+        for name in std::iter::once(workspace_ref).chain(legacy_workspace_ref) {
+            let reference = format!("{}/{name}", other.name);
+            let target = match theirs.read_ref(name) {
+                Err(StoreError::SymbolicRef { .. }) => match theirs.resolve_symref(name) {
+                    Ok(None) => {
+                        report.not_checked(
+                            Severity::Advisory,
+                            &Origin::Ref { reference },
+                            None,
+                            "symbolic ref resolves to no object, so there is nothing to verify"
+                                .to_owned(),
+                        );
+                        continue;
+                    }
+                    resolved => resolved,
+                },
+                direct => direct,
+            };
+            match target {
+                // An anchor holds what the workspace did when it was last
+                // saved, so the two are nearly always one check.
+                Ok(Some(hash))
+                    if anchor_refs.iter().any(|(anchor, anchored)| {
+                        *anchored == hash
+                            && other.name.strip_prefix("worktrees/")
+                                == Some(anchored_worktree(anchor))
+                    }) => {}
+                Ok(Some(hash)) => refs.push((reference, hash)),
+                Ok(None) => {}
+                Err(err) => report.not_checked(
+                    Severity::Error,
+                    &Origin::Workspace { reference },
+                    None,
+                    format!("the workspace ref cannot be read, so it was not checked: {err}"),
+                ),
             }
         }
     }
@@ -1277,6 +1364,15 @@ fn check_workspaces(
                 continue;
             }
         };
+        // Queries work without it, but `status` and every write need it.
+        if let Err(err) = store.workspace_start(&ref_hash) {
+            report.push(
+                FindingKind::WorkspaceBase,
+                &origin,
+                None,
+                format!("the record of the commit it started from cannot be read: {err}"),
+            );
+        }
         match store.get(&manifest_hash) {
             Ok(Some(bytes)) => {
                 check_manifest(store, &origin, manifest_hash, &bytes, verified, report);
@@ -1312,6 +1408,17 @@ fn check_workspaces(
         }
     }
     Ok(())
+}
+
+/// The id of the worktree that a durability anchor belongs to: the first part
+/// of what follows the prefix, in a per-graph anchor (`<worktree>/<graph>`,
+/// acetone-j6ui.4) and a flat one alike. `gc` reads them the same way.
+fn anchored_worktree(reference: &str) -> &str {
+    let suffix = reference
+        .strip_prefix(WORKTREE_ANCHOR_PREFIX)
+        .or_else(|| reference.strip_prefix(WORKTREE_GRAPH_ANCHOR_PREFIX))
+        .unwrap_or(reference);
+    suffix.split('/').next().unwrap_or(suffix)
 }
 
 /// Resolve one symbolic ref and either queue it for verification alongside
@@ -1366,7 +1473,7 @@ fn push_resolved_symref(
 fn check_commit_tips(
     store: &GitStore,
     prefix: &str,
-    also: Option<(String, Hash)>,
+    also: Vec<(String, Hash)>,
     is_tag: bool,
     verified: &mut Verified,
     report: &mut Findings,

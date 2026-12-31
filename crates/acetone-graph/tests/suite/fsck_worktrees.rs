@@ -1,0 +1,399 @@
+//! `fsck` checks the workspace of every worktree, whichever one it runs in, and
+//! that each knows the commit it started from (ADR-0143).
+
+use crate::common::git;
+use acetone_graph::GraphError;
+use acetone_graph::fsck::{self, FindingKind, FsckReport, Origin, Severity};
+use acetone_graph::repo::{InitOptions, Repository};
+use acetone_model::Value;
+use acetone_model::graph_keys::NodeKey;
+use acetone_model::records::NodeRecord;
+use acetone_store::{ChunkStore, Hash, RefStore, WorkspaceAnchors, WorkspaceStart};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const WORKSPACE: &str = "refs/worktree/acetone/workspace";
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    /// The repository's git directory.
+    git_dir: PathBuf,
+    main: PathBuf,
+    linked: PathBuf,
+    workspace: String,
+}
+
+/// A graph with one commit, checked out in the main worktree and detached at
+/// its tip in a linked one, `wt`. With `graph`, beside code.
+fn fixture(graph: Option<&str>) -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main = dir.path().join("main");
+    let (repo, workspace) = match graph {
+        None => (
+            Repository::init(&main, InitOptions::default()).expect("init"),
+            WORKSPACE.to_owned(),
+        ),
+        Some(name) => {
+            git(dir.path(), &["init", "-q", "main"]);
+            git(&main, &["commit", "-q", "--allow-empty", "-m", "code"]);
+            let repo = Repository::init_co_tenant(&main, name, InitOptions::default());
+            let workspace = format!("refs/worktree/acetone/{name}/workspace");
+            (repo.expect("init"), workspace)
+        }
+    };
+    put(&repo, 1);
+    commit(&repo, "one");
+    let linked = dir.path().join("wt");
+    git(&main, &["worktree", "add", "-q", "--detach", "../wt"]);
+    Fixture {
+        git_dir: repo.store().common_dir().to_owned(),
+        dir,
+        main,
+        linked,
+        workspace,
+    }
+}
+
+fn put(repo: &Repository, id: i64) {
+    let mut tx = repo.begin_write().expect("begin");
+    let key = NodeKey::new("N", vec![Value::Int(id)]).expect("key");
+    tx.put_node(&key, &NodeRecord::new([], BTreeMap::new()))
+        .expect("put");
+    tx.save().expect("save");
+}
+
+fn commit(repo: &Repository, message: &str) -> Hash {
+    let tx = repo.begin_write().expect("begin");
+    tx.commit(message, &[], None).expect("commit")
+}
+
+fn open(path: &Path) -> Repository {
+    Repository::open(path).expect("open")
+}
+
+/// Change the workspace of the worktree at `path`, and give the root of its
+/// nodes, which nothing else holds.
+fn change(path: &Path, id: i64) -> Hash {
+    let repo = open(path);
+    put(&repo, id);
+    repo.workspace_manifest().expect("manifest").nodes.hash
+}
+
+/// The blob that records what the workspace of the worktree at `path` started
+/// from.
+fn base_blob(path: &Path, workspace: &str) -> Hash {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", &format!("{workspace}:.acetone/base")])
+        .current_dir(path)
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "{out:?}");
+    Hash::from_hex(String::from_utf8(out.stdout).expect("text").trim()).expect("hash")
+}
+
+fn check(path: &Path) -> FsckReport {
+    fsck::check_path(path).expect("fsck")
+}
+
+/// The severity, kind and place of each finding.
+fn found(report: &FsckReport) -> Vec<(Severity, FindingKind, String)> {
+    let place = |origin: &Origin| match origin {
+        Origin::Workspace { reference } | Origin::Ref { reference } => reference.clone(),
+        Origin::Commit { reference, .. } => reference.clone(),
+        Origin::File { path } => path.display().to_string(),
+    };
+    let row = |f: &fsck::Finding| (f.severity, f.kind.clone(), place(&f.origin));
+    report.findings.iter().map(row).collect()
+}
+
+/// The places where an error of `kind` was found, which must be all the errors.
+fn errors(report: &FsckReport, kind: FindingKind) -> Vec<String> {
+    let mut places = Vec::new();
+    for (severity, k, place) in found(report) {
+        if severity == Severity::Error {
+            assert_eq!(k, kind, "{report:?}");
+            places.push(place);
+        }
+    }
+    places
+}
+
+impl Fixture {
+    fn loose(&self, hash: &Hash) -> PathBuf {
+        let hex = hash.to_hex();
+        self.git_dir.join("objects").join(&hex[..2]).join(&hex[2..])
+    }
+
+    fn lose(&self, hash: &Hash) {
+        std::fs::remove_file(self.loose(hash)).expect("a loose object");
+    }
+
+    fn anchor(&self) -> String {
+        match self.workspace.split('/').nth(4) {
+            Some(_) => {
+                let graph = self.workspace.split('/').nth(3).expect("graph");
+                format!("refs/acetone/worktree-graph-anchors/wt/{graph}")
+            }
+            None => "refs/acetone/worktree-anchors/wt".to_owned(),
+        }
+    }
+}
+
+#[test]
+fn every_worktrees_changes_are_checked_from_any_other() {
+    for graph in [None, Some("kg")] {
+        let f = fixture(graph);
+        git(&f.main, &["worktree", "add", "-q", "--detach", "../third"]);
+        let third = f.dir.path().join("third");
+        let everywhere = [&f.main, &f.linked, &third];
+        let lost = change(&f.main, 2);
+        for path in everywhere {
+            assert!(check(path).is_clean(), "{path:?}: {:?}", check(path));
+        }
+        f.lose(&lost);
+        let main_ref = format!("main-worktree/{}", f.workspace);
+        let missing = |path: &Path| errors(&check(path), FindingKind::MissingChunk);
+        assert_eq!(missing(&f.main), [f.workspace.as_str()]);
+        assert_eq!(missing(&f.linked), [main_ref.as_str()]);
+        assert_eq!(missing(&third), [main_ref.as_str()]);
+
+        // The same of a linked one, once each, by the anchor that keeps it.
+        let f = fixture(graph);
+        git(&f.main, &["worktree", "add", "-q", "--detach", "../third"]);
+        let third = f.dir.path().join("third");
+        f.lose(&change(&f.linked, 3));
+        assert_eq!(missing(&f.main), [f.anchor()]);
+        assert_eq!(missing(&third), [f.anchor()]);
+        // And without the anchor, or with one left behind by a later save.
+        git(&f.main, &["update-ref", "-d", &f.anchor()]);
+        let linked_ref = format!("worktrees/wt/{}", f.workspace);
+        assert_eq!(missing(&f.main), [linked_ref.as_str()]);
+        let sound = open(&f.main).store().read_ref(&f.workspace);
+        let sound = sound.expect("read").expect("workspace").to_hex();
+        git(&f.main, &["update-ref", &f.anchor(), &sound]);
+        assert_eq!(missing(&third), [linked_ref.as_str()]);
+        // Its own anchor is checked where it differs from its workspace.
+        let lost = open(&f.linked).store().read_ref(&f.workspace);
+        let lost = lost.expect("read").expect("workspace").to_hex();
+        git(&f.main, &["update-ref", &f.anchor(), &lost]);
+        git(&f.linked, &["update-ref", &f.workspace, &sound]);
+        assert_eq!(missing(&f.linked), [f.anchor()]);
+        // Another worktree's anchor does not stand for it.
+        change(&third, 5);
+        change(&f.main, 4);
+        commit(&open(&f.main), "two");
+        let kept = open(&third).store().read_ref(&f.workspace);
+        let kept = kept.expect("read").expect("workspace").to_hex();
+        let third_anchor = f.anchor().replace("/wt", "/third");
+        git(&f.main, &["update-ref", "-d", &f.anchor()]);
+        git(&f.linked, &["update-ref", &f.workspace, &kept]);
+        f.lose(&base_blob(&third, &f.workspace));
+        let bases = errors(&check(&f.main), FindingKind::WorkspaceBase);
+        assert_eq!(bases, [linked_ref, third_anchor]);
+    }
+}
+
+#[test]
+fn a_co_tenant_workspace_under_the_old_shared_name_is_checked_too() {
+    let f = fixture(Some("kg"));
+    let lost = change(&f.main, 2);
+    let target = open(&f.main).store().read_ref(&f.workspace);
+    let target = target.expect("read").expect("workspace").to_hex();
+    git(&f.main, &["update-ref", WORKSPACE, &target]);
+    git(&f.main, &["update-ref", "-d", &f.workspace]);
+    f.lose(&lost);
+    let places = errors(&check(&f.linked), FindingKind::MissingChunk);
+    assert_eq!(places, [format!("main-worktree/{WORKSPACE}")]);
+}
+
+#[test]
+fn the_only_workspace_may_be_another_worktrees() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main = dir.path().join("main");
+    let repo = Repository::init(&main, InitOptions::default()).expect("init");
+    git(
+        &main,
+        &["worktree", "add", "-q", "--orphan", "-b", "side", "../wt"],
+    );
+    let wt = dir.path().join("wt");
+    assert!(check(&wt).is_clean(), "{:?}", check(&wt));
+    // With no workspace anywhere there is no graph to check.
+    git(&main, &["update-ref", "-d", WORKSPACE]);
+    drop(repo);
+    assert!(matches!(
+        fsck::check_path(&wt),
+        Err(GraphError::NoWorkspace { .. })
+    ));
+
+    // Nothing but the workspace may be left of a named graph.
+    let f = fixture(Some("kg"));
+    for name in ["refs/acetone/graphs/kg", "refs/heads/acetone/kg/main"] {
+        git(&f.main, &["update-ref", "-d", name]);
+    }
+    git(&f.main, &["symbolic-ref", "-d", "refs/acetone/kg/HEAD"]);
+    let named = |name| fsck::check_path_graph(&f.linked, Some(name));
+    assert!(named("kg").expect("fsck").is_clean());
+    assert!(matches!(named("gk"), Err(GraphError::NoSuchGraph { .. })));
+}
+
+#[test]
+fn a_worktree_that_cannot_be_read_is_named() {
+    // Its workspace ref.
+    let f = fixture(None);
+    let lost = change(&f.main, 2);
+    let target = open(&f.main).store().read_ref(WORKSPACE);
+    let target = target.expect("read").expect("workspace").to_hex();
+    let workspace = f.git_dir.join(WORKSPACE);
+    std::fs::write(&workspace, "garbage").expect("write");
+    let main_ref = format!("main-worktree/{WORKSPACE}");
+    let report = check(&f.linked);
+    assert_eq!(
+        errors(&report, FindingKind::Unverified),
+        [main_ref.as_str()]
+    );
+    // A symbolic one is followed, and one that leads nowhere is an advisory.
+    std::fs::write(&workspace, "ref: refs/acetone/elsewhere\n").expect("write");
+    let nowhere = (
+        Severity::Advisory,
+        FindingKind::Unverified,
+        main_ref.clone(),
+    );
+    assert_eq!(found(&check(&f.linked)), [nowhere]);
+    git(&f.main, &["update-ref", "refs/acetone/elsewhere", &target]);
+    f.lose(&lost);
+    let places = errors(&check(&f.linked), FindingKind::MissingChunk);
+    assert_eq!(places, [main_ref]);
+
+    // Its HEAD, or all of it.
+    for damage in [Some("garbage"), None] {
+        let f = fixture(None);
+        let head = f.git_dir.join("worktrees/wt/HEAD");
+        match damage {
+            Some(text) => std::fs::write(&head, text).expect("write"),
+            None => std::fs::remove_file(&head).expect("remove"),
+        }
+        let places = errors(&check(&f.main), FindingKind::Unverified);
+        assert_eq!(places.len(), 1, "{damage:?}: {places:?}");
+        assert!(places[0].starts_with("worktrees/wt/"), "{places:?}");
+    }
+}
+
+#[test]
+fn another_worktrees_detached_head_is_checked() {
+    let f = fixture(None);
+    // A commit that only the linked worktree's HEAD leads to.
+    let repo = open(&f.main);
+    let one = repo.head_commit().expect("head").expect("commit").to_hex();
+    put(&repo, 2);
+    let lost = repo.workspace_manifest().expect("manifest").nodes.hash;
+    let two = commit(&repo, "two").to_hex();
+    git(&f.linked, &["update-ref", "--no-deref", "HEAD", &two]);
+    git(&f.main, &["update-ref", "refs/heads/main", &one]);
+    git(&f.main, &["update-ref", "-d", WORKSPACE]);
+    assert!(check(&f.main).is_clean());
+    f.lose(&lost);
+    let places = errors(&check(&f.main), FindingKind::MissingChunk);
+    assert_eq!(places, ["worktrees/wt/HEAD"]);
+
+    // Code beside a graph is nobody's damage.
+    assert!(check(&fixture(Some("kg")).main).is_clean());
+}
+
+#[test]
+fn a_workspace_that_lost_its_base_is_an_error() {
+    for graph in [None, Some("kg")] {
+        for damage in ["missing", "cut short", "another object"] {
+            let f = fixture(graph);
+            change(&f.main, 2);
+            let blob = base_blob(&f.main, &f.workspace);
+            let sound = std::fs::read(f.loose(&blob)).expect("read");
+            f.lose(&blob);
+            match damage {
+                "cut short" => std::fs::write(f.loose(&blob), &sound[..9]).expect("write"),
+                "another object" => {
+                    let other = open(&f.main).store().put(b"unborn").expect("put");
+                    std::fs::copy(f.loose(&other), f.loose(&blob)).expect("copy");
+                }
+                _ => {}
+            }
+            let kind = || FindingKind::WorkspaceBase;
+            assert_eq!(errors(&check(&f.main), kind()), [f.workspace.as_str()]);
+            let main_ref = format!("main-worktree/{}", f.workspace);
+            let report = check(&f.linked);
+            assert_eq!(errors(&report, kind()), [main_ref], "{damage}");
+            // In a linked one, once, though its anchor holds the same tree.
+            // The main one moves on first, or both would record one commit.
+            let wt = fixture(graph);
+            change(&wt.linked, 2);
+            change(&wt.main, 3);
+            commit(&open(&wt.main), "two");
+            wt.lose(&base_blob(&wt.linked, &wt.workspace));
+            assert_eq!(errors(&check(&wt.linked), kind()), [wt.workspace.as_str()]);
+            assert_eq!(errors(&check(&wt.main), kind()), [wt.anchor()]);
+            // Two workspaces that hold one tree are both named.
+            let same = fixture(graph);
+            let tree = open(&same.main).store().read_ref(&same.workspace);
+            let tree = tree.expect("read").expect("workspace").to_hex();
+            change(&same.linked, 2);
+            git(&same.linked, &["update-ref", &same.workspace, &tree]);
+            git(&same.linked, &["update-ref", &same.anchor(), &tree]);
+            same.lose(&base_blob(&same.main, &same.workspace));
+            let both = [same.workspace.clone(), same.anchor()];
+            assert_eq!(errors(&check(&same.main), kind()), both);
+            let both = [
+                same.workspace.clone(),
+                format!("main-worktree/{}", same.workspace),
+            ];
+            assert_eq!(errors(&check(&same.linked), kind()), both);
+            // The message names the blob, by which the manual mends it.
+            let line = report.findings[0].to_string();
+            let hex = blob.to_hex();
+            let file = format!("{}/{}", &hex[..2], &hex[2..]);
+            assert!(
+                line.contains(&hex) || line.contains(&file),
+                "{damage}: {line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_base_that_says_nothing_readable_is_an_error_and_an_old_workspace_is_not() {
+    let f = fixture(None);
+    let repo = open(&f.main);
+    put(&repo, 2);
+    let store = repo.store();
+    let tree = store.read_ref(WORKSPACE).expect("read").expect("workspace");
+    let manifest = repo.workspace_manifest().expect("manifest").encode();
+    let anchors: Vec<Hash> = match store.workspace_anchors(&tree).expect("anchors") {
+        WorkspaceAnchors::Anchored(set) => set.into_iter().collect(),
+        other => panic!("unexpected {other:?}"),
+    };
+    // Written before the record existed.
+    let old = store.write_workspace_tree(&manifest, &anchors);
+    store
+        .overwrite_ref(WORKSPACE, &old.expect("write"))
+        .expect("ref");
+    assert!(check(&f.main).is_clean());
+    // Started from a commit that git has since deleted: a sound record.
+    let gone = Hash::from_hex(&"ab".repeat(20)).expect("hash");
+    let start = WorkspaceStart::Commit(gone);
+    let orphan = store.write_workspace_tree_from(&manifest, &anchors, Some(&start));
+    store
+        .overwrite_ref(WORKSPACE, &orphan.expect("write"))
+        .expect("ref");
+    assert!(check(&f.main).is_clean());
+    // Another tool's.
+    let script = format!(
+        "b=$(printf nonsense | git hash-object -w --stdin)
+         a=$( (git ls-tree {tree}:.acetone | grep -v base; printf '100644 blob %s\\tbase\\n' $b) | git mktree)
+         git update-ref {WORKSPACE} $(printf '040000 tree %s\\t.acetone\\n' $a | git mktree)"
+    );
+    let sh = std::process::Command::new("sh")
+        .args(["-ec", &script])
+        .current_dir(&f.main)
+        .status();
+    assert!(sh.expect("sh").success());
+    let places = errors(&check(&f.main), FindingKind::WorkspaceBase);
+    assert_eq!(places, [WORKSPACE]);
+}

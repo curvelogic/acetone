@@ -48,7 +48,7 @@ Three rules before touching a repository you suspect is damaged:
 ## Reading fsck output
 
 `acetone fsck` walks every branch and tag, every commit reachable from them, and
-the workspace, verifying that every manifest decodes, every chunk is present and
+the workspace of every worktree, verifying that every manifest decodes, every chunk is present and
 valid, and the repository's consistency properties hold. Findings come in two
 severities:
 
@@ -63,6 +63,17 @@ A check that needs a damaged map does not run, and an advisory names it. Once
 the damage is repaired, run `fsck` again: there may be more to find. A check
 that fails to run for any other reason is an error.
 
+In a repository with [several
+worktrees](../working/history-branch-merge.md#several-worktrees), `fsck` checks
+them all, whichever one it runs in. A finding whose ref starts with
+`main-worktree/` or `worktrees/<id>/` is about another worktree, and so is one in
+`refs/acetone/worktree-anchors/<id>` or `refs/acetone/worktree-graph-anchors/<id>`,
+which hold what the worktree `<id>` last saved. `git worktree list` says where
+they are. Run a remedy for a workspace in the worktree it belongs to. A worktree
+that `fsck` cannot read is an error too: repair its `HEAD` or its workspace ref,
+or if you do not need a linked one, delete its directory and run `git worktree
+prune`.
+
 `fsck` lists the first 20 findings of a kind in a map and counts the rest in one
 line, which names the first version it leaves out. The totals at the end include
 those it counted.
@@ -75,7 +86,8 @@ acetone commit ([damaged refs](#damaged-refs)), a
 ([corrupt object](#a-corrupt-object)), a map whose stored tree is not the
 canonical tree for its contents
 ([a map not in canonical form](#a-map-not-in-canonical-form)), a record that
-[does not decode](#a-record-that-does-not-decode), and an edge
+[does not decode](#a-record-that-does-not-decode), a
+[lost workspace base](#a-lost-workspace-base), and an edge
 referencing an absent endpoint.
 A derived map (an index, the reverse edge map, the map of secondary labels)
 or the list of mistyped labels disagreeing with its source is an error too ([a wrong index or reverse edge map](#a-wrong-index-or-reverse-edge-map)).
@@ -91,20 +103,18 @@ and "nothing to verify" refs.
 
 ### What a clean `fsck` proves
 
-**It proves that what your branches, your tags and this worktree's workspace hold
+**It proves that what your branches, your tags and every worktree's workspace hold
 is whole and consistent**, in every commit they reach: nothing they need is missing, every
 object is the one its name says, every record can be read, and every index and
-derived map agrees with the data. With advisories the last line counts them instead of saying
+derived map agrees with the data. Each workspace can also say which commit its
+changes started from, without which they cannot be committed. With advisories the last line counts them instead of saying
 `clean`, and the exit status is still zero.
 
 It does not prove:
 
-- **that every worktree's uncommitted changes are sound.** Run in the main
-  worktree, it checks those of the linked worktrees too. Run in a linked
-  worktree, it does not check the main one's. So run it in the main worktree.
-- **that the workspace knows which commit it started from.** `fsck` does not check
-  that record. If it is lost, queries go on working, but `status` and every write
-  stop with `corrupt workspace base`.
+- **that the commit a workspace started from is still there.** The workspace
+  records which it was, but does not keep it. If its branch has since moved, see
+  [Several worktrees](../working/history-branch-merge.md#several-worktrees).
 - **that the data is right.** A wrong value that was stored properly is a sound
   record. `acetone diff` and `acetone blame` are for that.
 - **that nothing is gone.** A branch that was deleted, or wound back to an older
@@ -457,6 +467,53 @@ which is when there are conflict entries, use `acetone merge --abort` instead:
 `discard` refuses. If `fsck` still reports the error, branch
 from the last commit whose data `acetone query --at <commit>` can still read,
 or restore from a [backup](#backup-and-restore).
+
+## A lost workspace base
+
+<!-- verify
+fresh /srv/registry
+acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
+base=$(git rev-parse refs/worktree/acetone/workspace:.acetone/base)
+rm -f "objects/$(echo "$base" | sed 's|^..|&/|')"
+-->
+
+**Symptom.** Queries still show your uncommitted changes, but `status`, `commit`
+and every write stop:
+
+```console
+$ acetone status
+error: corrupt workspace base: the blob 50238f856438ae02f35ee3cca2f00203031e8020 is missing
+$ acetone fsck
+[error] workspace refs/worktree/acetone/workspace: the record of the commit it started from cannot be read: corrupt workspace base: the blob 50238f856438ae02f35ee3cca2f00203031e8020 is missing
+fsck: 1 error(s), 0 advisory(ies)
+error: repository has integrity errors
+```
+
+**Cause.** A workspace records the commit that its changes started from, in a
+small object of its own. That object is lost or damaged. Your changes are not.
+
+**Recovery.** The record holds only that commit's hash, so the right hash makes
+the same object again. Find it by trying every commit (`unborn` is what a
+workspace records before the first one):
+
+```console
+$ for c in unborn $(git rev-list --all); do printf '%s %s\n' "$(printf %s "$c" | git hash-object --stdin)" "$c"; done | grep ^50238f856438ae02f35ee3cca2f00203031e8020
+50238f856438ae02f35ee3cca2f00203031e8020 180c40236b4ad75d83c92982a42b3fce35beb38d
+$ printf %s 180c40236b4ad75d83c92982a42b3fce35beb38d | git hash-object -w --stdin
+50238f856438ae02f35ee3cca2f00203031e8020
+$ acetone fsck
+fsck: clean
+```
+
+If the object is damaged and not missing, the message gives its file or its
+name; delete the file under `objects/` before the `hash-object -w`, which does
+not replace one that is there. For one in a pack, `fsck` names the pack as well:
+see [A damaged pack file](#a-damaged-pack-file).
+
+If no commit matches, or the message says that the object `does not hold a commit
+hash`, the record cannot be made again. `acetone export` the tables,
+[`acetone discard`](#discarding-uncommitted-workspace-changes), and `acetone
+import` them. Import adds and updates, so make any deletions again.
 
 ## A wrong index or reverse edge map
 
