@@ -571,6 +571,7 @@ fn stream_batches(
                             "no schema for label {label:?}; declare it before importing"
                         ))
                     })?;
+                    check_has_key(&label, def)?;
                     minted += usize::from(mint_missing_id(def, &mut properties));
                     node_puts.push(node_key_and_record(
                         &label, secondary, &labels, def, properties, &at,
@@ -941,6 +942,19 @@ fn mint_missing_id(def: &LabelDef, properties: &mut BTreeMap<String, Value>) -> 
     true
 }
 
+/// Refuse a label with no key where the import needs one that identifies nodes
+/// (ADR-0133).
+fn check_has_key(label: &str, def: &LabelDef) -> Result<(), ImportError> {
+    if def.is_keyless() {
+        return Err(ImportError::Mapping(format!(
+            "label {} is declared with no key, so it cannot identify a node; import under the \
+             label that does, with this one as a further label",
+            acetone_model::display::format_label(label)
+        )));
+    }
+    Ok(())
+}
+
 /// Split a node's property bag into `(NodeKey, NodeRecord)` using the label's
 /// declared key tuple, coercing each property to its declared type: the one
 /// that all the node's labels agree on, but in the key the primary label's, as
@@ -1017,6 +1031,7 @@ fn endpoint_key(
             endpoint.label
         ))
     })?;
+    check_has_key(&endpoint.label, def)?;
     let key_names = def.key();
     if endpoint.key.len() != key_names.len() {
         return Err(ImportError::Mapping(format!(

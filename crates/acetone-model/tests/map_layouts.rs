@@ -134,15 +134,15 @@ fn label_entry() -> impl Strategy<Value = SchemaEntry> {
         property_types(),
         proptest::collection::vec(name(), 0..3),
         proptest::collection::vec(name(), 0..3),
-        any::<bool>(),
+        0u8..3,
     )
-        .prop_map(|(entry_name, key_set, types, exists, unique, surrogate)| {
+        .prop_map(|(entry_name, key_set, types, exists, unique, kind)| {
             let key: Vec<String> = key_set.into_iter().collect();
             let unique: Vec<String> = unique.into_iter().filter(|u| !key.contains(u)).collect();
-            let def = if surrogate {
-                LabelDef::surrogate(types, exists, unique)
-            } else {
-                LabelDef::new(key, types, exists, unique)
+            let def = match kind {
+                0 => LabelDef::surrogate(types, exists, unique),
+                1 => LabelDef::keyless(types, exists, unique),
+                _ => LabelDef::new(key, types, exists, unique),
             }
             .expect("strategy yields valid definitions");
             SchemaEntry::Label {

@@ -209,13 +209,13 @@ Options:
 ========== acetone declare-label --help ==========
 Declare a label's key, property types and constraints (schema).
 
-Declares the ordered key property names that give nodes of this label their identity. Required before Cypher `CREATE`/`MERGE` can persist nodes of the label (Invariant #3).
+Declares the ordered key property names that give nodes of this label their identity. Required before Cypher `CREATE`/`MERGE` can persist nodes of the label (Invariant #3). With `--no-key`, declares a label that a node can bear beside the one that identifies it.
 
-Usage: acetone declare-label [OPTIONS] --key <KEY> <LABEL>
+Usage: acetone declare-label [OPTIONS] <LABEL>
 
 Arguments:
   <LABEL>
-          The primary label
+          The label
 
 Options:
       --key <KEY>
@@ -228,6 +228,9 @@ Options:
 
       --graph <GRAPH>
           Which co-tenant graph to operate on, when the repository hosts more than one (acetone-j6ui). Unnecessary for a standalone repository or one with a single graph — those are selected automatically; required only to disambiguate. `acetone graph list` shows the names
+
+      --no-key
+          Declare a label with no key, which nodes bear beside another
 
       --type <PROPERTY:TYPE>
           Declare a property's type as `<property>:<type>`; repeat.

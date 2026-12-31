@@ -35,6 +35,14 @@ fine.)
   A script that does not name the columns in `YIELD` sees one more.
   Library: `Snapshot::get_edge` and `ConflictBase::edge_property`.
 
+- **A label can be declared with no key** (acetone-5ji3.2, ADR-0133), so a
+  query can give a node a second label: after `declare-label Audited --no-key`,
+  `CREATE (:Host:Audited {…})`, `SET n:Audited` and `REMOVE n:Audited` work. They
+  were refused, as a label had to have a key and a node can have only one that
+  does. In a schema document, give `"key": []`. A graph that uses it can be read
+  only by an acetone with this change. Library: `LabelDef::keyless` and
+  `is_keyless`; `LabelDef::key` is empty for such a label.
+
 - **Import makes keys for a `KEY SURROGATE` label** (acetone-3r0z.5, ADR-0124).
   A row whose `_id` is absent, an empty CSV cell or null was refused as
   "missing key property"; it now makes a new node with a new ULID, as `CREATE`

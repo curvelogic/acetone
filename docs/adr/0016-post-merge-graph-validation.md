@@ -1,6 +1,6 @@
 # ADR-0016: Post-merge graph validation
 
-*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-06 · Bead: acetone-14c.3 · Amended by: ADR-0121 (a relationship type cannot require a property), ADR-0130 (every label a node bears, not the primary one alone)*
+*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-06 · Bead: acetone-14c.3 · Amended by: ADR-0121 (a relationship type cannot require a property), ADR-0130 (every label a node bears, not the primary one alone), ADR-0133 (a label may have no key)*
 
 ## Context
 

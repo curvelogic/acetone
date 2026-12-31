@@ -410,13 +410,16 @@ impl std::fmt::Display for GraphViolation {
                 minted,
             } => {
                 let key = |k: &Option<Vec<String>>| match k {
-                    Some(names) => {
+                    Some(names) if !names.is_empty() => {
                         let names: Vec<String> = names.iter().map(|n| format_label(n)).collect();
                         format!("key ({})", names.join(", "))
                     }
-                    None => "no key".to_owned(),
+                    _ => "no key".to_owned(),
                 };
                 let way_on = match declared {
+                    Some(names) if names.is_empty() => {
+                        "delete it, or abort the merge and give the label that key again"
+                    }
                     Some(_) => "delete it, and create it again once the merge is committed",
                     None => "declare the label again, or delete the node",
                 };

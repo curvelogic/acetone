@@ -222,9 +222,24 @@ An `ON_HOST` edge *is* referentially guarded: delete the host and the merge
 and commit machinery will flag the dangling edge, exactly as in the
 [history chapter](history-branch-merge.md).
 
-A node can bear other labels besides its primary one, which `import --labels`
-stores. The constraints and [types](#property-types) of each of them hold for it
-too, and a refusal names the label:
+A node can bear other labels besides its primary one. Declare such a label with
+`--no-key`, since the primary label's key already identifies the node, and give
+it in a query or with `import --labels`:
+
+```console
+$ acetone declare-label Audited --no-key --require owner
+declared label "Audited" with no key
+$ acetone query "CREATE (:Host:Audited {name: 'db1', owner: 'ann'})"
+$ acetone query "MATCH (h:Host {name: 'db1'}) REMOVE h:Audited"
+$ acetone query "MATCH (h:Host {name: 'db1'}) SET h:Audited"
+```
+
+No node can have such a label alone. Import also takes one with a key of its own
+as a further label; `CREATE` and `SET` do not, because it would be unclear which
+key identifies the node.
+
+The constraints and [types](#property-types) of each label hold for the node too,
+and a refusal names the label:
 
 ```text
 node "Host" ["db1"] is missing required property "owner", required by its label "Audited"

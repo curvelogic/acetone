@@ -1,5 +1,6 @@
-//! Queries that write to nodes with a secondary label, which import can store
-//! and Cypher cannot create (ADR-0130).
+//! Queries that write to nodes with a secondary label: one with a key, which
+//! import can store and Cypher cannot create (ADR-0130), and one with none,
+//! which Cypher gives and takes away (ADR-0133).
 
 use std::collections::BTreeMap;
 
@@ -129,4 +130,98 @@ fn a_query_is_refused_for_the_rules_of_a_secondary_label() {
     let after = repo.workspace_snapshot().expect("snapshot").nodes();
     assert_eq!(after.expect("nodes"), before);
     run(&repo, "MATCH (h:Host {id: 3}) SET h.tag = 1, h.n = 'x'").expect("not audited");
+}
+
+/// `Extra` and `Tagged`, with no key and a rule each, beside the graph of
+/// [`repo`].
+fn with_keyless() -> (tempfile::TempDir, Repository) {
+    let (dir, repo) = repo();
+    let mut tx = repo.begin_write().expect("begin");
+    let types = BTreeMap::from([("f".to_owned(), PropertyType::Float)]);
+    let extra = LabelDef::keyless(types, ["by".to_owned()], []).expect("label");
+    let tagged = LabelDef::keyless(BTreeMap::new(), [], ["tag".to_owned()]).expect("label");
+    for (name, def) in [("Extra", extra), ("Tagged", tagged)] {
+        let name = name.to_owned();
+        tx.put_schema(&SchemaEntry::Label { name, def })
+            .expect("schema");
+    }
+    tx.save().expect("save");
+    (dir, repo)
+}
+
+/// The labels beside `Host` of host `id`.
+fn others(repo: &Repository, id: i64) -> Vec<String> {
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    let record = snapshot.get_node(&host(id)).expect("read").expect("a node");
+    record.secondary_labels().to_vec()
+}
+
+#[test]
+fn a_query_gives_and_takes_a_label_with_no_key() {
+    let (_dir, repo) = with_keyless();
+    for (query, id, want) in [
+        ("CREATE (:Host:Extra {id: 4, by: 'x'})", 4, &["Extra"][..]),
+        // Wherever the label with the key stands.
+        (
+            "CREATE (:Tagged:Extra:Host {id: 5, by: 'x'})",
+            5,
+            &["Extra", "Tagged"],
+        ),
+        ("MERGE (:Extra:Host {id: 6, by: 'x'})", 6, &["Extra"]),
+        ("MERGE (:Extra:Host {id: 6, by: 'x'})", 6, &["Extra"]),
+        ("MATCH (h:Host {id: 3}) SET h:Extra", 3, &["Extra"]),
+        (
+            "MATCH (h:Extra) WHERE h.id = 3 SET h:Tagged",
+            3,
+            &["Extra", "Tagged"],
+        ),
+        ("MATCH (h:Host {id: 3}) REMOVE h:Extra", 3, &["Tagged"]),
+        (
+            "MERGE (h:Host {id: 7}) ON CREATE SET h:Tagged",
+            7,
+            &["Tagged"],
+        ),
+        // Beside a second label that has a key, as import can store it.
+        (
+            "MATCH (h:Host {id: 1}) SET h:Extra",
+            1,
+            &["Extra", "Audited"],
+        ),
+        ("MATCH (h:Host {id: 1}) REMOVE h:Extra", 1, &["Audited"]),
+    ] {
+        run(&repo, query).unwrap_or_else(|error| panic!("{query}: {error}"));
+        assert_eq!(others(&repo, id), want, "{query}");
+    }
+    let nodes = repo.workspace_snapshot().expect("snapshot").nodes();
+    assert_eq!(nodes.expect("nodes").len(), 7, "no node was made twice");
+}
+
+#[test]
+fn a_query_is_refused_for_the_rules_of_a_label_with_no_key() {
+    let (_dir, repo) = with_keyless();
+    let before = repo.workspace_snapshot().expect("snapshot").nodes();
+    let before = before.expect("nodes");
+    let no_key = r#""Extra" is declared with no key, for nodes that another label identifies"#;
+    for (query, says) in [
+        ("CREATE (:Extra {id: 4, by: 'x'})", no_key),
+        ("MERGE (:Extra {id: 4, by: 'x'})", no_key),
+        ("CREATE (:Nope:Extra {id: 4})", r#"unknown label "Nope""#),
+        (
+            "CREATE (:Host:Extra {id: 4})",
+            r#"missing required property "by", required by its label "Extra""#,
+        ),
+        (
+            "MATCH (h:Host {id: 3}) SET h:Extra, h.f = 'x'",
+            r#""f" is declared float by its label "Extra""#,
+        ),
+        (
+            "MATCH (h:Host) SET h:Tagged, h.tag = 1",
+            r#"UNIQUE "Tagged"."tag" value 1 shared by 3 nodes"#,
+        ),
+    ] {
+        let error = run(&repo, query).expect_err(query);
+        assert!(error.to_string().contains(says), "{query}: {error}");
+    }
+    let after = repo.workspace_snapshot().expect("snapshot").nodes();
+    assert_eq!(after.expect("nodes"), before);
 }

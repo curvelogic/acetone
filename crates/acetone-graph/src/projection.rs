@@ -28,6 +28,16 @@ pub enum ProjectionError {
         /// The label.
         label: String,
     },
+    /// The table asked for is of a label with no key. No node is stored under
+    /// one: its nodes are in the tables of the labels that identify them.
+    #[error(
+        "label {label:?} is declared with no key, so it has no table: its nodes are in the \
+         tables of the labels that identify them, with this one in the labels column"
+    )]
+    KeylessLabel {
+        /// The label.
+        label: String,
+    },
     /// A node's key does not have as many values as its label declares.
     #[error("a node of label {label:?} has {found} key value(s) where its key has {declared}")]
     KeyLength {
@@ -97,8 +107,14 @@ pub fn node_table(
     nodes: &[(NodeKey, NodeRecord)],
     label: &str,
 ) -> Result<NodeTable, ProjectionError> {
+    let defs = label_defs(schema);
+    if defs.get(label).is_some_and(|def| def.is_keyless()) {
+        return Err(ProjectionError::KeylessLabel {
+            label: label.to_owned(),
+        });
+    }
     let nodes: Vec<_> = nodes.iter().filter(|(k, _)| k.label() == label).collect();
-    nodes_of(&label_defs(schema), label, &nodes)
+    nodes_of(&defs, label, &nodes)
 }
 
 /// The tables of the relationships of type `rtype`: one for each pair of
@@ -125,6 +141,8 @@ pub fn project(
     let mut by_type: BTreeMap<&str, Vec<&(EdgeKey, EdgeRecord)>> = BTreeMap::new();
     for entry in schema {
         match entry {
+            // No node is stored under a label with no key, so it has no table.
+            SchemaEntry::Label { def, .. } if def.is_keyless() => {}
             SchemaEntry::Label { name, .. } => drop(by_label.entry(name).or_default()),
             SchemaEntry::RelType { name, .. } => drop(by_type.entry(name).or_default()),
             SchemaEntry::Index { .. } => {}

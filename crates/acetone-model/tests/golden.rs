@@ -352,6 +352,20 @@ fn golden_schema_entries() {
             .replace(char::is_whitespace, "")
     );
 
+    // A label with no key (version 2 only, ADR-0133): {"key": [], "types": {},
+    // "exists": ["os"], "unique": [], "keyless": true, "surrogate": false}.
+    let keyless = SchemaEntry::Label {
+        name: "Audited".into(),
+        def: LabelDef::keyless(BTreeMap::new(), ["os".to_owned()], []).expect("valid"),
+    };
+    assert_eq!(
+        hex(&keyless.encode_value()),
+        "a6636b657980657479706573a0\
+         6665786973747381626f7366756e6971756580\
+         676b65796c657373f569737572726f67617465f4"
+            .replace(char::is_whitespace, "")
+    );
+
     let rtype = SchemaEntry::RelType {
         name: "DEPENDS_ON".into(),
         def: RelTypeDef::new(Some("port".into()), BTreeMap::new(), []).expect("valid"),
@@ -382,8 +396,8 @@ fn golden_schema_entries() {
 
     assert_eq!(hex(&schema_kind_prefix("label")), "066c6162656c000000fc");
 
-    // All three decode back exactly.
-    for entry in [label, rtype, index] {
+    // All decode back exactly.
+    for entry in [label, keyless, rtype, index] {
         assert_eq!(
             SchemaEntry::decode(&entry.map_key(), &entry.encode_value()).expect("decode"),
             entry

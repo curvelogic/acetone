@@ -113,6 +113,7 @@ pub fn run(repo_path: &Path, graph: Option<&str>, command: Command) -> Result<()
         Command::DeclareLabel {
             label,
             key,
+            no_key: _,
             r#type,
             require,
             unique,
@@ -1297,6 +1298,12 @@ fn key_readings(
             new: Ok(written),
         });
     };
+    if def.is_keyless() {
+        bail!(
+            "label {} is declared with no key, so it cannot identify a node",
+            format_label(label)
+        );
+    }
     if values.len() != def.key().len() {
         let names: Vec<String> = def.key().iter().map(|name| format_label(name)).collect();
         bail!(
@@ -1413,6 +1420,7 @@ fn save_or_name(
 
 /// What `declare-label` is told about the label, as given.
 pub(crate) struct LabelFlags<'a> {
+    /// Empty only if the caller was told that there is no key.
     pub key: &'a [String],
     pub types: &'a [String],
     pub require: &'a [String],
@@ -1445,8 +1453,12 @@ pub(crate) fn declare_label(
         unique,
     } = flags;
     let types = parse_property_types(types)?;
-    let def = LabelDef::new(key.to_vec(), types, require.to_vec(), unique.to_vec())
-        .with_context(|| format!("declaring schema for label {label:?}"))?;
+    let (require, unique) = (require.to_vec(), unique.to_vec());
+    let def = match key {
+        [] => LabelDef::keyless(types, require, unique),
+        key => LabelDef::new(key.to_vec(), types, require, unique),
+    };
+    let def = def.with_context(|| format!("declaring schema for label {label:?}"))?;
     let repo = open(repo_path, graph)?;
     // Rendered before `def` moves into the entry.
     let declared_types = if def.types().is_empty() {
@@ -1485,9 +1497,12 @@ pub(crate) fn declare_label(
             .join(", ")
     };
     outln!(
-        "declared label {} key [{}]{}",
+        "declared label {} {}{}",
         format_label(label),
-        escaped(key),
+        match key {
+            [] => "with no key".to_owned(),
+            key => format!("key [{}]", escaped(key)),
+        },
         // Echo the types too. A declaration is now enforced (ADR-0066), so
         // confirming what was actually recorded matters more than it did for
         // a purely advisory annotation — and `--type` is easy to mistype in a
@@ -1817,6 +1832,11 @@ pub(crate) fn decode_schema(doc: &Json) -> Result<Vec<acetone_core::model::schem
                 anyhow::bail!("{what}: a surrogate label cannot also declare key {key:?}");
             }
             LabelDef::surrogate(types, required, unique)
+        } else if !map.contains_key("key") {
+            // Left out by mistake as likely as not, so it is asked for.
+            anyhow::bail!("{what} needs a \"key\" field; for a label with no key, give []");
+        } else if key.is_empty() {
+            LabelDef::keyless(types, required, unique)
         } else {
             LabelDef::new(key, types, required, unique)
         }
@@ -1951,6 +1971,9 @@ pub(crate) fn schema_apply_core(
         match (current, desired) {
             (SchemaEntry::Label { def: c, .. }, SchemaEntry::Label { def: d, .. }) => {
                 let mut out = Vec::new();
+                if d.is_keyless() {
+                    out.extend(names("key", c.key(), d.key()));
+                }
                 out.extend(types_gone(c.types(), d.types()));
                 out.extend(names("required", c.exists(), d.exists()));
                 out.extend(names("unique", c.unique(), d.unique()));
@@ -2195,7 +2218,10 @@ pub(crate) fn schema(
             .unwrap_or(0)
             .min(24);
         for (name, def) in &labels {
-            let mut clauses = vec![format!("key {}", name_list(def.key()))];
+            let mut clauses = vec![match def.is_keyless() {
+                true => "no key".to_owned(),
+                false => format!("key {}", name_list(def.key())),
+            }];
             if def.is_surrogate() {
                 clauses.push("surrogate".to_owned());
             }

@@ -2041,6 +2041,8 @@ pub acetone_graph::projection::ProjectionError::KeyLength
 pub acetone_graph::projection::ProjectionError::KeyLength::declared: usize
 pub acetone_graph::projection::ProjectionError::KeyLength::found: usize
 pub acetone_graph::projection::ProjectionError::KeyLength::label: alloc::string::String
+pub acetone_graph::projection::ProjectionError::KeylessLabel
+pub acetone_graph::projection::ProjectionError::KeylessLabel::label: alloc::string::String
 pub acetone_graph::projection::ProjectionError::UndeclaredLabel
 pub acetone_graph::projection::ProjectionError::UndeclaredLabel::label: alloc::string::String
 impl core::clone::Clone for acetone_graph::projection::ProjectionError

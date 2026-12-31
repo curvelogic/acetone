@@ -698,7 +698,7 @@ fn stored_primary<'a>(
     base: &Snapshot<'_>,
     catalogue: &Catalogue,
 ) -> Result<Option<&'a String>, GraphError> {
-    let keyed = |label: &&String| catalogue.label(label).is_some();
+    let keyed = |label: &&String| catalogue.label(label).is_some_and(|def| !def.is_keyless());
     let Some(primary) = node.labels.iter().find(|label| *label == stored.label()) else {
         return Ok(None);
     };
@@ -730,9 +730,7 @@ fn node_key_and_record(
         if let Some(primary) = primary {
             return *label == primary;
         }
-        catalogue
-            .label(label)
-            .is_some_and(|def| !def.key().is_empty())
+        catalogue.label(label).is_some_and(|def| !def.is_keyless())
     });
     let primary = keyed.next().ok_or_else(|| Refusal {
         about: Some(About::Labels),
@@ -746,6 +744,15 @@ fn node_key_and_record(
                  not a label"
                     .to_string(),
             )
+        } else if let Some(keyless) = node.labels.iter().find(|l| catalogue.label(l).is_some()) {
+            // Declared with no key (ADR-0133): giving it one is not the way on.
+            PersistError::Identity(format!(
+                "none of the labels {} has a key, so this node has no identity \
+                 (Invariant #3); {} is declared with no key, for nodes that another label \
+                 identifies: give the node that label too",
+                format_labels(&node.labels),
+                format_label(keyless),
+            ))
         } else {
             // Labels are present but none of them declares a key, so identity
             // is undefined (Invariant #3): declare a key on one of them.
