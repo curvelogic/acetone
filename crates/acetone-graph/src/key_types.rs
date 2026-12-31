@@ -148,7 +148,12 @@ pub(crate) fn check_one_identity(
     }
     // Nodes that differ only in what was float before are equal already.
     let made_equal = |same: &Vec<NodeKey>| {
-        let differs = |at: &usize| same.iter().any(|key| key.key()[*at] != same[0].key()[*at]);
+        // A key from before 0.8.0 may have fewer values than the label declares.
+        let value = |key: &NodeKey, at: usize| key.key().get(at).cloned();
+        let differs = |at: &usize| {
+            same.iter()
+                .any(|key| value(key, *at) != value(&same[0], *at))
+        };
         newly.iter().any(differs)
     };
     let found: Vec<Vec<NodeKey>> = seen.into_values().filter(made_equal).collect();
