@@ -1,5 +1,5 @@
 //! Golden byte- and root-hash pins for the prolly on-disk format
-//! (format_version 1; Gate D freeze, ADR-0024).
+//! (format_version 1 and 2, whose trees are the same; ADR-0024, ADR-0132).
 //!
 //! Every other on-disk artefact — keys, values, records, schema, manifest —
 //! is byte-pinned in `acetone-model`'s golden suite. The prolly node framing
@@ -99,12 +99,12 @@ fn golden_leaf_node_and_root_hash() {
     assert_eq!(
         hex(&root_bytes),
         "0000000002000000046b6579310000000476616c31000000046b6579320000000476616c32",
-        "leaf node on-disk framing (format_version 1)"
+        "leaf node on-disk framing (format_version 1 and 2)"
     );
     assert_eq!(
         root.hash().to_hex(),
         "c0df7111303ecded3ed7d1aee17379c3e8eca559",
-        "leaf-map root hash (format_version 1)"
+        "leaf-map root hash (format_version 1 and 2)"
     );
 }
 
@@ -135,14 +135,18 @@ fn golden_inner_node_and_root_hash() {
     assert_eq!(
         hex(&root_bytes),
         "01000000030000000b6e6f64652f303030323034141996f92f478c6a65473fc63bc75e1ec85daf6c530000000b6e6f64652f303030343039145ff806dc4f0107b1ec457bd11ad4bd3f3cfbf9420000000b6e6f64652f30303035393914dbeb42412687471e07aa8fd336859cc4afbc9f29",
-        "inner node on-disk framing (format_version 1)"
+        "inner node on-disk framing (format_version 1 and 2)"
     );
     assert_eq!(
         root.hash().to_hex(),
         "3164ef68a5cc86ba5a2e765d74e1864c8dd3ca1e",
-        "inner-map root hash (format_version 1)"
+        "inner-map root hash (format_version 1 and 2)"
     );
-    assert_eq!(root.height(), 2, "inner-map tree height (format_version 1)");
+    assert_eq!(
+        root.height(),
+        2,
+        "inner-map tree height (format_version 1 and 2)"
+    );
 }
 
 /// A sub-ceiling map chunks identically under both profiles — `max_bytes`
@@ -162,7 +166,7 @@ fn golden_shipped_profile_small_map_matches_default_profile() {
     assert_eq!(
         shipped.hash().to_hex(),
         DEFAULT_LEAF_ROOT_HASH,
-        "sub-ceiling map is profile-independent (format_version 1)"
+        "sub-ceiling map is profile-independent (format_version 1 and 2)"
     );
 }
 
@@ -171,7 +175,7 @@ fn golden_shipped_profile_small_map_matches_default_profile() {
 /// ceiling holds far more entries per leaf than the default 16 KiB profile, so
 /// forcing a height ≥ 2 tree needs a larger dataset (2000 padded entries here,
 /// vs 600 for the default profile); the resulting tree is genuinely different,
-/// which is the whole point of pinning both. Byte-exact under format_version 1.
+/// which is the whole point of pinning both. Byte-exact under format_version 1 and 2.
 #[test]
 fn golden_shipped_profile_inner_node_and_root_hash() {
     let store = MemStore::new();
@@ -197,16 +201,16 @@ fn golden_shipped_profile_inner_node_and_root_hash() {
     assert_eq!(
         hex(&root_bytes),
         "01000000030000000b6e6f64652f30303038313914c68e69ff460deadcedfb879d616d14ade537d6d90000000b6e6f64652f30303136333914e8d55a34f79545d7fb1f98fd540b4895d18ce0580000000b6e6f64652f30303139393914c81604c4573e1b1a00e64c6185166d7d2319436a",
-        "shipped-profile inner node on-disk framing (format_version 1)"
+        "shipped-profile inner node on-disk framing (format_version 1 and 2)"
     );
     assert_eq!(
         root.hash().to_hex(),
         "a7a7ad7f1384da3c23e651e9ac0b60d873fa5c3c",
-        "shipped-profile inner-map root hash (format_version 1)"
+        "shipped-profile inner-map root hash (format_version 1 and 2)"
     );
     assert_eq!(
         root.height(),
         2,
-        "shipped-profile inner-map tree height (format_version 1)"
+        "shipped-profile inner-map tree height (format_version 1 and 2)"
     );
 }

@@ -208,7 +208,11 @@ impl<'r> History<'r> {
         }
         let mut by_content = Vec::with_capacity(bases.len());
         for base in bases {
-            by_content.push((self.repo.commit_manifest_hash(&base)?, base));
+            // The address it would have now: the stored one would order the same
+            // graphs differently in another format version (ADR-0132).
+            let manifest = self.repo.manifest_at_commit(&base)?.encode();
+            let address = self.repo.store().chunk_hasher().put(&manifest)?;
+            by_content.push((address, base));
         }
         by_content.sort();
         Ok(by_content.into_iter().map(|(_, base)| base).collect())

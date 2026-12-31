@@ -22,6 +22,7 @@ mod diff_prop;
 mod discard;
 mod edge_symmetry;
 mod floats;
+mod format_versions;
 mod fsck;
 mod gc;
 mod import;

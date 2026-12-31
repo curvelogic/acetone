@@ -475,6 +475,7 @@ pub acetone_model::manifest::ManifestDecodeError::InvalidHeight(u64)
 pub acetone_model::manifest::ManifestDecodeError::InvalidParams(alloc::string::String)
 pub acetone_model::manifest::ManifestDecodeError::NotCanonical(&'static str)
 pub acetone_model::manifest::ManifestDecodeError::Shape(&'static str)
+pub acetone_model::manifest::ManifestDecodeError::UnknownField(alloc::string::String)
 pub acetone_model::manifest::ManifestDecodeError::UnsupportedVersion(u64)
 impl core::clone::Clone for acetone_model::manifest::ManifestDecodeError
 pub fn acetone_model::manifest::ManifestDecodeError::clone(&self) -> acetone_model::manifest::ManifestDecodeError
@@ -969,6 +970,9 @@ pub acetone_model::schema::SchemaError::InvalidKey(&'static str)
 pub acetone_model::schema::SchemaError::KeyDecode(acetone_model::keys::KeyDecodeError)
 pub acetone_model::schema::SchemaError::NotCanonical(&'static str)
 pub acetone_model::schema::SchemaError::Shape(&'static str)
+pub acetone_model::schema::SchemaError::UnknownField
+pub acetone_model::schema::SchemaError::UnknownField::field: alloc::string::String
+pub acetone_model::schema::SchemaError::UnknownField::what: &'static str
 pub acetone_model::schema::SchemaError::UnknownKind(alloc::string::String)
 pub acetone_model::schema::SchemaError::UnknownType(alloc::string::String)
 impl core::clone::Clone for acetone_model::schema::SchemaError

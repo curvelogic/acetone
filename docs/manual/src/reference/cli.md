@@ -651,13 +651,15 @@ reclaim space.
 ### `acetone migrate [--min-bytes N] [--mask-bits N] [--max-bytes N]`
 
 Rewrite all history under new chunk parameters, producing new hashes
-(ADR-0025). A version-preserving re-chunk — `format_version` is unchanged —
-that re-encodes every version, rebuilding its indexes and reverse edge map
+(ADR-0025). It re-encodes every version in the current storage format, version 2,
+rebuilding its indexes and reverse edge map
 from the nodes and edges, and rebuilds the commit graph, preserving each
 commit's message, `README.md`, author and committer. Each flag defaults to the
 repository's current value, so a no-flag `migrate` re-chunks under the same
 parameters (a repair: hashes come out unchanged, by history-independence,
-except where a map was
+except where a commit, or one before it, is in
+[an earlier storage format](../working/maintenance-and-migration.md#format-versions-and-acetone-migrate),
+a map was
 [not stored in canonical form](../recovery/runbook.md#a-map-not-in-canonical-form),
 [an index or reverse edge map was wrong](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map),
 or a commit did not anchor all its chunks).

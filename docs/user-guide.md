@@ -166,11 +166,13 @@ lists each intermediate state.
 
 ## Migrate across a format change
 
-The on-disk format is frozen at `format_version = 1`
-([ADR-0024](adr/0024-gate-d-format-freeze.md)). When a future release bumps the
-format, `acetone migrate` rewrites all history forward (new hashes, preserving
-messages, authorship and timestamps). Today it also re-chunks a repository under
-new chunk parameters:
+New commits have `format_version = 2`
+([ADR-0132](adr/0132-storage-format-2.md)). Older ones have 1 and stay readable
+as they are, so an upgrade needs no migration. acetone 0.7.0 and earlier cannot
+read version 2: upgrade everyone who shares a graph first. If you want the whole
+history in one version, `acetone migrate` rewrites it (new hashes, preserving
+messages, authorship and timestamps). It can also re-chunk a repository under new
+chunk parameters:
 
 ```sh
 acetone migrate --min-bytes 1024 --mask-bits 12 --max-bytes 65536

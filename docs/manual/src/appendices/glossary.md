@@ -64,9 +64,9 @@ together.
 
 **format_version** — the on-disk format's version number, carried in every
 manifest and read first on every decode. Any change to key encoding, value
-encoding, chunking parameters or manifest schema increments it; it is frozen
-at `1` (Gate D, ADR-0024), and old versions stay readable via
-read-old-write-new dispatch (ADR-0048).
+encoding, chunking parameters or manifest schema increments it, but for a new
+optional field. It is `2` since acetone 0.8.0 (ADR-0132). Commits in version `1`
+stay readable, and are never rewritten unless you run `migrate` (ADR-0048).
 
 **graph violation** — a graph-*level* merge conflict, as opposed to a cell
 conflict: a dangling edge (edge present, endpoint absent) or a broken schema
