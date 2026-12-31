@@ -15,9 +15,8 @@ use acetone_model::Value;
 use acetone_model::graph_keys::NodeKey;
 use acetone_model::records::NodeRecord;
 
-/// 11,020 nodes and about 22,000 relationships, in some 430 chunks: an
-/// operation that reads or writes a whole map where it needs a path goes well
-/// over its budget.
+/// 11,020 nodes and about 22,000 relationships, in some 460 chunks: about 370
+/// of nodes, 30 of relationships each way round, and 11 or 12 for each index.
 const HOSTS: usize = 5_000;
 
 fn build(path: &Path) {
@@ -80,14 +79,14 @@ fn import_ten(repo: &Repository, os: &str) -> bool {
     matches!(outcome.expect("import"), ImportOutcome::Committed { .. })
 }
 
-/// The most chunks an operation may read and write.
-struct Budget {
-    reads: u64,
-    writes: u64,
-}
+/// How far from its expected cost an operation may be, in chunks. It is less
+/// than the smallest index takes, so that reading or writing any whole map where a
+/// path would do is caught, and more than a small change to a record's size
+/// moves.
+const TOLERANCE: u64 = 5;
 
 /// Runs operations, each on a handle that has read nothing yet, and collects
-/// those that are off budget.
+/// those that did not cost what they should.
 struct Costs<'a> {
     path: &'a Path,
     table: String,
@@ -95,24 +94,29 @@ struct Costs<'a> {
 }
 
 impl Costs<'_> {
-    /// The budgets are about half as much again as was measured. One at three
-    /// times the cost or more would let too much through, so it is wrong too.
-    fn check(&mut self, name: &'static str, budget: Budget, operation: impl FnOnce(&Repository)) {
+    /// Run `operation` and compare the chunks it reads and writes with those
+    /// given. One that costs less is wrong too, or the test would come to allow
+    /// more than it says.
+    fn check(
+        &mut self,
+        name: &'static str,
+        (reads, writes): (u64, u64),
+        operation: impl FnOnce(&Repository),
+    ) {
         let repo = Repository::open(self.path).expect("open");
         operation(&repo);
-        let (reads, writes) = (repo.store().chunks_read(), repo.store().chunks_written());
-        self.table += &format!(
-            "{name}: read {reads} (budget {}), wrote {writes} (budget {})\n",
-            budget.reads, budget.writes
-        );
-        let fits = |cost: u64, budget: u64| cost <= budget && budget <= 3 * cost;
-        if !fits(reads, budget.reads) || !fits(writes, budget.writes) {
+        let (read, written) = (repo.store().chunks_read(), repo.store().chunks_written());
+        self.table +=
+            &format!("{name}: read {read}, expected {reads}; wrote {written}, expected {writes}\n");
+        let near =
+            |cost: u64, expected: u64| cost.abs_diff(expected) <= TOLERANCE.max(expected / 20);
+        if !near(read, reads) || !near(written, writes) {
             self.wrong.push(name);
         }
     }
 
     fn query(&mut self, name: &'static str, reads: u64, rows: usize, cypher: &str) {
-        self.check(name, Budget { reads, writes: 0 }, |repo| {
+        self.check(name, (reads, 0), |repo| {
             let outcome = Session::new(repo).run(cypher).expect(name);
             assert_eq!(outcome.result().rows.len(), rows, "{name}");
         });
@@ -120,7 +124,7 @@ impl Costs<'_> {
 }
 
 #[test]
-fn everyday_operations_stay_within_their_chunk_budgets() {
+fn everyday_operations_stay_near_their_expected_cost() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("repo");
     build(&path);
@@ -129,49 +133,54 @@ fn everyday_operations_stay_within_their_chunk_budgets() {
         table: String::new(),
         wrong: Vec::new(),
     };
-    let budget = |reads, writes| Budget { reads, writes };
 
     costs.query(
         "query by key",
-        8,
+        5,
         1,
         "MATCH (h:Host {hostname: 'host-77'}) RETURN h.os",
     );
     costs.query(
         "query by index",
-        30,
+        20,
         14,
         "MATCH (c:Certificate {not_after: 3}) RETURN c.cn",
     );
     costs.query(
         "query by index range",
-        27,
+        18,
         14,
         "MATCH (c:Certificate) WHERE c.not_after < 1 RETURN c.cn",
     );
     costs.query(
         "query one hop",
-        17,
+        11,
         3,
         "MATCH (:Host {hostname: 'host-77'})-[:RUNS]->(s) RETURN s.name",
     );
     costs.query(
+        "query one hop backwards",
+        11,
+        1,
+        "MATCH (:Certificate {serial: 'cert-77'})<-[:HAS_CERT]-(h) RETURN h.os",
+    );
+    costs.query(
         "query two hops, one of them backwards",
-        125,
+        82,
         1,
         "MATCH (:Host {hostname: 'host-77'})-[:RUNS]->()<-[:RUNS]-(o) RETURN count(o)",
     );
-    costs.check("save one SET", budget(26, 11), |repo| {
+    costs.check("save one SET", (13, 5), |repo| {
         Session::new(repo)
             .run("MATCH (h:Host {hostname: 'host-77'}) SET h.decommissioned = true")
             .expect("set");
         repo.reset_workspace_to_head().expect("reset");
     });
-    costs.check("commit, no index touched", budget(20, 6), |repo| {
+    costs.check("commit, no index touched", (13, 4), |repo| {
         change(repo, [100], "decommissioned", |_| Value::Bool(true));
     });
     // Host.os and (Host.os, Host.criticality).
-    costs.check("commit, two indexes touched", budget(36, 20), |repo| {
+    costs.check("commit, two indexes touched", (24, 13), |repo| {
         change(repo, [200], "os", |_| text("plan9"));
     });
 
@@ -180,26 +189,25 @@ fn everyday_operations_stay_within_their_chunk_budgets() {
     change(&repo, [300], "os", |_| text("ours"));
     repo.checkout_branch("side").expect("checkout");
     change(&repo, [1_700], "os", |_| text("theirs"));
-    costs.check("diff", budget(15, 0), |repo| {
+    costs.check("diff", (10, 0), |repo| {
         let diff = repo.diff("main", "side").expect("diff");
         assert_eq!(diff.nodes.len(), 2);
     });
-    // Validating a merge reads the whole graph and builds its indexes again, so
-    // this budget holds it to about one pass.
-    costs.check("merge", budget(630, 110), |repo| {
+    // Validating a merge reads the whole graph and builds its indexes again.
+    costs.check("merge", (420, 73), |repo| {
         let outcome = repo.merge("main", "merge").expect("merge");
         assert!(matches!(outcome, MergeOutcome::Merged(_)), "{outcome:?}");
     });
-    costs.check("import ten changed nodes", budget(75, 40), |repo| {
+    costs.check("import ten changed nodes", (48, 25), |repo| {
         assert!(import_ten(repo, "imported"));
     });
-    costs.check("import them again", budget(24, 16), |repo| {
+    costs.check("import them again", (16, 11), |repo| {
         assert!(!import_ten(repo, "imported"));
     });
 
     assert!(
         costs.wrong.is_empty(),
-        "off budget: {:?}\n{}",
+        "not at the expected cost: {:?}\n{}",
         costs.wrong,
         costs.table
     );

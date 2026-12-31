@@ -63,7 +63,7 @@
 //!
 //! These scenarios drive the storage layer alone. What a commit, index upkeep,
 //! a merge, an import or a query costs through the graph layer, and how small
-//! `gc` packs the history, is held to budgets in `tests/graph_costs.rs`.
+//! `gc` packs the history, is checked in `tests/graph_costs.rs`.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;

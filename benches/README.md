@@ -49,14 +49,14 @@ tables. The scenario shapes, ratios and invariants are what it guards.
 ## Costs through the graph layer
 
 The scenarios above drive the storage layer alone. `tests/graph_costs.rs` builds
-the lab's asset registry (5,000 hosts, some 430 chunks) and holds to a budget
-the chunks read and written by a query by key, index or relationship, a `SET`, a
-commit with and without an index to keep up, a diff, a merge and an import.
-A count is the same on every machine, so going over a budget fails the test. The
-budgets are about half as much again as was measured. **When one fails**, the
+the lab's asset registry (5,000 hosts, some 460 chunks) and counts the chunks
+read and written by queries by key, index and relationship, a `SET`, a commit
+with and without an index to keep up, a diff, a merge and an import. A count is
+the same on every machine, so one that is more than 5 chunks (or 5%, for a merge)
+from what the test expects fails it. That is less than the smallest index takes, so
+reading a whole map where a path would do is caught. **When one fails**, the
 table it prints shows every cost: find out why the operation costs more before
-raising its budget. A cost below a third of its budget fails too: lower the
-budget, so that it still guards something.
+changing the figure. If it costs less, change the figure.
 
 The same file commits a 1% change twenty times and runs `gc`. At least 80% of
 the chunks written must be stored as deltas (988 of 1,100 are), and the history

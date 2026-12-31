@@ -15,25 +15,29 @@ so a test cannot put a counting store in its place, as the tests of
 
 1. **`GitStore::chunks_read` and `GitStore::chunks_written`** give the chunks a
    handle has fetched from the repository and been given to store. A chunk served
-   from the handle's memory is not counted. Nor are commits, trees and manifests.
-2. **`benches/tests/graph_costs.rs` holds everyday operations to budgets** in
-   those counts, on a graph of some 430 chunks, and the packed size of a history
-   to a share of its loose size. A budget is about half as much again as was
-   measured, so a change to an encoding does not fail it and reading a whole map
-   does. A budget of over three times the cost fails too.
+   from the handle's memory is not counted. Nor are commits and trees. A manifest
+   counts as a read where it is read as a chunk, as a workspace's is.
+2. **`benches/tests/graph_costs.rs` expects a cost of each everyday operation**
+   in those counts, on a graph of some 460 chunks, and of the packed size of a
+   history, a share of its loose size. An operation may be 5 chunks out, or 5%
+   where that is more. The smallest index takes 11, so reading or writing a whole
+   one where a path would do fails the test; a small change to a record's size
+   does not.
 
 ## Alternatives
 
 - *Make `Repository` generic over its store.* A large change to a frozen surface,
   for a test.
 - *Pin the exact counts.* Every change to a record's size would move them, and
-  they would be raised without a look.
+  they would be changed without a look.
+- *Limits in proportion to the cost.* Half as much again lets a scan of a small
+  map through, where the operation is a dear one.
 - *Count new object files.* That shows writes, and says nothing of reads.
 
 ## Consequences
 
 - Two methods more on the public surface of `acetone-store`. Each costs an
   addition per chunk.
-- A merge reads the whole graph, to validate it. Its budget holds it to about one
-  pass, and falls when that changes.
+- A merge reads the whole graph, to validate it, so what is expected of it is one
+  pass over everything.
 - No stored format or invariant is touched.

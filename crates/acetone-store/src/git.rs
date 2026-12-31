@@ -336,7 +336,8 @@ impl GitStore {
 
     /// How many chunks this handle has fetched from the repository. A chunk it
     /// still remembered is not counted (see [`GitStore::remembering_reads`]),
-    /// and nor are commits, trees and manifests.
+    /// and nor are commits and trees. A manifest read through
+    /// [`ChunkStore::get`] is.
     ///
     /// With [`GitStore::chunks_written`], a measure of an operation's cost that
     /// is the same on every machine.
