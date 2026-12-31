@@ -122,17 +122,26 @@ $ acetone query 'MATCH (h:Host) WHERE h.decommissioned IS NULL RETURN h.name ORD
 (Neo4j's legacy `exists(h.decommissioned)` function is not supported; use
 `IS NOT NULL`.)
 
-**Filter by label.** The label-predicate expression `WHERE n:Service` is a
-known parser gap:
+**Filter by label.** `WHERE n:Service` is true of a node that bears the label.
+To ask for one label, put it in the pattern, `MATCH (n:Service)`: that reads the
+nodes of the label, where a filter reads every node. The predicate is for what a
+pattern cannot say, such as either of two labels:
 
 ```console
-$ acetone query 'MATCH (n) WHERE n:Service RETURN n.name'
-error: line 1, column 18: expected a clause (MATCH, OPTIONAL MATCH, UNWIND, WITH, RETURN, CALL, CREATE, MERGE, SET, REMOVE, DELETE or DETACH DELETE), found ':'
+$ acetone query 'MATCH (n) WHERE n:Team OR n:Service RETURN labels(n), n.name ORDER BY n.name'
+┌───────────┬────────────┐
+│ labels(n) │ n.name     │
+├───────────┼────────────┤
+│ [Service] │ billing    │
+│ [Service] │ identity   │
+│ [Team]    │ payments   │
+│ [Team]    │ platform   │
+│ [Service] │ postgres   │
+│ [Service] │ storefront │
+│ [Team]    │ web        │
+└───────────┴────────────┘
+7 rows
 ```
-
-The alternative is simply to put the label in the pattern —
-`MATCH (n:Service)` — which is also the faster plan, since it scans one
-label instead of every node.
 
 ## Shaping results: aliases, whole nodes, DISTINCT
 
@@ -455,14 +464,13 @@ exist?", without binding it. Services that talk to postgres *directly*:
 
 ```console
 $ acetone query 'MATCH (s:Service) WHERE (s)-[:DEPENDS_ON]->(:Service {name: "postgres"}) RETURN s.name ORDER BY s.name'
-┌────────────┐
-│ s.name     │
-├────────────┤
-│ billing    │
-│ identity   │
-│ storefront │
-└────────────┘
-3 rows
+┌──────────┐
+│ s.name   │
+├──────────┤
+│ billing  │
+│ identity │
+└──────────┘
+2 rows
 ```
 
 Negated, it finds the *edges* of the dependency graph. Which service depends
@@ -574,7 +582,7 @@ $ acetone query 'MATCH (s:Service) RETURN s.name, coalesce(s.owner, "unowned") A
 
 `toInteger`, `toString`, `head`, `last`, `reverse` and friends are there too;
 if a function is missing, the error says so by name (`unknown function
-"exists"`), which is your cue to check the
+"soundex"`), which is your cue to check the
 [conformance appendix](../appendices/conformance.md).
 
 **Branch on a value.** `CASE` maps values to values — deriving a
@@ -672,6 +680,8 @@ past version too. In the [shell](../reference/cli.md), `:param <name>
 <literal>` binds a parameter for every following statement (`:param` alone
 lists the current bindings, `:param-clear` drops them):
 
+<!-- verify: skip: a terminal session; the shell's own tests cover it -->
+
 ```console
 $ acetone shell
 acetone shell — enter queries, ':quit' to exit, ':help' for commands
@@ -698,14 +708,14 @@ only once you commit ([your first graph](../getting-started/first-graph.md)
 covers the loop). Two things to know before experimenting:
 
 - `checkout` refuses to switch branches over uncommitted changes, so a
-  workspace full of experiments must be committed (or reverted by hand)
-  before you can leave it;
+  workspace full of experiments must be committed, or thrown away with
+  `acetone discard`, before you can leave it;
 - therefore: **experiment on a branch**. Your registry stays clean, and the
   experiment is one commit you never merge.
 
 ```console
 $ acetone branch scratch
-created branch "scratch" at 5884ee9c683c4e3b6c03e4fbdca30196cbcf4295
+created branch "scratch" at f0f0ccbf51a7a02ab0dcb5b7face69acd0e7bece
 $ acetone checkout scratch
 switched to branch "scratch"
 ```
@@ -729,8 +739,9 @@ error: line 1, column 8: CREATE of "Service" ["search"] conflicts with an existi
 ```
 
 Constraints are enforced at write time — a `Service` without its required
-`tier` never enters the graph (note the constraint requires the property to
-be *present*; it does not check its type):
+`tier` never enters the graph (the constraint requires the property to
+be *present*; what it may hold is
+[its type's](schema-and-indexes.md#property-types) business):
 
 ```console
 $ acetone query 'CREATE (:Service {name: "vault"})'
@@ -744,7 +755,11 @@ case. Against the existing `search` node, the `ON MATCH` branch runs:
 ```console
 $ acetone query 'MERGE (s:Service {name: "search"}) ON CREATE SET s.version = "0.1.0" ON MATCH SET s.reviewed = true'
 1 property set
+note: property is not among the label's declared types: "Service"."reviewed" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
 ```
+
+(The note is on stderr. The registry declares no `reviewed`, which is allowed,
+but might have been a slip.)
 
 Against a `cache` node that does not exist yet, the `ON CREATE` branch runs
 instead — same statement shape, different outcome:
@@ -752,6 +767,7 @@ instead — same statement shape, different outcome:
 ```console
 $ acetone query 'MERGE (s:Service {name: "cache", tier: "core"}) ON CREATE SET s.version = "0.1.0" ON MATCH SET s.reviewed = true'
 1 node created, 1 property set
+note: property is not among the label's declared types: "Service"."reviewed" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
 ```
 
 A null in the pattern is refused, because no node would ever match it. If a
@@ -787,6 +803,7 @@ not there counts for nothing:
 ```console
 $ acetone query 'MATCH (s:Service {name: "search"}) SET s.owner = "web" REMOVE s.reviewed'
 1 property set, 1 property removed
+note: properties are not among the label's declared types: "Service"."owner", "Service"."reviewed" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
 ```
 
 One `SET` is off limits, by design: **key properties are immutable**,
@@ -804,7 +821,7 @@ as it is. This one leaves the key out:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "search"}) SET s = {tier: "core"}'
-error: this statement would leave a "Service" node without its key property "name", which must stay as it is (node identity is immutable). If it uses `SET n = {…}`, which replaces every property, the map must repeat the key
+error: line 1, column 40: this statement would leave a "Service" node without its key property "name", which must stay as it is (node identity is immutable). If it uses `SET n = {…}`, which replaces every property, the map must repeat the key
 ```
 
 **Bulk insert.** `UNWIND` a list of maps and `CREATE` from each row:
@@ -845,7 +862,7 @@ $ acetone query 'MATCH (s:Service {name: "vault"}) WITH s, s.tier AS tier DELETE
 ```console
 $ acetone status
 On branch scratch
-HEAD: 5884ee9c683c4e3b6c03e4fbdca30196cbcf4295
+HEAD: f0f0ccbf51a7a02ab0dcb5b7face69acd0e7bece
 workspace: dirty
 nodes: 15, edges: 15, schema entries: 7
 $ acetone checkout main
@@ -884,9 +901,9 @@ $ acetone query 'CALL acetone.log()'
 ┌──────────────────────────────────────────┬───────────────────────────────────┐
 │ commit                                   │ subject                           │
 ├──────────────────────────────────────────┼───────────────────────────────────┤
-│ 5884ee9c683c4e3b6c03e4fbdca30196cbcf4295 │ merge decommission-app1           │
-│ fd9fcdbbd81a7d4ad587682be2cc3cb10067747c │ postgres upgraded to 16.4         │
-│ 7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33 │ asset registry: initial inventory │
+│ f0f0ccbf51a7a02ab0dcb5b7face69acd0e7bece │ merge decommission-app1           │
+│ 815427f405191decace4f423ef78a67e997fd6e8 │ postgres upgraded to 16.4         │
+│ 03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1 │ asset registry: initial inventory │
 └──────────────────────────────────────────┴───────────────────────────────────┘
 3 rows
 $ acetone query 'CALL acetone.log() YIELD commit, subject RETURN subject LIMIT 2'
@@ -907,7 +924,7 @@ saved, not what the same query has changed so far.
 query against a past version — postgres's version at the seed commit:
 
 ```console
-$ acetone query --at 7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33 'MATCH (s:Service {name: "postgres"}) RETURN s.version'
+$ acetone query --at 03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1 'MATCH (s:Service {name: "postgres"}) RETURN s.version'
 ┌───────────┐
 │ s.version │
 ├───────────┤
@@ -920,7 +937,7 @@ Or in the language itself: `AT "<refspec>"` after a `MATCH` reads that
 pattern at the named branch, tag or commit:
 
 ```console
-$ acetone query 'MATCH (s:Service {name: "postgres"}) AT "7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33" RETURN s.version'
+$ acetone query 'MATCH (s:Service {name: "postgres"}) AT "03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1" RETURN s.version'
 ┌───────────┐
 │ s.version │
 ├───────────┤
@@ -930,15 +947,15 @@ $ acetone query 'MATCH (s:Service {name: "postgres"}) AT "7b7c4223b1d9161d0f1c1f
 ```
 
 Branch names work as refspecs too — from `main`, peek at what the scratch
-branch committed without checking it out (four original services plus
-`cache`, `vault` and `queue`):
+branch committed without checking it out (the four original services, `cache`
+and `queue`):
 
 ```console
 $ acetone query 'MATCH (s:Service) AT "scratch" RETURN count(*) AS services'
 ┌──────────┐
 │ services │
 ├──────────┤
-│ 7        │
+│ 6        │
 └──────────┘
 1 row
 ```
@@ -972,7 +989,7 @@ node column, and `entity`, which names the node or relationship as a map of
 typed fields, as it does for a conflict below:
 
 ```console
-$ acetone query 'CALL acetone.diff("7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33", "main")'
+$ acetone query 'CALL acetone.diff("03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1", "main")'
 ┌──────────┬─────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ kind     │ label   │ key                                                 │ node                                                             │ entity                                                                                                   │
 ├──────────┼─────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────┤
@@ -996,8 +1013,8 @@ $ acetone query 'CALL acetone.blame("Service", "postgres")'
 ┌─────────┬──────────┬──────────────────────────────────────────┬───────────────────────────────────┐
 │ label   │ key      │ commit                                   │ subject                           │
 ├─────────┼──────────┼──────────────────────────────────────────┼───────────────────────────────────┤
-│ Service │ postgres │ fd9fcdbbd81a7d4ad587682be2cc3cb10067747c │ postgres upgraded to 16.4         │
-│ Service │ postgres │ 7b7c4223b1d9161d0f1c1fbd573ad5738f83bd33 │ asset registry: initial inventory │
+│ Service │ postgres │ 815427f405191decace4f423ef78a67e997fd6e8 │ postgres upgraded to 16.4         │
+│ Service │ postgres │ 03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1 │ asset registry: initial inventory │
 └─────────┴──────────┴──────────────────────────────────────────┴───────────────────────────────────┘
 2 rows
 ```

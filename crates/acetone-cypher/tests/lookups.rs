@@ -19,10 +19,16 @@ use acetone_cypher::parse;
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::Value as MV;
 use acetone_model::graph_keys::{EdgeKey, NodeKey};
+use acetone_model::manifest::LabelMap;
 use acetone_model::records::{EdgeRecord, NodeRecord};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use common::version_1::as_version_1;
 use proptest::prelude::*;
 use stored_schema::store_schema_as_0_7_0;
+
+mod common {
+    pub mod version_1;
+}
 
 /// Definitions as an earlier version stored them.
 #[path = "../../acetone-graph/tests/suite/common/stored_schema.rs"]
@@ -463,11 +469,10 @@ fn answer(query: &str, schema: &[SchemaEntry], graph: &dyn GraphSource) -> Vec<S
     rows(&bound, graph).0
 }
 
-/// A lookup reads the keys of the nodes whose primary label it is, so while
-/// any node bears the label as a secondary one, only a scan can say that none
-/// has the key. `import --labels` writes such nodes.
+/// A node that bears the label as a secondary one is not stored under its key,
+/// and is found all the same (ADR-0140). `import --labels` writes such nodes.
 #[test]
-fn a_missed_key_is_not_absent_while_a_node_bears_the_label_as_a_secondary_one() {
+fn a_node_is_looked_up_by_the_key_of_its_secondary_label() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
     let schema = two_labels(&["k"]);
@@ -486,7 +491,8 @@ fn a_missed_key_is_not_absent_while_a_node_bears_the_label_as_a_secondary_one() 
         &snapshot.edges().expect("edges"),
         &schema,
     );
-    assert!(store.nodes_by_key("N", &[Value::Int(7)]).is_none());
+    let keyed = |k| store.nodes_by_key("N", &[Value::Int(k)]).map(|n| n.len());
+    assert_eq!((keyed(7), keyed(8)), (Some(1), Some(0)));
     // `P` is nobody's secondary label.
     assert!(
         store
@@ -565,7 +571,7 @@ fn a_missed_key_is_not_absent_where_a_node_contradicts_its_label() {
 /// Until a merge is finished, a node may be stored under one branch's key
 /// while the schema declares the other's.
 #[test]
-fn a_missed_key_is_not_absent_during_a_merge() {
+fn a_key_lookup_misses_no_node_during_a_merge() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
     let declare = |key: &[&str]| {
@@ -578,6 +584,14 @@ fn a_missed_key_is_not_absent_during_a_merge() {
         .expect("branch");
     repo.checkout_branch("other").expect("checkout");
     declare(&["k", "j"]);
+    let mut tx = repo.begin_write().expect("begin");
+    tx.put_node(
+        &NodeKey::new("N", vec![MV::Int(1), MV::Int(2)]).expect("key"),
+        &NodeRecord::new([], BTreeMap::new()),
+    )
+    .expect("node");
+    tx.commit("a node under the new key", &[], None)
+        .expect("commit");
     repo.checkout_branch("main").expect("checkout");
     let mut tx = repo.begin_write().expect("begin");
     tx.put_node(
@@ -594,8 +608,13 @@ fn a_missed_key_is_not_absent_during_a_merge() {
     let schema = snapshot.schema_entries().expect("schema");
     let store = StoreBackedSource::new(&snapshot, &schema);
     assert!(store.has_key("N", &["k".to_owned(), "j".to_owned()]));
+    // One node has the key as the schema now says it, and one does not.
     let query = "MATCH (n:N {k: 1, j: 2}) RETURN n";
-    assert_eq!(answer(query, &schema, &store).len(), 1);
+    assert_eq!(answer(query, &schema, &store).len(), 2);
+    let key = [Value::Int(1), Value::Int(2)];
+    assert!(store.nodes_by_key("N", &key).is_none());
+    // No node of `P` is in doubt.
+    assert!(store.nodes_by_key("P", &key[..1]).is_some());
 }
 
 /// A query is bound against one version's schema, and `AT` runs it on
@@ -745,12 +764,13 @@ proptest! {
         prop_assert!(store.take_error().is_none());
     }
 
-    /// A key lookup that finds nothing is right: a scan finds nothing either.
-    /// Over the whole version in memory, one that finds something is too.
+    /// A key lookup finds what a scan does, in either storage format and in
+    /// memory, whether the label is a node's primary one or a secondary one.
     #[test]
     fn a_key_lookup_never_says_too_little(
         nodes in proptest::collection::vec((key_value(), any::<bool>()), 0..8),
         pins in proptest::collection::vec(key_value(), 1..6),
+        version_1 in any::<bool>(),
     ) {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo =
@@ -771,7 +791,12 @@ proptest! {
             tx.put_node(&key.expect("key"), &record).expect("node");
         }
         tx.save().expect("save");
+        if version_1 {
+            as_version_1(&repo);
+        }
         let snapshot = repo.workspace_snapshot().expect("snapshot");
+        let recorded = snapshot.manifest().secondary_labels != LabelMap::Unrecorded;
+        prop_assert_ne!(recorded, version_1);
         let store = StoreBackedSource::new(&snapshot, &schema);
         let whole = GraphSnapshot::from_records_with_schema(
             &snapshot.nodes().expect("nodes"),
@@ -797,10 +822,8 @@ proptest! {
             };
             let scanned = matching(whole.nodes_by_labels(&["N".to_owned()]));
             let probe = std::slice::from_ref(&pin);
-            if let Some(found) = store.nodes_by_key("N", probe)
-                && found.is_empty()
-            {
-                prop_assert!(scanned.is_empty(), "{pin:?} in the store");
+            if let Some(found) = store.nodes_by_key("N", probe) {
+                prop_assert_eq!(&matching(found), &scanned, "{:?} in the store", pin);
             }
             if let Some(found) = whole.nodes_by_key("N", probe) {
                 prop_assert_eq!(&matching(found), &scanned, "{:?} in memory", pin);

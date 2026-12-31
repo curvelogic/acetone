@@ -72,13 +72,16 @@ version underneath without complaint:
 
 ```console
 $ acetone tag audit-2026-07 -m "quarterly audit point"
-created tag "audit-2026-07" at 38c6730b2a1f09e6f2f8f35c2ea52a0e6f1d9c44
+created tag "audit-2026-07" at 9a85a178c76bf71268ece2e6e327ed470f5af9e2
 $ acetone fsck
 fsck: clean
 ```
 
 (`query --at` peels annotated tags the same way, and `migrate` rewrites
 them — the whole tag lifecycle understands them.)
+
+A clean result says that the graph is whole, not that it is right: see
+[what a clean `fsck` proves](../recovery/runbook.md#what-a-clean-fsck-proves).
 
 Run fsck whenever you would run `git fsck`: after an interrupted operation,
 after moving or copying a repository, before relying on a backup, or simply
@@ -96,17 +99,17 @@ version before it, then prunes the loose copies it has verified are in the pack:
 
 ```console
 $ git count-objects -v | head -4
-count: 356
-size: 1424
+count: 408
+size: 1632
 in-pack: 0
 packs: 0
 $ acetone gc
-gc: packed 118 object(s) (14 delta, 104 whole) into 14976 bytes; pruned 118 loose object(s), 0 superseded pack(s)
-deleted 0 unreachable object(s); 238 kept for now
+gc: packed 117 object(s) (22 delta, 95 whole) into 14514 bytes; pruned 117 loose object(s), 0 superseded pack(s)
+deleted 0 unreachable object(s); 291 kept for now
 $ git count-objects -v | head -4
-count: 238
-size: 952
-in-pack: 118
+count: 291
+size: 1164
+in-pack: 117
 packs: 1
 ```
 
@@ -119,8 +122,8 @@ What to know about its behaviour:
   object. Every object that goes into the pack is checked against its hash
   first: if one is damaged, gc names it, stops, and deletes no object
   ([recovery](../recovery/runbook.md#a-corrupt-object)).
-- **Unreachable objects go after a grace period.** The 238 objects remaining
-  above are mostly superseded workspace states no longer reachable from any
+- **Unreachable objects go after a grace period.** The objects kept above
+  are mostly superseded workspace states no longer reachable from any
   ref. gc notes when it first saw each one, and a later run deletes it once 14
   days have passed since then and since it was last written. `--grace-days`
   sets another period, and `--keep-unreachable` deletes nothing. Do not use
@@ -141,10 +144,13 @@ What to know about its behaviour:
 
   ```console
   $ acetone gc
-  gc: packed 118 object(s) (14 delta, 104 whole) into 14976 bytes; pruned 0 loose object(s), 0 superseded pack(s)
-  deleted 0 unreachable object(s); 238 kept for now
+  gc: packed 117 object(s) (22 delta, 95 whole) into 14514 bytes; pruned 0 loose object(s), 0 superseded pack(s)
+  deleted 0 unreachable object(s); 291 kept for now
   ```
 
+- **Safe beside other worktrees.** gc finds what every
+  [worktree](history-branch-merge.md#several-worktrees) of the repository needs,
+  uncommitted changes included, so you can run it from any of them.
 - **Co-tenant safe.** In a repository shared with code (an acetone graph
   living alongside a codebase), objects reachable from non-graph refs form a
   prune guard — gc never disturbs them. Of the unreachable objects, gc deletes
@@ -204,10 +210,18 @@ batches.
 A second writer does not wait. It fails at once, names the process that holds
 the lock, and changes nothing:
 
+<!-- verify
+printf 'pid=15145 unix-time=1798600556 start=31071' > acetone-writer.lock
+-->
+
 ```console
 $ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-error: repository is locked by another writer (pid=15145 unix-time=1798600556 start=31071); if that process is dead, remove /srv/registry/acetone-writer.lock manually
+error: repository is locked by another writer (pid=15145 unix-time=1798600556 start=31071); if that process is dead, remove /srv/registry/./acetone-writer.lock manually
 ```
+
+<!-- verify
+rm acetone-writer.lock
+-->
 
 If that process is still running, let it finish and run your command again. If
 it was stopped before it finished, by Ctrl-C or a kill, the file stays behind
@@ -238,10 +252,18 @@ held for the few milliseconds of one ref update. A command that finds it waits
 for up to five seconds, so you meet it only if a process was killed inside
 those milliseconds. The error then is a different one:
 
+<!-- verify
+touch acetone-refs.lock
+-->
+
 ```console
 $ acetone branch audit-fixes
-error: creating branch "audit-fixes": git backend error while locking refs for compare-and-swap: The lock for resource "/srv/registry/acetone-refs" could not be obtained after 5.00s after 25 attempt(s). The lockfile at "/srv/registry/acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
+error: creating branch "audit-fixes": git backend error while locking refs for compare-and-swap: The lock for resource "/srv/registry/./acetone-refs" could not be obtained after 5.00s after 26 attempt(s). The lockfile at "/srv/registry/./acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
 ```
+
+<!-- verify
+rm acetone-refs.lock
+-->
 
 An operation that changes nothing updates no ref, so a `SET` that gives a
 property the value it already has still succeeds while this file is there.
@@ -289,8 +311,8 @@ not know`. The fix for each is to upgrade acetone, never the repository.
 `acetone migrate` is the deliberate alternative: a generic history-rewrite
 engine that decodes every reachable commit, re-encodes it, and rebuilds the
 commit graph — preserving each commit's message, author and committer
-(identity and timestamp) verbatim, but necessarily producing **new hashes
-for every commit**. Sharing the result means a force-push. It exists for the
+(identity and timestamp) verbatim, but giving **a new hash to every commit it
+changes, and to all that follow**. Sharing the result means a force-push. It exists for the
 standalone repository that *is* the graph — no code co-tenant, no fetched
 clones to diverge — and wants a single-format history, or wants to retune
 storage. A plain `acetone migrate` brings every commit to version 2. It refuses a dirty or mid-merge workspace, and it refuses while
@@ -299,11 +321,24 @@ which it could not move to the new history. The refusal names the worktree and
 the ref that holds the workspace. Commit or discard the changes there, then
 delete that ref, in that worktree:
 
+<!-- verify
+cp -a /srv/registry /srv/kept
+git worktree add ../review bump-identity
+cd ../review
+acetone query 'CREATE (:Team {name: "mail", oncall: "#mail"})'
+cd ../registry
+-->
+
 ```console
 $ cd ../review
 $ acetone commit -m "finish the review"
+committed f7c5a05219462d9bdfd3ba47854ca3c72155c665
 $ git update-ref -d refs/worktree/acetone/workspace
 ```
+
+<!-- verify
+cd /srv; rm -rf registry review; mv kept registry; cd registry
+-->
 
 This drops any change not committed, and nothing else. Until its next write the
 worktree reads the commit it has checked out, so one on a branch follows the
@@ -322,14 +357,25 @@ signs): the rewritten bytes could never hold the original signature, and
 dropping it silently is forbidden, so a signed tag refuses the whole
 migration up front. Delete or re-tag it unsigned first:
 
+<!-- verify
+cat > /tmp/sign <<'END'
+#!/bin/sh
+cat > /dev/null
+echo '[GNUPG:] SIG_CREATED ' >&2
+printf -- '-----BEGIN PGP SIGNATURE-----\n\nnone\n-----END PGP SIGNATURE-----\n'
+END
+chmod +x /tmp/sign
+git config --global gpg.program /tmp/sign
+-->
+
 ```console
 $ git tag -s attested-2026-07 -m "signed audit point"
 $ acetone migrate
-error: rewriting history: cannot rewrite signed tag "attested-2026-07": the rewritten tag could not carry the original signature
+error: rewriting history: migrate: ref "refs/tags/attested-2026-07" is (or wraps) the signed tag "attested-2026-07": rewriting it would invalidate the signature. Delete or replace the tag, then re-run migrate
 $ git tag -d attested-2026-07
 Deleted tag 'attested-2026-07' (was 09b17f3)
 $ acetone tag attested-2026-07 -m "audit point, unsigned"
-created tag "attested-2026-07" at 38c6730b2a1f09e6f2f8f35c2ea52a0e6f1d9c44
+created tag "attested-2026-07" at 9a85a178c76bf71268ece2e6e327ed470f5af9e2
 ```
 
 The transform it applies today is **re-chunking**: rebuilding every map under
@@ -358,11 +404,15 @@ Same head hash as before. Now a real parameter change — on a **copy**, which
 is the sensible way to run any history rewrite (`cp -a` of the repository
 directory is a complete backup):
 
+<!-- verify
+cd /srv
+-->
+
 ```console
 $ cp -a registry registry-rechunk
 $ cd registry-rechunk
 $ acetone migrate --mask-bits 13
-migrate: rewrote 11 commit(s), updated 4 ref(s), rewrote 1 annotated tag(s)
+migrate: rewrote 11 commit(s), updated 6 ref(s), rewrote 3 annotated tag(s)
 the old history is kept under refs/acetone/migrate-backups/1/
 $ acetone log
 330a9966b2cf93815da22cd816848e5ab89605e9 interface inventory: schema and first entries
@@ -395,6 +445,12 @@ full name:
 ```console
 $ acetone query --at refs/acetone/migrate-backups/1/heads/main \
     "MATCH (n) RETURN count(n)"
+┌──────────┐
+│ count(n) │
+├──────────┤
+│ 16       │
+└──────────┘
+1 row
 ```
 
 To go back, commit or discard your changes. If another worktree has a workspace,
@@ -406,6 +462,7 @@ workspace follow:
 $ git for-each-ref --format='update refs/%(refname:lstrip=4) %(objectname)' \
     refs/acetone/migrate-backups/1 | git update-ref --stdin
 $ acetone discard
+discarded uncommitted changes — workspace restored to HEAD
 ```
 
 This also drops anything committed since the migration. Once you trust the new

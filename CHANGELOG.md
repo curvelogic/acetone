@@ -378,9 +378,7 @@ fine.)
   or index whose values are partly in the pattern and partly in the `WHERE`.
   Rows without an `ORDER BY` may come in another order. A key that is not
   there still costs a scan of its label, for one key or for one in an `IN`
-  list. Lookup by key does not see a node that bears the label as a secondary
-  one, which only the library can write (acetone-ujss.11); that now holds for
-  joins and `IN` too. Library
+  list. Library
   (`acetone-cypher`): `IndexHint` now holds `Pin`s, `RangeBound` is gone, and
   `GraphSource` has a new method, `seek_budget`, with a default.
 
@@ -461,9 +459,7 @@ fine.)
   10,000 new keys into 50,000 nodes met the scan limit and now takes 0.6 s. A
   statement that touches most of a graph loads it once that is cheaper: setting
   a property on all 200,000 nodes takes about three fifths longer than before,
-  and no statement should take over twice as long. A write that finds a node by
-  its key no longer sees a second node that bears the label only as a secondary
-  one, just as a read does not; `import --labels` can write such a node. A write
+  and no statement should take over twice as long. A write
   that finds nodes by a range with a list as its bound, over an indexed
   property, no longer misses lists whose numbers are of another type:
   `n.v >= [1.0, 2]` missed `[1, 2]`.
@@ -838,10 +834,8 @@ fine.)
   the whole version for each clause that named one. Finding one node by its key
   in a version of 100,000 nodes took 0.8 s and takes 0.007 s; following every
   relationship takes about as long as it did. Rows without an `ORDER BY` may
-  come in another order. A lookup by key may leave out a node that bears the
-  label only as a secondary one, as in any other query (acetone-ujss.11).
-  **Breaking (library):** `VersionResolver::at`
-  returns an `Rc`, not a `Box`. Format impact: none.
+  come in another order. **Breaking (library):** `VersionResolver::at` returns an
+  `Rc`, not a `Box`. Format impact: none.
 
 - **Assignments in one `SET` see each other under every name**
   (acetone-in0). Where `a` and `b` are the same node, `SET a.v = 1, b.w = b.v`
@@ -1022,6 +1016,19 @@ fine.)
   (*Parallel relationships*). The refusal to change a discriminator in use no
   longer points to `migrate`, which cannot do it. **What to do:** add
   `--disc <value>` where a script calls `put-edge` for such a type.
+
+- **A match by key finds nodes that bear the label as a secondary one**
+  (acetone-ujss.11, ADR-0140). `import --labels` and the library can write such
+  a node, and `MATCH (n:L {k: 1})` left it out where another node was stored
+  under that key, though a scan found both. So it did, while a merge was
+  unfinished, with a node stored under the key that only one branch declared.
+  **What to do:** nothing, but if you have such nodes, a query by key may now
+  return rows that it left out. Without secondary labels a lookup takes as long
+  as it did. In a version that 0.7.0 or earlier wrote, the first lookup of a
+  label in a query passes over the nodes of other labels: 12 ms for 100,000. The
+  first change to the graph ends that, but for its older versions. Library: new
+  `Snapshot::nodes_of_secondary_label` and `Snapshot::scan_nodes_outside`.
+  Format impact: none.
 
 - **A pattern in a `WHERE` tests the properties it gives** (acetone-ujss.10).
   `WHERE (a)-[:R]->(:N {id: 9})` held for any node with an `R` to an `N`,

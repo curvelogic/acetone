@@ -154,6 +154,7 @@ directory. Because a version *is* a git commit, branching, tagging, transport
 and signing are git-native.
 
 **workspace** — the persistent working state of a checkout: a manifest
-referenced from `refs/acetone/workspaces/<name>`, which writes advance
+referenced from `refs/worktree/acetone/workspace`
+(`refs/worktree/acetone/<graph>/workspace` in a co-tenant graph), which writes advance
 atomically and which survives process exit. `acetone commit` turns the
 workspace's changes into a version; until then they are staged but durable.

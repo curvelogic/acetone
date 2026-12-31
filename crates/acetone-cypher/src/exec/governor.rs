@@ -168,6 +168,34 @@ const CLOCK_POLL_STRIDE: u64 = 4096;
 /// values take time to copy, and the odometer does not see it.
 const BYTES_PER_POLL_UNIT: u64 = 256;
 
+/// The most estimated bytes a source may keep to look nodes up by.
+const KEPT_BYTE_CAP: u64 = 512 << 20;
+
+/// What bounds the reads that a source makes to answer a lookup, which cannot
+/// fail with [`ExecError::ResourceExceeded`]: past either limit the lookup gives
+/// no answer, and the scan that follows meets the governor.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadLimits {
+    pub(crate) deadline: Option<Instant>,
+    /// The most estimated bytes to keep for later lookups.
+    pub(crate) kept_bytes: u64,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        ReadLimits {
+            deadline: None,
+            kept_bytes: KEPT_BYTE_CAP,
+        }
+    }
+}
+
+impl ReadLimits {
+    pub(crate) fn out_of_time(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+}
+
 /// The per-query budget. Charged at every row/hop/collection growth seam;
 /// returns [`ExecError::ResourceExceeded`] the moment a cap is crossed, so the
 /// executor stops before it hangs or OOMs.
@@ -249,6 +277,14 @@ impl Governor {
     /// When the wall clock runs out, for a read too long to leave unchecked.
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    /// The limits that a source of stored nodes keeps to by itself.
+    pub(crate) fn read_limits(&self) -> ReadLimits {
+        ReadLimits {
+            deadline: self.deadline,
+            kept_bytes: self.memo_cap(KEPT_BYTE_CAP),
+        }
     }
 
     /// Check the wall clock now. For steps whose cost the odometer does not

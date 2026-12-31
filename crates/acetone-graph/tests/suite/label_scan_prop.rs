@@ -123,6 +123,17 @@ proptest! {
             let expected: Nodes =
                 every.iter().filter(|(key, _)| key.label() == label).cloned().collect();
             prop_assert_eq!(own, expected);
+
+            let borne: Nodes = snapshot
+                .nodes_of_secondary_label(label)
+                .expect("scan")
+                .collect::<Result<_, _>>()
+                .expect("read");
+            let only_second = |(key, record): &&(NodeKey, NodeRecord)| {
+                key.label() != label && record.secondary_labels().iter().any(|l| l == label)
+            };
+            let expected: Nodes = every.iter().filter(only_second).cloned().collect();
+            prop_assert_eq!(borne, expected);
         }
     }
 }

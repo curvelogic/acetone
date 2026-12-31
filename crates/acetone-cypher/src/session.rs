@@ -25,7 +25,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::rc::Rc;
-use std::time::Instant;
 
 use acetone_graph::GraphError;
 use acetone_graph::repo::{Repository, Snapshot};
@@ -34,6 +33,7 @@ use acetone_model::schema::SchemaEntry;
 
 use crate::ast::{Clause, PathPattern, Query};
 use crate::bind::{BindMode, Catalogue, bind};
+use crate::exec::governor::ReadLimits;
 use crate::exec::value::Value;
 use crate::exec::write_source::WriteSource;
 use crate::exec::{
@@ -249,10 +249,15 @@ impl<'r> Session<'r> {
         let schema = snapshot.schema_entries()?;
         let (catalogue, mode) = catalogue_and_mode(&schema);
         let bound = bind(cypher, parsed, &catalogue, mode)?;
-        let base = StoreBackedSource::new(snapshot, &schema).with_deadline(governor.deadline());
+        let base = StoreBackedSource::new(snapshot, &schema).with_limits(governor.read_limits());
         let versions = versions(parsed);
-        let resolver =
-            StoreResolver::new(self.repo, &base, &catalogue, governor.deadline(), &versions);
+        let resolver = StoreResolver::new(
+            self.repo,
+            &base,
+            &catalogue,
+            governor.read_limits(),
+            &versions,
+        );
         let procedures = RepoProcedures { repo: self.repo };
         let mut result =
             execute_with_governor(&bound, &resolver, &procedures, parameters, governor)?.0;
@@ -305,10 +310,15 @@ impl<'r> Session<'r> {
                 def,
             })?;
         }
-        let base = WriteSource::new(&snapshot, &schema, governor.deadline());
+        let base = WriteSource::new(&snapshot, &schema, governor.read_limits());
         let versions = versions(parsed);
-        let resolver =
-            StoreResolver::new(self.repo, &base, &catalogue, governor.deadline(), &versions);
+        let resolver = StoreResolver::new(
+            self.repo,
+            &base,
+            &catalogue,
+            governor.read_limits(),
+            &versions,
+        );
         let procedures = RepoProcedures { repo: self.repo };
         let ran = execute_with_governor(&bound, &resolver, &procedures, parameters, governor);
         // A failed read answered as if nothing were there: save nothing. It
@@ -526,7 +536,7 @@ struct StoreResolver<'r, 'v> {
     base: &'v dyn GraphSource,
     /// What the query was bound against.
     catalogue: &'v Catalogue,
-    deadline: Option<Instant>,
+    limits: ReadLimits,
     /// Filled from the front, one for each different refspec.
     versions: &'v [OnceCell<Version<'r>>],
     /// The version read last, by its place in `versions`.
@@ -540,14 +550,14 @@ impl<'r, 'v> StoreResolver<'r, 'v> {
         repo: &'r Repository,
         base: &'v dyn GraphSource,
         catalogue: &'v Catalogue,
-        deadline: Option<Instant>,
+        limits: ReadLimits,
         versions: &'v [OnceCell<Version<'r>>],
     ) -> Self {
         StoreResolver {
             repo,
             base,
             catalogue,
-            deadline,
+            limits,
             versions,
             last: RefCell::new(None),
             error: Cell::new(None),
@@ -615,7 +625,7 @@ impl VersionResolver for StoreResolver<'_, '_> {
             return Ok(source.clone());
         }
         self.close_last();
-        let source = WriteSource::new(&version.snapshot, &version.schema, self.deadline);
+        let source = WriteSource::new(&version.snapshot, &version.schema, self.limits);
         let source = Rc::new(source);
         *self.last.borrow_mut() = Some((at, source.clone()));
         Ok(source)
@@ -1277,7 +1287,8 @@ mod version_tests {
         let versions = versions(&crate::parse(query).expect("parse"));
         assert_eq!(versions.len(), 3);
         let (base, catalogue) = (MemoryGraph::new(), Catalogue::default());
-        let resolver = StoreResolver::new(&repo, &base, &catalogue, None, &versions);
+        let resolver =
+            StoreResolver::new(&repo, &base, &catalogue, ReadLimits::default(), &versions);
         for refspec in ["a", "main", "a", "main", "a"] {
             resolver.at(refspec).expect(refspec);
         }

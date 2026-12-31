@@ -1,6 +1,6 @@
 # ADR-0100: Where a match starts, and what a lookup can use
 
-*Status: accepted (Phase 14, `acetone-yljb.5`, `.3`, `acetone-7qw.19`) · Date: 2026-12-29 · Amends: ADR-0065*
+*Status: accepted (Phase 14, `acetone-yljb.5`, `.3`, `acetone-7qw.19`) · Date: 2026-12-29 · Amends: ADR-0065 · Amended by: ADR-0140 (a lookup by key sees secondary labels)*
 
 ## Context
 
@@ -55,9 +55,6 @@ apart, so a composite key or index with one property in each was not used.
   limit may now pass it, or in a rare case meet it.
 - Values being looked up count towards the memory limit (ADR-0087), and each
   combination of an `IN` lookup is made only when its turn comes.
-- A lookup by key does not see a node that bears the label as a secondary one
-  (`acetone-ujss.11`). That was so for literals; it now reaches joins and `IN`
-  as well. Cypher cannot write such a node, only the library can.
 - A lookup by key that finds nothing still scans the label (until ADR-0120),
   and so does any lookup after the statement's first change. Merging many
   *new* keys is therefore no faster until ADR-0123.

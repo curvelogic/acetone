@@ -51,7 +51,7 @@ will replace this chapter's listing once the publication decision changes.
 
 The following program initialises a repository, declares a label's natural
 key, writes through Cypher, commits, and reads the data back. It compiles and
-runs against acetone 0.3.0 exactly as shown (the commit hash embeds a
+runs exactly as shown (the commit hash embeds a
 timestamp, so yours will differ; the query row reproduces exactly). It is
 compiled, run and output-checked in CI as the cargo example
 [`manual_library_api`](https://github.com/curvelogic/acetone/blob/main/crates/acetone-core/examples/manual_library_api.rs)

@@ -1,6 +1,6 @@
 # ADR-0128: `AT` reads the store as it goes
 
-*Status: accepted (Phase 14, `acetone-75o`) · Date: 2026-12-30 · Amends: ADR-0040, ADR-0120, ADR-0123*
+*Status: accepted (Phase 14, `acetone-75o`) · Date: 2026-12-30 · Amends: ADR-0040, ADR-0120, ADR-0123 · Amended by: ADR-0140 (a lookup finds nodes of a secondary label)*
 
 ## Context
 

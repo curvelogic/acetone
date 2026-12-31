@@ -37,23 +37,30 @@ is the chapter's `parallel-schema.json`:
 ]}
 ```
 
-and apply it to a fresh repository with a `Service` label:
+and apply it, from the directory above, to a fresh repository with a `Service` label:
+
+<!-- verify
+cp "$src"/working/parallel-schema.json "$src"/working/deps.csv /srv
+-->
 
 ```console
 $ acetone init deps && cd deps
+Initialized empty acetone repository in deps
 $ acetone declare-label Service --key name --type name:string
-$ acetone schema apply parallel-schema.json
+declared label "Service" key ["name"] types ("name": string)
+$ acetone schema apply ../parallel-schema.json
 relationship type "DEPENDS_ON": add
 1 in the repository but not in the document: left as-is
 applied 1 schema change(s)
 $ acetone query "CREATE (:Service {name: 'web'}), (:Service {name: 'api'}), (:Service {name: 'db'})"
 3 nodes created
 $ acetone commit -m "Declare parallel DEPENDS_ON"
+committed 98a4a5a746bc2323c22e740289be3d4e46a1721c
 ```
 
 Declare the discriminator **before** relationships of the type exist. The
 discriminator decides which relationships are distinct, so acetone refuses to
-add, change or drop it on a declared type while relationships of that type
+add, change or drop it while relationships of that type
 are stored (see
 [Changing the discriminator later](#changing-the-discriminator-later)).
 
@@ -166,7 +173,8 @@ api,db,manifest,2026-10-30
 
 ```console
 $ acetone commit -m "Record web's dependencies"
-$ acetone import -f csv deps.csv --edge DEPENDS_ON --from Service=from --to Service=to --disc source
+committed 8c5397a944db2c713969ebdf28e3af22747d57ca
+$ acetone import -f csv ../deps.csv --edge DEPENDS_ON --from Service=from --to Service=to --disc source
 imported 0 node(s) and 2 edge(s) onto the current branch; commit …
 ```
 
@@ -227,12 +235,29 @@ surviving; two branches that edit the *same* relationship's property
 differently conflict on that relationship alone, and the conflict names it
 with its discriminator:
 
+<!-- verify
+acetone branch audit
+acetone checkout audit
+acetone query "MATCH (:Service {name: 'web'})-[r:DEPENDS_ON {source: 'scanner'}]->(:Service {name: 'api'}) SET r.seen = '2026-11-03'"
+acetone query "MATCH (a:Service {name: 'web'}), (b:Service {name: 'db'}) CREATE (a)-[:DEPENDS_ON {source: 'audit'}]->(b)"
+acetone commit -m "audit"
+acetone checkout main
+acetone query "MATCH (:Service {name: 'web'})-[r:DEPENDS_ON {source: 'scanner'}]->(:Service {name: 'api'}) SET r.seen = '2026-11-04'"
+acetone query "MATCH (a:Service {name: 'web'}), (b:Service {name: 'db'}) CREATE (a)-[:DEPENDS_ON {source: 'scanner'}]->(b)"
+acetone commit -m "scanner"
+-->
+
 ```console
 $ acetone merge audit
 merge produced 1 conflict(s):
   edge "Service" ["web"] -"DEPENDS_ON"-> "Service" ["api"] ["scanner"] property "seen"
-…
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
+error: merge conflicts remain
 ```
+
+<!-- verify
+acetone merge --abort
+-->
 
 Resolve it as any other conflict (see
 [History, branching and merging](history-branch-merge.md)).
@@ -252,6 +277,8 @@ each.
 the discriminator its type declares. Versions up to 0.7.0 let the last two store
 one, and `fsck` finds it:
 
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
+
 ```console
 $ acetone fsck
 [advisory] workspace refs/worktree/acetone/workspace / edges_fwd: relationship "Service" ["web"] -"DEPENDS_ON"-> "Service" ["db"] has no value for "source", the discriminator its type declares; delete it and create it again with one
@@ -261,6 +288,8 @@ fsck: 0 error(s), 1 advisory(ies)
 Between two nodes there is at most one like it: if several were written, only the
 last is left. Give it a value by making a new relationship and deleting the old
 one, in one query. Copy each property that it has:
+
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
 
 ```console
 $ acetone query "MATCH (a:Service {name: 'web'})-[r:DEPENDS_ON]->(b:Service {name: 'db'})
@@ -275,6 +304,8 @@ one, as an ordinary property. A query shows null in its place, so take the value
 from `fsck` before you delete anything. For many, `export -f json --edge
 DEPENDS_ON` gives it too, as `source`; a sound relationship has it as `disc`:
 
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; acetone's own tests cover it -->
+
 ```console
 $ acetone fsck
 [advisory] workspace refs/worktree/acetone/workspace / edges_fwd: relationship "Service" ["web"] -"DEPENDS_ON"-> "Service" ["db"] has no value for "source", the discriminator its type declares (it holds "manifest" as a property, which a query shows as null); delete it and create it again with that value
@@ -286,10 +317,12 @@ goes on naming that commit.
 
 ## Changing the discriminator later
 
-The discriminator is fixed once relationships of the type exist. Adding one
-to a declared type in use, changing it, or dropping it would silently change
-which stored relationships are distinct, so all three are refused at declare
-time while relationships of the type are stored. That is also why
+The discriminator is fixed once relationships of the type exist. Adding one,
+changing it, or dropping it would silently change which stored relationships are
+distinct, so all three are refused at declare time while relationships of the
+type are stored. That goes for a type that `--autodeclare` declared, and for one
+that [nothing declared](schema-and-indexes.md#a-relationship-type-that-nothing-declares)
+at all. That is also why
 `declare-rel-type` cannot be used on a discriminated type: it cannot express
 a discriminator, so redeclaring the type with it would drop the
 discriminator, and the CLI refuses:

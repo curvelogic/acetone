@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, OnceCell};
 use std::ops::ControlFlow;
-use std::time::Instant;
 
 use acetone_graph::GraphError;
 use acetone_graph::repo::Snapshot;
@@ -11,6 +10,7 @@ use acetone_model::schema::SchemaEntry;
 
 use crate::ast::Direction;
 use crate::exec::adapter::GraphSnapshot;
+use crate::exec::governor::ReadLimits;
 use crate::exec::source::{GraphSource, SeekProbe};
 use crate::exec::store_source::StoreBackedSource;
 use crate::exec::value::{EntityId, NodeValue, RelValue, Value};
@@ -30,7 +30,7 @@ pub(crate) struct WriteSource<'s> {
     snapshot: &'s Snapshot<'s>,
     schema: &'s [SchemaEntry],
     store: StoreBackedSource<'s>,
-    deadline: Option<Instant>,
+    limits: ReadLimits,
     /// Nodes read one at a time.
     reads: Cell<usize>,
     /// How many of those are worth making.
@@ -45,13 +45,13 @@ impl<'s> WriteSource<'s> {
     pub(crate) fn new(
         snapshot: &'s Snapshot<'s>,
         schema: &'s [SchemaEntry],
-        deadline: Option<Instant>,
+        limits: ReadLimits,
     ) -> Self {
         WriteSource {
             snapshot,
             schema,
-            store: StoreBackedSource::new(snapshot, schema).with_deadline(deadline),
-            deadline,
+            store: StoreBackedSource::new(snapshot, schema).with_limits(limits),
+            limits,
             reads: Cell::new(0),
             most_reads: Cell::new(FREE_READS),
             scanned: Cell::new(false),
@@ -82,16 +82,15 @@ impl<'s> WriteSource<'s> {
     /// query then reports itself.
     fn read_all(&self) -> Result<Option<GraphSnapshot>, GraphError> {
         const NODES_PER_CLOCK_READ: usize = 1024;
-        let late = || self.deadline.is_some_and(|d| Instant::now() >= d);
         let mut nodes = Vec::new();
         for (at, node) in self.snapshot.nodes_in_order()?.enumerate() {
-            if at % NODES_PER_CLOCK_READ == 0 && late() {
+            if at % NODES_PER_CLOCK_READ == 0 && self.limits.out_of_time() {
                 return Ok(None);
             }
             nodes.push(node?);
         }
         let edges = self.snapshot.edges()?;
-        if late() {
+        if self.limits.out_of_time() {
             return Ok(None);
         }
         Ok(Some(GraphSnapshot::from_records_with_schema(
@@ -291,8 +290,9 @@ mod tests {
     }
 
     /// `L`, `M` and `U`, each keyed by `k` with an index on `v`; the type of
-    /// `U`'s key is not declared. Six nodes of each, and an `R` or two.
-    fn graph() -> (tempfile::TempDir, Repository) {
+    /// `U`'s key is not declared. Six nodes of each, and an `R` or two. With
+    /// `both`, three of `M` bear `L` too, and so have a key of it.
+    fn graph(both: bool) -> (tempfile::TempDir, Repository) {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo =
             Repository::init(&dir.path().join("g.git"), InitOptions::default()).expect("init");
@@ -325,7 +325,8 @@ mod tests {
                     5 => MV::List(vec![MV::Int(1), MV::Int(2)]),
                     _ => MV::Int(k % 3),
                 };
-                let record = NodeRecord::new([], BTreeMap::from([("v".to_owned(), v)]));
+                let second = (both && label == "M" && k < 3).then(|| "L".to_owned());
+                let record = NodeRecord::new(second, BTreeMap::from([("v".to_owned(), v)]));
                 tx.put_node(&key(label, k), &record).expect("node");
             }
         }
@@ -438,9 +439,10 @@ mod tests {
         fn lookups_after_a_change_find_what_a_scan_finds(
             steps in proptest::collection::vec(step(), 1..7),
             most_reads in 0..12usize,
+            both in any::<bool>(),
         ) {
             let statement = steps.join(" WITH count(*) AS c ");
-            let (_dir, repo) = graph();
+            let (_dir, repo) = graph(both);
             let snapshot = repo.workspace_snapshot().expect("snapshot");
             let schema = snapshot.schema_entries().expect("schema");
             let memory = GraphSnapshot::from_records_with_schema(
@@ -450,10 +452,10 @@ mod tests {
             );
             let scanned = run(&statement, &schema, &Scans(&memory));
             prop_assert_eq!(&run(&statement, &schema, &memory), &scanned, "{}", &statement);
-            let never = WriteSource::new(&snapshot, &schema, None);
+            let never = WriteSource::new(&snapshot, &schema, ReadLimits::default());
             never.most_reads.set(usize::MAX);
             prop_assert_eq!(&run(&statement, &schema, &never), &scanned, "{}", &statement);
-            let soon = WriteSource::new(&snapshot, &schema, None);
+            let soon = WriteSource::new(&snapshot, &schema, ReadLimits::default());
             soon.most_reads.set(most_reads);
             prop_assert_eq!(&run(&statement, &schema, &soon), &scanned, "{}", &statement);
             prop_assert!(never.take_error().is_none() && soon.take_error().is_none());
@@ -462,10 +464,10 @@ mod tests {
 
     #[test]
     fn the_graph_is_loaded_once_that_is_cheaper() {
-        let (_dir, repo) = graph();
+        let (_dir, repo) = graph(false);
         let snapshot = repo.workspace_snapshot().expect("snapshot");
         let schema = snapshot.schema_entries().expect("schema");
-        let source = || WriteSource::new(&snapshot, &schema, None);
+        let source = || WriteSource::new(&snapshot, &schema, ReadLimits::default());
         let id = snapshot.nodes().expect("nodes")[0].clone().0;
         let id = EntityId::from_bytes(id.encode().expect("id"));
 
@@ -518,7 +520,11 @@ mod tests {
         );
 
         // Past the deadline it is not loaded, and the store still answers.
-        let late = WriteSource::new(&snapshot, &schema, Some(Instant::now()));
+        let limits = ReadLimits {
+            deadline: Some(std::time::Instant::now()),
+            ..ReadLimits::default()
+        };
+        let late = WriteSource::new(&snapshot, &schema, limits);
         late.all_nodes();
         assert_eq!(late.all_nodes().len(), 18);
         assert!(late.loaded().is_none());
