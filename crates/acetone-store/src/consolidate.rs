@@ -6,7 +6,9 @@
 //! table for content-addressed chunks — comes from periodically rewriting the
 //! reachable object set into **one self-contained pack** whose entries are
 //! REF_DELTAs against acetone's hand-chosen predecessors
-//! ([`GitStore::record_base_hints`]).
+//! ([`GitStore::record_base_hints`]). The trees that anchor each version's
+//! chunks need no hints: the walk over the history comes to each just after the
+//! one it replaced (ADR-0138).
 //!
 //! # Representation-only (normative)
 //!
@@ -36,7 +38,7 @@ use std::time::Duration;
 use gix::ObjectId;
 
 use crate::error::{StoreError, reason};
-use crate::expire::{Expired, Named, files_in, push_children};
+use crate::expire::{Expired, Named, Place, files_in, push_children};
 use crate::git::GitStore;
 use crate::hash::Hash;
 use crate::pack::{self, Base, Chain, PackEntry, PackWriter};
@@ -45,6 +47,11 @@ use crate::pack::{self, Base, Chain, PackEntry, PackWriter};
 /// this many links, bounding the cost of a point read (ADR-0011). The
 /// validation note's depth-100 chains read correctly but are the extreme.
 const MAX_CHAIN: usize = 32;
+
+/// How many bytes of anchor trees a run holds as delta bases. An anchor tree is
+/// about 66 bytes a chunk, so this does for a graph of a million chunks; what
+/// does not fit is stored whole.
+const MAX_HELD_ANCHORS: usize = 64 * 1024 * 1024;
 
 /// Sidecar file (under the common git dir) recording `(new, base)` predecessor
 /// hints for consolidation. A local optimisation cache, not a ref and not
@@ -268,17 +275,22 @@ impl GitStore {
             .map_err(writing)?;
         let mut pack =
             PackWriter::new(file, self.object_hash(), self.read_limit()).map_err(writing)?;
+        let mut anchors = LastAnchors::new(MAX_HELD_ANCHORS);
         let (reachable, graph_complete) =
-            self.reachable_from(&pack_roots, &mut |oid, kind, data| {
-                let whole = PackEntry {
+            self.reachable_from(&pack_roots, &mut |oid, kind, place, data| {
+                let entry = PackEntry {
                     oid,
                     kind,
-                    data,
-                    base: None,
+                    data: &data,
+                    base: anchors.base(kind, place),
                 };
-                pack.add(&whole).map(drop).map_err(writing)
+                let chain = pack.add(&entry).map_err(writing)?;
+                anchors.written(oid, kind, place, data, chain);
+                Ok(())
             })?;
-        let (guarded, guard_complete) = self.reachable_from(&guard_roots, &mut |_, _, _| Ok(()))?;
+        drop(anchors);
+        let (guarded, guard_complete) =
+            self.reachable_from(&guard_roots, &mut |_, _, _, _| Ok(()))?;
         let guard: HashSet<ObjectId> = guarded.into_iter().map(|(oid, _)| oid).collect();
         let present: HashSet<ObjectId> = reachable.iter().map(|(oid, _)| *oid).collect();
         let chunks: HashSet<ObjectId> = reachable
@@ -508,7 +520,7 @@ impl GitStore {
         let mut files: HashSet<ObjectId> = HashSet::new();
         let mut complete = true;
         let mut out: Vec<(ObjectId, Kind)> = Vec::new();
-        while let Some(Named { oid, file }) = stack.pop() {
+        while let Some(Named { oid, file, place }) = stack.pop() {
             if seen.contains(&oid) || (file && files.contains(&oid)) {
                 continue;
             }
@@ -528,9 +540,9 @@ impl GitStore {
                 complete = false;
                 continue;
             };
-            push_children(oid, kind, &data, &mut stack)?;
+            push_children(oid, kind, &data, place, &mut stack)?;
             if kind != Kind::Blob {
-                visit(oid, kind, &data)?;
+                visit(oid, kind, place, data)?;
             }
             out.push((oid, kind));
         }
@@ -1307,8 +1319,66 @@ impl Bases {
     }
 }
 
+/// The last anchor tree written, and the last of each of its shards: what the
+/// next one at the same place is stored as a delta against. The walk comes to
+/// the oldest version first, so that is the one it replaced, or on a branch
+/// another version not far from it (ADR-0138).
+struct LastAnchors {
+    held: HashMap<Place, (ObjectId, Vec<u8>, Chain)>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl LastAnchors {
+    fn new(max_bytes: usize) -> Self {
+        LastAnchors {
+            held: HashMap::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    /// A delta takes its kind from its base, so only a tree is one or has one,
+    /// whatever a damaged repository has in its place.
+    fn holds(kind: gix::object::Kind, place: Place) -> bool {
+        kind == gix::object::Kind::Tree && matches!(place, Place::Anchors | Place::Shard(_))
+    }
+
+    /// The base for an object found at `place`, if it may have one: every
+    /// [`MAX_CHAIN`]th is stored whole.
+    fn base(&self, kind: gix::object::Kind, place: Place) -> Option<Base<'_>> {
+        let (oid, data, chain) = self.held.get(&place)?;
+        (Self::holds(kind, place) && chain.links() + 1 < MAX_CHAIN).then_some(Base {
+            oid: *oid,
+            data,
+            chain: *chain,
+        })
+    }
+
+    fn written(
+        &mut self,
+        oid: ObjectId,
+        kind: gix::object::Kind,
+        place: Place,
+        data: Vec<u8>,
+        chain: Chain,
+    ) {
+        if !Self::holds(kind, place) {
+            return;
+        }
+        if let Some((_, old, _)) = self.held.remove(&place) {
+            self.bytes -= old.len();
+        }
+        if self.bytes + data.len() <= self.max_bytes {
+            self.bytes += data.len();
+            self.held.insert(place, (oid, data, chain));
+        }
+    }
+}
+
 /// What a walk does with each object it reads whole, other than blobs.
-type Visit<'a> = &'a mut dyn FnMut(ObjectId, gix::object::Kind, &[u8]) -> Result<(), StoreError>;
+type Visit<'a> =
+    &'a mut dyn FnMut(ObjectId, gix::object::Kind, Place, Vec<u8>) -> Result<(), StoreError>;
 
 #[cfg(test)]
 thread_local! {
@@ -1484,6 +1554,29 @@ mod tests {
                 cur = *b;
             }
         }
+    }
+
+    /// What is held for the next version stays within the limit, whatever a
+    /// graph's size. The place that found no room is stored whole.
+    #[test]
+    fn anchor_trees_held_as_bases_are_limited() {
+        let mut anchors = LastAnchors::new(100);
+        let mut write = |n: u16, place, size: usize| {
+            anchors.written(oid(n), Kind::Tree, place, vec![0; size], Chain::default());
+            let held: usize = anchors.held.values().map(|(_, data, _)| data.len()).sum();
+            assert_eq!(anchors.bytes, held);
+            assert!(held <= 100);
+            anchors.base(Kind::Tree, place).map(|base| base.oid)
+        };
+        assert_eq!(write(1, Place::Shard(1), 60), Some(oid(1)));
+        assert_eq!(write(2, Place::Shard(2), 60), None);
+        // A new version takes the room of the one before it.
+        assert_eq!(write(3, Place::Shard(1), 90), Some(oid(3)));
+        assert_eq!(write(4, Place::Shard(1), 101), None);
+        assert_eq!(write(5, Place::Anchors, 100), Some(oid(5)));
+        // Trees elsewhere are not held.
+        assert_eq!(write(6, Place::Acetone, 0), None);
+        assert_eq!(write(7, Place::Elsewhere, 0), None);
     }
 
     #[test]

@@ -259,7 +259,7 @@ impl GitStore {
     /// since most of what it visits is garbage already.
     fn add_reachable(&self, roots: Vec<ObjectId>, seen: &mut HashSet<ObjectId>) {
         let mut stack: Vec<Named> = roots.into_iter().map(Named::object).collect();
-        while let Some(Named { oid, .. }) = stack.pop() {
+        while let Some(Named { oid, place, .. }) = stack.pop() {
             if !seen.insert(oid) {
                 continue;
             }
@@ -271,7 +271,7 @@ impl GitStore {
                 continue;
             }
             if let Ok(Some((kind, data))) = self.read_any_capped(&hash) {
-                let _ = push_children(oid, kind, &data, &mut stack);
+                let _ = push_children(oid, kind, &data, place, &mut stack);
             }
         }
     }
@@ -635,20 +635,59 @@ pub(crate) struct Named {
     /// Whether it was named by a tree entry for a file (or a symbolic link),
     /// which can only be a blob.
     pub(crate) file: bool,
+    pub(crate) place: Place,
+}
+
+/// What a tree is for, going by the names on the way to it. Whatever is there
+/// may not be what it should, so this decides only how it is packed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Place {
+    /// Anything but the three below.
+    Elsewhere,
+    /// The `.acetone/` directory.
+    Acetone,
+    /// The anchor tree, `.acetone/chunks/`.
+    Anchors,
+    /// The part of an anchor tree for the chunks whose hashes start with this
+    /// byte.
+    Shard(u8),
+}
+
+impl Place {
+    /// The place of the directory called `name` in a tree at this one.
+    fn directory(self, name: &[u8]) -> Self {
+        let shard = |name: &[u8]| match name {
+            [_, _] => u8::from_str_radix(std::str::from_utf8(name).ok()?, 16).ok(),
+            _ => None,
+        };
+        match self {
+            Place::Elsewhere if name == ACETONE_DIR.as_bytes() => Place::Acetone,
+            Place::Acetone if name == ANCHORS_ENTRY.as_bytes() => Place::Anchors,
+            Place::Anchors => shard(name).map_or(Place::Elsewhere, Place::Shard),
+            _ => Place::Elsewhere,
+        }
+    }
 }
 
 impl Named {
     /// One named by a ref, a commit, a tag or a tree entry for a directory.
     pub(crate) fn object(oid: ObjectId) -> Self {
-        Named { oid, file: false }
+        Named {
+            oid,
+            file: false,
+            place: Place::Elsewhere,
+        }
     }
 }
 
-/// Push the objects that `oid`, whose contents are `data`, refers to.
+/// Push the objects that `oid`, found at `place` and with contents `data`,
+/// refers to. A commit's parents go on top of its tree, so that a walk comes to
+/// the trees of a history oldest first, each just after the one it replaced.
 pub(crate) fn push_children(
     oid: ObjectId,
     kind: Kind,
     data: &[u8],
+    place: Place,
     stack: &mut Vec<Named>,
 ) -> Result<(), StoreError> {
     match kind {
@@ -667,6 +706,11 @@ pub(crate) fn push_children(
                     stack.push(Named {
                         oid: entry.oid.to_owned(),
                         file: entry.mode.is_blob_or_symlink(),
+                        place: if entry.mode.is_tree() {
+                            place.directory(entry.filename)
+                        } else {
+                            Place::Elsewhere
+                        },
                     });
                 }
             }

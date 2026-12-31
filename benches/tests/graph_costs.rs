@@ -248,7 +248,8 @@ fn serial(host: usize, version: usize) -> Value {
 }
 
 /// The retention that docs/notes/pack-on-write-validation.md measured rests on
-/// `gc` storing a rewritten chunk as a delta against the one it replaced.
+/// `gc` storing a rewritten chunk as a delta against the one it replaced, and the
+/// trees that anchor a version's chunks likewise.
 #[test]
 fn history_packs_small() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -258,26 +259,27 @@ fn history_packs_small() {
     change(&repo, 0..HOSTS, "serial", |i| serial(i, 0));
     let base = repo.gc().expect("gc");
 
-    let (loose, written) = (loose_bytes(&repo), repo.store().chunks_written());
+    let loose = loose_bytes(&repo);
     for round in 1..=20 {
         // 1% of the hosts, spread out, and different ones each time.
         let hosts = (0..HOSTS / 100).map(|i| (i * 97 + round * 31) % HOSTS);
         change(&repo, hosts, "serial", |i| serial(i, round));
     }
     let loose = loose_bytes(&repo) - loose;
-    let written = repo.store().chunks_written() - written;
     let after = repo.gc().expect("gc");
 
-    let deltas = (after.deltas - base.deltas) as u64;
+    let deltas = after.deltas - base.deltas;
+    let objects = after.objects - base.objects;
     let packed = after.pack_bytes - base.pack_bytes;
-    println!("{written} chunks written, {deltas} deltas; {loose} bytes loose, {packed} packed");
-    // A chunk that a split adds replaces nothing, so not all of them are.
+    println!("{objects} objects, {deltas} deltas; {loose} bytes loose, {packed} packed");
+    // 1,100 of them are chunks and 1,340 anchor trees. What has no predecessor, or
+    // is too small for a delta to pay, is whole.
     assert!(
-        deltas * 100 >= written * 80,
-        "{deltas} deltas for {written} chunks written"
+        deltas * 100 >= objects * 75,
+        "{deltas} deltas for {objects} objects"
     );
     assert!(
-        packed * 2 <= loose,
+        packed * 4 <= loose,
         "{packed} bytes packed from {loose} loose"
     );
 }

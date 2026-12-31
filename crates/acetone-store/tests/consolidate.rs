@@ -1276,3 +1276,208 @@ fn a_chain_too_costly_to_read_is_never_packed() {
     // Two chains, where every version but the first could have been a delta.
     assert_eq!(stats.deltas, 16, "{stats:?}");
 }
+
+/// Bodies of chunks whose hashes start with `first`, so that one shard of the
+/// anchor tree lists them all.
+fn chunks_in_one_shard(store: &GitStore, first: &str, count: usize) -> Vec<Vec<u8>> {
+    let hasher = store.chunk_hasher();
+    (0u32..)
+        .map(|i| i.to_le_bytes().to_vec())
+        .filter(|body| hasher.put(body).expect("hash").to_hex().starts_with(first))
+        .take(count)
+        .collect()
+}
+
+/// A commit that anchors `chunks`.
+fn commit_of(store: &GitStore, chunks: &[Hash], parents: &[Hash], name: &str) -> Hash {
+    let mut commit = NewCommit::new(name.as_bytes(), "anchors\n", name);
+    (commit.anchors, commit.parents) = (chunks, parents);
+    store.create_commit(&commit).expect("commit")
+}
+
+/// The object that git says `oid` is stored as a delta against, if any.
+fn delta_base(repo: &std::path::Path, oid: &str) -> Option<String> {
+    let base = repo.join("deltabase-query");
+    std::fs::write(&base, format!("{oid}\n")).expect("query");
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "--batch-check=%(deltabase)"])
+        .stdin(std::fs::File::open(&base).expect("query"))
+        .output()
+        .expect("git");
+    std::fs::remove_file(&base).expect("remove");
+    let base = String::from_utf8_lossy(&output.stdout);
+    let base = base.trim();
+    assert!(output.status.success() && !base.is_empty(), "{output:?}");
+    (!base.bytes().all(|b| b == b'0')).then(|| base.to_owned())
+}
+
+/// Forty versions of a graph, each with one chunk replaced. Every anchor tree
+/// and shard must be a delta against the one it replaced, but for one in 32.
+#[test]
+fn an_anchor_tree_is_a_delta_against_the_one_it_replaced() {
+    for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = repo_path(&dir);
+        let mut options = GitStoreOptions::default();
+        options.object_format = format;
+        let store = GitStore::create_with(&repo, options).expect("create");
+        let put = |body: &Vec<u8>| store.put(body).expect("put");
+        let moving: Vec<Hash> = chunks_in_one_shard(&store, "ab", 60)
+            .iter()
+            .map(put)
+            .collect();
+        let still: Vec<Hash> = (0..200).map(|i| put(&vec![i; 100])).collect();
+        let mut commits: Vec<Hash> = Vec::new();
+        for version in 0..40 {
+            let chunks = [&still[..], &moving[version..version + 20]].concat();
+            let parent = commits.last().copied();
+            commits.push(commit_of(&store, &chunks, parent.as_slice(), "version"));
+        }
+        store
+            .write_ref("refs/heads/main", None, &commits[39])
+            .expect("ref");
+        let before = all_object_oids(&repo);
+        store
+            .consolidate(ConsolidateOptions::default())
+            .expect("consolidate");
+
+        for place in [".acetone/chunks", ".acetone/chunks/ab"] {
+            let trees: Vec<String> = commits
+                .iter()
+                .map(|commit| git(&repo, &["rev-parse", &format!("{commit}:{place}")]))
+                .map(|oid| oid.trim().to_owned())
+                .collect();
+            for (at, tree) in trees.iter().enumerate() {
+                let expected = (at % 32 != 0).then(|| trees[at - 1].clone());
+                assert_eq!(delta_base(&repo, tree), expected, "version {at} of {place}");
+            }
+        }
+        assert_eq!(all_object_oids(&repo), before);
+        git(&repo, &["fsck", "--strict"]);
+    }
+}
+
+/// Two branches and their merge: only the first version of a shard is whole.
+#[test]
+fn anchor_trees_of_branches_are_deltas_too() {
+    let (dir, store) = new_store();
+    let repo = repo_path(&dir);
+    let chunks: Vec<Hash> = chunks_in_one_shard(&store, "ab", 40)
+        .iter()
+        .map(|body| store.put(body).expect("put"))
+        .collect();
+    let version = |from: usize, parents: &[Hash]| {
+        commit_of(&store, &chunks[from..from + 20], parents, "version")
+    };
+    let root = version(0, &[]);
+    let ours = version(2, &[version(1, &[root])]);
+    let theirs = version(5, &[version(4, &[root])]);
+    let merged = version(7, &[ours, theirs]);
+    store
+        .write_ref("refs/heads/main", None, &merged)
+        .expect("ref");
+    let stats = store
+        .consolidate(ConsolidateOptions::default())
+        .expect("consolidate");
+    assert_eq!(stats.deltas, 5, "{stats:?}");
+    git(&repo, &["fsck", "--strict"]);
+}
+
+/// A delta is read back as an object of its base's kind. In a damaged or
+/// crafted repository what stands for a shard may be a commit, and no tree may
+/// come back as one, nor it as a tree.
+#[test]
+fn a_commit_in_the_place_of_a_shard_is_no_delta_base() {
+    use std::io::Write as _;
+
+    let write = |repo: &std::path::Path, kind: &str, data: &[u8]| -> String {
+        let mut child = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["hash-object", "-t", kind, "-w", "--stdin", "--literally"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("git");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(data).expect("write");
+        drop(stdin);
+        let output = child.wait_with_output().expect("git");
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .expect("text")
+            .trim()
+            .to_owned()
+    };
+    let entry = |mode: &str, name: &str, oid: &str| -> Vec<u8> {
+        let oid = Hash::from_hex(oid).expect("hash");
+        let mut entry = format!("{mode} {name}\0").into_bytes();
+        entry.extend(oid.as_bytes());
+        entry
+    };
+    let kinds = |repo: &std::path::Path| {
+        git(
+            repo,
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname) %(objecttype)",
+            ],
+        )
+    };
+    for commit_first in [true, false] {
+        let (dir, store) = new_store();
+        let repo = repo_path(&dir);
+        let chunks: Vec<Hash> = chunks_in_one_shard(&store, "ab", 20)
+            .iter()
+            .map(|body| store.put(body).expect("put"))
+            .collect();
+        let good = commit_of(&store, &chunks, &[], "good");
+        let shard = git(&repo, &["rev-parse", &format!("{good}:.acetone/chunks/ab")]);
+        let listing = store
+            .commit_anchors(&good, &mut Default::default())
+            .expect("anchors")
+            .expect("some");
+        let mut body: Vec<u8> = Vec::new();
+        for hash in listing.iter() {
+            body.extend(entry("100644", &hash.to_hex()[2..], &hash.to_hex()));
+        }
+        assert_eq!(
+            write(&repo, "tree", &body),
+            shard.trim(),
+            "the shard's bytes"
+        );
+
+        // A commit whose message is the shard, so that either would make a
+        // small delta against the other, standing where the shard would.
+        let empty = write(&repo, "tree", b"");
+        let who = "A <a@example.com> 1700000000 +0000";
+        let commit = |tree: &str, message: &[u8]| {
+            let mut data = format!("tree {tree}\nauthor {who}\ncommitter {who}\n\n").into_bytes();
+            data.extend(message);
+            write(&repo, "commit", &data)
+        };
+        let odd = commit(&empty, &body);
+        let mut above = odd;
+        for name in ["ab", "chunks", ".acetone"] {
+            above = write(&repo, "tree", &entry("40000", name, &above));
+        }
+        let bad = Hash::from_hex(&commit(&above, b"bad\n")).expect("hash");
+        let (first, second) = if commit_first {
+            (bad, good)
+        } else {
+            (good, bad)
+        };
+        let tip = commit_of(&store, &[], &[second, first], "tip");
+        store.write_ref("refs/heads/main", None, &tip).expect("ref");
+
+        let before = kinds(&repo);
+        store
+            .consolidate(ConsolidateOptions::default())
+            .expect("consolidate");
+        assert_eq!(kinds(&repo), before, "commit first: {commit_first}");
+        assert_eq!(loose_object_count(&repo), 0);
+    }
+}

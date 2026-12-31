@@ -278,6 +278,8 @@ pub(crate) fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, String> 
 pub(crate) struct Chain {
     largest: u64,
     deltas: u64,
+    /// How many deltas that is.
+    links: usize,
 }
 
 impl Chain {
@@ -285,6 +287,7 @@ impl Chain {
         Chain {
             largest: size as u64,
             deltas: 0,
+            links: 0,
         }
     }
 
@@ -292,7 +295,12 @@ impl Chain {
         Chain {
             largest: self.largest.max(size as u64),
             deltas: self.deltas + delta as u64,
+            links: self.links + 1,
         }
+    }
+
+    pub(crate) fn links(self) -> usize {
+        self.links
     }
 
     fn bytes_to_read(self) -> u64 {
