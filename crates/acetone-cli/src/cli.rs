@@ -651,7 +651,9 @@ pub enum Command {
     /// Verify repository integrity.
     ///
     /// Checks manifest decode, chunk reachability and prolly-tree structure
-    /// for every version reachable from workspaces, branches and tags; that
+    /// for every version reachable from branches, tags and the workspace and
+    /// detached `HEAD` of every worktree, whichever one it runs in; that each
+    /// workspace's record of the commit it started from can be read; that
     /// the reverse edge map, every index and the map of secondary labels are
     /// exactly what the edges and nodes imply, and that the list of labels with
     /// a node that contradicts a declared type is right (`reindex` repairs the

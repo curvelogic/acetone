@@ -251,6 +251,15 @@ fn a_worktree_that_cannot_be_read_is_named() {
         errors(&report, FindingKind::Unverified),
         [main_ref.as_str()]
     );
+    // So in the worktree itself, and the rest is still checked.
+    let here = fixture(None);
+    change(&here.main, 2);
+    here.lose(&change(&here.linked, 3));
+    std::fs::write(here.git_dir.join(WORKSPACE), "garbage").expect("write");
+    let error = |kind, place| (Severity::Error, kind, place);
+    let rows = found(&check(&here.main));
+    assert!(rows.contains(&error(FindingKind::Unverified, WORKSPACE.to_owned())));
+    assert!(rows.contains(&error(FindingKind::MissingChunk, here.anchor())));
     // A symbolic one is followed, and one that leads nowhere is an advisory.
     std::fs::write(&workspace, "ref: refs/acetone/elsewhere\n").expect("write");
     let nowhere = (
@@ -262,7 +271,7 @@ fn a_worktree_that_cannot_be_read_is_named() {
     git(&f.main, &["update-ref", "refs/acetone/elsewhere", &target]);
     f.lose(&lost);
     let places = errors(&check(&f.linked), FindingKind::MissingChunk);
-    assert_eq!(places, [main_ref]);
+    assert_eq!(places, [main_ref.as_str()]);
 
     // Its HEAD, or all of it.
     for damage in [Some("garbage"), None] {
@@ -276,6 +285,11 @@ fn a_worktree_that_cannot_be_read_is_named() {
         assert_eq!(places.len(), 1, "{damage:?}: {places:?}");
         assert!(places[0].starts_with("worktrees/wt/"), "{places:?}");
     }
+    // With no HEAD, git does not take the main one for a repository at all.
+    let f = fixture(None);
+    std::fs::remove_file(f.git_dir.join("HEAD")).expect("remove");
+    let places = errors(&check(&f.linked), FindingKind::Unverified);
+    assert_eq!(places, [main_ref]);
 }
 
 #[test]
@@ -294,6 +308,10 @@ fn another_worktrees_detached_head_is_checked() {
     f.lose(&lost);
     let places = errors(&check(&f.main), FindingKind::MissingChunk);
     assert_eq!(places, ["worktrees/wt/HEAD"]);
+    // The same with no branch, so that it leads to the only commit of all.
+    git(&f.linked, &["update-ref", "--no-deref", "HEAD", &one]);
+    git(&f.main, &["update-ref", "-d", "refs/heads/main"]);
+    assert!(check(&f.main).is_clean());
 
     // Code beside a graph is nobody's damage.
     assert!(check(&fixture(Some("kg")).main).is_clean());

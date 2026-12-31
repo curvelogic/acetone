@@ -1016,23 +1016,31 @@ fn holds_graph_named(
 /// it.
 pub(crate) fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
     for prefix in ["refs/acetone/", "refs/worktree/acetone/"] {
-        if !store.list_refs(prefix)?.is_empty() || !store.list_symbolic_refs(prefix)?.is_empty() {
+        let none = |listed: Result<bool, StoreError>| listed.unwrap_or(false);
+        if !none(store.list_refs(prefix).map(|refs| refs.is_empty()))
+            || !none(store.list_symbolic_refs(prefix).map(|refs| refs.is_empty()))
+        {
             return Ok(false);
         }
-    }
-    // Another worktree's workspace may be the only one. One that cannot be
-    // read is for the check to report.
-    if !matches!(
-        store.any_worktree_has_ref(&[WORKTREE_WORKSPACE_REF]),
-        Ok(false)
-    ) {
-        return Ok(false);
     }
     // A clone may have a detached HEAD and no branch or tag at all.
     let mut tips = match store.head_commit_id("HEAD") {
         Ok(head) => Vec::from_iter(head),
         Err(_) => return Ok(false),
     };
+    // Another worktree may hold the only workspace, or lead to the only commit.
+    for other in store.other_worktrees()? {
+        let Ok(theirs) = other.store else {
+            return Ok(false);
+        };
+        match (
+            theirs.read_ref(WORKTREE_WORKSPACE_REF),
+            theirs.head_commit_id("HEAD"),
+        ) {
+            (Ok(None), Ok(head)) => tips.extend(head),
+            _ => return Ok(false),
+        }
+    }
     for prefix in ["refs/heads/", "refs/tags/"] {
         tips.extend(store.list_refs(prefix)?.into_iter().map(|(_, tip)| tip));
         for (_, target) in store.list_symbolic_refs(prefix)? {
@@ -1220,7 +1228,14 @@ fn check_workspaces(
                 &mut refs,
                 report,
             ),
-            Err(err) => return Err(err.into()),
+            Err(err) => report.not_checked(
+                Severity::Error,
+                &Origin::Workspace {
+                    reference: name.to_owned(),
+                },
+                None,
+                format!("the workspace ref cannot be read, so it was not checked: {err}"),
+            ),
         }
     }
     // ADR-0044 durability anchors are workspace trees too, and they are

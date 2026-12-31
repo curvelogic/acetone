@@ -1051,7 +1051,8 @@ fine.)
   write while `fsck` said `clean`. **What to do:** if `fsck` now fails, the
   damage was there before; the manual's new section "A lost workspace base" says
   how to make the record again. Format impact: none. Library:
-  `FindingKind::WorkspaceBase`, `GitStore::other_worktrees` and `OtherWorktree`.
+  new `FindingKind::WorkspaceBase`, which an exhaustive `match` must handle,
+  `GitStore::other_worktrees` and `OtherWorktree`.
 
 - **`fsck` names a node that contradicts its label's key** (ADR-0094,
   acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
