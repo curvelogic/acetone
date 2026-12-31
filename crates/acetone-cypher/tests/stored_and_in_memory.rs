@@ -616,10 +616,11 @@ fn everything(graph: &dyn GraphSource) -> Vec<String> {
     out
 }
 
-/// Each source lists the same relationships of a node, each once, and lists
-/// them the same way each time. The order itself is the source's own
-/// ([`GraphSource::expand`]): here the stored graph and the loaded one list
-/// the edges that come in to one node differently.
+/// The graph in memory, the stored one and the loaded one list the same
+/// relationships of a node, each once, and each lists them the same way each
+/// time. The order itself is the source's own ([`GraphSource::expand`]): the
+/// stored graph and the loaded one list the edges that come in to one node
+/// differently.
 #[test]
 fn the_order_of_incoming_relationships_is_each_sources_own() {
     let (_dir, repo) = stored();

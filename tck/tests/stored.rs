@@ -1,8 +1,9 @@
 //! The read-only scenarios of the corpus, run on a stored graph as well (bead
 //! acetone-953m.3). The harness runs them on a graph in memory with no schema,
 //! where every match is a scan. Here the scenario's graph is also stored, with
-//! a key for each label and an index on each property, and has to give the
-//! same rows. What the TCK expects is the harness's business; this compares
+//! a key for each label that is some node's first, and an index on each
+//! property of its nodes, and has to give the same rows. The rows are compared
+//! as a set, also where the query orders them. What the TCK expects is the harness's business; this compares
 //! the two graphs with each other, whatever the verdict on the scenario. Few
 //! scenarios ask for anything an index or a key can look up: for those, see
 //! `crates/acetone-cypher/tests/stored_and_in_memory.rs`.
@@ -256,10 +257,10 @@ fn natural_key(nodes: &[&mut Node]) -> Option<String> {
         .props
         .keys()
         .find(|name| {
-            // Two numbers of different types can be equal, so by their text.
+            // By their text, in which a string is quoted and a number is not.
             let mut seen = BTreeSet::new();
             nodes.iter().all(|n| match n.props.get(*name) {
-                Some(Value::Int(i)) => seen.insert((*i as f64).to_string()),
+                Some(Value::Int(i)) => seen.insert(i.to_string()),
                 Some(Value::String(s)) => seen.insert(format!("{s:?}")),
                 _ => false,
             })
