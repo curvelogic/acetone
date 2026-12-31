@@ -191,7 +191,7 @@ fn surrogate_plus_natural_label_is_refused() {
         .run("CREATE (n:Note:Host {text: 'x', id: 'h1'})")
         .unwrap_err();
     assert!(
-        err.to_string().contains("more than one label"),
+        err.to_string().contains("declared with `--no-key`"),
         "ambiguous identity must refuse: {err}"
     );
 }

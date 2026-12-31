@@ -211,7 +211,7 @@ Declare a label's key, property types and constraints (schema).
 
 Declares the ordered key property names that give nodes of this label their identity. Required before Cypher `CREATE`/`MERGE` can persist nodes of the label (Invariant #3). With `--no-key`, declares a label that a node can bear beside the one that identifies it.
 
-Usage: acetone declare-label [OPTIONS] <LABEL>
+Usage: acetone declare-label [OPTIONS] <--key <KEY>|--no-key> <LABEL>
 
 Arguments:
   <LABEL>

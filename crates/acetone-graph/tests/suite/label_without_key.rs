@@ -239,6 +239,47 @@ fn a_merge_that_would_leave_a_node_under_it_is_a_conflict() {
     assert_sound(&repo);
 }
 
+/// The library can store a node under a label its branch has not declared, so
+/// there may be no earlier key to go back to.
+#[test]
+fn a_merge_names_no_earlier_key_where_there_was_none() {
+    let (_dir, repo) = temp_repo();
+    let commit = |message: &str, stage: &dyn Fn(&mut Transaction<'_>) -> Result<(), GraphError>| {
+        let mut tx = repo.begin_write().expect("begin");
+        stage(&mut tx).expect("stage");
+        tx.commit(message, &[], None).expect("commit");
+    };
+    commit("base", &|tx| tx.put_schema(&label("N", &["id"])));
+    diverge(
+        &repo,
+        || commit("ours", &|tx| tx.put_schema(&label("Extra", &[]))),
+        || {
+            commit("theirs", &|tx| {
+                tx.put_node(&under("Extra", 1), &record(&[]))
+            })
+        },
+    );
+    let outcome = repo.merge("other", "merge").expect("merge");
+    let MergeOutcome::Conflicts(conflicts) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let [MergeConflict::Graph(violation)] = conflicts.as_slice() else {
+        panic!("{conflicts:?}");
+    };
+    assert_eq!(
+        violation.to_string(),
+        r#"node "Extra" [1] was written under no declaration but the merged schema declares no key; delete it, or abort the merge and declare the label with a key"#
+    );
+    repo.abort_merge().expect("abort");
+    commit("keyed", &|tx| tx.put_schema(&label("Extra", &["id"])));
+    let outcome = repo.merge("other", "merge").expect("merge");
+    assert!(
+        matches!(outcome, MergeOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
+    assert_sound(&repo);
+}
+
 /// What one branch does: which key `Extra` has at its end, and which nodes it
 /// adds, under `Extra` and under `N` bearing it.
 type Side = (Option<bool>, Vec<(bool, i64)>);

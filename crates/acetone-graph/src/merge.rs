@@ -416,9 +416,18 @@ impl std::fmt::Display for GraphViolation {
                     }
                     _ => "no key".to_owned(),
                 };
+                let written_under = match minted {
+                    Some(_) => key(minted),
+                    None => "no declaration".to_owned(),
+                };
+                let had_key = minted.as_ref().is_some_and(|names| !names.is_empty());
                 let way_on = match declared {
-                    Some(names) if names.is_empty() => {
+                    Some(names) if names.is_empty() && had_key => {
                         "delete it, or abort the merge and give the label that key again"
+                    }
+                    // Stored by the library under a label its branch did not declare.
+                    Some(names) if names.is_empty() => {
+                        "delete it, or abort the merge and declare the label with a key"
                     }
                     Some(_) => "delete it, and create it again once the merge is committed",
                     None => "declare the label again, or delete the node",
@@ -427,7 +436,7 @@ impl std::fmt::Display for GraphViolation {
                     f,
                     "node {} was written under {} but the merged schema declares {}; {way_on}",
                     display_node_key(node),
-                    key(minted),
+                    written_under,
                     key(declared)
                 )
             }

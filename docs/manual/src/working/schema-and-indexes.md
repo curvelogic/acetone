@@ -498,8 +498,9 @@ name. Before you delete a node, take its old key values from the `key` column,
 where they stand in the order of the names in `ours`. To see its other
 properties and its relationships as they were, query the branch that has it
 with `--at`. Then `DETACH DELETE` it, commit the merge, and create it again
-under the new key. If you would rather keep the old key, run `acetone merge --abort`
-and declare it again on the other branch first.
+under the new key. If the label now has no key (`base` is an empty list), create
+it under another label that has one. If you would rather keep the old key, run
+`acetone merge --abort` and declare it again on the other branch first.
 
 **2. Redeclaring a label replaces its whole constraint set.** `declare-label`
 is declarative, not additive: the label's constraints become exactly what the
@@ -601,7 +602,7 @@ it is not a label at all:
 
 ```console
 $ acetone query --at refs/tags/inventory-v1 'MATCH (i:Interface) RETURN count(i)'
-error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label "Interface" --key <property>`
+error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label "Interface" --key <property>`, or with `--no-key` for a label that nodes bear beside another
 ```
 
 (`acetone schema` takes `--at` too, printing the declarations of exactly

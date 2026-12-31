@@ -65,6 +65,8 @@ fn it_must_be_asked_for() {
     ] {
         let error = refused(&acetone(&repo, args));
         assert!(error.contains("--key"), "{error}");
+        assert!(error.contains("--no-key"), "{error}");
+        assert!(error.contains("<--key <KEY>|--no-key>"), "{error}");
     }
     let apply = |entry: &str| {
         let doc = format!(r#"{{"labels": [{entry}]}}"#);

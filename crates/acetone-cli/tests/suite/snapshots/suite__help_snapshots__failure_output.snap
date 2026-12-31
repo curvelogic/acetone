@@ -30,7 +30,7 @@ stderr: error: line 1, column 8: cannot persist: this node has no labels — in 
 ### schema-not-declared
 argv:   acetone query CREATE (:Widget {sku: 'a'});
 status: 1
-stderr: error: line 1, column 8: unknown label "Widget" (not declared in the schema) — declare it first, e.g. `acetone declare-label "Widget" --key <property>`
+stderr: error: line 1, column 8: unknown label "Widget" (not declared in the schema) — declare it first, e.g. `acetone declare-label "Widget" --key <property>`, or with `--no-key` for a label that nodes bear beside another
 
 ### parse-error
 argv:   acetone query MATCH (n) RETRUN n

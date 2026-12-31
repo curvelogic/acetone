@@ -52,7 +52,7 @@ pub enum PersistError {
     #[error("cannot persist: {0}")]
     Identity(String),
     #[error(
-        "a node with labels {labels:?} bears more than one label declaring a key ({first:?}, {second:?}); node identity is ambiguous"
+        "a node with labels {labels:?} bears more than one label declaring a key ({first:?}, {second:?}); node identity is ambiguous (a label that nodes bear beside another is declared with `--no-key`)"
     )]
     AmbiguousIdentity {
         labels: Vec<String>,
