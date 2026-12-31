@@ -70,7 +70,7 @@ them all, whichever one it runs in. A finding whose ref starts with
 `refs/acetone/worktree-anchors/<id>` or `refs/acetone/worktree-graph-anchors/<id>`,
 which hold what the worktree `<id>` last saved. `git worktree list` says where
 they are. Run a remedy for a workspace in the worktree it belongs to. A worktree
-that `fsck` cannot read is an error too: repair its `HEAD` or its workspace ref,
+that `fsck` cannot read is an error too, and so is a ref of acetone's own: repair its `HEAD` or its workspace ref,
 or if you do not need a linked one, delete its directory and run `git worktree
 prune`.
 

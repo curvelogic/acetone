@@ -293,6 +293,61 @@ fn a_worktree_that_cannot_be_read_is_named() {
 }
 
 #[test]
+fn each_of_acetones_refs_that_cannot_be_read_is_named_once() {
+    let garbage = |f: &Fixture, name: &str| {
+        let file = f.git_dir.join(name);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("create");
+        std::fs::write(file, "garbage").expect("write");
+    };
+    let unread = |path: &Path| errors(&check(path), FindingKind::Unverified);
+    // No other check reads any of these.
+    let shared = [
+        "refs/acetone/graphs/kg",
+        "refs/acetone/migrate-backups/1/heads/main",
+        "refs/acetone/migrate-journal",
+        "refs/acetone/workspaces/default",
+        "refs/acetone/worktree-anchors/wt",
+    ];
+    let merge_head = "refs/worktree/acetone/merge-head";
+    for name in shared.into_iter().chain([merge_head]) {
+        let f = fixture(None);
+        garbage(&f, name);
+        assert_eq!(unread(&f.main), [name]);
+    }
+    let f = fixture(None);
+    for name in shared.into_iter().chain([merge_head]) {
+        garbage(&f, name);
+    }
+    let in_main = format!("main-worktree/{merge_head}");
+    assert_eq!(unread(&f.main), [&shared[..], &[merge_head]].concat());
+    assert_eq!(unread(&f.linked), [&shared[..], &[&in_main]].concat());
+
+    // Beside code, for each graph its own.
+    let f = fixture(Some("kg"));
+    let merge_head = "refs/worktree/acetone/kg/merge-head";
+    garbage(&f, merge_head);
+    garbage(&f, "refs/acetone/other/migrate-journal");
+    assert_eq!(unread(&f.main), [merge_head]);
+    garbage(&f, "refs/acetone/kg/HEAD");
+    assert_eq!(unread(&f.main), [merge_head, "refs/acetone/kg/HEAD"]);
+    for name in [
+        "refs/acetone/workspaces/default",
+        "refs/acetone/worktree-anchors/wt",
+        "refs/acetone/worktree-graph-anchors/wt/kg",
+    ] {
+        let f = fixture(Some("kg"));
+        garbage(&f, name);
+        assert_eq!(unread(&f.main), [name]);
+    }
+    // Without its marker the repository does not say that the graph is there.
+    let f = fixture(Some("kg"));
+    garbage(&f, "refs/acetone/graphs/kg");
+    let first = found(&check(&f.main)).remove(0);
+    let marker = "refs/acetone/graphs/kg".to_owned();
+    assert_eq!(first, (Severity::Error, FindingKind::Unverified, marker));
+}
+
+#[test]
 fn another_worktrees_detached_head_is_checked() {
     let f = fixture(None);
     // A commit that only the linked worktree's HEAD leads to.

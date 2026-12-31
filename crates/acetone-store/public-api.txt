@@ -574,6 +574,7 @@ pub fn acetone_store::GitStore::delete_ref_at(&self, &str, &acetone_store::Hash)
 pub fn acetone_store::GitStore::git_dir(&self) -> &std::path::Path
 pub fn acetone_store::GitStore::head_commit_id(&self, &str) -> core::result::Result<core::option::Option<acetone_store::Hash>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::is_commit_without_graph(&self, &acetone_store::Hash) -> bool
+pub fn acetone_store::GitStore::list_every_ref(&self, &str) -> core::result::Result<acetone_store::ListedRefs, acetone_store::StoreError>
 pub fn acetone_store::GitStore::list_symbolic_refs(&self, &str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>
 pub fn acetone_store::GitStore::open_discovering(&std::path::Path) -> core::result::Result<Self, acetone_store::StoreError>
@@ -801,6 +802,39 @@ impl<T> core::convert::From<T> for acetone_store::Identity
 pub fn acetone_store::Identity::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_store::Identity
 pub type acetone_store::Identity::Output = T
+pub struct acetone_store::ListedRefs
+pub acetone_store::ListedRefs::direct: alloc::vec::Vec<(alloc::string::String, acetone_store::Hash)>
+pub acetone_store::ListedRefs::symbolic: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub acetone_store::ListedRefs::unreadable: alloc::vec::Vec<(alloc::string::String, acetone_store::StoreError)>
+impl core::default::Default for acetone_store::ListedRefs
+pub fn acetone_store::ListedRefs::default() -> acetone_store::ListedRefs
+impl core::fmt::Debug for acetone_store::ListedRefs
+pub fn acetone_store::ListedRefs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for acetone_store::ListedRefs
+impl core::marker::Send for acetone_store::ListedRefs
+impl core::marker::Sync for acetone_store::ListedRefs
+impl core::marker::Unpin for acetone_store::ListedRefs
+impl core::marker::UnsafeUnpin for acetone_store::ListedRefs
+impl !core::panic::unwind_safe::RefUnwindSafe for acetone_store::ListedRefs
+impl !core::panic::unwind_safe::UnwindSafe for acetone_store::ListedRefs
+impl<T, U> core::convert::Into<U> for acetone_store::ListedRefs where U: core::convert::From<T>
+pub fn acetone_store::ListedRefs::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for acetone_store::ListedRefs where U: core::convert::Into<T>
+pub type acetone_store::ListedRefs::Error = core::convert::Infallible
+pub fn acetone_store::ListedRefs::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for acetone_store::ListedRefs where U: core::convert::TryFrom<T>
+pub type acetone_store::ListedRefs::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn acetone_store::ListedRefs::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> core::any::Any for acetone_store::ListedRefs where T: 'static + ?core::marker::Sized
+pub fn acetone_store::ListedRefs::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for acetone_store::ListedRefs where T: ?core::marker::Sized
+pub fn acetone_store::ListedRefs::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for acetone_store::ListedRefs where T: ?core::marker::Sized
+pub fn acetone_store::ListedRefs::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for acetone_store::ListedRefs
+pub fn acetone_store::ListedRefs::from(T) -> T
+impl<T> typenum::type_operators::Same for acetone_store::ListedRefs
+pub type acetone_store::ListedRefs::Output = T
 #[non_exhaustive] pub struct acetone_store::NewCommit<'a>
 pub acetone_store::NewCommit::anchor_tree: core::option::Option<acetone_store::AnchorTree>
 pub acetone_store::NewCommit::anchors: &'a [acetone_store::Hash]

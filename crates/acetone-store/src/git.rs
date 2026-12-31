@@ -214,6 +214,18 @@ pub struct AnchorCache {
     shards: HashMap<Hash, Arc<BTreeSet<Hash>>>,
 }
 
+/// The refs under a prefix ([`GitStore::list_every_ref`]).
+#[derive(Debug, Default)]
+pub struct ListedRefs {
+    /// The full name of each direct ref and what it points at, in name order.
+    pub direct: Vec<(String, Hash)>,
+    /// The full name of each symbolic ref and the ref it names, in name order.
+    pub symbolic: Vec<(String, String)>,
+    /// Each ref that cannot be read, with the reason. The name is the prefix
+    /// where the reason does not tell which ref it is.
+    pub unreadable: Vec<(String, StoreError)>,
+}
+
 /// Another worktree of a repository ([`GitStore::other_worktrees`]).
 pub struct OtherWorktree {
     /// What git puts before the name of a private ref to mean the one in this
@@ -1259,6 +1271,51 @@ impl GitStore {
         }
         out.sort();
         Ok(out)
+    }
+
+    /// Every ref whose full name starts with `prefix`, those that cannot be read
+    /// included. [`RefStore::list_refs`] fails at the first of them.
+    pub fn list_every_ref(&self, prefix: &str) -> Result<ListedRefs, StoreError> {
+        const WHAT: &str = "listing refs";
+        let platform = self
+            .repo
+            .references()
+            .map_err(|e| StoreError::backend(WHAT, e))?;
+        let refs = platform
+            .prefixed(prefix)
+            .map_err(|e| StoreError::backend(WHAT, e))?;
+        let mut listed = ListedRefs::default();
+        for reference in refs {
+            let reference = match reference {
+                Ok(reference) => reference,
+                Err(e) => {
+                    let at = e.downcast_any_ref::<gix::refs::file::find::ReferenceDecode>();
+                    // Relative to this worktree's git directory, so a shared one
+                    // can start with `../..`.
+                    let path = at.map(|at| at.relative_path.to_string_lossy().replace('\\', "/"));
+                    let name = path
+                        .as_deref()
+                        .and_then(|path| path.find(prefix).map(|start| &path[start..]))
+                        .unwrap_or(prefix)
+                        .to_owned();
+                    let why = StoreError::backend(WHAT, std::io::Error::other(e));
+                    listed.unreadable.push((name, why));
+                    continue;
+                }
+            };
+            let name = reference.name().as_bstr().to_string();
+            match reference.target() {
+                gix::refs::TargetRef::Object(oid) => {
+                    listed.direct.push((name, Hash::from_oid(oid.to_owned())));
+                }
+                gix::refs::TargetRef::Symbolic(target) => {
+                    listed.symbolic.push((name, target.as_bstr().to_string()));
+                }
+            }
+        }
+        listed.direct.sort();
+        listed.symbolic.sort();
+        Ok(listed)
     }
 
     /// Resolve `name` through any chain of symbolic refs to the object id it

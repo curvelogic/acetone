@@ -1016,6 +1016,7 @@ fn holds_graph_named(
 /// it.
 pub(crate) fn holds_no_graph(store: &GitStore) -> Result<bool, GraphError> {
     for prefix in ["refs/acetone/", "refs/worktree/acetone/"] {
+        // One that cannot be read is there, and `check_own_refs` names it.
         let none = |listed: Result<bool, StoreError>| listed.unwrap_or(false);
         if !none(store.list_refs(prefix).map(|refs| refs.is_empty()))
             || !none(store.list_symbolic_refs(prefix).map(|refs| refs.is_empty()))
@@ -1080,6 +1081,7 @@ fn check_store(
     let store = &store.verifying_reads().remembering_reads(READ_CACHE_BYTES);
     let mut verified = Verified::default();
     let others = store.other_worktrees()?;
+    check_own_refs(store, ns, &others, report);
     check_workspaces(
         store,
         &others,
@@ -1124,6 +1126,51 @@ fn check_store(
     check_commit_tips(store, branches, detached, false, &mut verified, report)?;
     check_commit_tips(store, tags, Vec::new(), true, &mut verified, report)?;
     Ok(())
+}
+
+/// Report the refs of the graph's own that cannot be read, such as the record of
+/// an unfinished merge or migration: nothing else here reads most of them, and
+/// other commands stop at them. The workspace and `HEAD` are left to the checks
+/// that read them.
+fn check_own_refs(
+    store: &GitStore,
+    ns: &GraphRefNamespace,
+    others: &[OtherWorktree],
+    report: &mut Findings,
+) {
+    let mut listed = vec![
+        (String::new(), store, "refs/acetone/"),
+        (String::new(), store, "refs/worktree/acetone/"),
+    ];
+    for other in others {
+        if let Ok(theirs) = &other.store {
+            listed.push((format!("{}/", other.name), theirs, "refs/worktree/acetone/"));
+        }
+    }
+    for (worktree, store, prefix) in listed {
+        let unreadable = store
+            .list_every_ref(prefix)
+            .map_or_else(|err| vec![(prefix.to_owned(), err)], |l| l.unreadable);
+        for (name, err) in unreadable {
+            let read_elsewhere = name == ns.workspace_ref()
+                || Some(name.as_str()) == ns.legacy_workspace_ref()
+                || name == ns.head_ref();
+            // Workspaces from before ADR-0014 are checked for every graph.
+            let ours =
+                name == prefix || name.starts_with(WORKSPACE_REF_PREFIX) || ns.owns_ref(&name);
+            if read_elsewhere || !ours {
+                continue;
+            }
+            report.not_checked(
+                Severity::Error,
+                &Origin::Ref {
+                    reference: format!("{worktree}{name}"),
+                },
+                None,
+                format!("the ref cannot be read: {err}"),
+            );
+        }
+    }
 }
 
 /// Check the pack files, before anything is read through them: a damaged one
@@ -1196,11 +1243,13 @@ fn check_workspaces(
     verified: &mut Verified,
     report: &mut Findings,
 ) -> Result<(), GraphError> {
-    let mut refs: Vec<(String, Hash)> = store.list_refs(WORKSPACE_REF_PREFIX)?;
+    // What cannot be read here or among the anchors, `check_own_refs` reports.
+    let shared = store.list_every_ref(WORKSPACE_REF_PREFIX)?;
+    let mut refs: Vec<(String, Hash)> = shared.direct;
     // Symbolic workspace refs are invisible to list_refs (acetone-5lo):
     // resolve each and verify what it names; a dangling one is named as an
     // advisory rather than silently skipped.
-    for (reference, target) in store.list_symbolic_refs(WORKSPACE_REF_PREFIX)? {
+    for (reference, target) in shared.symbolic {
         push_resolved_symref(
             store,
             reference,
@@ -1246,8 +1295,9 @@ fn check_workspaces(
     // anchors and co-tenant per-graph ones.
     let mut anchor_refs: Vec<(String, Hash)> = Vec::new();
     for prefix in [WORKTREE_ANCHOR_PREFIX, WORKTREE_GRAPH_ANCHOR_PREFIX] {
-        anchor_refs.extend(store.list_refs(prefix)?);
-        for (reference, target) in store.list_symbolic_refs(prefix)? {
+        let anchors = store.list_every_ref(prefix)?;
+        anchor_refs.extend(anchors.direct);
+        for (reference, target) in anchors.symbolic {
             push_resolved_symref(
                 store,
                 reference,
