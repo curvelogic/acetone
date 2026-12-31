@@ -74,14 +74,26 @@ jobs:
             echo 'found<<END-OF-WHAT-FAILED'
             for log in found/*.log; do
               echo "== $log"
-              failures=$(sed -n '/^failures:$/,/^test result:/p' "$log")
+              # Of each test that failed, what it said last: making a failure
+              # smaller can print a thousand, and ends with the smallest.
+              failures=$(awk '
+                function show() {
+                  if (test) print test
+                  for (i = 0; i < n; i++) print said[i]
+                  test = ""; n = 0
+                }
+                /^---- .* stdout ----$/ { show(); test = $0; next }
+                /^failures:$/ { show() }
+                test && / panicked at / { n = 0 }
+                test && n < 60 { said[n++] = substr($0, 1, 2000) }
+              ' "$log")
               if [ -n "$failures" ]; then
-                head -c 12000 <<< "$failures"
+                head -c 25000 <<< "$failures"
               else
                 tail -n 15 "$log" | head -c 4000
               fi
               echo
-            done
+            done | iconv -c -f utf-8 -t utf-8 # a cut can fall inside a character
             echo 'END-OF-WHAT-FAILED'
           } >> "$GITHUB_OUTPUT"
 
@@ -96,7 +108,8 @@ jobs:
   report:
     name: report a failure
     needs: long-run
-    # A run on another branch is somebody trying something.
+    # A run on another branch is somebody trying something. One that is cancelled
+    # counts, as that is how a job that runs out of time ends.
     if: ${{ always() && needs.long-run.result != 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

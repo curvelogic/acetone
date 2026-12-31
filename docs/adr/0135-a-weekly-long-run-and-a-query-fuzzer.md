@@ -13,8 +13,8 @@ nothing sent odd queries to the binder or the executor.
 
 1. **Every property's case count follows `PROPTEST_CASES`**, through
    `acetone_testkit::cases`. `testkit/` is a crate for what the suites of several
-   crates share. It is not published. A test in it fails if a property sets its
-   count any other way.
+   crates share. It is not published. A test in it fails if a
+   `proptest_config` sets its count any other way.
 2. **`tck/tests/fuzz.rs` fuzzes the whole query path with proptest.** It edits the
    TCK's queries at their tokens and clauses, then parses, binds and runs each on
    its scenario's graph, under tight limits. It fails on a panic, an error that

@@ -7,8 +7,10 @@
 //! (`.github/workflows/weekly-tests.yml`). To run a query that failed, put it in
 //! [`these_queries_are_handled`].
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use acetone_cypher::bind::{BindMode, Catalogue, bind};
@@ -466,9 +468,7 @@ fn handle(
         Ok((result, _)) if result.rows.len() > 500 => Err("more rows than allowed".to_owned()),
         Ok(_) => Ok(Reached::Ran),
         Err(e) => {
-            if e.render(query).is_empty() {
-                return Err("an error that says nothing".to_owned());
-            }
+            within("run", e.span().start, e.span().end, e.render(query))?;
             match e {
                 ExecError::ResourceExceeded { .. } => Ok(Reached::Limited),
                 _ => Ok(Reached::Bound),
@@ -484,6 +484,36 @@ fn on_a_program_s_stack(run: impl FnOnce() + Send + 'static) {
     }
 }
 
+thread_local! {
+    /// What the last panic said, while [`catch`] is looking for one.
+    static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Make a panic an error that says where it was. Nothing is printed: making a
+/// failure smaller can panic a thousand times.
+fn catch<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let caught = PANIC.with_borrow_mut(|panic| {
+                let looking = panic.is_some();
+                if looking {
+                    *panic = Some(info.to_string());
+                }
+                looking
+            });
+            if !caught {
+                print(info);
+            }
+        }));
+    });
+    PANIC.set(Some(String::new()));
+    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    let said = PANIC.take().unwrap_or_default();
+    got.unwrap_or(Err(said))
+}
+
 /// Where the query being run is kept, for one that takes the whole process down.
 fn last_query() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("fuzz-last-query.txt")
@@ -496,7 +526,7 @@ fn queries_cut_up_and_put_together_are_handled() {
         let mut config = acetone_testkit::cases(400);
         config.failure_persistence = None;
         let cases = config.cases;
-        let reached = std::cell::RefCell::new(BTreeMap::<Reached, u32>::new());
+        let reached = RefCell::new(BTreeMap::<Reached, u32>::new());
         let edits = (any::<Index>(), proptest::collection::vec(edit(), 0..4));
         let outcome = TestRunner::new(config).run(&edits, |(seed, edits)| {
             let seed = seed.get(&seeds);
@@ -507,10 +537,7 @@ fn queries_cut_up_and_put_together_are_handled() {
             let query: String = tokens.iter().map(|token| token.text.as_str()).collect();
             std::fs::write(last_query(), &query).expect("write");
             let start = Instant::now();
-            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                handle(&query, &seed.graph, &seed.parameters)
-            }))
-            .unwrap_or_else(|_| Err("a panic".to_owned()));
+            let got = catch(|| handle(&query, &seed.graph, &seed.parameters));
             let got = got.map_err(|e| TestCaseError::fail(format!("{e}: {query}")))?;
             prop_assert!(start.elapsed() < TOO_LONG, "too long: {query}");
             *reached.borrow_mut().entry(got).or_default() += 1;
