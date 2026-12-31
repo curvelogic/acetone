@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::common::{acetone, acetone_with_stdin, conflicted_merge, init, ok, stderr, stdout};
+use crate::common::{acetone, acetone_with_stdin, conflicted_merge, init, ok, stderr};
 
 /// Build a schema with every feature the document carries. The surrogate
 /// label goes in via `apply` itself — the CLI has no imperative surrogate
