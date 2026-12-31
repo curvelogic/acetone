@@ -409,6 +409,42 @@ fn a_merge_refuses_a_record_that_is_too_large_once_merged() {
     assert_sound(&repo);
 }
 
+/// Each branch gave a small property another value, in a node that was too large
+/// before either.
+#[test]
+fn a_conflict_on_a_node_that_was_too_large_before_can_be_resolved() {
+    let (_dir, repo) = repo();
+    let as_stored = |n: i64| record(&[("body", long(VALUE)), ("n", Value::Int(n))]);
+    store_as_0_7_0(&repo, &[(doc("a"), as_stored(0))], &[]);
+    diverge(
+        &repo,
+        || store_as_0_7_0(&repo, &[(doc("a"), as_stored(1))], &[]),
+        || store_as_0_7_0(&repo, &[(doc("a"), as_stored(2))], &[]),
+    );
+    repo.merge("other", "merge").expect("merge");
+    assert_eq!(repo.conflicts().expect("conflicts").len(), 1);
+    assert_eq!(repo.resolve_all(ResolveSide::Theirs).expect("resolve"), 1);
+    let snapshot = repo.workspace_snapshot().expect("snapshot");
+    assert_eq!(
+        snapshot.get_node(&doc("a")).expect("get"),
+        Some(as_stored(2))
+    );
+}
+
+/// But a merge does not make one larger still.
+#[test]
+fn a_merge_refuses_to_add_to_a_node_that_was_too_large_before() {
+    let (_dir, repo) = repo();
+    let with = |name: &str| record(&[("body", long(VALUE)), (name, Value::Int(1))]);
+    diverge(
+        &repo,
+        || store_as_0_7_0(&repo, &[(doc("a"), with("ours"))], &[]),
+        || store_as_0_7_0(&repo, &[(doc("a"), with("theirs"))], &[]),
+    );
+    let refusal = refused(repo.merge("other", "merge"));
+    assert_eq!(refusal.property.as_deref(), Some("body"));
+}
+
 /// A merged record that is just what one side holds is no new one.
 #[test]
 fn a_merged_record_that_a_side_holds_is_kept_whatever_its_size() {

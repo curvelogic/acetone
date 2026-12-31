@@ -40,16 +40,16 @@ pub mod values;
 /// Nanoseconds in a civil day; [`Time::nanos`] must be strictly below this.
 pub const NANOS_PER_DAY: u64 = 86_400_000_000_000;
 
-/// The most bytes that a new entry of any map may have as its key: a node's or
-/// a relationship's key, an index entry, or the name of a declaration, encoded
-/// (ADR-0137).
+/// The most bytes that a new entry of a graph's maps may have as its key: a
+/// node's or a relationship's key, an index entry, or the name of a declaration,
+/// encoded (ADR-0137). The list of a merge's conflicts is not limited.
 ///
 /// A key already stored may be larger, and is read as it is.
 pub const MAX_ENTRY_KEY_BYTES: usize = 1024 * 1024;
 
-/// The most bytes that a new entry of any map may have as its value: a node's
-/// labels and properties together, a relationship's properties together, or a
-/// declaration, encoded (ADR-0137).
+/// The most bytes that a new entry of a graph's maps may have as its value: a
+/// node's labels and properties together, a relationship's properties together,
+/// or a declaration, encoded (ADR-0137).
 ///
 /// A chunk holds two entries whatever their size, and a store takes one of up
 /// to 64 MiB. A value already stored may be larger, and is read as it is.

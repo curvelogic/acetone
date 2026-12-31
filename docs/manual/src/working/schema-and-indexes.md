@@ -537,7 +537,8 @@ commit, and merge again.
 
 Versions up to 0.7.0 had no limit. A larger value that one of them stored can
 still be read, and other writes and merges go on around it. The next change to
-that node must bring it within the limit.
+that node must bring it within the limit, and so must a merge in which each
+branch added something to that node.
 
 ## Changing schema on a populated graph
 

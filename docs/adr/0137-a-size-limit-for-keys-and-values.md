@@ -13,8 +13,8 @@ neighbours in the map.
 ## Decision
 
 1. **A new entry has a key of at most 1 MiB and a value of at most 8 MiB**, both
-   as encoded. This holds for every map: nodes, relationships, indexes and the
-   schema. A node's value is its secondary labels and all of its properties
+   as encoded. This holds for nodes, relationships, indexes and the schema, and
+   not for the list of a merge's conflicts, which no commit holds. A node's value is its secondary labels and all of its properties
    together. A relationship's key has the keys of both its nodes in it. An index
    entry's key has the indexed values and the node's key, so an indexed value
    comes under the limit for keys.
@@ -25,7 +25,8 @@ neighbours in the map.
 3. **A merge refuses too**, and does not report a conflict. Two branches may each
    be within the limit and their merged record over it. The merge stops, whichever
    branch it is run on, and changes nothing. Shorten a property on either branch
-   and merge again.
+   and merge again. A merged record no larger than one of the two sides' is let
+   through, since only an earlier version can have stored one so large.
 4. **What is stored already is under no limit.** It can be read, copied by
    `migrate` and `reindex`, taken by a merge or by `resolve`, and written again
    as it is. A change to such a value must bring it within the limit. A change to
@@ -58,6 +59,8 @@ relationship's.
   which property to shorten.
 - A property with an index cannot hold long documents. Its value may have about
   900 KiB of text, since text takes nine bytes in a key for each eight.
+- Where two branches each added to a node that was too large already, the merge is
+  refused until one of them shortens it.
 - `rekey` and `rename-rel-type` give relationships new keys, and so refuse one
   that would still be over a limit.
 - A whole-graph export of a graph with larger entries does not import until they

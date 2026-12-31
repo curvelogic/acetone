@@ -656,7 +656,8 @@ struct MergedMaps {
     cells: Vec<CellConflict>,
 }
 
-/// `limited` refuses a record that is over the size limit once merged.
+/// `limited` refuses a record that is over the size limit once merged, and
+/// larger than either side's.
 fn merge_maps<S: ChunkStore>(
     store: &S,
     base: &MergeBase,
@@ -756,11 +757,13 @@ fn merge_one<S: ChunkStore>(
         // merge-in-progress workspace holds the union of the two sides'
         // independent edits; conflicted properties are surfaced individually.
         if let Some(cells) = clash.merge_cells(map)? {
-            let sides = [&clash.ours, &clash.theirs];
-            let is_a_side = || sides.contains(&&Some(Bytes::copy_from_slice(&cells.record)));
+            // One that an earlier version stored may be larger, and the merge
+            // may keep it, but not add to it.
+            let sides = [&clash.ours, &clash.theirs].into_iter().flatten();
+            let largest_side = sides.map(|side| side.len()).max().unwrap_or(0);
             if limited
+                && cells.record.len() > largest_side
                 && let Some(refusal) = crate::sizes::large_value(map, &key, &cells.record)?
-                && !is_a_side()
             {
                 return Err(refusal.into());
             }
