@@ -15,6 +15,16 @@ The chapter starts from a **fresh copy of the registry** — re-run
 [`asset-registry.sh`](../getting-started/asset-registry.sh) in a new empty
 directory so your graph holds exactly the seed commit:
 
+<!-- verify
+seed /srv/registry
+cp "$src"/working/*.csv "$src"/working/services.json ..
+printf 'name,site\nr1,dc-lux\n' > ../racks.csv
+printf 'hostname,region,os\nedge2,eu-central,freebsd\n' > ../hosts-nokey.csv
+printf 'svc,host\nbilling,app3\n' > ../runs_on-badcol.csv
+printf 'service,host\nbilling,ghost9\n' > ../runs_on-ghost.csv
+printf '[{"name": "search", "version": "0.9.1", "port": 9200}]\n' > ../services-notier.json
+-->
+
 ```console
 $ acetone status
 On branch main
@@ -299,9 +309,8 @@ natural fit for log-shaped exports.)
 
 ## When the source is wrong
 
-Import fails *before* touching the graph: the file is parsed and mapped
-first, and any error leaves the repository exactly as it was — no partial
-import, no dirty workspace, no commit. What the failures look like, for
+An import lands whole or not at all: any error leaves the repository exactly as
+it was — no partial import, no dirty workspace, no commit. What the failures look like, for
 real:
 
 **An undeclared label.** Suppose a `racks.csv` arrives (`name,site` /
@@ -379,6 +388,10 @@ property back to its committed value, after which `status` reports the
 workspace clean again, because dirtiness is judged on content, not on
 having issued commands.)
 
+<!-- verify
+acetone query 'MATCH (h:Host {name: "edge1"}) SET h.os = "freebsd"'
+-->
+
 **A row violating a declared constraint.** The registry's schema declares
 `--require tier` on `Service`, and import enforces it exactly as Cypher
 `CREATE` does. A catalogue row with no `tier` fails the **whole import** —
@@ -406,9 +419,8 @@ repository radioactive.
 
 There is **no `--dry-run` flag**. The honest equivalent is `--branch`: import
 onto a scratch branch, inspect it with `diff` and `query --at`, and merge it
-only if you like what you see — that workflow is the next section. (A branch
-you decide against is deleted with plain `git branch -D <name>`; branch
-management is one of the areas where git and acetone interoperate freely.)
+only if you like what you see — that workflow is the next section. (Delete a
+branch you decide against with `acetone branch --delete <name> --force`.)
 
 ## Import as curation: the mirror branch
 
@@ -449,6 +461,7 @@ on `main`, where humans work:
 ```console
 $ acetone query 'MATCH (h:Host {name: "app3"}) SET h.note = "canary: new capacity, watch error rates"'
 1 property set
+note: property is not among the label's declared types: "Host"."note" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
 $ acetone commit -m "annotate app3 as the canary host"
 committed 7b88e3f8c31eb52610dc75f9dd88a8be99bcfc21
 ```
@@ -484,7 +497,7 @@ $ acetone query --at ingest 'MATCH (h:Host {name: "app3"}) RETURN h.note'
 That is exactly what a direct import onto `main` would have made of your
 curated record. On the mirror it is harmless — the merge is about to prove
 it. First, review what the source is proposing. Remember from
-[the previous chapter](../getting-started/asset-registry.md) that `diff`
+[the asset registry](../getting-started/asset-registry.md) that `diff`
 compares endpoints, so the missing note also shows up here, as a
 modification of `app3` from the mirror's point of view:
 
@@ -598,10 +611,10 @@ $ acetone import --format json ../service-export.json --label Service
 import produced no graph changes; nothing to commit
 ```
 
-**CSV does not** here, because CSV has no types and `Service` declares none:
-the integer ports export as text and come back as strings, which is a
-different value. Probe
-it safely on a scratch branch:
+**CSV does not** here, because CSV has no types and `Service` declares none
+for `port`: the integer ports export as text and come back as strings, which is
+a different value. (With `--type port:int` in the declaration they would come
+back as integers.) Probe it safely on a scratch branch:
 
 ```console
 $ acetone export --format csv --label Service -o ../service-export.csv
@@ -613,8 +626,8 @@ $ acetone diff main scratch
 ~ node "Service" ["identity"]
 ~ node "Service" ["postgres"]
 ~ node "Service" ["storefront"]
-$ git branch -D scratch
-Deleted branch scratch (was 8550e39).
+$ acetone branch --delete scratch --force
+deleted branch "scratch" (was 8550e395afea4a0266227c276444655bb4d05720)
 ```
 
 Every service shows as modified — that is `port: 5432` becoming

@@ -15,9 +15,9 @@ point is unchanged since Part I:
 ```console
 $ acetone schema
 Labels
-  "Host"     key ("name")
-  "Service"  key ("name")  required ("tier")
-  "Team"     key ("name")
+  "Host"     key ("name")  types ("name": string, "os": string, "region": string)
+  "Service"  key ("name")  types ("name": string, "tier": string, "version": string)  required ("tier")
+  "Team"     key ("name")  types ("name": string, "oncall": string)
 Relationship types
   "DEPENDS_ON"
   "OWNS"
@@ -153,7 +153,7 @@ must record an MTU, and MAC addresses must be unique:
 ```console
 $ acetone declare-label Interface --key host --key name \
     --type host:string --type name:string --require mtu --unique mac
-declared label "Interface" key ["host", "name"]
+declared label "Interface" key ["host", "name"] types ("host": string, "name": string)
 ```
 
 A node satisfying all of that goes in without comment:
@@ -227,13 +227,25 @@ A node can bear other labels besides its primary one. Declare such a label with
 `--no-key`, since the primary label's key already identifies the node, and give
 it in a query or with `import --labels`:
 
+<!-- verify
+cd /srv; acetone init audited; cd audited
+acetone declare-label Host --key name --type name:string
+-->
+
 ```console
 $ acetone declare-label Audited --no-key --require owner
 declared label "Audited" with no key
 $ acetone query "CREATE (:Host:Audited {name: 'db1', owner: 'ann'})"
+1 node created
 $ acetone query "MATCH (h:Host {name: 'db1'}) REMOVE h:Audited"
+1 label removed
 $ acetone query "MATCH (h:Host {name: 'db1'}) SET h:Audited"
+1 label added
 ```
+
+<!-- verify
+cd /srv/registry
+-->
 
 No node can have such a label alone. Import also takes one with a key of its own
 as a further label; `CREATE` and `SET` do not, because it would be unclear which
@@ -262,7 +274,7 @@ It takes `<property>:<type>`, repeats, and accepts `bool`, `int`, `float`,
 $ acetone declare-label Interface --key host --key name \
     --type host:string --type name:string --type mtu:int --type mac:string \
     --require mtu --unique mac
-declared label "Interface" key ["host", "name"]
+declared label "Interface" key ["host", "name"] types ("host": string, "mac": string, "mtu": int, "name": string)
 ```
 
 `acetone schema` shows what a label declares:
@@ -270,7 +282,9 @@ declared label "Interface" key ["host", "name"]
 ```console
 $ acetone schema
 Labels
+…
   "Interface"  key ("host", "name")  types ("host": string, "mac": string, "mtu": int, "name": string)  required ("mtu")  unique ("mac")
+…
 ```
 
 Types are enforced at write time, like the other constraints. An MTU that
@@ -278,8 +292,8 @@ arrives as a string — the classic shape of a bad CSV column or a JSON field
 that lost its quoting rules — is refused rather than stored:
 
 ```console
-$ acetone query 'CREATE (:Interface {host: "db1", name: "eth1", mtu: "9000", mac: "02:42:0a:00:00:02"})'
-error: line 1, column 8: node "Interface" ["db1", "eth1"] property "mtu" is declared int but holds a string value
+$ acetone query 'CREATE (:Interface {host: "db1", name: "eth2", mtu: "9000", mac: "02:42:0a:00:00:04"})'
+error: line 1, column 8: node "Interface" ["db1", "eth2"] property "mtu" is declared int but holds a string value
 ```
 
 Index seeks rely on this: a value that contradicts the declared type would make
@@ -294,8 +308,8 @@ refused with the offending nodes named, so backfill comes first.
 Declaring types does **not** close the label's shape (ADR-0070):
 properties outside the declaration remain legal everywhere — `CREATE`,
 `MATCH` and `MERGE` map literals, `SET`, and the plumbing commands all
-behave identically. `CREATE (:Interface {host: "db1", name: "eth1",
-speed: 10})` succeeds with `speed` undeclared; the declared types
+behave identically. `CREATE (:Interface {host: "db1", name: "eth2",
+mtu: 1500, speed: 10})` succeeds with `speed` undeclared; the declared types
 constrain only the properties they name. What you get instead of a
 refusal is a typo advisory on stderr: on a label that *has* declared
 types, an off-catalogue name is likelier a mistake than a deliberate
@@ -329,9 +343,18 @@ same ambiguity, and resolves it the same pessimistic way: without a declared
 type on `hostname`, the most valuable lookup in the database reads every node
 of that label. So type your key properties:
 
+<!-- verify
+cd /srv; acetone init typed; cd typed
+-->
+
 ```console
 $ acetone declare-label Host --key hostname --type hostname:string
+declared label "Host" key ["hostname"] types ("hostname": string)
 ```
+
+<!-- verify
+cd /srv/registry
+-->
 
 On a 110,200-node registry graph that turns a point lookup from 240.9 ms — a
 full scan — into 0.25 ms.
@@ -355,6 +378,8 @@ entry for declared property types. Before it, a type could be declared over
 data that contradicted it and nothing objected, so the planner would go on
 trusting a declaration that was already false. Nothing detects that when you
 query; `fsck` is what finds it:
+
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
 
 ```console
 $ acetone fsck
@@ -391,6 +416,8 @@ when you next change its declaration, and the error then names the type that
 takes what is stored. `fsck` lists the ones you have, in the workspace and on
 each branch, with the command to run:
 
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+
 ```console
 $ acetone fsck
 [advisory] workspace refs/worktree/acetone/workspace / schema: label "Host" gives no type to "name" in its key; declare it with `acetone declare-label Host --key name --type name:string`
@@ -419,6 +446,8 @@ and `1.0` then name one node. An integer that no float equals, such as
 Up to 0.7.0 a query stored the integer, and you can still declare `float` for a
 property that has integers. Reads and writes find them by either number, but
 they print and export as integers. `fsck` lists them:
+
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
 
 ```console
 $ acetone fsck
@@ -452,6 +481,8 @@ two names: `h.name` reads the value held beside the key, and `h` in a
 relationship or `get-node` goes by the key. A write that keeps the disagreement
 is now refused, and `fsck` names the nodes that have it:
 
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
+
 ```console
 $ acetone fsck
 [advisory] workspace refs/worktree/acetone/workspace / nodes: node contradicts its label's key: "Host" ["db1"] holds "name" = "db01" beside it; replace the node
@@ -466,9 +497,18 @@ If the node's key has as many values as the label's key has properties,
 should have, as it also drops those you leave out and the node's secondary
 labels:
 
+<!-- verify
+cp -a /srv/registry /srv/kept
+-->
+
 ```console
 $ acetone put-node Host '"db1"' --prop 'os="linux"'
+put node "Host" ["db1"]
 ```
+
+<!-- verify
+cd /srv; rm -rf registry; mv kept registry; cd registry
+-->
 
 Otherwise delete the node in a query, then create it and its relationships
 again. A query sees what the node holds, not its key: here `h.name` is `db01`.
@@ -480,7 +520,14 @@ after a `WITH`:
 
 ```console
 $ acetone query 'MATCH (h:Host) WITH h WHERE h.name = "db01" RETURN h'
+┌───┐
+│ h │
+├───┤
+└───┘
+0 rows
 ```
+
+(In this graph no node is wrong, so the list is empty.)
 
 The `WITH` matters. Without it the query may look the key up and show only the
 sound node, though a `DELETE` with the same condition would take both. If the
@@ -495,6 +542,8 @@ Up to 0.7.0, `import` and `put-edge` stored a relationship whose type was not
 declared, and so did a merge of a branch that renamed a type with one that had
 added a relationship of the old one. An untyped match finds it, but no pattern
 can name its type. `fsck` names each such type:
+
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
 
 ```console
 $ acetone fsck
@@ -512,6 +561,8 @@ conflict. Declare the old type again, or delete the relationship, then commit th
 merge. If you declared it, run `acetone rename-rel-type` once more afterwards. To
 delete it, match any type and compare the name, as a pattern cannot name a type
 that is not declared:
+
+<!-- verify: skip: only acetone 0.7.0 or earlier stores this; the CLI's tests cover it -->
 
 ```console
 $ acetone query 'MATCH ()-[r]->() WHERE type(r) = "ON_RACK" DELETE r'
@@ -586,8 +637,9 @@ detonates on the next unrelated write. Watch what happens when we require a
 `slack` property of teams that do not have one:
 
 ```console
-$ acetone declare-label Team --key name --type name:string --require slack
-error: cannot declare label "Team": existing data violates the declared constraints — 3 constraint violations:
+$ acetone declare-label Team --key name --type name:string --type oncall:string \
+    --type slack:string --require slack
+error: cannot declare label "Team": existing data violates the declared constraints: 3 constraint violations:
   node "Team" ["payments"] is missing required property "slack"
   node "Team" ["platform"] is missing required property "slack"
   node "Team" ["web"] is missing required property "slack"
@@ -600,8 +652,10 @@ after**. Supply the property, and the same declaration is accepted:
 ```console
 $ acetone query 'MATCH (t:Team) SET t.slack = t.oncall'
 3 properties set
-$ acetone declare-label Team --key name --type name:string --require slack
-declared label "Team" key ["name"]
+note: property is not among the label's declared types: "Team"."slack" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
+$ acetone declare-label Team --key name --type name:string --type oncall:string \
+    --type slack:string --require slack
+declared label "Team" key ["name"] types ("name": string, "oncall": string, "slack": string)
 ```
 
 (`--unique` retrofits are validated the same way: a duplicated value among
@@ -610,8 +664,8 @@ experiment, which also demonstrates rule 2 — restating the label without
 `--require slack` removes the constraint:
 
 ```console
-$ acetone declare-label Team --key name --type name:string
-declared label "Team" key ["name"]
+$ acetone declare-label Team --key name --type name:string --type oncall:string
+declared label "Team" key ["name"] types ("name": string, "oncall": string)
 ```
 
 ## Indexes
@@ -676,7 +730,7 @@ it is not a label at all:
 
 ```console
 $ acetone query --at refs/tags/inventory-v1 'MATCH (i:Interface) RETURN count(i)'
-error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label Interface --key <property>`, or with `--no-key` for a label that nodes bear beside another
+error: line 1, column 7: unknown label "Interface" (not declared in the schema) — declare it first, e.g. `acetone declare-label Interface --key <property> --type <property>:<type>`, or with `--no-key` for a label that nodes bear beside another
 ```
 
 (`acetone schema` takes `--at` too, printing the declarations of exactly
@@ -695,10 +749,10 @@ $ acetone commit -m "interface inventory: schema and first entries"
 committed 9a85a178c76bf71268ece2e6e327ed470f5af9e2
 $ acetone schema
 Labels
-  "Host"       key ("name")
-  "Interface"  key ("host", "name")  required ("mtu")  unique ("mac")
-  "Service"    key ("name")  required ("tier")
-  "Team"       key ("name")
+  "Host"       key ("name")  types ("name": string, "os": string, "region": string)
+  "Interface"  key ("host", "name")  types ("host": string, "mac": string, "mtu": int, "name": string)  required ("mtu")  unique ("mac")
+  "Service"    key ("name")  types ("name": string, "tier": string, "version": string)  required ("tier")
+  "Team"       key ("name")  types ("name": string, "oncall": string)
 Relationship types
   "DEPENDS_ON"
   "ON_HOST"

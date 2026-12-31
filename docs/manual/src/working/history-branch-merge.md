@@ -14,6 +14,10 @@ will. Everything else matches.)
 
 ## Reading history
 
+<!-- verify
+registry /srv/registry
+-->
+
 `acetone log` lists commits from the current branch's head, newest first:
 
 ```console
@@ -276,12 +280,27 @@ you want on each conflicted property, or `REMOVE` it) or wholesale with
 A write resolves only the properties it names. Say a merge conflicts on both
 `owner` and `tier` of one service, because each branch changed both:
 
+<!-- verify
+cd /srv; acetone init conflicts; cd conflicts
+acetone declare-label Service --key name --type name:string --type owner:string --type tier:string
+acetone query 'CREATE (:Service {name: "search", owner: "web", tier: "standard"})'
+acetone commit -m "add search"
+acetone branch handover
+acetone checkout handover
+acetone query 'MATCH (s:Service) SET s.owner = "discovery", s.tier = "core"'
+acetone commit -m "hand search over"
+acetone checkout main
+acetone query 'MATCH (s:Service) SET s.owner = "platform", s.tier = "best-effort"'
+acetone commit -m "move search to platform"
+-->
+
 ```console
 $ acetone merge handover -m "merge handover"
 merge produced 2 conflict(s):
   node "Service" ["search"] property "owner"
   node "Service" ["search"] property "tier"
-…
+resolve with `acetone resolve --all-ours|--all-theirs` (or SET or REMOVE each conflicted property), then `acetone commit` to complete — or `acetone merge --abort` to back out
+error: merge conflicts remain
 ```
 
 Until it is resolved, a conflicted property has no value in the workspace.
@@ -302,6 +321,10 @@ committed 9a7018f3aa1a13f360f6b6773f1be175b6dba959
 ```
 
 Deleting the node or relationship resolves all its conflicts.
+
+<!-- verify
+cd /srv/registry
+-->
 
 Back in the registry, there is only `version` to settle. Identity 2.5.0
 genuinely shipped, so take the incoming side:
@@ -435,8 +458,14 @@ branch: each would commit a graph that lacks the other's changes. So acetone,
 like git, refuses to check out a branch that another worktree has, and names
 that worktree:
 
+<!-- verify
+cp -a /srv/registry /srv/kept
+-->
+
 ```console
 $ git worktree add --detach ../review
+HEAD is now at beaae79 merge bump-identity
+Preparing worktree (detached HEAD beaae79)
 $ cd ../review
 $ acetone checkout main
 error: checking out branch "main": branch "main" is checked out in the worktree at /srv/registry — switch that worktree to another branch first (if its directory is gone, `git worktree prune` forgets it)
@@ -459,9 +488,21 @@ A branch can still move under a workspace: a forced `git worktree add`, a
 remembers the commit it started from, and `commit` refuses when the branch is
 no longer there:
 
+<!-- verify
+cd /srv/registry
+acetone query 'CREATE (:Host {name: "db3", region: "eu-west", os: "linux"})'
+cd ../review
+acetone checkout bump-identity
+acetone query 'CREATE (:Team {name: "mail", oncall: "#mail"})'
+acetone commit -m "add the mail team"
+moved=$(git rev-parse HEAD)
+cd ../registry
+git update-ref refs/heads/main "$moved"
+-->
+
 ```console
 $ acetone commit -m "add db3"
-error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e4d131de35f7e4236896d0ece19a3, but this workspace started from 2c036be29e1303d7513de63996b9fd3327832f92, so the commit would overwrite whatever differs between the two; to drop the workspace's changes, run `acetone discard`; to keep its changes, run `acetone branch <new> 2c036be29e1303d7513de63996b9fd3327832f92`, `acetone checkout <new>` and commit there, then merge
+error: committing workspace: cannot commit: branch "main" is now at bb92d3351e0e4d131de35f7e4236896d0ece19a3, but this workspace started from beaae79967b545ac82fc27c2f812d4702b39e958, so the commit would overwrite whatever differs between the two; to drop the workspace's changes, run `acetone discard`; to keep its changes, run `acetone branch <new> beaae79967b545ac82fc27c2f812d4702b39e958`, `acetone checkout <new>` and commit there, then merge
 ```
 
 Until then the workspace still shows the graph as it was, so `status` calls it
@@ -471,8 +512,8 @@ them on a branch at the commit they started from and merge that. This is the
 one case where `checkout` takes uncommitted changes with it:
 
 ```console
-$ acetone branch rescue 2c036be29e1303d7513de63996b9fd3327832f92
-created branch "rescue" at 2c036be29e1303d7513de63996b9fd3327832f92
+$ acetone branch rescue beaae79967b545ac82fc27c2f812d4702b39e958
+created branch "rescue" at beaae79967b545ac82fc27c2f812d4702b39e958
 $ acetone checkout rescue
 switched to branch "rescue"
 $ acetone commit -m "add db3"
@@ -480,6 +521,10 @@ committed 2694e132d29b58f6301802546510832a8e4e8d1f
 ```
 
 Then, in the worktree that has `main`:
+
+<!-- verify
+acetone checkout main
+-->
 
 ```console
 $ acetone merge rescue -m "merge rescue"
@@ -498,6 +543,10 @@ that commit, `acetone branch` cannot resolve it. (Git's reflog normally keeps
 it for some weeks, but a bare repository has none by default.) The workspace
 itself is safe: `acetone export` its tables, `acetone discard`, and `acetone
 import` them. Import adds and updates, so make any deletions again.
+
+<!-- verify
+cd /srv; rm -rf registry review; mv kept registry; cd registry
+-->
 
 ## Time travel
 
@@ -660,9 +709,30 @@ Give a key of several properties as a list, such as `['web1', 8080]`.
 
 The CLI wraps this as `acetone blame Service '"identity"'` — the same trail
 rendered as `log` renders it, hash and subject per line with any
-provenance trailers indented beneath. A change merged in through a
-two-parent merge is attributed to the merge commit (first-parent
-semantics, as above).
+provenance trailers indented beneath.
+
+**A change that arrived by a merge is credited to the merge commit**, not to
+the commit that made it. Above, 2.5.0 is put down to `merge bump-identity`,
+though it was written on the branch, in `identity 2.5.0: scale out onto db2`:
+like plain `log`, blame walks only the first-parent chain. (A fast-forward makes
+no merge commit, so there the original commit is named.) To find who made the
+change, run `blame` on the other side of the merge. The merge's second parent,
+`^2`, is where that side stood:
+
+```console
+$ acetone branch other-side beaae79967b545ac82fc27c2f812d4702b39e958^2
+created branch "other-side" at c67b3adef6b307a471a52fe4d45be43e6b75f21d
+$ acetone checkout other-side
+switched to branch "other-side"
+$ acetone blame Service '"identity"' --oneline
+c67b3adef6b307a471a52fe4d45be43e6b75f21d identity 2.5.0: scale out onto db2
+4e04e05af4c92472342ade7ba874e9a2994d44cb asset registry: initial inventory
+$ acetone checkout main
+switched to branch "main"
+$ acetone branch --delete other-side
+deleted branch "other-side" (was c67b3adef6b307a471a52fe4d45be43e6b75f21d)
+```
+
 
 And `acetone.diff` is the in-query counterpart of the CLI's `diff`, yielding
 one row per change with `_Added`/`_Removed`/`_Modified` virtual elements you

@@ -4,15 +4,14 @@ This is the chapter you reach for when something is broken. It is organised
 by **symptom**: find the section whose symptom matches what you are seeing,
 and each walks the same path — symptom, diagnosis, recovery, prevention.
 
-Every procedure here was driven for real while writing: we built scratch
-copies of the [asset registry](../getting-started/asset-registry.md),
-actually broke them the way each section describes — killed locks, flipped
-bytes in objects, deleted chunks, damaged refs — and ran the recovery. The
-transcripts are quoted verbatim from those sessions (each section is
-self-contained; commit hashes differ between sessions), with one cosmetic
-change: the repositories lived in temporary directories, shown throughout as
-`/srv/registry`. Where a scenario could not be honestly reproduced it is
-clearly labelled as such.
+The commands and their output are real. For each section a scratch copy of the
+[asset registry](../getting-started/asset-registry.md) is broken the way the
+section describes, and the commands shown are run on it. That is repeated for
+every change to acetone, and fails if the output differs. The few that are not
+repeated are those that need a graph written by an older version or another
+program, or that depend on the machine. The repository is shown as
+`/srv/registry`, commit hashes differ between sections, and `…` stands for lines
+left out.
 
 A quick index:
 
@@ -27,8 +26,8 @@ A quick index:
 | `fsck` reports a ref/commit error or advisory | [Damaged refs](#damaged-refs) |
 | `status` suddenly says `(no commits yet)` | [HEAD names a missing branch](#head-names-a-branch-that-does-not-exist) |
 | `status` says the workspace is at another commit | [Interrupted checkout or merge](#an-interrupted-checkout-or-merge) |
-| You committed (or wrote) something you regret | [Undoing changes](#undoing-changes-the-happy-side-of-the-runbook) |
-| `gc` refuses to run | [gc refuses while worktrees exist](#gc-refuses-while-linked-worktrees-exist) |
+| You wrote something you regret, and have not committed it | [`acetone discard`](#discarding-uncommitted-workspace-changes) |
+| You committed something you regret | [Undoing changes](#undoing-changes-the-happy-side-of-the-runbook) |
 | Preparing for all of the above | [Backup and restore](#backup-and-restore) |
 
 ## First aid
@@ -43,12 +42,13 @@ Three rules before touching a repository you suspect is damaged:
    then reversible.
 3. **Run `acetone fsck` before and after.** It is read-only, it works even
    when the workspace manifest itself is damaged, and "`fsck: clean`" after
-   a repair is your evidence the repair worked.
+   a repair says that what is there is whole again. See
+   [what a clean `fsck` proves](#what-a-clean-fsck-proves), and what it does not.
 
 ## Reading fsck output
 
-`acetone fsck` walks every branch, every commit reachable from it, and the
-workspace, verifying that every manifest decodes, every chunk is present and
+`acetone fsck` walks every branch and tag, every commit reachable from them, and
+the workspace, verifying that every manifest decodes, every chunk is present and
 valid, and the repository's consistency properties hold. Findings come in two
 severities:
 
@@ -89,14 +89,43 @@ their type declares,
 [relationship types that nothing declares](../working/schema-and-indexes.md#a-relationship-type-that-nothing-declares),
 and "nothing to verify" refs.
 
+### What a clean `fsck` proves
+
+**It proves that what your branches, tags and workspaces hold is whole and
+consistent**, in every commit they reach: nothing they need is missing, every
+object is the one its name says, every record can be read, and every index and
+derived map agrees with the data. That covers other worktrees' uncommitted
+changes too. With advisories the last line counts them instead of saying
+`clean`, and the exit status is still zero.
+
+It does not prove:
+
+- **that the data is right.** A wrong value that was stored properly is a sound
+  record. `acetone diff` and `acetone blame` are for that.
+- **that nothing is gone.** A branch that was deleted, or wound back to an older
+  commit, leaves a smaller graph that is just as sound. After a restore, compare
+  `acetone log` with what you expect to be there.
+- **who wrote it.** It does not check signatures, and anyone who can write to the
+  repository can write a commit that passes.
+- **anything about what no branch, tag or workspace reaches**: commits you wound
+  back past, or the old history that a migration keeps. In a repository shared
+  with code it does not check the code: use `git fsck` for that.
+- **that the disk is sound**, or that the next read will go as well.
+
 ## A stale writer lock
+
+<!-- verify
+seed /srv/pristine
+fresh /srv/registry
+printf 'pid=15145 unix-time=1798600556 start=31071' > acetone-writer.lock
+-->
 
 **Symptom.** Commands that write fail at once, and go on failing; reads work
 normally:
 
 ```console
 $ acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
-error: repository is locked by another writer (pid=15145 unix-time=1798600556 start=31071); if that process is dead, remove /srv/registry/acetone-writer.lock manually
+error: repository is locked by another writer (pid=15145 unix-time=1798600556 start=31071); if that process is dead, remove /srv/registry/./acetone-writer.lock manually
 ```
 
 **What happened.** A command that writes holds a lock file,
@@ -108,6 +137,8 @@ mid-write), the file stays. Here an `import` was killed.
 **Diagnosis.** The error names the holder. `pid` is its process id, and
 `unix-time` is when it took the lock, in seconds since 1970. See when the lock
 was taken, and whether that process exists and when it started:
+
+<!-- verify: skip: whether a process has that id depends on the machine -->
 
 ```console
 $ date -u -d @1798600556
@@ -184,7 +215,7 @@ to one worktree.
 milliseconds, can leave `acetone-refs.lock` as well or instead. Commands then
 fail after a five second wait, in every worktree, with an error that ends:
 
-```console
+```text
 The lockfile at "/srv/registry/acetone-refs.lock" might need manual deletion.: I/O error (AlreadyExists): File exists (os error 17) at path "/srv/registry/acetone-refs.lock"
 ```
 
@@ -201,12 +232,24 @@ long before it kills it.
 
 ## A corrupt object
 
+<!-- verify
+fresh /srv/registry
+git clone --mirror --no-hardlinks /srv/registry /srv/registry-backup.git
+for id in $(git ls-tree -r HEAD | awk '$2 == "blob" {print $3}'); do
+    if git cat-file blob "$id" | grep -aq '#platform-oncall'; then chunk=$id; fi
+done
+file=objects/$(echo "$chunk" | sed 's|^..|&/|')
+chmod u+w "$file"
+printf '\377\377\377\377\377\377\377\377' |
+    dd of="$file" bs=1 seek=$(($(wc -c < "$file") / 2)) conv=notrunc
+-->
+
 **Symptom.** A query that was fine yesterday fails with an object-store
 error:
 
 ```console
 $ acetone query 'MATCH (s:Service) RETURN s.name, s.version ORDER BY s.name'
-error: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
+error: git backend error while reading object: Could not read loose object, path="/srv/registry/./objects/58/18042db18265933ce2a15c0aff7c69a69c27c6": Could not decode zip stream: I/O error (InvalidInput): corrupt deflate stream: incorrect data check: Invalid input data
 ```
 
 This is what disk-level damage looks like: a graph chunk is stored as a git
@@ -218,22 +261,24 @@ depends on it:
 
 ```console
 $ acetone fsck
-[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
-[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
-[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298": Could not decode zip stream: Invalid input data
-[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
+[error] workspace refs/worktree/acetone/workspace / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/./objects/58/18042db18265933ce2a15c0aff7c69a69c27c6": Could not decode zip stream: I/O error (InvalidInput): corrupt deflate stream: incorrect data check: Invalid input data
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
+[error] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main) / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: store could not return the chunk: git backend error while reading object: Could not read loose object, path="/srv/registry/./objects/58/18042db18265933ce2a15c0aff7c69a69c27c6": Could not decode zip stream: I/O error (InvalidInput): corrupt deflate stream: incorrect data check: Invalid input data
+[advisory] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
 fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
 
 Because the repository is a git repository, `git fsck` confirms the same
-damage from git's side:
+damage from git's side. (Most of the lines left out are `dangling tree` ones:
+superseded workspaces, which are harmless.)
 
 ```console
 $ git fsck
-error: inflate: data stream error (invalid distance too far back)
-error: unable to unpack header of ./objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298
-error: 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: object corrupt or missing: ./objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298
+…
+missing blob 5818042db18265933ce2a15c0aff7c69a69c27c6
+…
+error: 5818042db18265933ce2a15c0aff7c69a69c27c6: object corrupt or missing: ./objects/58/18042db18265933ce2a15c0aff7c69a69c27c6
 ```
 
 An object can also be well formed but wrong: it inflates, but its contents
@@ -252,10 +297,10 @@ damaged object a chunk with a file of its own under `objects/`, restore the
 one object:
 
 ```console
-$ git -C /srv/registry-backup.git cat-file blob 6cc09bd53ab9d19e9d7792961a58dc10a4b60298 > /tmp/chunk.bin
-$ rm /srv/registry/objects/6c/c09bd53ab9d19e9d7792961a58dc10a4b60298
+$ git -C /srv/registry-backup.git cat-file blob 5818042db18265933ce2a15c0aff7c69a69c27c6 > /tmp/chunk.bin
+$ rm /srv/registry/objects/58/18042db18265933ce2a15c0aff7c69a69c27c6
 $ git hash-object -w -t blob /tmp/chunk.bin
-6cc09bd53ab9d19e9d7792961a58dc10a4b60298
+5818042db18265933ce2a15c0aff7c69a69c27c6
 $ acetone fsck
 fsck: clean
 ```
@@ -303,15 +348,26 @@ may bring them back.
 
 ## A missing object
 
+<!-- verify
+rm -rf /srv/registry-backup.git
+fresh /srv/registry
+git clone --mirror --no-hardlinks /srv/registry /srv/registry-backup.git
+for id in $(git ls-tree -r HEAD | awk '$2 == "blob" {print $3}'); do
+    if git cat-file blob "$id" | grep -aq '#platform-oncall'; then chunk=$id; fi
+done
+file=objects/$(echo "$chunk" | sed 's|^..|&/|')
+rm -f "$file"
+-->
+
 **Symptom / diagnosis.** As above, but the object file is gone entirely
 rather than unreadable — `fsck` distinguishes the two:
 
 ```console
 $ acetone fsck
-[error] workspace refs/worktree/acetone/workspace / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
-[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
-[error] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main) / nodes / chunk 6cc09bd53ab9d19e9d7792961a58dc10a4b60298: referenced by the tree but absent from the store
-[advisory] commit 63226109e4a2646b7586d827d32e41004feed57f (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, node constraints and keys, canonical form of nodes
+[error] workspace refs/worktree/acetone/workspace / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: referenced by the tree but absent from the store
+[advisory] workspace refs/worktree/acetone/workspace: not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
+[error] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main) / nodes / chunk 5818042db18265933ce2a15c0aff7c69a69c27c6: referenced by the tree but absent from the store
+[advisory] commit 180c40236b4ad75d83c92982a42b3fce35beb38d (via refs/heads/main): not checked, because of damage to a map they need: relationship end nodes, indexes, secondary labels, node constraints and keys, canonical form of nodes
 fsck: 2 error(s), 2 advisory(ies)
 error: repository has integrity errors
 ```
@@ -330,14 +386,14 @@ $ acetone fsck
 fsck: clean
 $ acetone status
 On branch main
-HEAD: 63226109e4a2646b7586d827d32e41004feed57f
+HEAD: 180c40236b4ad75d83c92982a42b3fce35beb38d
 workspace: clean
 nodes: 12, edges: 15, schema entries: 7
 ```
 
 Then point your tooling at the recovered repository and retire the damaged
 one. Anything committed before the last backup refresh is recovered
-exactly; uncommitted workspace changes are lost (they never travel — see
+exactly. Changes that were not committed may be lost (see
 [Backup and restore](#backup-and-restore)).
 
 ## A map not in canonical form
@@ -357,6 +413,8 @@ workspace right: commit it as usual. To repair versions already committed,
 or a tree another tool chunked differently, commit any pending change
 (`migrate` refuses a dirty workspace) and rebuild every map under the
 current chunk parameters:
+
+<!-- verify: skip: needs a graph that another program or an older version wrote; the CLI's tests cover it -->
 
 ```console
 $ acetone migrate
@@ -429,6 +487,8 @@ repository.
 **Fix.** No data is lost: these maps are rebuilt from the nodes and forward
 edges. For the workspace:
 
+<!-- verify: skip: needs a graph that another program or an older version wrote; the CLI's tests cover it -->
+
 ```console
 $ acetone reindex
 reindexed
@@ -439,6 +499,8 @@ $ acetone commit -m "Rebuild the derived maps"
 rebuild history from a clean workspace. This gives new hashes to those
 commits, to any that acetone 0.7.0 or earlier made, and to every commit after
 them:
+
+<!-- verify: skip: needs a graph that another program or an older version wrote; the CLI's tests cover it -->
 
 ```console
 $ acetone migrate
@@ -453,6 +515,11 @@ they are small files naming hashes — so they are where hand edits, sync
 tools and interrupted operations leave marks. Three real cases:
 
 ### A branch pointing at a commit that does not exist
+
+<!-- verify
+fresh /srv/registry
+echo deadbeefdeadbeefdeadbeefdeadbeefdeadbeef > refs/heads/ghost
+-->
 
 We planted `refs/heads/ghost` containing a hash that names nothing:
 
@@ -483,6 +550,10 @@ branch there instead: delete the damaged ref as above, then
 
 ### A symbolic ref that resolves to nothing
 
+<!-- verify
+git symbolic-ref refs/heads/spare refs/heads/decommissioned
+-->
+
 A branch that is a symbolic ref to an absent branch is intact-but-empty,
 so `fsck` reports it as an advisory, not an error — there is nothing to
 verify behind it, and the sin fsck avoids is silence:
@@ -492,6 +563,12 @@ $ acetone fsck
 [advisory] ref refs/heads/spare: symbolic ref (-> "refs/heads/decommissioned") resolves to no object (dangling or unborn), so there is nothing to verify
 fsck: 0 error(s), 1 advisory(ies)
 ```
+
+<!-- verify
+git symbolic-ref --delete refs/heads/spare
+echo 'ref: refs/heads/loop-b' > refs/heads/loop-a
+echo 'ref: refs/heads/loop-a' > refs/heads/loop-b
+-->
 
 A symbolic-ref **cycle**, on the other hand, is damage:
 
@@ -518,6 +595,10 @@ can and update atomically.
 
 ### HEAD names a branch that does not exist
 
+<!-- verify
+git symbolic-ref HEAD refs/heads/mian
+-->
+
 **Symptom.** After a typo'd bit of ref surgery (`git symbolic-ref HEAD
 refs/heads/mian`), the repository suddenly looks unborn — and dirty:
 
@@ -526,7 +607,7 @@ $ acetone status
 On branch mian
 HEAD: (no commits yet)
 workspace: dirty
-  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. HEAD names a branch with no commits. If a merge into it was interrupted, run it again to finish it; if not, check out the branch you meant
+  the workspace is at commit 180c40236b4ad75d83c92982a42b3fce35beb38d, with no changes of its own. HEAD names a branch with no commits. If a merge into it was interrupted, run it again to finish it; if not, check out the branch you meant
 nodes: 12, edges: 15, schema entries: 7
 ```
 
@@ -547,7 +628,7 @@ $ acetone checkout main
 switched to branch "main"
 $ acetone status
 On branch main
-HEAD: 88ad6ed4a96ee852a46dc6a25c1fc903d106414f
+HEAD: 180c40236b4ad75d83c92982a42b3fce35beb38d
 workspace: clean
 nodes: 12, edges: 15, schema entries: 7
 ```
@@ -559,6 +640,12 @@ has moved since, see
 
 ## An interrupted checkout or merge
 
+<!-- verify
+registry /srv/registry
+acetone branch audit main~1
+git symbolic-ref HEAD refs/heads/audit
+-->
+
 **Symptom.** A `checkout` or a `merge` was interrupted (crash, kill, power
 loss). `status` reports a dirty workspace, and says which commit it is really
 at:
@@ -566,10 +653,10 @@ at:
 ```console
 $ acetone status
 On branch audit
-HEAD: 18ce05c10ca544fa65718ef15ada5d115fa538a6
+HEAD: a921f3aba1eeadd537aaacf9c265cb99efbb1f39
 workspace: dirty
-  the workspace is at commit 88ad6ed4a96ee852a46dc6a25c1fc903d106414f, with no changes of its own. If a checkout or a merge was interrupted, run it again to finish it. `acetone discard` goes back to HEAD
-nodes: 12, edges: 15, schema entries: 7
+  the workspace is at commit 6064e63f927f2c0e701a6a496eafd601574628c2, with no changes of its own. If a checkout or a merge was interrupted, run it again to finish it. `acetone discard` goes back to HEAD
+nodes: 13, edges: 15, schema entries: 7
 ```
 
 **What happened.** Both commands move the workspace first, and then HEAD (a
@@ -587,9 +674,9 @@ $ acetone checkout main
 switched to branch "main"
 $ acetone status
 On branch main
-HEAD: 88ad6ed4a96ee852a46dc6a25c1fc903d106414f
+HEAD: 6064e63f927f2c0e701a6a496eafd601574628c2
 workspace: clean
-nodes: 12, edges: 15, schema entries: 7
+nodes: 13, edges: 15, schema entries: 7
 $ acetone fsck
 fsck: clean
 ```
@@ -612,25 +699,71 @@ Two situations, one mechanism.
 
 ### Discarding uncommitted workspace changes
 
+<!-- verify
+fresh /srv/registry
+acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
+-->
+
 The workspace holds an unwanted change (here, a `billing` version bump that
 should not have happened):
 
 ```console
 $ acetone status
 On branch main
-HEAD: 26405c52d75030aa4c20b862af6f12aa0f354eb3
+HEAD: 180c40236b4ad75d83c92982a42b3fce35beb38d
 workspace: dirty
 nodes: 12, edges: 15, schema entries: 7
 ```
 
-`acetone discard` drops the changes for good and leaves the workspace at the
-branch's commit. If that is what you want, stop here. If you might want them
-back, take the longer way below. `checkout` is not a way to drop them: it
-deliberately refuses to throw work away:
+`acetone discard` drops every uncommitted change, for good, and leaves the
+workspace at the branch's commit:
+
+```console
+$ acetone discard
+discarded uncommitted changes — workspace restored to HEAD
+$ acetone status
+On branch main
+HEAD: 180c40236b4ad75d83c92982a42b3fce35beb38d
+workspace: clean
+nodes: 12, edges: 15, schema entries: 7
+```
+
+It keeps no copy, so look first at what you are about to lose. `status` says
+only that there is something, and `acetone diff` compares commits, so query the
+workspace beside the commit:
+
+<!-- verify
+acetone query 'MATCH (s:Service {name: "billing"}) SET s.version = "7.0.3"'
+-->
+
+```console
+$ acetone query 'MATCH (s:Service {name: "billing"}) RETURN s.version'
+┌───────────┐
+│ s.version │
+├───────────┤
+│ 7.0.3     │
+└───────────┘
+1 row
+$ acetone query --at main 'MATCH (s:Service {name: "billing"}) RETURN s.version'
+┌───────────┐
+│ s.version │
+├───────────┤
+│ 7.0.2     │
+└───────────┘
+1 row
+```
+
+During a merge `discard` refuses: use [`acetone merge
+--abort`](#a-merge-gone-wrong). And if `status` says `(no commits yet)` for a
+graph that has commits, do not use it: see
+[HEAD names a branch that does not exist](#head-names-a-branch-that-does-not-exist).
+
+If you might want the changes back, take the longer way below. `checkout` is not
+a way to drop them: it deliberately refuses to throw work away:
 
 ```console
 $ acetone branch parked
-created branch "parked" at 26405c52d75030aa4c20b862af6f12aa0f354eb3
+created branch "parked" at 180c40236b4ad75d83c92982a42b3fce35beb38d
 $ acetone checkout parked
 error: checking out branch "parked": workspace has uncommitted changes; commit them first
 ```
@@ -646,16 +779,16 @@ $ acetone diff parked main
 ~ node "Service" ["billing"]
 $ acetone checkout parked
 switched to branch "parked"
-$ git update-ref refs/heads/main 26405c52d75030aa4c20b862af6f12aa0f354eb3 e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc
+$ git update-ref refs/heads/main 180c40236b4ad75d83c92982a42b3fce35beb38d e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc
 $ acetone checkout main
 switched to branch "main"
 $ acetone status
 On branch main
-HEAD: 26405c52d75030aa4c20b862af6f12aa0f354eb3
+HEAD: 180c40236b4ad75d83c92982a42b3fce35beb38d
 workspace: clean
 nodes: 12, edges: 15, schema entries: 7
 $ acetone branch --delete parked
-deleted branch "parked" (was 26405c52d75030aa4c20b862af6f12aa0f354eb3)
+deleted branch "parked" (was 180c40236b4ad75d83c92982a42b3fce35beb38d)
 ```
 
 Two details worth reading twice:
@@ -692,6 +825,10 @@ gc` that finds it unreachable notes the date, and a run 14 days or more after
 that deletes it (unless a reflog names it). Stock **git** gc deletes
 unreachable objects too, at once if you ask it to:
 
+<!-- verify
+acetone query 'MATCH (h:Host {name: "db2"}) SET h.os = "linux-6.9"'
+-->
+
 ```console
 $ git gc --prune=now
 $ acetone query --at e04f9ee4e2ae6b044fa6e40aecbe83a69b727bfc 'MATCH (s:Service) RETURN s.name'
@@ -708,7 +845,7 @@ workspace we had dirtied beforehand survived it intact —
 ```console
 $ acetone status
 On branch main
-HEAD: 26405c52d75030aa4c20b862af6f12aa0f354eb3
+HEAD: 180c40236b4ad75d83c92982a42b3fce35beb38d
 workspace: dirty
 nodes: 12, edges: 15, schema entries: 7
 $ acetone query 'MATCH (h:Host {name: "db2"}) RETURN h.os'
@@ -732,47 +869,18 @@ Merges have their own escape hatch, covered with the merge machinery in the
 is deliberately idempotent — if an abort is itself interrupted, running it
 again finishes the job.
 
-## gc refuses while linked worktrees exist
-
-**Symptom.**
-
-```console
-$ acetone gc
-error: consolidating the object store: gc is not safe while linked worktrees exist (it could prune their uncommitted work); run it with a single worktree
-$ git worktree list
-/srv/registry     (bare)
-/srv/registry-wt  26405c5 [main]
-```
-
-**What happened.** Nothing is broken — this refusal *is* the safety
-mechanism. Each linked worktree keeps its uncommitted workspace under
-private per-worktree refs that a reachability walk from another worktree
-does not see. A gc that pruned "unreachable" objects could therefore
-destroy a sibling worktree's saved-but-uncommitted work. acetone refuses
-the whole operation instead; when in doubt, gc keeps data.
-
-**Recovery.** Not a repair — a scheduling decision. Run gc when the
-repository is back to a single worktree:
-
-```console
-$ git worktree remove /srv/registry-wt
-$ acetone gc
-gc: packed 24 object(s) (1 delta, 23 whole) into 3228 bytes; pruned 24 loose object(s), 0 superseded pack(s)
-```
-
-(Remove worktrees with `git worktree remove`, which refuses if the worktree
-is itself dirty in git's terms — do not just `rm -rf` the directory.)
-
-**Prevention.** Treat `gc` as periodic maintenance for quiet,
-single-worktree moments. Skipping it costs disk space, never correctness.
-
 ## Backup and restore
 
-The whole backup story rests on one fact from the
-[first chapter](../getting-started/first-graph.md): an acetone repository
-**is** a git repository. Backup is `git clone`; refreshing the backup is a
-fetch; restoring is cloning back. The remote end never needs to know
-acetone exists.
+An acetone repository **is** a git repository, as the
+[first chapter](../getting-started/first-graph.md) showed. Backup is `git clone`;
+refreshing the backup is a fetch; restoring is cloning back. The remote end
+never needs to know acetone exists. **Commit before you back up**: a backup is
+as fresh as the last commit in it.
+
+<!-- verify
+acetone discard
+rm -rf /srv/registry-backup.git
+-->
 
 **Taking a backup.**
 
@@ -787,36 +895,61 @@ mirror shares bytes with the original — bit rot corrupts both copies at
 once. Use `--no-hardlinks`, or better, keep backups on separate storage
 (the `git push --mirror` remote form is independent by construction).
 
-**Refreshing it** (run on a schedule):
+**Refreshing it** (run on a schedule). Here one commit has been made since, and
+one change that is not committed:
+
+<!-- verify
+acetone query 'MATCH (h:Host {name: "db2"}) SET h.os = "linux-6.9"'
+acetone commit -m "db2: new kernel"
+acetone query 'MATCH (h:Host {name: "db1"}) SET h.os = "linux-7.0-rc1"'
+-->
 
 ```console
-$ cd /srv/registry-backup.git && git remote update
+$ cd /srv/registry-backup.git
+$ git remote update
 From /srv/registry
-   26405c5..fbe66f0  main       -> main
+   180c402..657e7ac  main       -> main
  * [new ref]         refs/worktree/acetone/workspace -> refs/worktree/acetone/workspace
 ```
 
-(You will see the workspace ref in mirror transfers like that last line;
-it is harmless and inert in the backup — more on this in rule 1 below.)
+The last line is the workspace, uncommitted change and all: see rule 1 below.
 
 **Restoring** is the clone in the [missing object](#a-missing-object)
-section: `git clone --mirror` back, then `acetone fsck` to certify the
-result, then `acetone status` and carry on. Pushing to a hosted remote
-(`git push --mirror <url>`) works identically for off-machine backup.
+section: `git clone --mirror` back, then `acetone fsck` to check the
+result, then `acetone status` and carry on. `git push --mirror <url>` makes the
+same kind of backup on another machine.
 
 Three rules that make backups trustworthy:
 
-1. **Only committed history travels.** We cloned the backup above while the
-   source workspace was dirty (an uncommitted `db2` change). The backup
-   read back clean, without the change:
+1. **A mirror takes your uncommitted changes too, but do not rely on it.** A
+   mirror copies every ref, and one of them, `refs/worktree/acetone/workspace`,
+   holds the workspace. So the backup above has the `db1` change that nobody
+   committed, and queries on it answer from that:
 
    ```console
-   $ cd /srv/registry-backup.git && acetone status
+   $ acetone status
    On branch main
-   HEAD: 26405c52d75030aa4c20b862af6f12aa0f354eb3
-   workspace: clean
+   HEAD: 657e7ac94374617ee5e6413be07d3d8e3d126527
+   workspace: dirty
    nodes: 12, edges: 15, schema entries: 7
-   $ acetone query 'MATCH (h:Host {name: "db2"}) RETURN h.os'
+   $ acetone query 'MATCH (h:Host {name: "db1"}) RETURN h.os'
+   ┌───────────────┐
+   │ h.os          │
+   ├───────────────┤
+   │ linux-7.0-rc1 │
+   └───────────────┘
+   1 row
+   ```
+
+   Whether the change shows depends on how the ref arrived: a new clone of a
+   mirror can say `workspace: clean` where the mirror says `dirty`. Only what is
+   committed is sure to come back. In a copy that says `dirty`, `acetone discard`
+   goes to the last commit:
+
+   ```console
+   $ acetone discard
+   discarded uncommitted changes — workspace restored to HEAD
+   $ acetone query 'MATCH (h:Host {name: "db1"}) RETURN h.os'
    ┌───────┐
    │ h.os  │
    ├───────┤
@@ -825,34 +958,34 @@ Three rules that make backups trustworthy:
    1 row
    ```
 
-   The workspace lives under a per-worktree ref that does not take effect
-   in a clone — by design, it is state that is *correct to lose* on
-   transfer. The operational rule: **commit before you back up**; a backup
-   is exactly as fresh as the last commit it contains.
+   It also means that whoever can read the mirror can read work you have not
+   committed. A plain `git clone` does not copy the workspace, and neither does
+   the push in rule 2.
 
-2. **Rely only on `refs/heads/*` and `refs/tags/*` crossing the wire.**
-   Everything durable in an acetone repository — commits, schema, data,
-   conflict state — is reachable from branches and tags precisely so that
-   backups need nothing else. This is a hard constraint, not a
-   convention: git hosting proxies have been observed refusing
-   (HTTP 403) pushes and fetches of custom ref namespaces outright.
-   (That observation is recorded in the project's operational notes; we
-   could not reproduce a hostile proxy in the lab, so this rule is
-   documented from the field rather than driven here.)
+2. **Rely only on `refs/heads/*` and `refs/tags/*` crossing the wire.** Every
+   commit, with its schema and data, is reachable from branches and tags, so a
+   backup needs nothing else. Some git hosts refuse any other ref (HTTP 403),
+   and then `git push --mirror` fails. Push those two alone:
+
+   ```sh
+   git push --prune <url> 'refs/heads/*' 'refs/tags/*'
+   ```
 
 3. **Local caches do not need backing up.** Files like
    `acetone-pack-bases` and `acetone-consolidation-packs` in the git
    directory are consolidation hints: losing them only makes the next
    `acetone gc` store more objects whole — never wrong, never lossy. The
-   same goes for the deltas themselves: a backup taken after a stock
+   same goes for the deltas themselves: a backup taken after a plain
    `git gc` is bigger, not less correct.
 
-And a closing symmetry worth knowing: `acetone fsck` runs identically on
-the backup, so certify your backups the same way you certify a repair —
+`acetone fsck` runs on the backup as it does on the original, so check your
+backups the way you check a repair:
 
 ```console
-$ cd /srv/registry-backup.git && acetone fsck
+$ acetone fsck
 fsck: clean
 ```
 
-— because the only backup that counts is one you have verified.
+The only backup that counts is one you have checked. `acetone log` on it should
+also show the commits you expect, because `fsck` cannot miss what was never
+copied.

@@ -11,6 +11,10 @@ to repository.
 
 Make an empty directory and initialise it:
 
+<!-- verify
+mkdir first; cd first
+-->
+
 ```console
 $ mkdir hello && cd hello
 $ acetone init
@@ -21,7 +25,13 @@ Have a look at what appeared:
 
 ```console
 $ ls
-config  description  HEAD  hooks  info  objects  refs
+HEAD
+config
+description
+hooks
+info
+objects
+refs
 ```
 
 That is a **bare git repository**. There is no working tree of files to edit —
@@ -32,8 +42,8 @@ through acetone.)
 ## Declare a schema
 
 In acetone, a node's identity is its **primary label plus a natural key** —
-a tuple of one or more property values you declare per label. There are no
-auto-generated internal IDs to leak into your data: `("Host", ["web1"])` *is*
+a tuple of one or more property values you declare per label. There is no hidden
+internal ID beside it: `("Host", ["web1"])` *is*
 the node's identity, in every version, on every branch. This is what makes
 history diffable and mergeable — the same real-world thing has the same
 identity everywhere, so two branches editing "the host called web1" are
@@ -60,9 +70,9 @@ relationship type:
 
 ```console
 $ acetone declare-label Host --key name --type name:string
-declared label "Host" key ["name"]
+declared label "Host" key ["name"] types ("name": string)
 $ acetone declare-label Service --key name --type name:string
-declared label "Service" key ["name"]
+declared label "Service" key ["name"] types ("name": string)
 $ acetone declare-rel-type DEPENDS_ON
 declared relationship type "DEPENDS_ON"
 ```
@@ -78,9 +88,15 @@ Now Cypher `CREATE` works:
 ```console
 $ acetone query 'CREATE (:Host {name: "web1", os: "linux"})'
 1 node created
+note: property is not among the label's declared types: "Host"."os" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
 $ acetone query 'CREATE (:Host {name: "web2", os: "linux"}), (:Service {name: "billing", port: 8080})'
 2 nodes created
+note: properties are not among the label's declared types: "Host"."os", "Service"."port" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
 ```
+
+The notes are not errors. The declarations above give a type to `name` and
+nothing else, so acetone points out the other properties, in case one is a slip.
+Name them too, with `--type os:string`, and it says nothing.
 
 Connect the service to the host it depends on — match both endpoints, then
 create the relationship:
@@ -142,8 +158,8 @@ $ acetone log
 f0cd20bdf7c2c6e7f668355d4c371274620c0235 declare schema; seed two hosts and the billing service
 $ acetone schema
 Labels
-  "Host"     key ("name")
-  "Service"  key ("name")
+  "Host"     key ("name")  types ("name": string)
+  "Service"  key ("name")  types ("name": string)
 Relationship types
   "DEPENDS_ON"
 Indexes
@@ -157,6 +173,7 @@ Make a change with `SET` and commit again:
 ```console
 $ acetone query 'MATCH (h:Host {name: "web2"}) SET h.os = "freebsd"'
 1 property set
+note: property is not among the label's declared types: "Host"."os" — accepted (declared types do not close a label's shape, ADR-0070), but check for a typo.
 $ acetone commit -m "web2 reinstalled with FreeBSD"
 committed 02560fb2db8d94dc283e15098a3d8dd54bbab93d
 $ acetone log
