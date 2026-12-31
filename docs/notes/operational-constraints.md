@@ -48,8 +48,9 @@ lands back near the un-deltified baseline (roughly 7× more retained history).
   `refs/acetone/worktree-anchors/<id>` — an ordinary ref git enumerates
   globally as a gc root — so the huo durability guarantee (ADR-0015) now holds
   for **every** worktree, not just the main one. `acetone gc` prunes stale
-  anchors (it runs only when no linked worktree exists). Like all
-  `refs/acetone/*`, the anchor is local-only and never transferred.
+  anchors, and may run while linked worktrees exist. Like all
+  `refs/acetone/*`, the anchor is local-only: a plain clone, fetch or push does
+  not transfer it, though a mirror copies every ref.
 - **It may print two errors and succeed.** In a repository with a work tree,
   so one shared with code, `git gc` prints `error: Object <id> not a commit`
   and `error: object <id> is a commit, not a tree` (seen with git 2.43). They

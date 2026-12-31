@@ -3,7 +3,7 @@
 acetone is an embedded, single-node, **version-controlled labelled property
 graph database**: Dolt-style prolly trees stored in a git-compatible object
 store, queried with openCypher, operated as a workbench — a CLI and a Rust
-library, not a server. You branch, diff, merge and time-travel a property graph
+library, not a server you must run. You branch, diff, merge and time-travel a property graph
 the way you branch, diff, merge and time-travel code.
 
 This manual is written for **operators**: people running acetone against real

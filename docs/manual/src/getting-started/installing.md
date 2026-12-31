@@ -1,8 +1,9 @@
 # Installing acetone
 
-acetone ships as a **single binary**. There is no server to run, no daemon to
-configure and no database service to keep alive: you install the `acetone`
-command, and every graph you work with is an ordinary directory on disk.
+acetone ships as a **single binary**. You install the `acetone` command, and
+every graph you work with is an ordinary directory on disk. No server has to be
+running. If another program is to use a graph through a socket, the same binary
+can serve it: see [`acetone serve`](../reference/cli.md#acetone-serve).
 
 There are three ways to get it.
 
@@ -31,14 +32,18 @@ attaches a `.tar.gz` per target, each with a matching `.sha256` checksum file:
 
 The Linux binaries are fully static (musl), so they run on any distribution
 without further dependencies. Each archive contains the `acetone` binary at
-its root. For example, on an Apple Silicon Mac (substitute the current version
-and your target):
+its root. This fetches the current release, here for an Apple Silicon Mac (change
+`target` for another platform):
 
 ```sh
-curl -LO https://github.com/curvelogic/acetone/releases/download/v0.3.0/acetone-v0.3.0-aarch64-apple-darwin.tar.gz
-curl -LO https://github.com/curvelogic/acetone/releases/download/v0.3.0/acetone-v0.3.0-aarch64-apple-darwin.tar.gz.sha256
-shasum -a 256 -c acetone-v0.3.0-aarch64-apple-darwin.tar.gz.sha256
-tar xzf acetone-v0.3.0-aarch64-apple-darwin.tar.gz
+releases=https://github.com/curvelogic/acetone/releases
+version=$(curl -sI "$releases/latest" | tr -d '\r' | sed -n 's|^[Ll]ocation:.*/tag/||p')
+target=aarch64-apple-darwin
+archive=acetone-$version-$target.tar.gz
+curl -LO "$releases/download/$version/$archive"
+curl -LO "$releases/download/$version/$archive.sha256"
+shasum -a 256 -c "$archive.sha256"
+tar xzf "$archive"
 install -m 755 acetone ~/.local/bin/    # or anywhere on your PATH
 ```
 
@@ -59,17 +64,17 @@ than a CLI, see [the library API](../reference/library-api.md).
 
 ## Verify the installation
 
-```console
-$ acetone --version
-acetone 0.3.0
+```sh
+acetone --version
 ```
 
-`acetone --help` prints every command, grouped the way you will meet them in
-this manual — everyday version control (`init`, `status`, `commit`, `log`,
-`branch`, `checkout`, `diff`, `merge`, `resolve`), schema (`declare-label`,
-`declare-rel-type`, `declare-index`, `reindex`, `schema`), data and query
-(`import`, `export`, `query`, `shell`), maintenance (`fsck`, `gc`, `migrate`)
-and plumbing (`put-node`, `get-node`, `put-edge`, `list-nodes`, `rekey`).
+This prints the version you installed. The
+[releases page](https://github.com/curvelogic/acetone/releases) says what is
+current. `acetone --help` lists every command, in the groups that the
+[CLI reference](../reference/cli.md) follows. This manual is built from the
+`main` branch, so it can describe something that is not in a release yet; the
+[changelog](https://github.com/curvelogic/acetone/blob/main/CHANGELOG.md) lists
+that under *Unreleased*.
 
 ## The `--repo` convention
 
@@ -91,11 +96,13 @@ directory to create the repository in and ignores `--repo` when given one.
 
 An acetone repository *is* a git repository. Its history is a real git commit
 graph, and backup and transport are plain git: `git clone`, `git push` and
-`git pull` on the enclosing repository, against any git remote — the remote
-need not know acetone exists. That is why acetone has no push/pull/clone
-subcommands of its own. What git must **not** be used for is writing:
-`commit`, `merge`, `checkout` and friends go through acetone, which knows how
-to write commits acetone can read. `acetone --help` ends with a summary of
+`git fetch`, against any git remote — the remote need not know acetone exists.
+That is why acetone has no push, fetch or clone of its own. What git must **not**
+be used for is writing: `commit`, `merge`, `checkout` and friends go through
+acetone, since only acetone sees the workspace and can merge two graphs. That
+includes the second half of a pull: run `git fetch`, then
+[`acetone merge refs/remotes/origin/main`](../reference/cli.md#relationship-to-git).
+`acetone --help` ends with a summary of
 this division of labour.
 
 Next: [create your first graph](first-graph.md).

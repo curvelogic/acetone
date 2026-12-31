@@ -39,7 +39,14 @@ The service dependency graph:
 | `Service` | `name` | `tier` (required), `version` | postgres, identity, billing, storefront |
 | `Host` | `name` | `region` (indexed), `os` | db1, db2, app1, app2, edge1 |
 
-The schema declarations demonstrate three features beyond plain keys:
+<!-- verify
+seed /srv/early
+-->
+
+The schema declarations demonstrate four features beyond plain keys:
+
+- `--type region:string` gives a property **a type**. A value of another type is
+  refused, and an index on the property can be used.
 
 - `--require tier` on `Service` is an **existence constraint** — a `Service`
   without a `tier` is rejected at write time:
@@ -73,25 +80,47 @@ directory and invoke the script by path from inside it, with `acetone` on
 your `PATH`. It prints each step's confirmation and ends with the seed
 commit:
 
+<!-- verify
+mkdir /srv/start; cd /srv/start; cp "$src/getting-started/asset-registry.sh" .
+-->
+
 ```console
 $ ls
 asset-registry.sh
 $ mkdir registry && cd registry
 $ sh ../asset-registry.sh
 Initialized empty acetone repository in .
-declared label "Team" key ["name"]
-...
-committed 190d782b20d1ff3be951eff63306389bfd46898c
+declared label "Team" key ["name"] types ("name": string, "oncall": string)
+declared label "Host" key ["name"] types ("name": string, "os": string, "region": string)
+declared label "Service" key ["name"] types ("name": string, "tier": string, "version": string)
+declared relationship type "OWNS"
+declared relationship type "RUNS_ON"
+declared relationship type "DEPENDS_ON"
+declared index "host_by_region" on "Host"("region")
+3 nodes created
+5 nodes created
+4 nodes created
+2 relationships created
+1 relationship created
+1 relationship created
+2 relationships created
+1 relationship created
+2 relationships created
+1 relationship created
+1 relationship created
+2 relationships created
+2 relationships created
+committed 03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1
 $ acetone status
 On branch main
-HEAD: 190d782b20d1ff3be951eff63306389bfd46898c
+HEAD: 03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1
 workspace: clean
 nodes: 12, edges: 15, schema entries: 7
 $ acetone schema
 Labels
-  "Host"     key ("name")
-  "Service"  key ("name")  required ("tier")
-  "Team"     key ("name")
+  "Host"     key ("name")  types ("name": string, "os": string, "region": string)
+  "Service"  key ("name")  types ("name": string, "tier": string, "version": string)  required ("tier")
+  "Team"     key ("name")  types ("name": string, "oncall": string)
 Relationship types
   "DEPENDS_ON"
   "OWNS"
@@ -206,7 +235,7 @@ multi-step change — plan it on a **branch**:
 
 ```console
 $ acetone branch decommission-app1
-created branch "decommission-app1" at 190d782b20d1ff3be951eff63306389bfd46898c
+created branch "decommission-app1" at 03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1
 $ acetone checkout decommission-app1
 switched to branch "decommission-app1"
 ```
@@ -290,7 +319,7 @@ And the pre-merge world remains a query away — at the seed commit, `app1`
 still carried its services:
 
 ```console
-$ acetone query --at 190d782b20d1ff3be951eff63306389bfd46898c 'MATCH (s:Service)-[:RUNS_ON]->(h:Host {name: "app1"}) RETURN s.name ORDER BY s.name'
+$ acetone query --at 03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1 'MATCH (s:Service)-[:RUNS_ON]->(h:Host {name: "app1"}) RETURN s.name ORDER BY s.name'
 ┌──────────┐
 │ s.name   │
 ├──────────┤
@@ -308,7 +337,7 @@ branch's commit does not appear in it after the merge:
 $ acetone log
 f0f0ccbf51a7a02ab0dcb5b7face69acd0e7bece merge decommission-app1
 815427f405191decace4f423ef78a67e997fd6e8 postgres upgraded to 16.4
-190d782b20d1ff3be951eff63306389bfd46898c asset registry: initial inventory
+03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1 asset registry: initial inventory
 ```
 
 `acetone log --all` shows the whole commit graph instead — every branch's
@@ -320,7 +349,7 @@ f0f0ccbf51a7a02ab0dcb5b7face69acd0e7bece merge decommission-app1
 merge: 815427f405191decace4f423ef78a67e997fd6e8 12d48bc3bfc7059cfdcef41d40449cc341fc06b9
 815427f405191decace4f423ef78a67e997fd6e8 postgres upgraded to 16.4
 12d48bc3bfc7059cfdcef41d40449cc341fc06b9 decommission app1: move identity and billing to app3
-190d782b20d1ff3be951eff63306389bfd46898c asset registry: initial inventory
+03e6e16a7ed1029ebfb504b1ac8bfb77981bf6f1 asset registry: initial inventory
 ```
 
 And because the repository is plain git underneath, git can draw the same
@@ -333,7 +362,7 @@ $ git log --oneline --graph --all
 | * 12d48bc decommission app1: move identity and billing to app3
 * | 815427f postgres upgraded to 16.4
 |/
-* 190d782 asset registry: initial inventory
+* 03e6e16 asset registry: initial inventory
 ```
 
 ## Where the registry goes next

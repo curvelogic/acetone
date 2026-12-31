@@ -5,11 +5,13 @@ set -e
 
 acetone init
 
-# --- Schema: natural keys first, then constraints and an index ---------------
+# --- Schema: natural keys and types first, then constraints and an index ---------------
 
-acetone declare-label Team --key name --type name:string
-acetone declare-label Host --key name --type name:string
-acetone declare-label Service --key name --type name:string --require tier
+acetone declare-label Team --key name --type name:string --type oncall:string
+acetone declare-label Host --key name --type name:string \
+    --type region:string --type os:string
+acetone declare-label Service --key name --type name:string \
+    --type tier:string --type version:string --require tier
 acetone declare-rel-type OWNS
 acetone declare-rel-type RUNS_ON
 acetone declare-rel-type DEPENDS_ON

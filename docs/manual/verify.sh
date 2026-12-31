@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Verify the manual's load-bearing runnable artefacts against a real acetone
-# binary (acetone-4zy.8). This is NOT transcript diffing — commit hashes and
-# timestamps legitimately differ between runs — it asserts OUTCOMES: counts,
-# exit codes and key output strings that the manual presents as facts.
+# Verify the manual's runnable artefacts against a real acetone binary
+# (acetone-4zy.8, acetone-smvq.1), in two ways.
 #
-# Covered (see the PR/bead for the boundary rationale):
+# transcripts.py replays every console example of the task chapters and the
+# runbook, and compares what each command prints with what the page shows, with
+# stdout apart from stderr. Its header says what may differ. To write new output
+# into the pages after a deliberate change:
+#   docs/manual/transcripts.py path/to/acetone --bless
+#
+# The sections below assert outcomes that matter whatever the pages show: counts,
+# exit codes and key strings, so that new output cannot be written into a page
+# and one of these be lost unnoticed.
 #   A. getting-started/asset-registry.{md,sh} — the committed build script,
 #      end to end: seed counts, schema entries, constraint error, one query.
 #   B. working/importing.md — the committed data files through the documented
@@ -72,17 +78,26 @@ assert_contains() {
     esac
 }
 
-# expect_error CMD... — runs the command, requiring a non-zero exit; the
-# combined output lands in $ERR_OUT for a follow-up assert_contains.
+# expect_error CMD... — runs the command, requiring a non-zero exit. What it
+# wrote to stderr lands in $ERR_OUT, and to stdout in $OUT, for a follow-up
+# assert_contains.
 expect_error() {
-    if ERR_OUT="$("$@" 2>&1)"; then
-        fail "expected failure but command succeeded: $*" "$ERR_OUT"
+    if OUT="$("$@" 2> "$WORK/stderr")"; then
+        fail "expected failure but command succeeded: $*" "$OUT"
     fi
+    ERR_OUT="$(cat "$WORK/stderr")"
 }
 
 head_hash() {
     "$ACETONE" status | sed -n 's/^HEAD: //p'
 }
+
+# --- The console examples ----------------------------------------------------
+
+echo "== transcripts.py: the console examples of every chapter"
+
+"$MANUAL_DIR/transcripts.py" "$ACETONE" || fail "the console examples differ from the pages"
+ok "every console example prints what its page shows"
 
 # --- A. The asset registry (getting-started/asset-registry.md + .sh) --------
 
@@ -287,9 +302,9 @@ assert_contains "$OUT" '+ `Service` `["api"]` `DEPENDS_ON` [`"manifest"`] → `S
 assert_contains "$OUT" '    - `seen`: `"2026-10-30"`' "markdown report shows the property"
 OUT="$("$ACETONE" report --json HEAD~1 HEAD)"
 assert_contains "$OUT" '"disc": "scanner"' "JSON report carries disc"
-OUT="$("$ACETONE" export -f csv --edge DEPENDS_ON 2>&1)"
+OUT="$("$ACETONE" export -f csv --edge DEPENDS_ON 2> "$WORK/stderr")"
 assert_contains "$OUT" "$(printf 'src,dst,disc,seen\napi,db,manifest,2026-10-30\napi,db,scanner,2026-11-01\nweb,api,manifest,2026-11-02\nweb,api,runtime,\nweb,api,scanner,2026-11-01')" "edge export has the disc column"
-assert_contains "$OUT" 'exported 5 DEPENDS_ON edge(s)' "five parallel edges export"
+assert_contains "$(cat "$WORK/stderr")" 'exported 5 DEPENDS_ON edge(s)' "five parallel edges export, as stderr says"
 OUT="$("$ACETONE" query --format json "MATCH (:Service {name: 'web'})-[r:DEPENDS_ON {source: 'scanner'}]->() RETURN r, r.source")"
 assert_contains "$OUT" '{"r": {"type": "DEPENDS_ON"}, "r.source": "scanner"}' "a whole relationship in a JSON row carries only its type"
 
@@ -314,8 +329,8 @@ assert_contains "$OUT" "$(printf 'audit\nscanner')" "different discriminators on
 "$ACETONE" query "MATCH (:Service {name: 'web'})-[r:DEPENDS_ON {source: 'scanner'}]->(:Service {name: 'api'}) SET r.seen = '2026-11-04'" > /dev/null
 "$ACETONE" commit -m "Scanner re-sees web -> api" > /dev/null
 expect_error "$ACETONE" merge audit2
-assert_contains "$ERR_OUT" 'merge produced 1 conflict(s):' "one conflict"
-assert_contains "$ERR_OUT" 'edge "Service" ["web"] -"DEPENDS_ON"-> "Service" ["api"] ["scanner"] property "seen"' "the conflict names the discriminator"
+assert_contains "$OUT" 'merge produced 1 conflict(s):' "one conflict"
+assert_contains "$OUT" 'edge "Service" ["web"] -"DEPENDS_ON"-> "Service" ["api"] ["scanner"] property "seen"' "the conflict names the discriminator"
 "$ACETONE" merge --abort > /dev/null
 
 # The JSON export round-trips through import --disc as a no-op.
@@ -346,9 +361,9 @@ cd conflicts
 
 # Resolving: a write settles only the property it names.
 expect_error "$ACETONE" merge handover -m "merge handover"
-assert_contains "$ERR_OUT" 'merge produced 2 conflict(s):' "both properties conflict"
-assert_contains "$ERR_OUT" 'node "Service" ["search"] property "owner"' "the first conflict names its property"
-assert_contains "$ERR_OUT" 'node "Service" ["search"] property "tier"' "and so does the second"
+assert_contains "$OUT" 'merge produced 2 conflict(s):' "both properties conflict"
+assert_contains "$OUT" 'node "Service" ["search"] property "owner"' "the first conflict names its property"
+assert_contains "$OUT" 'node "Service" ["search"] property "tier"' "and so does the second"
 OUT="$("$ACETONE" query 'MATCH (s:Service {name: "search"}) SET s.owner = "discovery"')"
 assert_contains "$OUT" '1 property set' "SET settles owner"
 OUT="$("$ACETONE" status)"
