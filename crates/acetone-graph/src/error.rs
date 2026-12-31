@@ -97,6 +97,10 @@ pub enum GraphError {
         /// Why the entry has no encoding.
         source: GraphKeyError,
     },
+    /// A write, a merge or a new index would store an entry over the size
+    /// limits (ADR-0137).
+    #[error("{0}")]
+    TooLarge(Box<crate::sizes::TooLarge>),
     /// A record failed to encode.
     #[error(transparent)]
     RecordEncode(#[from] RecordEncodeError),

@@ -43,6 +43,7 @@ mod names;
 pub mod projection;
 pub mod refns;
 pub mod repo;
+mod sizes;
 
 pub use error::{DirectoryContents, GraphError};
 pub use fsck::{Finding, FindingKind, FsckReport, MapId, Origin, Severity, check as fsck};
@@ -60,3 +61,4 @@ pub use refns::GraphRefNamespace;
 pub use repo::{
     DEFAULT_BRANCH, DEFAULT_WORKSPACE, InitOptions, LogEntry, Repository, Snapshot, Transaction,
 };
+pub use sizes::{LargeEntry, TooLarge};

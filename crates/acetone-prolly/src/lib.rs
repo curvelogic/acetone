@@ -71,12 +71,14 @@ pub use walk::{ChunkWalker, collect_reachable_chunks, estimate_entries, reachabl
 /// digits; the bound exists so descents over hostile roots terminate.
 pub const MAX_HEIGHT: u32 = 64;
 
-/// Maximum key length in bytes (the format's `u32` length frame).
+/// Maximum key length in bytes (the format's `u32` length frame). The graph
+/// layer writes none over `acetone_model::MAX_ENTRY_KEY_BYTES`.
 pub const MAX_KEY_LEN: usize = u32::MAX as usize;
 
 /// Maximum value length in bytes (the format's `u32` length frame). A
-/// practical ceiling arrives much earlier: a single entry must fit within
-/// the store's object-size cap.
+/// practical ceiling arrives much earlier: two entries must fit together within
+/// the store's object-size cap. The graph layer writes none over
+/// `acetone_model::MAX_ENTRY_VALUE_BYTES`.
 pub const MAX_VALUE_LEN: usize = u32::MAX as usize;
 
 /// Root of one map version: everything needed to read the map back.

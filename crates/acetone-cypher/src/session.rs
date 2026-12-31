@@ -343,7 +343,9 @@ impl<'r> Session<'r> {
                 Err(limit) => QueryError::Exec(limit),
                 Ok(()) => QueryError::Graph(error),
             },
-            GraphError::Constraints(_) => persisted.placed(error, &changes, &catalogue).into(),
+            GraphError::Constraints(_) | GraphError::TooLarge(_) => {
+                persisted.placed(error, &changes, &catalogue).into()
+            }
             _ => QueryError::Graph(error),
         })?;
         Ok(result)

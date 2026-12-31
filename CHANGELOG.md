@@ -187,6 +187,18 @@ fine.)
 
 - **`schema apply` reads at most 16 MiB**, as the daemon already did.
 
+- **Breaking: a node, a relationship and a key have a size limit**
+  (acetone-5ji3.4, ADR-0137). All of a node's properties together may take 8 MiB as
+  stored, and so may a relationship's; a key may take 1 MiB. An indexed value
+  counts as a key. Before, two large nodes could each be stored alone and fail
+  together, with an error that named neither. A write, an import, a new index or a
+  merge that goes over is refused, and the error names the largest property. Larger
+  values stored already stay readable, and other writes and merges go on around
+  them. **What to do:** keep large documents outside the graph and store where they
+  are, and do not index long text. Format impact: none. Library:
+  `GraphError::TooLarge`, `TooLarge` and `LargeEntry`, and
+  `acetone_model::MAX_ENTRY_KEY_BYTES` and `MAX_ENTRY_VALUE_BYTES`.
+
 - **The daemon refuses a request that it cannot follow to the letter**
   (acetone-6dzw.1, ADR-0113). An unknown parameter or field, a value of the
   wrong type, and parameters that contradict each other are now `bad-request`,

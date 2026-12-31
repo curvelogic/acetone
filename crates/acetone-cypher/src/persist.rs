@@ -29,10 +29,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use acetone_graph::GraphError;
 use acetone_graph::constraints::{ConstraintViolation, ConstraintViolations};
 use acetone_graph::index::{LabelKeys, changed_entries};
 use acetone_graph::repo::{Snapshot, Transaction};
+use acetone_graph::{GraphError, LargeEntry, TooLarge};
 use acetone_model::Value as ModelValue;
 use acetone_model::coerce::equal_number;
 use acetone_model::display::{format_key_tuple, format_label, format_labels, format_node_identity};
@@ -931,15 +931,22 @@ pub(crate) struct Persisted {
 
 impl Persisted {
     /// `error`, from saving `changes`, with the place in the query that wrote
-    /// what the first violation is about.
+    /// what it is about: for several violations, the first.
     pub(crate) fn placed(
         &self,
         error: GraphError,
         changes: &WriteChanges,
         catalogue: &Catalogue,
     ) -> SaveError {
-        let GraphError::Constraints(violations) = error else {
-            return error.into();
+        let violations = match error {
+            GraphError::Constraints(violations) => violations,
+            GraphError::TooLarge(refusal) => {
+                return SaveError {
+                    span: self.place_large(&refusal, changes, catalogue),
+                    error: Box::new(GraphError::TooLarge(refusal).into()),
+                };
+            }
+            _ => return error.into(),
         };
         SaveError {
             span: violations
@@ -962,31 +969,69 @@ impl Persisted {
         ids.rev().find(|id| self.nodes.get(*id).is_some_and(is_one))
     }
 
+    /// Where the query wrote the last of `found`.
+    fn place_node(&self, found: &[NodeKey], about: &About, changes: &WriteChanges) -> Option<Span> {
+        let ids = changes.upserted_nodes.iter().map(|node| &node.id);
+        let id = self.last_among(ids, found)?;
+        changes.written_at.node(id, about)
+    }
+
+    /// Where the query wrote `edge`.
+    fn place_rel(
+        &self,
+        edge: &EdgeKey,
+        about: &About,
+        changes: &WriteChanges,
+        catalogue: &Catalogue,
+    ) -> Option<Span> {
+        let created = changes.created_rels.iter().filter(|rel| {
+            created_edge_key(rel, &self.nodes, catalogue).is_ok_and(|key| key == *edge)
+        });
+        let modified = changes
+            .modified_rels
+            .iter()
+            .filter(|rel| bound_edge_key(rel, &self.nodes).is_ok_and(|key| key == *edge));
+        let id = &created.chain(modified).next()?.id;
+        changes.written_at.rel(id, about)
+    }
+
+    fn place_large(
+        &self,
+        refusal: &TooLarge,
+        changes: &WriteChanges,
+        catalogue: &Catalogue,
+    ) -> Option<Span> {
+        let part = match &refusal.property {
+            Some(property) => About::Property(property.clone()),
+            None => About::Entity,
+        };
+        match &refusal.entry {
+            LargeEntry::NodeKey(node)
+            | LargeEntry::Node(node)
+            | LargeEntry::IndexEntry { node, .. } => {
+                self.place_node(std::slice::from_ref(node), &part, changes)
+            }
+            // The property may be one of its nodes'.
+            LargeEntry::RelationshipKey(edge) => {
+                self.place_rel(edge, &About::Entity, changes, catalogue)
+            }
+            LargeEntry::Relationship(edge) => self.place_rel(edge, &part, changes, catalogue),
+            _ => None,
+        }
+    }
+
     fn place(
         &self,
         violation: &ConstraintViolation,
         changes: &WriteChanges,
         catalogue: &Catalogue,
     ) -> Option<Span> {
-        let places = &changes.written_at;
         let about = |property: &String| About::Property(property.clone());
         // The last one that the query wrote, which for UNIQUE is the one that
         // took a value already there.
-        let node = |found: &[NodeKey], property| {
-            let ids = changes.upserted_nodes.iter().map(|node| &node.id);
-            let id = self.last_among(ids, found)?;
-            places.node(id, &about(property))
-        };
-        let rel = |edge: &EdgeKey, property| {
-            let created = changes.created_rels.iter().filter(|rel| {
-                created_edge_key(rel, &self.nodes, catalogue).is_ok_and(|key| key == *edge)
-            });
-            let modified = changes
-                .modified_rels
-                .iter()
-                .filter(|rel| bound_edge_key(rel, &self.nodes).is_ok_and(|key| key == *edge));
-            places.rel(&created.chain(modified).next()?.id, &about(property))
-        };
+        let node = |found: &[NodeKey], property| self.place_node(found, &about(property), changes);
+        let rel =
+            |edge: &EdgeKey, property| self.place_rel(edge, &about(property), changes, catalogue);
         match violation {
             ConstraintViolation::MissingRequired {
                 node: key,

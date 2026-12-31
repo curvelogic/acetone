@@ -33,6 +33,7 @@ mod scheduled_import;
 mod schema_apply;
 mod serve;
 mod shell;
+mod sizes;
 mod surrogate_import;
 mod surrogate_mint;
 mod trojan_source;

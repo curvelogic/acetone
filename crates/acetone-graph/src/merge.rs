@@ -548,7 +548,7 @@ pub(crate) fn merge_over<S: ChunkStore>(
         nodes,
         edges_fwd,
         cells,
-    } = merge_maps(store, base, ours, theirs)?;
+    } = merge_maps(store, base, ours, theirs, true)?;
 
     // `edges_rev` is derived: rebuild it from the merged forward map rather
     // than merging it, so forward and reverse can never diverge (Invariant
@@ -574,7 +574,9 @@ pub(crate) fn merge_over<S: ChunkStore>(
     // here are consistent with that partial graph and are brought up to date
     // incrementally when the conflict is resolved (`save_in_place`).
     let entries = schema_entries(store, &schema)?;
-    merged.indexes = crate::index::rebuild_all(store, &merged, &entries)?;
+    let sides = [ours, theirs];
+    let stored = |name: &str, key: &[u8]| crate::sizes::has_index_entry(store, &sides, name, key);
+    merged.indexes = crate::index::rebuild_all(store, &merged, &entries, Some(&stored))?;
 
     // Cell conflicts short-circuit graph validation: the merged graph is
     // partial (what is in conflict is absent), so referential/constraint checks
@@ -611,7 +613,8 @@ pub(crate) fn merge_ancestors<S: ChunkStore>(
     ours: &MergeBase,
     theirs: &Manifest,
 ) -> Result<MergeBase, GraphError> {
-    let maps = merge_maps(store, base, &ours.manifest, theirs)?;
+    // Not a graph that anyone keeps, so its sizes are not limited.
+    let maps = merge_maps(store, base, &ours.manifest, theirs, false)?;
     let manifest = Manifest {
         schema: MapRoot::from_root(&maps.schema),
         nodes: MapRoot::from_root(&maps.nodes),
@@ -653,11 +656,13 @@ struct MergedMaps {
     cells: Vec<CellConflict>,
 }
 
+/// `limited` refuses a record that is over the size limit once merged.
 fn merge_maps<S: ChunkStore>(
     store: &S,
     base: &MergeBase,
     ours: &Manifest,
     theirs: &Manifest,
+    limited: bool,
 ) -> Result<MergedMaps, GraphError> {
     let params = base.manifest.chunk_params;
     // Chunk parameters are fixed per repository (spec §3.2); all three
@@ -668,7 +673,7 @@ fn merge_maps<S: ChunkStore>(
         return Err(ProllyError::ParamsMismatch.into());
     }
     let mut cells = Vec::new();
-    let mut merge = |map| merge_one(store, map, base, ours, theirs, &mut cells);
+    let mut merge = |map| merge_one(store, map, base, ours, theirs, limited, &mut cells);
     let schema = merge(ConflictMap::Schema)?;
     let nodes = merge(ConflictMap::Nodes)?;
     let edges_fwd = merge(ConflictMap::Edges)?;
@@ -703,6 +708,7 @@ fn merge_one<S: ChunkStore>(
     base: &MergeBase,
     ours: &Manifest,
     theirs: &Manifest,
+    limited: bool,
     conflicts: &mut Vec<CellConflict>,
 ) -> Result<Root, GraphError> {
     let params = base.manifest.chunk_params;
@@ -750,6 +756,14 @@ fn merge_one<S: ChunkStore>(
         // merge-in-progress workspace holds the union of the two sides'
         // independent edits; conflicted properties are surfaced individually.
         if let Some(cells) = clash.merge_cells(map)? {
+            let sides = [&clash.ours, &clash.theirs];
+            let is_a_side = || sides.contains(&&Some(Bytes::copy_from_slice(&cells.record)));
+            if limited
+                && let Some(refusal) = crate::sizes::large_value(map, &key, &cells.record)?
+                && !is_a_side()
+            {
+                return Err(refusal.into());
+            }
             ops.push(BatchOp::Put(key.clone(), cells.record));
             for pc in cells.conflicts {
                 conflicts.push(CellConflict {

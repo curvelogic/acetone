@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 
+use acetone_cypher::exec::{QueryLimits, Value};
 use acetone_cypher::session::{QueryError, Session};
 use acetone_graph::repo::{InitOptions, Repository};
 use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_model::{MAX_ENTRY_KEY_BYTES, MAX_ENTRY_VALUE_BYTES};
 
 /// `L` is keyed by `k`, needs `need`, declares `n` an int and `f` a float, and
 /// has `u` (with an index) and `w` unique. `M` is keyed by `k`. `BY` has the
@@ -254,4 +256,50 @@ fn a_value_that_many_nodes_share_is_refused_in_few_words() {
     let error = error.to_string();
     assert!(error.contains("shared by 2000 nodes"), "{error}");
     assert!(error.ends_with(", … and 1980 more"), "{error}");
+}
+
+/// An entry over the size limits (ADR-0137) is refused where it was written.
+#[test]
+fn a_size_refusal_points_at_what_wrote_the_largest_part() {
+    let texts: BTreeMap<String, Value> = [
+        ("key", MAX_ENTRY_KEY_BYTES),
+        ("value", MAX_ENTRY_VALUE_BYTES),
+    ]
+    .map(|(name, bytes)| (name.to_owned(), Value::String("x".repeat(bytes))))
+    .into();
+    for (marked, says) in [
+        (
+            "CREATE (:M {k: 5}), ^(:M {k: 6, long: $value})",
+            "The largest part is property \"long\"",
+        ),
+        (
+            "MATCH (l:L {k: 1}) SET l.a = 1, ^l.long = $value, l.b = 1",
+            "The largest part is property \"long\"",
+        ),
+        (
+            "MATCH (l:L {k: 1}) SET l.a = 1, ^l.u = $key, l.b = 1",
+            "in index \"l_u\" is too large",
+        ),
+        (
+            "MATCH ()-[t:T]->() SET t.a = 1, ^t.long = $value, t.b = 1",
+            "its properties together take",
+        ),
+        (
+            "MATCH (a:L {k: 1}), (m:M) CREATE (a)-[:T]->(m), (a)^-[:BY {by: $key}]->(m)",
+            "The largest part is property \"by\"",
+        ),
+    ] {
+        let query = marked.replace('^', "");
+        let (_dir, repo) = repo();
+        let error = Session::new(&repo)
+            .run_with(&query, &texts, &QueryLimits::default())
+            .expect_err(&query);
+        let text = error.to_string();
+        assert!(text.contains(says) && text.len() < 500, "{query}: {text}");
+        let QueryError::Persist(refused) = &error else {
+            panic!("{query}: not placed: {text}");
+        };
+        let span = refused.span.unwrap_or_else(|| panic!("{query}: no place"));
+        assert_eq!(span.start, marked.find('^').expect("a mark"), "{marked}");
+    }
 }
