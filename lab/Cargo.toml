@@ -9,9 +9,9 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-acetone-graph.workspace = true
-acetone-model.workspace = true
-acetone-cypher.workspace = true
+# The façade alone, as a library consumer has it. What the lab measures inside
+# the query engine it reaches through `acetone_core::cypher`.
+acetone-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

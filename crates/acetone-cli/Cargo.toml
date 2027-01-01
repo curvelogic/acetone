@@ -2,6 +2,7 @@
 name = "acetone-cli"
 description = "The acetone command-line workbench"
 version.workspace = true
+# Publishable, but held: no acetone crate is on crates.io (ADR-0047).
 publish = true
 license.workspace = true
 edition.workspace = true

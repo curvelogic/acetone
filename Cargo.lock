@@ -45,6 +45,7 @@ dependencies = [
  "acetone-cypher",
  "acetone-graph",
  "acetone-model",
+ "acetone-prolly",
  "acetone-store",
 ]
 
@@ -80,9 +81,7 @@ dependencies = [
 name = "acetone-lab"
 version = "0.7.0"
 dependencies = [
- "acetone-cypher",
- "acetone-graph",
- "acetone-model",
+ "acetone-core",
  "tempfile",
 ]
 

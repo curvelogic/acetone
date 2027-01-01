@@ -8,10 +8,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use acetone_cypher::bind::{BindMode, bind};
-use acetone_cypher::exec::{GraphSnapshot, catalogue_from_schema, execute};
-use acetone_cypher::session::Session;
-use acetone_graph::{InitOptions, Repository};
+use acetone_core::cypher::bind::{BindMode, bind};
+use acetone_core::cypher::exec::{GraphSnapshot, catalogue_from_schema, execute};
+use acetone_core::{InitOptions, Repository, Session};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -107,7 +106,7 @@ fn run(repo_path: &std::path::Path, scale: usize) -> Result<(), Box<dyn std::err
     let params = BTreeMap::new();
     println!("Registry queries (Strict binding against the declared schema):");
     for (name, cypher) in acetone_lab::registry_queries() {
-        let parsed = acetone_cypher::parse(cypher)?;
+        let parsed = acetone_core::cypher::parse(cypher)?;
         // Strict: the lab graph declares a full schema, so unknown labels
         // or properties would be caught at bind time.
         let bound = bind(cypher, &parsed, &catalogue, BindMode::Strict)?;
@@ -126,13 +125,13 @@ fn run(repo_path: &std::path::Path, scale: usize) -> Result<(), Box<dyn std::err
                     elapsed.as_secs_f64() * 1000.0
                 );
             }
-            Err(acetone_cypher::exec::ExecError::ResourceExceeded { limit, .. }) => {
+            Err(acetone_core::ExecError::ResourceExceeded { limit, .. }) => {
                 let start = Instant::now();
-                let result = acetone_cypher::exec::execute_with_limits(
+                let result = acetone_core::cypher::exec::execute_with_limits(
                     &bound,
                     &graph,
                     &params,
-                    &acetone_cypher::exec::QueryLimits::unbounded(),
+                    &acetone_core::QueryLimits::unbounded(),
                 )?;
                 let elapsed = start.elapsed();
                 println!(
@@ -197,21 +196,15 @@ fn run(repo_path: &std::path::Path, scale: usize) -> Result<(), Box<dyn std::err
 /// shipped-path number (`acetone-2ck.16`).
 fn index_vs_scan_demo(
     indexed: &GraphSnapshot,
-    node_records: &[(
-        acetone_model::graph_keys::NodeKey,
-        acetone_model::records::NodeRecord,
-    )],
-    edge_records: &[(
-        acetone_model::graph_keys::EdgeKey,
-        acetone_model::records::EdgeRecord,
-    )],
-    schema: &[acetone_model::schema::SchemaEntry],
-    params: &BTreeMap<String, acetone_cypher::exec::Value>,
+    node_records: &[(acetone_core::NodeKey, acetone_core::NodeRecord)],
+    edge_records: &[(acetone_core::EdgeKey, acetone_core::EdgeRecord)],
+    schema: &[acetone_core::SchemaEntry],
+    params: &BTreeMap<String, acetone_core::QueryValue>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use acetone_model::schema::SchemaEntry;
+    use acetone_core::SchemaEntry;
 
     let cypher = "MATCH (h:Host {os: 'debian'}) RETURN count(*) AS n";
-    let parsed = acetone_cypher::parse(cypher)?;
+    let parsed = acetone_core::cypher::parse(cypher)?;
 
     // Indexed: bind against the full schema (emits an IndexSeek hint) and run
     // over the loaded snapshot (which has the value index).
@@ -350,7 +343,7 @@ fn criterion_3_measurements(
             "  planner inputs: nodes estimated {rows} (true {true_nodes}, ratio {:.2}), \
              candidate budget {}",
             rows as f64 / true_nodes as f64,
-            acetone_cypher::exec::store_source::candidate_cap(rows)
+            acetone_core::cypher::exec::store_source::candidate_cap(rows)
         ),
         None => println!("  planner inputs: nodes map could not be sampled"),
     }
@@ -470,7 +463,7 @@ fn interleaved_on(
             let [row] = result.rows.as_slice() else {
                 return Err(format!("expected exactly one row from: {cypher}").into());
             };
-            let [acetone_cypher::exec::value::Value::Int(n)] = row.as_slice() else {
+            let [acetone_core::QueryValue::Int(n)] = row.as_slice() else {
                 return Err(format!("expected a single integer count from: {cypher}").into());
             };
             Ok((elapsed, *n))

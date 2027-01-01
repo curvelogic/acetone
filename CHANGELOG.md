@@ -56,6 +56,13 @@ fine.)
 - **`SET` and `REMOVE` take a target in parentheses** (acetone-2ck.12), as in
   `SET (n).name = 'x'`.
 
+- **The library can be used from the crate root alone** (acetone-smvq.8,
+  ADR-0145). `acetone-core` now exports every type that its frozen methods use:
+  the schema (`SchemaEntry`, `LabelDef`, `PropertyType`, …), `Signature`, diffs,
+  merge outcomes and conflicts, `ChunkParams`, and what errors carry. `fsck` and
+  `fsck_path` are there too. These names are now covered by `STABILITY.md`. The
+  old paths through `acetone_core::model` and the other modules still work.
+
 - **A store counts its chunks** (acetone-1qw, ADR-0134). Library:
   `GitStore::chunks_read` and `GitStore::chunks_written` give how many a handle
   has fetched and stored, a measure of cost that is the same on every machine.
