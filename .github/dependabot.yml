@@ -23,7 +23,7 @@ updates:
     groups:
       actions:
         patterns: ['*']
-        # Pinned to a commit of its `stable` branch, not to a release.
+        # Pinned to the commit its moving `v1` tag names: it has no releases.
         exclude-patterns: [dtolnay/rust-toolchain]
         update-types: [minor, patch]
 
