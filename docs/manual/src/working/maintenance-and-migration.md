@@ -3,8 +3,8 @@
 A version-controlled graph accumulates: commits, chunks, superseded workspace
 states, old formats. This chapter covers the three commands that keep a
 repository healthy — `fsck` (verify), `gc` (consolidate) and `migrate`
-(rewrite) — plus the writer lock that guards it all, and how acetone crosses
-a format-version boundary. It runs against the
+(rewrite) — plus the writer lock that guards it all, what several processes see
+of each other's work, and how acetone crosses a format-version boundary. It runs against the
 [asset registry](../getting-started/asset-registry.md) as the previous
 chapters left it.
 
@@ -275,6 +275,35 @@ An operation that changes nothing updates no ref, so a `SET` that gives a
 property the value it already has still succeeds while this file is there.
 Nothing removes this file for you, `acetone serve` included; the runbook covers
 [it too](../recovery/runbook.md#a-stale-writer-lock).
+
+## Several processes at once
+
+Several `acetone` commands, and the connections of an
+[`acetone serve`](../reference/cli.md#acetone-serve), may work on one worktree
+at the same time. A graph has one workspace there, and they share it: what one
+process writes, commits, checks out or discards is what the next command of
+every other process sees. To keep two pieces of uncommitted work apart, give
+each [a worktree of its own](history-branch-merge.md#several-worktrees).
+
+- **Writers take turns**, by [the writer lock](#the-writer-lock). A command that
+  finds it held exits with [code 5](../reference/cli.md#exit-codes), so a script
+  can tell when to try again.
+- **Readers never wait.** They take no lock, and run while a write, a merge or
+  `gc` is at work.
+- **A query sees one version.** Its data, schema and indexes come from the
+  version it read when it started, so it sees another process's write wholly or
+  not at all. `AT <ref>` inside a query and the `CALL acetone.*` procedures are
+  the exception: they look up refs when they run.
+- **`status` and `report` put several reads together.** One that runs while
+  another process changes the repository can mix before and after, or fail. Run
+  it again. Give `report` commit hashes, not branch names, for an answer that
+  stays the same.
+
+A merge that stops on conflicts, `merge --abort`, and the commit that completes
+a merge each move two refs, one after the other. For an instant between them,
+`status` and a query can disagree about whether a merge is in progress. The
+protocol reference lists
+[each such state](https://github.com/curvelogic/acetone/blob/main/docs/protocol.md#concurrency-and-isolation).
 
 ## Format versions and `acetone migrate`
 
