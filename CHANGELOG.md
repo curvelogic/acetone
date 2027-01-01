@@ -1069,6 +1069,15 @@ fine.)
   `GitStore::other_worktrees`, `OtherWorktree`,
   `GitStore::list_every_ref` and `ListedRefs`.
 
+- **`fsck` reports a ref of acetone's own that is symbolic** (acetone-smvq.17,
+  ADR-0143). `status` and every write stop at a symbolic
+  `refs/worktree/acetone/merge-head`, and every command at a symbolic workspace
+  ref, while `fsck` said `clean`. It is now an error, in any worktree and wherever
+  the ref leads; one that leads nowhere was an advisory for some of these refs.
+  Symbolic branches and tags are followed, as before. **What to do:** the manual's
+  "A ref of acetone's own that is symbolic" says how to repair one. Format
+  impact: none.
+
 - **`fsck` names a node that contradicts its label's key** (ADR-0094,
   acetone-dxhx.13), as an advisory. Up to 0.7.0 a node could hold a key
   property a second time with another value, or have a key of another length

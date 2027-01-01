@@ -55,6 +55,9 @@
 //!
 //! # What was not checked
 //!
+//! A ref of acetone's own that is damaged or symbolic is an error, because other
+//! commands cannot read it.
+//!
 //! A check that cannot run is a finding too ([`FindingKind::Unverified`]),
 //! never a pass. Findings that share a kind and a map are named up to a limit
 //! and then counted, so [`FsckReport::error_count`] can be more than the
@@ -92,6 +95,7 @@ use crate::constraints::{
 };
 use crate::error::GraphError;
 use crate::merge::ConflictMap;
+use crate::names::reserved_graph_name;
 use crate::refns::GraphRefNamespace;
 use crate::repo::{
     Repository, Snapshot, WORKSPACE_REF_PREFIX, WORKTREE_ANCHOR_PREFIX,
@@ -160,7 +164,7 @@ pub enum FindingKind {
     /// clean-now-gone-later class (acetone-5a8).
     AnchorIncomplete,
     /// Something was not checked, and is named rather than passed over. An
-    /// advisory for a symbolic ref that leads to nothing, for a check that
+    /// advisory for a symbolic branch or tag that leads to nothing, for a check that
     /// needs a map already reported as damaged, and for a pack with no index.
     /// An error when a check failed to run and no other finding says why.
     Unverified,
@@ -1134,6 +1138,10 @@ fn check_store(
 /// other commands stop at them. The workspace and `HEAD` are left to the checks
 /// that read them, and another graph's refs to that graph. Those that the graphs
 /// share, such as the worktree anchors, are checked for each.
+///
+/// A symbolic one cannot be read either, since acetone makes them all direct but
+/// a co-tenant graph's `HEAD`. The workspace is named here too, because the check
+/// that reads it follows it and says nothing of how it got there.
 fn check_own_refs(
     store: &GitStore,
     ns: &GraphRefNamespace,
@@ -1151,15 +1159,22 @@ fn check_own_refs(
     }
     let own_worktree_refs = ns.workspace_ref().trim_end_matches("workspace");
     for (worktree, store, prefix) in listed {
-        let unreadable = store
-            .list_every_ref(prefix)
-            .map_or_else(|err| vec![(prefix.to_owned(), err)], |l| l.unreadable);
-        for (name, err) in unreadable {
-            let read_elsewhere = name == ns.workspace_ref()
-                || Some(name.as_str()) == ns.legacy_workspace_ref()
-                || name == ns.head_ref();
+        let (unreadable, symbolic) = match store.list_every_ref(prefix) {
+            Ok(listed) => (listed.unreadable, listed.symbolic),
+            Err(err) => (vec![(prefix.to_owned(), err)], Vec::new()),
+        };
+        let symbolic = symbolic
+            .into_iter()
+            .filter(|(name, _)| !is_graph_head(name))
+            .map(|(name, _)| (name.clone(), StoreError::SymbolicRef { name }));
+        for (name, err) in unreadable.into_iter().chain(symbolic) {
+            let workspace =
+                name == ns.workspace_ref() || Some(name.as_str()) == ns.legacy_workspace_ref();
+            let followed = workspace && matches!(err, StoreError::SymbolicRef { .. });
+            let read_elsewhere = (workspace && !followed) || name == ns.head_ref();
             // Workspaces from before ADR-0014 are checked for every graph.
-            let ours = name == prefix
+            let ours = followed
+                || name == prefix
                 || name.starts_with(WORKSPACE_REF_PREFIX)
                 || match name.starts_with("refs/worktree/acetone/") {
                     // `owns_ref` takes in every graph's of these.
@@ -1182,6 +1197,15 @@ fn check_own_refs(
             );
         }
     }
+}
+
+/// Whether `name` is where a co-tenant graph keeps its `HEAD`, which is symbolic
+/// while a branch is checked out: `refs/acetone/<graph>/HEAD`.
+fn is_graph_head(name: &str) -> bool {
+    name.strip_prefix("refs/acetone/")
+        .and_then(|rest| rest.strip_suffix("/HEAD"))
+        // A worktree may be called `HEAD`, and its anchor is no graph's.
+        .is_some_and(|graph| !graph.contains('/') && reserved_graph_name(graph).is_none())
 }
 
 /// Check the pack files, before anything is read through them: a damaged one
@@ -1257,18 +1281,13 @@ fn check_workspaces(
     // What cannot be read here or among the anchors, `check_own_refs` reports.
     let shared = store.list_every_ref(WORKSPACE_REF_PREFIX)?;
     let mut refs: Vec<(String, Hash)> = shared.direct;
-    // Symbolic workspace refs are invisible to list_refs (acetone-5lo):
-    // resolve each and verify what it names; a dangling one is named as an
-    // advisory rather than silently skipped.
-    for (reference, target) in shared.symbolic {
-        push_resolved_symref(
-            store,
-            reference,
-            &target,
-            FindingKind::Manifest,
-            &mut refs,
-            report,
-        );
+    // It reports a symbolic one too, wherever it leads (acetone-smvq.17). What
+    // it leads to is verified all the same (acetone-5lo).
+    let follow = |store: &GitStore, name: &str| store.resolve_symref(name).ok().flatten();
+    for (reference, _) in shared.symbolic {
+        if let Some(hash) = follow(store, &reference) {
+            refs.push((reference, hash));
+        }
     }
     // The opened graph's own per-worktree workspace ref, and any pre-split
     // shared ref a co-tenant graph still holds uncommitted state under
@@ -1280,14 +1299,9 @@ fn check_workspaces(
             Ok(None) => {}
             // A foreign tool can make even the per-worktree workspace ref
             // symbolic; before acetone-5lo this aborted the whole fsck run.
-            Err(StoreError::SymbolicRef { .. }) => push_resolved_symref(
-                store,
-                name.to_owned(),
-                "(symbolic)",
-                FindingKind::Manifest,
-                &mut refs,
-                report,
-            ),
+            Err(StoreError::SymbolicRef { .. }) => {
+                refs.extend(follow(store, name).map(|hash| (name.to_owned(), hash)));
+            }
             Err(err) => report.not_checked(
                 Severity::Error,
                 &Origin::Workspace {
@@ -1300,23 +1314,17 @@ fn check_workspaces(
     }
     // ADR-0044 durability anchors are workspace trees too, and they are
     // checked for themselves, since gc keeps a workspace's chunks by them.
-    // Symbolic ones are resolved like workspace refs:
-    // silence is the sin fsck must avoid.
+    // Symbolic ones are followed like workspace refs.
     // Both anchor namespaces (acetone-j6ui.4): legacy/standalone flat
     // anchors and co-tenant per-graph ones.
     let mut anchor_refs: Vec<(String, Hash)> = Vec::new();
     for prefix in [WORKTREE_ANCHOR_PREFIX, WORKTREE_GRAPH_ANCHOR_PREFIX] {
         let anchors = store.list_every_ref(prefix)?;
         anchor_refs.extend(anchors.direct);
-        for (reference, target) in anchors.symbolic {
-            push_resolved_symref(
-                store,
-                reference,
-                &target,
-                FindingKind::Manifest,
-                &mut anchor_refs,
-                report,
-            );
+        for (reference, _) in anchors.symbolic {
+            if let Some(hash) = follow(store, &reference) {
+                anchor_refs.push((reference, hash));
+            }
         }
     }
 
@@ -1384,19 +1392,7 @@ fn check_workspaces(
         for name in std::iter::once(workspace_ref).chain(legacy_workspace_ref) {
             let reference = format!("{}/{name}", other.name);
             let target = match theirs.read_ref(name) {
-                Err(StoreError::SymbolicRef { .. }) => match theirs.resolve_symref(name) {
-                    Ok(None) => {
-                        report.not_checked(
-                            Severity::Advisory,
-                            &Origin::Ref { reference },
-                            None,
-                            "symbolic ref resolves to no object, so there is nothing to verify"
-                                .to_owned(),
-                        );
-                        continue;
-                    }
-                    resolved => resolved,
-                },
+                Err(StoreError::SymbolicRef { .. }) => Ok(follow(theirs, name)),
                 direct => direct,
             };
             match target {
@@ -1501,13 +1497,12 @@ fn anchored_worktree(reference: &str) -> &str {
 /// the direct refs, or report it: a dangling chain is a named
 /// [`FindingKind::Unverified`] advisory (the sin fsck must avoid is
 /// silence), and a resolution failure (a cycle, or hostile nesting) is an
-/// error finding of `failure_kind` — the walk's own kind, `Manifest` for
-/// workspaces and `Commit` for branch/tag tips.
+/// error finding. This is for branches and tags, which git lets a user make
+/// symbolic; a symbolic ref of acetone's own is an error (`check_own_refs`).
 fn push_resolved_symref(
     store: &GitStore,
     reference: String,
     target: &str,
-    failure_kind: FindingKind,
     refs: &mut Vec<(String, Hash)>,
     report: &mut Findings,
 ) {
@@ -1528,7 +1523,7 @@ fn push_resolved_symref(
         Err(err) => {
             let origin = Origin::Ref { reference };
             report.push(
-                failure_kind,
+                FindingKind::Commit,
                 &origin,
                 None,
                 format!("symbolic ref could not be resolved: {err}"),
@@ -1556,14 +1551,7 @@ fn check_commit_tips(
 ) -> Result<(), GraphError> {
     let mut tips: Vec<(String, Hash)> = store.list_refs(prefix)?;
     for (reference, target) in store.list_symbolic_refs(prefix)? {
-        push_resolved_symref(
-            store,
-            reference,
-            &target,
-            FindingKind::Commit,
-            &mut tips,
-            report,
-        );
+        push_resolved_symref(store, reference, &target, &mut tips, report);
     }
     tips.extend(also);
     let mut seen = BTreeSet::new();

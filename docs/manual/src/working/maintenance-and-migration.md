@@ -60,7 +60,9 @@ constraint or key (possible in repositories written before writes, imports and
 declarations all enforced them) is a data problem to fix with ordinary writes,
 not a corruption of record. Beside damage, an advisory names the checks that the
 damage kept from running. A check that could not run for any other reason is an
-error. A pack with no index and a symbolic ref that leads nowhere are advisories
+error. So is a ref of acetone's own that is
+[damaged or symbolic](../recovery/runbook.md#a-ref-of-acetones-own-that-is-symbolic).
+A pack with no index and a symbolic branch or tag that leads nowhere are advisories
 too. The first 20 findings of a kind in a map are listed and the rest counted.
 
 A healthy repository is one word:

@@ -27,7 +27,9 @@ With that blob lost, `status`, `commit` and every write fail, and `fsck` said
    are still checked. So is any other ref of the graph's own that cannot be read,
    under `refs/acetone/` or `refs/worktree/acetone/`, in any worktree. One is the
    record of an unfinished merge, at which `status` and every write stop. Another
-   co-tenant graph's are left to the check of that graph.
+   co-tenant graph's are left to the check of that graph. A symbolic ref is one
+   that cannot be read, wherever it leads, since the commands read all of these as
+   direct (`acetone-smvq.17`); a co-tenant graph's `HEAD` alone is symbolic.
 5. **A workspace base that is missing, damaged or not a commit hash is an error**,
    `FindingKind::WorkspaceBase`. A workspace with no record is sound, as one
    written before ADR-0089 is. So is one that names a commit no longer in the
