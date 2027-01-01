@@ -4,6 +4,7 @@
 - Date: 2026-07-16
 - Bead: acetone-mws (folds in acetone-36y)
 - Supersedes the "graph violations are not persisted / leave the repository unchanged" slice of ADR-0020.
+- Amended by: ADR-0058 (graph violations are derived afresh, so a repair shows at once)
 
 ## Context
 

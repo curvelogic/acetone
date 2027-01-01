@@ -2,9 +2,11 @@
 
 *Status: accepted (agent decision per the mid-phase decision rule; the
 security-model principles were discussed with Greg in-session 2026-08-06
-and are recorded on `acetone-pz0k`; flagged for Phase 11 boundary review)
+and are recorded on `acetone-pz0k`); reported at the Phase 11 boundary,
+whose gate was closed on the owner's instruction (2026-08-11)
 · Date: 2026-08-06 · Bead: acetone-pz0k ·
-Amended by: ADR-0105 (the JSON form of values in rows), ADR-0108 (memory
+Amended by: ADR-0090 (what connections share), ADR-0104 (§6: the row limit
+counts results), ADR-0105 (the JSON form of values in rows), ADR-0108 (memory
 per query), ADR-0113 (what a request may say), ADR-0117 (a write that cannot
 be answered; the drain)*
 

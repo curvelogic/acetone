@@ -22,6 +22,8 @@ lands back at roughly the stock-gc ratio.**
 Everything lives in the workspace-excluded spike
 (`spikes/prolly-git-spike`): a `pack` module, predecessor recording in the
 spike store, and two opt-in bench scenarios (`pack-growth`, `pack-probe`).
+The spike is still in the repository, though CI does not build it. What ships is
+`GitStore::consolidate` in `crates/acetone-store` (ADR-0011).
 
 - **Delta encoder** (`pack::encode_delta`): git's delta format — copy
   opcodes (base offset/length) and insert opcodes (≤127 literal bytes)

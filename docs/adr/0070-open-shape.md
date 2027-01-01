@@ -1,6 +1,6 @@
 # ADR-0070: Declared property types do not close a label's shape
 
-*Status: accepted — Phase 10 unit acetone-7qw.17; queued for Greg's boundary review · Date: 2026-08-02 · Bead: acetone-7qw.17*
+*Status: accepted — Phase 10 unit acetone-7qw.17; ratified by the owner at the Phase 10 boundary (2026-08-06) · Date: 2026-08-02 · Bead: acetone-7qw.17*
 
 ## Context
 

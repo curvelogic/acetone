@@ -1,6 +1,6 @@
 # ADR-0109: An empty CSV cell is an absent property
 
-*Status: accepted (Phase 14, `acetone-rrbj.4`) · Date: 2026-12-30 · Amends: ADR-0021*
+*Status: accepted (Phase 14, `acetone-rrbj.4`) · Date: 2026-12-30 · Amends: ADR-0021 · Amended by: ADR-0112 (a null in JSON is absent too)*
 
 ## Context
 

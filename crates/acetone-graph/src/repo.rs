@@ -81,7 +81,8 @@ pub const WORKTREE_WORKSPACE_REF: &str = "refs/worktree/acetone/workspace";
 pub const WORKTREE_MERGE_HEAD_REF: &str = "refs/worktree/acetone/merge-head";
 /// Legacy (pre-ADR-0014) shared workspace-ref namespace. Read as a
 /// fallback so an existing repository keeps its workspace across the
-/// upgrade; the first write migrates to [`WORKTREE_WORKSPACE_REF`].
+/// upgrade; the first write migrates to [`WORKTREE_WORKSPACE_REF`]. ADR-0014
+/// says why the fallback stays.
 pub const WORKSPACE_REF_PREFIX: &str = "refs/acetone/workspaces/";
 /// Common-dir anchors that keep a *linked* worktree's uncommitted workspace
 /// gc-durable (ADR-0044). A linked worktree's own workspace ref lives under

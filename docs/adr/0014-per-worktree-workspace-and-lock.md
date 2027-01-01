@@ -1,6 +1,6 @@
 # ADR-0014: Per-worktree workspace ref and writer lock
 
-*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-06 · Bead: acetone-rjf · Amends: ADR-0010*
+*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-06 · Bead: acetone-rjf · Amends: ADR-0010 · Amended by: ADR-0015 (the ref names a tree), ADR-0089 (a workspace records the commit it started from), ADR-0143 (`fsck` checks every worktree)*
 
 ## Context
 
@@ -84,7 +84,12 @@ anchoring) will extend.
   (exclusive-create, no stale-breaking) are unchanged — only *where* the
   ref and the lock live moves. huo (acetone-huo) will change *what* the
   workspace ref points at (a `{manifest, chunks/}` tree) on top of this.
-- The legacy-ref fallback is a one-release convenience; it can be dropped
-  once no pre-rjf repositories remain (tracked with huo/Phase 6).
+- The legacy-ref fallback was meant as a one-release convenience. It stays
+  (`acetone-smvq.5`). A worktree that acetone has not written in since before
+  this ADR has its uncommitted work only under the old shared ref, and nobody
+  can know that no such worktree remains. Without the fallback that work would
+  not be refused or reported: the workspace would read as the checked-out
+  commit. Keeping it costs one ref lookup, and only where the worktree has no
+  workspace ref of its own. ADR-0063 covers the old refs in `fsck`.
 - `acetone-gc`/`gc.auto` handling for the per-worktree workspace is huo's
   concern; this ADR does not change the gc-durability story.

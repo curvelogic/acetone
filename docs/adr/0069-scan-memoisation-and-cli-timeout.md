@@ -1,6 +1,6 @@
 # ADR-0069: Make the scan budget honest — memoise, don't re-denominate; the CLI arms a wall-clock
 
-*Status: accepted — Phase 10 resource-honesty unit (acetone-7qw.7 + 7qw.6 + 7qw.21), exit criterion 2 · Date: 2026-08-02 · Bead: acetone-7qw.7*
+*Status: accepted — Phase 10 resource-honesty unit (acetone-7qw.7 + 7qw.6 + 7qw.21), exit criterion 2; ratified by the owner at the Phase 10 boundary (2026-08-06) · Date: 2026-08-02 · Bead: acetone-7qw.7*
 
 ## Context
 

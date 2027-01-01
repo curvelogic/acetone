@@ -1,6 +1,6 @@
 # ADR-0081: Refer to the owner by role in the remaining live material
 
-*Status: proposed — a governing-document change for the owner to merge ·
+*Status: accepted — merged by the owner in #302 ·
 Date: 2026-10-26*
 
 ## Context

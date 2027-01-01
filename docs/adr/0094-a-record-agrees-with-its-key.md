@@ -1,6 +1,6 @@
 # ADR-0094: A record agrees with its key
 
-*Status: accepted (Phase 14, `acetone-dxhx.5`) · Date: 2026-12-29 · Amends: ADR-0060, ADR-0066*
+*Status: accepted (Phase 14, `acetone-dxhx.5`) · Date: 2026-12-29 · Amends: ADR-0060, ADR-0066 · Amended by: ADR-0096 (nodes that a merge leaves under an old key)*
 
 ## Context
 
