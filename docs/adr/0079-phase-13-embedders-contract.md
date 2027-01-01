@@ -1,7 +1,7 @@
 # ADR-0079: Phase 13 — the embedder's contract
 
-*Status: proposed — drafted by the define-the-next-phase grooming session
-for Greg's review; the phase opens only on his explicit instruction ·
+*Status: accepted — merged by the owner in #296; the owner opened the phase
+on 2026-10-25, and it is built (`docs/reports/phase-13.md`) ·
 Date: 2026-10-24 · Bead: acetone-15ym (epic acetone-d5is)*
 
 ## Context
@@ -172,7 +172,9 @@ ADR-0067. The final wording is ratified at the opening.
   adds a conflict kind, its implementer states the format impact. CHANGELOG
   0.5's `rel-wrong-type` was added at `format_version` 1 and is the
   precedent.
-- **Open questions for the opening:**
+- **Open questions for the opening.** The owner answered the first four as
+  proposed on 2026-10-25, left `EXPLAIN` out, and dropped the beads relay
+  re-pin from the phase:
   - whether the CLI should honour `GIT_AUTHOR_*` at all (proposed: yes,
     CLI only);
   - whether the global git config stays deferred (proposed: yes);
