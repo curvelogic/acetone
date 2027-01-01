@@ -4,6 +4,9 @@
 [advisories]
 version = 2
 yanked = "deny"
+# Transitive dependencies too: since 0.22, cargo-deny looks only at direct ones
+# unless told otherwise.
+unmaintained = "all"
 
 [licenses]
 version = 2
