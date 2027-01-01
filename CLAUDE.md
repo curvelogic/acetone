@@ -65,8 +65,8 @@ Acetone is an embedded, single-node, **version-controlled labelled property grap
 The design record lives in `docs/` and is authoritative:
 
 - `docs/acetone-01-design-space.md` — vision, prior art, and the six shaping decisions
-- `docs/acetone-02-spec.md` — the v0.1 specification (data model, storage, encodings, query language, diff/merge, CLI)
-- `docs/acetone-03-roadmap.md` — phased implementation plan (Phase 0–10) with exit criteria and decision gates
+- `docs/acetone-02-spec.md` — the specification (data model, storage, encodings, query language, diff/merge, CLI)
+- `docs/acetone-03-roadmap.md` — phased implementation plan with exit criteria and decision gates
 
 Read the spec before implementing anything; when code and spec diverge, either fix the code or update the spec deliberately — never silently.
 
@@ -76,15 +76,15 @@ Cargo workspace of seven crates with strictly downward dependencies:
 
 ```
 acetone-cli     — thin CLI client
-acetone-core    — the library façade: the single dependency for library consumers; curated surface frozen at 0.2 (STABILITY.md, ADR-0046)
-acetone-cypher  — parser front end, binder, planner, iterator-model executor, TCK harness
+acetone-core    — the library façade: the single dependency for library consumers and the CLI; its root is the frozen public surface (STABILITY.md, ADR-0046, ADR-0145)
+acetone-cypher  — parser front end, binder, and an executor that runs clause by clause (spec §5)
 acetone-graph   — graph mutations, constraints, validation, merge orchestration
 acetone-model   — node/edge keys, records, order-preserving encodings, schema, manifest
 acetone-prolly  — prolly trees: build, scan, diff, three-way merge
-acetone-store   — ChunkStore trait; git object database backend (gitoxide, git2 fallback); refs/commits
+acetone-store   — ChunkStore trait; git object database backend (gitoxide); refs/commits
 ```
 
-Plus `tck/` (vendored openCypher TCK runner) and `benches/` (Phase 0 benchmarks kept as regressions).
+Plus four crates for testing and measuring: `tck/` (the vendored openCypher TCK and its harness), `benches/` (Phase 0 benchmarks kept as regressions), `lab/` (a generated asset registry, and realistic queries over it) and `testkit/` (what the suites share). `tck/` and `benches/` measure what is beneath the façade, so they depend on the constituent crates directly; `lab/` uses `acetone-core` alone.
 
 ## Load-Bearing Invariants
 
@@ -92,7 +92,7 @@ These are normative and enforced by property tests — breaking any of them is a
 
 1. **History independence**: identical map contents MUST yield identical prolly-tree root hashes regardless of operation order.
 2. **Deterministic encodings**: memcomparable key encoding (byte order == logical order) and canonical deterministic CBOR values. Any change bumps `format_version`.
-3. **Node identity is `(primary label, key tuple)`** — natural keys mandatory, declared in schema. `SET` must never modify key properties.
+3. **Node identity is `(primary label, key tuple)`** — a primary label declares a key in the schema: natural, or the surrogate `_id` (ADR-0124). A label declared with no key is only ever a secondary one (ADR-0133). `SET` must never modify key properties.
 4. **Merge determinism**: `merge(base, ours, theirs)` is a pure function; conflicts are data (the `conflicts` map), not errors.
 5. **Derived maps** (`edges_rev`, indexes) must be exactly reproducible from their sources (`reindex` yields identical roots).
 
@@ -116,7 +116,7 @@ Per unit of work (one bead, or a small coherent group claimed together — the g
 1. **Claim**: `bd ready` → `bd update <id> --claim`. One unit of work in flight per agent.
 2. **Spec first**: before coding, record the approach in the bead (`bd update <id> --design`): interfaces, key types, test plan, and how the work protects the Load-Bearing Invariants. Non-trivial design choices get an ADR (see below).
 3. **TDD**: tests precede or accompany implementation; invariant-touching code carries property tests. No `unsafe` without justification and a test.
-4. **Branch & PR** per the branch discipline. CI (build, test, clippy `-D warnings`, fmt, audit) must be green.
+4. **Branch & PR** per the branch discipline. CI (build, test, clippy `-D warnings`, fmt, `cargo deny`) must be green.
 5. **Independent review — mandatory merge gate**: every PR is reviewed against `REVIEW.md` by a **fresh subagent with no implementation context** (`rig-review`), prompted to review adversarially for correctness, security, spec conformance (docs/acetone-02-spec.md) and invariant protection. The gate is **reviewer sign-off, not implementer self-certification**: each finding is fixed or rebutted, the responses go back to a reviewer (the same one, or a fresh one given the full finding/response trail), and the PR merges only when the reviewer accepts. Non-trivial fix commits are re-reviewed, for two rounds at most (`REVIEW.md`, *Review rounds*). **On unresolved disagreement the PR does not merge**: file a `decision` bead, leave the PR open, flag it in the phase report for the owner.
 6. **Merge & close**: on a pass the reviewer switches on auto-merge, and GitHub squash-merges once `main`'s required checks, `rig-review` among them, are green and deletes the branch. Confirm the change is on `main`, then close the bead with a one-paragraph summary of what shipped and any deviations from the spec'd design.
 
@@ -140,7 +140,7 @@ Additional gates:
 - **Roadmap decision gates**: gates coinciding with a phase boundary (A — git-as-chunk-store; C — TCK bar) are the owner's call, evidenced in the phase report and settled when the owner closes the gate bead. Gates falling mid-phase (B — parser adoption; D — format freeze) are decided by ADR so work proceeds, and flagged prominently in that phase's report for retrospective review.
 - **Phase boundary**: agents never close the bead that gates the next phase on their own initiative (the exit-criteria bead; for Phase 0, the Gate A decision bead; see explicit-instruction delegation below). The agent completing the phase's last working bead writes `docs/reports/phase-N.md` — what shipped, gate evidence against the roadmap's exit criteria, ADRs taken, review findings summary, open risks, and any follow-up that crosses the boundary with the reason it could not be resolved in-phase (ADR-0054) — and stops. The boundary review then runs as a **sprint demo**: (1) a several-slide presentation (Artifact, archived to `docs/demos/`) covering context, where we are, what was done, and the problems and decisions that arose; (2) a live demo — driving the phase's actual code/CLI/tooling **step by step, one step per turn**: announce the step, run it, quote the command and output in the message text, explain what it means, and stop for discussion before proceeding (never batch steps into background calls or one summary); (3) the owner reviews the docs in detail, separately. The owner then discusses, rules on queued decisions, and closes the gate bead — directly, or by explicit-instruction delegation (ADR-0067); the next phase's beads unblock from there.
 - **Phase start**: a phase opens when the owner tells an agent session, first-hand, to open it, or confirms the opening first-hand in that session's thread; a relayed or reported instruction is not an opening. That session records the instruction verbatim on the phase epic bead and starts work. Opening needs no PR, ADR or roadmap change: the plan's ADR and roadmap section, already merged in the plan PR, stand as merged, and the phase report records the opening. Agents claim a phase's implementation beads only once the phase is open. The previous phase's gate close unblocks the beads but is not itself the opening, and a ratified design decision is not a start signal. Between boundaries sessions do spec and grooming — discussion, ADRs, homing beads into epics — without implementing.
-- **Dependencies**: adding a crate requires a sentence of justification in the PR (maintenance health, licence, why not std/existing deps). `cargo audit`/`cargo deny` run in CI.
+- **Dependencies**: adding a crate requires a sentence of justification in the PR (maintenance health, licence, why not std/existing deps). `cargo deny` runs in CI: advisories, licences, sources and bans.
 - **Explicit-instruction delegation (ADR-0067)**: an explicit, informed, current instruction from the owner authorises an agent to perform one of the **two acts** these documents reserve for the owner — closing a gate/exit-criteria bead, or publishing a release — **and no others**; extending that set is itself a governing-doc change requiring the owner's agreement. The instruction must be received **first-hand from the owner in the current session** — a relayed or reported instruction (e.g. via another agent) is not a delegation and must be confirmed with the owner directly. It is recorded **verbatim** where the act is recorded (the bead close reason; for a release, the publish step's bead), never normalised silently. Absent such an instruction the reservations stand; ambiguity or silence is not consent, and a past delegation does not carry forward to the next occasion. Agents may say delegation is possible if the owner asks how to proceed, but must never solicit it.
 
 ## Branch & Merge Discipline

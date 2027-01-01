@@ -14,7 +14,8 @@ what the tag-protection ruleset (only you may create `v*`) requires.
 The flow:
 
 1. **Bump the version** in the root `Cargo.toml` (`[workspace.package] version`)
-   and the `acetone-*` path-dependency pins in `[workspace.dependencies]` — on
+   and the `acetone-*` path-dependency pins in `[workspace.dependencies]`, run
+   `cargo check` and commit the `Cargo.lock` it updates (CI uses `--locked`) — on
    a branch, landed by PR with review per CLAUDE.md's branch discipline (never
    directly on `main`; the Release workflow builds whatever `main` points at,
    so dispatch it only after this PR has merged). `acetone --version` and the
