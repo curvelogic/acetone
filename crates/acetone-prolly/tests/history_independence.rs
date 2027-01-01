@@ -51,8 +51,8 @@ use common::{
 // Strategies: target map contents
 // ---------------------------------------------------------------------------
 
-/// Value lengths spanning the chunk-boundary-relevant sizes for the default
-/// parameters (min 1024, ~4 KiB mean, max 16384): empty, small, around
+/// Value lengths spanning the chunk-boundary-relevant sizes for
+/// [`spike_params`] (min 1024, ~4 KiB mean, max 16384): empty, small, around
 /// `min_bytes`, around the mean, and larger than `max_bytes` (a single entry
 /// bigger than a whole chunk, forcing an over-full cut).
 fn value_len() -> impl Strategy<Value = usize> {
