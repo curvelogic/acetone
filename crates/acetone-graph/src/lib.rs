@@ -14,7 +14,7 @@
 //! - [`lock::WriteLock`] — the single-writer lock file;
 //! - [`mod@diff`], [`merge`] and [`conflicts`] — the changes between two
 //!   versions, their three-way merge, and its conflicts as data;
-//! - [`import`] and [`projection`] — loading a declarative source, and the
+//! - [`mod@import`] and [`projection`] — loading a declarative source, and the
 //!   graph as rows;
 //! - [`mod@fsck`] — the integrity verifier (spec §7): chunks, manifests,
 //!   derived maps and constraints over every workspace and every reachable

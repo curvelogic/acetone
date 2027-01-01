@@ -61,8 +61,8 @@ queries run at interactive latency in memory:
 `tests/registry.rs` at a small deterministic scale.)
 
 The heaviest query — a full-graph two-hop join over every host — is ~1 s
-(at the edge of interactive; a candidate for streaming between clauses); the point, scan, expiry and expansion queries are all well
-under 250 ms.
+(at the edge of interactive; a candidate for streaming between clauses); the
+point, scan, expiry and expansion queries are all well under 250 ms.
 
 **This drove a real fix.** The first full-scale run took 30 s, 21 s and
 **147 s** on the three multi-hop queries: the executor's graph adapter

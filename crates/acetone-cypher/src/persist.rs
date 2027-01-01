@@ -386,10 +386,11 @@ pub(crate) fn persist_changes_within(
         stage(node, key, record).map_err(|e| e.placed(|about| places.node(&node.id, about)))?;
     }
     // Two edges with the same (src, type, dst) share one key, unless their type
-    // declares a discriminator and they differ in it. Reject a created edge whose key already exists in the base
-    // graph (and is not being deleted this statement) or duplicates another
-    // created edge (ADR-0030). MERGE that matched an existing edge never reaches
-    // here as a create, and SET on a matched edge is a modification, put below.
+    // declares a discriminator and they differ in it. Reject a created edge
+    // whose key already exists in the base graph (and is not being deleted this
+    // statement) or duplicates another created edge (ADR-0030). MERGE that
+    // matched an existing edge never reaches here as a create, and SET on a
+    // matched edge is a modification, put below.
     if !changes.created_rels.is_empty() {
         let mut deleted_edge_keys: HashSet<Vec<u8>> = HashSet::new();
         for rel in &changes.deleted_rels {
