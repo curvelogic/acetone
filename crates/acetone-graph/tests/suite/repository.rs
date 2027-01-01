@@ -742,8 +742,8 @@ fn acetone_gc_prunes_a_removed_worktrees_stale_anchor() {
     let anchors_dir = main_git.join("refs/acetone/worktree-anchors");
     assert!(anchors_dir.exists(), "an anchor was created");
 
-    // Remove the worktree and prune git's record of it, so no linked worktree
-    // remains and acetone gc will run.
+    // Remove the worktree and prune git's record of it, so that its anchor is
+    // stale.
     std::fs::remove_dir_all(&wt).expect("remove worktree dir");
     let status = std::process::Command::new("git")
         .arg("-C")

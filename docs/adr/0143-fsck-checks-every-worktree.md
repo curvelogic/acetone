@@ -1,6 +1,6 @@
 # ADR-0143: `fsck` checks every worktree
 
-*Status: accepted (Phase 14, `acetone-smvq.15`, `acetone-smvq.16`) · Date: 2026-12-31 · Amends: ADR-0012*
+*Status: accepted (Phase 14, `acetone-smvq.15`, `acetone-smvq.16`) · Date: 2026-12-31 · Amends: ADR-0012, ADR-0014*
 
 ## Context
 

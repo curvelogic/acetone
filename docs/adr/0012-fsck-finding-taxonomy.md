@@ -1,6 +1,6 @@
 # ADR-0012: fsck finding taxonomy and severity model
 
-*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-04 · Bead: acetone-63m.7 · PR: pending · Amended by: ADR-0143 (every worktree, and what a workspace started from)*
+*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-04 · Bead: acetone-63m.7 · PR: #22 · Amended by: ADR-0143 (every worktree, and what a workspace started from)*
 
 ## Context
 

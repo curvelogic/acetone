@@ -3,8 +3,8 @@
 *Status: accepted — decisions 2 and 3 execute directions Greg gave
 explicitly in discussion (quoted below); decision 1's placement is an
 agent conclusion from that discussion which Greg saw proposed and did
-not object to, and confirmed on 2026-08-05. All of it was ratified by the
-owner at the Phase 10 boundary (2026-08-06). Supersedes ADR-0072's placements where they differ ·
+not object to — flagged, like the rest, for Phase 10 boundary
+ratification. Supersedes ADR-0072's placements where they differ ·
 Date: 2026-08-05 · Bead: acetone-j1hq*
 
 ## Context
