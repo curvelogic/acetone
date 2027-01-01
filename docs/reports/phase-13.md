@@ -6,7 +6,8 @@ is the owner's to close, directly or by explicit delegation
 (ADR-0067). The owner opened the phase first-hand on 2026-10-25
 ("Confirm. Open the phase."), with seven opening rulings recorded on
 PR #296 and on the phase epic. ADR-0079 stays *proposed*, as ADR-0080
-allows for a plan ADR once its phase is open.*
+allows for a plan ADR once its phase is open. Since this report, its
+status has been corrected to *accepted*.*
 
 ## Headline
 

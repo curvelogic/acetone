@@ -173,7 +173,8 @@ ADR-0067. The final wording is ratified at the opening.
   0.5's `rel-wrong-type` was added at `format_version` 1 and is the
   precedent.
 - **Open questions for the opening.** The owner answered the first four as
-  proposed on 2026-10-25, and left `EXPLAIN` out:
+  proposed on 2026-10-25, left `EXPLAIN` out, and dropped the beads relay
+  re-pin from the phase:
   - whether the CLI should honour `GIT_AUTHOR_*` at all (proposed: yes,
     CLI only);
   - whether the global git config stays deferred (proposed: yes);
