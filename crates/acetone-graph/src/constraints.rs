@@ -1220,7 +1220,7 @@ mod tests {
     #[test]
     fn rendering_escapes_hostile_names() {
         // Labels, properties and values are attacker-writable; the display
-        // path must neutralise control characters (the PR #25 bar).
+        // path must let no control character reach the terminal raw.
         let v = ConstraintViolation::Unique {
             label: "evil\x1b[8m".into(),
             property: "p\x1b[31m".into(),

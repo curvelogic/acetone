@@ -1,11 +1,9 @@
-//! Typed, source-spanned AST for the v0.1 read subset (spec §5.1 Level R)
-//! plus the acetone versioning surface (spec §5.2): `AT <ref>` on MATCH
-//! clause groups and `CALL acetone.*` procedures.
+//! Typed, source-spanned AST for the supported openCypher clauses, read and
+//! write (spec §5.1), plus the acetone versioning surface (spec §5.2):
+//! `AT <ref>` on MATCH clause groups and `CALL acetone.*` procedures.
 //!
-//! Every node carries a [`Span`] so the binder, planner and error paths
-//! can always point back into the query text. Write clauses (Level W)
-//! arrive with the Phase 3 write path; the [`Clause`] enum is deliberately
-//! open for that extension.
+//! Every node carries a [`Span`] so the binder, executor and error paths
+//! can always point back into the query text.
 
 use crate::span::Span;
 
@@ -24,7 +22,7 @@ pub enum Clause {
     With(Projection),
     Return(Projection),
     Call(CallClause),
-    /// Level W (Phase 3): `CREATE` of one or more path patterns.
+    /// Level W: `CREATE` of one or more path patterns.
     Create(CreateClause),
     /// Level W: `SET` property/label assignments.
     Set(SetClause),
@@ -870,7 +868,7 @@ impl Query {
     /// Maximum expression nesting depth anywhere in the query, computed
     /// iteratively (no recursion, whatever the shape). The parser rejects
     /// queries deeper than its `MAX_AST_DEPTH`, so consumers (binder,
-    /// planner, Drop) may rely on the bound.
+    /// Drop) may rely on the bound.
     pub fn depth(&self) -> usize {
         self.deepest().map_or(0, |(depth, _)| depth)
     }

@@ -2,8 +2,8 @@
 //!
 //! Planning per spec §5.3 is the choice of each pattern's anchor
 //! ([`crate::exec::anchor`], ADR-0100); the spec's scan/expand operators are
-//! the matcher's internals rather than reified structs. Row sets are materialised —
-//! at workbench scale (spec §1) streaming buys nothing yet.
+//! the matcher's internals rather than reified structs. Row sets are
+//! materialised between clauses; the governor bounds what they hold.
 //!
 //! Relationship uniqueness: per openCypher, a relationship is traversed
 //! at most once per MATCH clause (across all its comma patterns and
@@ -1951,7 +1951,7 @@ enum Pinned {
 }
 
 /// A rel variable already bound in the incoming row pins the exact hop
-/// sequence (openCypher bound relationships, TCK Match4 [8]): the pattern
+/// sequence (openCypher bound relationships, TCK `Match4 [8]`): the pattern
 /// matches only the path traversing that list, in order.
 fn pinned_hops(step: &Step, row: &Row) -> Pinned {
     let Some(var) = step.rel.var.filter(|var| row.contains(*var)) else {

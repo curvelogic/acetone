@@ -2820,7 +2820,6 @@ pub(crate) const SUMMARY_ENTRY: &str = "README.md";
 /// them alive and transfers them.
 pub(crate) const ANCHORS_ENTRY: &str = "chunks";
 
-/// Validate one trailer pair against the git trailer format.
 /// Validate a commit-message trailer `(token, value)` against git's trailer
 /// rules (token `[A-Za-z0-9][A-Za-z0-9-]*`; value a single non-empty line with
 /// no control characters and no leading/trailing whitespace). Exposed so a
@@ -2955,7 +2954,7 @@ fn git_signature_at(
     })
 }
 
-/// Convert a stored [`Identity`] to a git signature, **preserving** its
+/// Convert a stored [`Identity`](crate::store::Identity) to a git signature, **preserving** its
 /// timestamp (for history rewrites).
 fn git_identity(id: &crate::store::Identity) -> Result<gix::actor::Signature, StoreError> {
     crate::store::validate_identity_fields(&id.name, &id.email)?;
@@ -3045,7 +3044,7 @@ impl CommitStore for GitStore {
 }
 
 /// Convert a git signature reference read from a commit into a stored
-/// [`Identity`], parsing its timestamp. `what` names the field in errors.
+/// [`Identity`](crate::store::Identity), parsing its timestamp. `what` names the field in errors.
 fn identity_from_ref(
     sig: gix::actor::SignatureRef<'_>,
     what: &'static str,

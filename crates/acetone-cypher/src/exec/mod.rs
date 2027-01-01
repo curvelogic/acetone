@@ -1,6 +1,7 @@
-//! The read-path executor (spec §5.3): openCypher value semantics,
-//! expression evaluation, pattern matching and the clause pipeline, over
-//! a provider-pluggable [`source::GraphSource`].
+//! The executor (spec §5.3): openCypher value semantics, expression
+//! evaluation, pattern matching and the clause pipeline, over a
+//! provider-pluggable [`source::GraphSource`], and the overlay that write
+//! clauses change ([`write`]).
 
 pub mod adapter;
 mod anchor;

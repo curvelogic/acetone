@@ -1,8 +1,9 @@
 //! The executor's view of a graph: provider-pluggable per spec §9's
 //! virtual-element note. Implementations: [`MemoryGraph`] (tests, TCK
-//! backend) and, on the workbench path, an adapter over acetone-graph
-//! read transactions (arrives with the AT/time-travel bead, which owns
-//! the ref-resolution plumbing).
+//! backend), [`GraphSnapshot`](crate::exec::GraphSnapshot) over records in
+//! memory, [`StoreBackedSource`](crate::exec::StoreBackedSource) over the
+//! store, and [`MutableGraph`](crate::exec::MutableGraph), the overlay that
+//! write clauses change.
 
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
@@ -151,7 +152,7 @@ pub trait GraphSource {
 /// all — which is also what keeps the estimator off the point-lookup path.
 pub const CANDIDATE_FLOOR: usize = 32;
 
-/// A fully-resolved seek a planner hint would perform — the shape shared
+/// A fully-resolved seek that a binder's hint would perform — the shape shared
 /// by sizing ([`GraphSource::seek_count`]) and materialisation, so a
 /// multi-hint anchor can cost every alternative before materialising any
 /// (acetone-7qw.10). Values are owned: resolution (parameter lookup,
@@ -358,8 +359,8 @@ impl VersionResolver for SingleVersion<'_> {
 pub struct MemoryGraph {
     nodes: Vec<NodeValue>,
     rels: Vec<RelValue>,
-    /// Monotonic source of stable ids for elements folded in by [`apply`]
-    /// (see there); never reused, so successive applies cannot collide.
+    /// Monotonic source of stable ids for elements folded in by
+    /// [`MemoryGraph::apply`] (see there); never reused, so successive applies cannot collide.
     next_id: u64,
 }
 

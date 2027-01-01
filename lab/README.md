@@ -74,12 +74,9 @@ sub-linear. The lab graph existed to surface exactly this, and did.
 
 ## Phase 9 criterion 3 — seek versus scan (acetone-2ck.10, acetone-2ck.16)
 
-**Which source a measurement uses is the whole story here**, so this
-section says so twice.
-
-The `Index acceleration` line the run prints measures the **in-memory**
-`GraphSnapshot`, where a seek is a vector lookup and a point read costs
-nothing. Its speed-up is an upper bound, not what a user sees. Earlier
+**Which source a measurement uses is the whole story here.** Over the
+**in-memory** `GraphSnapshot` a seek is a vector lookup and a point read
+costs nothing, so a speed-up there says little of what a user sees. Earlier
 releases of this document published *only* in-memory numbers (13.8x for a
 range, 27.6x for a composite) without saying so — those cases are in fact
 scan-shaped on a real store, and the discrepancy is what drove the cost

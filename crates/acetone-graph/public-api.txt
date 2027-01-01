@@ -43,9 +43,7 @@ impl<T> core::convert::From<T> for acetone_graph::cell_merge::PropertyConflict
 pub fn acetone_graph::cell_merge::PropertyConflict::from(T) -> T
 impl<T> typenum::type_operators::Same for acetone_graph::cell_merge::PropertyConflict
 pub type acetone_graph::cell_merge::PropertyConflict::Output = T
-pub fn acetone_graph::cell_merge::merge_edge_record(&acetone_model::records::EdgeRecord, &acetone_model::records::EdgeRecord, &acetone_model::records::EdgeRecord) -> core::result::Result<(acetone_model::records::EdgeRecord, alloc::vec::Vec<acetone_graph::cell_merge::PropertyConflict>), acetone_graph::error::GraphError>
 pub fn acetone_graph::cell_merge::merge_labels(&[alloc::string::String], &[alloc::string::String], &[alloc::string::String]) -> alloc::vec::Vec<alloc::string::String>
-pub fn acetone_graph::cell_merge::merge_node_record(&acetone_model::records::NodeRecord, &acetone_model::records::NodeRecord, &acetone_model::records::NodeRecord) -> core::result::Result<(acetone_model::records::NodeRecord, alloc::vec::Vec<acetone_graph::cell_merge::PropertyConflict>), acetone_graph::error::GraphError>
 pub fn acetone_graph::cell_merge::merge_properties(&alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>, &alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>) -> core::result::Result<(alloc::collections::btree::map::BTreeMap<alloc::string::String, acetone_model::Value>, alloc::vec::Vec<acetone_graph::cell_merge::PropertyConflict>), acetone_graph::error::GraphError>
 pub mod acetone_graph::conflicts
 pub enum acetone_graph::conflicts::NamedProperties

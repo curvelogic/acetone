@@ -158,15 +158,7 @@ pub fn merge_labels(base: &[String], ours: &[String], theirs: &[String]) -> Vec<
 /// Cell-wise merge of a node record modified on both branches: labels set-wise,
 /// properties per-property. Conflicted properties are omitted from the merged
 /// record (surfaced separately) so the auto-merged ones still land.
-pub fn merge_node_record(
-    base: &NodeRecord,
-    ours: &NodeRecord,
-    theirs: &NodeRecord,
-) -> Result<(NodeRecord, Vec<PropertyConflict>), GraphError> {
-    merge_node_record_over(base, None, ours, theirs)
-}
-
-/// [`merge_node_record`] where the base's ancestors may disagree (ADR-0107).
+/// `dispute` is what the base's ancestors disagree on (ADR-0107).
 pub(crate) fn merge_node_record_over(
     base: &NodeRecord,
     dispute: Option<&Dispute>,
@@ -188,15 +180,7 @@ pub(crate) fn merge_node_record_over(
 }
 
 /// Cell-wise merge of an edge record (properties only — edges carry no labels).
-pub fn merge_edge_record(
-    base: &EdgeRecord,
-    ours: &EdgeRecord,
-    theirs: &EdgeRecord,
-) -> Result<(EdgeRecord, Vec<PropertyConflict>), GraphError> {
-    merge_edge_record_over(base, None, ours, theirs)
-}
-
-/// [`merge_edge_record`] where the base's ancestors may disagree (ADR-0107).
+/// `dispute` is as for [`merge_node_record_over`].
 pub(crate) fn merge_edge_record_over(
     base: &EdgeRecord,
     dispute: Option<&Dispute>,
@@ -383,7 +367,7 @@ mod tests {
             vec!["A".into()],
             props(&[("v", int(0)), ("os", Value::String("12".into()))]),
         );
-        let (merged, conflicts) = merge_node_record(&base, &ours, &theirs).unwrap();
+        let (merged, conflicts) = merge_node_record_over(&base, None, &ours, &theirs).unwrap();
         assert!(conflicts.is_empty());
         assert_eq!(
             merged.secondary_labels(),

@@ -1,4 +1,4 @@
-//! Persist a query's [`WriteChanges`] into the graph store (acetone-mex.2).
+//! Persist a query's [`WriteChanges`] into the graph store.
 //!
 //! The read path turns stored nodes into runtime [`NodeValue`]s with an
 //! opaque [`EntityId`] (the memcomparable encoding of the node key); the
@@ -17,15 +17,12 @@
 //!
 //! The transaction stages every put/delete and advances the workspace
 //! atomically on `save`/`commit`, maintaining `edges_rev` by construction
-//! (spec §3.3). Constraints (spec §2, acetone-mex.3/acetone-ryg) are
-//! checked here against the workspace before the transaction: mandatory
-//! single-keyed identity, key immutability, CREATE-of-an-existing-key,
-//! existence and UNIQUE. UNIQUE covers both the stored state (via a
-//! declared single-property index probe when one exists, a label scan
-//! otherwise) and the statement itself (two new claimants of one value
-//! collide). Records the statement supersedes or deletes are subtracted
-//! from the stored check, so value moves and the delete-plus-create
-//! rekey path are not falsely rejected.
+//! (spec §3.3). What is checked here is what only the query can tell: that a
+//! node has one keyed label and its key's values, that a key has not changed,
+//! and that `CREATE` makes an element that is not there yet. Records the
+//! statement deletes are left out of that check, so the delete-plus-create
+//! rekey path is not falsely rejected. Every other constraint, `REQUIRE` and
+//! `UNIQUE` among them, is the save's to enforce (ADR-0129).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -219,10 +216,10 @@ fn about_property(name: &str) -> impl FnOnce(PersistError) -> Refusal {
 }
 
 /// Replay `changes` into `txn`, deriving storage identities against
-/// `catalogue` (the workspace schema) and enforcing the constraints of
-/// spec §2 against `base` (the workspace before this transaction):
-/// mandatory keys, key immutability, CREATE-of-an-existing-key,
-/// existence and UNIQUE (acetone-mex.3). The caller commits or saves.
+/// `catalogue` (the workspace schema) and enforcing against `base`
+/// (the workspace before this transaction) what the save cannot: mandatory
+/// keys, key immutability and CREATE-of-an-existing-key. The caller commits
+/// or saves, and the save enforces the rest of spec §2 (ADR-0129).
 pub fn persist_changes(
     changes: &WriteChanges,
     txn: &mut Transaction<'_>,

@@ -1,4 +1,4 @@
-//! The write-execution model (spec §5.1 Level W, Phase 3).
+//! The write-execution model (spec §5.1 Level W).
 //!
 //! Read clauses run over a read-only [`GraphSource`]. Write clauses need a
 //! graph they can mutate *and* whose effects later clauses in the same
@@ -10,7 +10,7 @@
 //! For persistence, [`MutableGraph::into_changes`]
 //! summarises the query's *net effect* as final entity states — the shape
 //! `crate::persist` replays into acetone-graph `put_node`/`put_edge`/
-//! `delete_*` (mex.2); persisting final states, not each granular op,
+//! `delete_*`; persisting final states, not each granular op,
 //! sidesteps read-modify-write for `SET`. History independence itself
 //! (Load-Bearing Invariant #1 — identical final contents yield identical
 //! roots regardless of order) is provided by the prolly-tree layer.
@@ -714,8 +714,6 @@ impl<'a> MutableGraph<'a> {
 }
 
 impl MutableGraph<'_> {
-    /// Apply any recorded property/label override to a node value read from
-    /// the base or created set.
     /// Whether any node has been changed, so that the base alone cannot answer
     /// for nodes.
     fn overlay_dirty(&self) -> bool {
@@ -724,6 +722,8 @@ impl MutableGraph<'_> {
             || !self.deleted_nodes.is_empty()
     }
 
+    /// Apply any recorded property/label override to a node value read from
+    /// the base or created set.
     fn overlay_node(&self, node: NodeValue) -> NodeValue {
         self.node_overrides.get(&node.id).cloned().unwrap_or(node)
     }

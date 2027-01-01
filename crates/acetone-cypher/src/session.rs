@@ -2,7 +2,7 @@
 //!
 //! Running a query end-to-end — parse → bind → build the graph/version/procedure
 //! adapters over the repository → execute → (for a write) persist and save —
-//! used to live only in the CLI. It lives here instead, in the lowest crate that
+//! lives here, in the lowest crate that
 //! depends on both the executor and `acetone-graph` (the layering forbids a
 //! `Repository::query` method: `acetone-graph` must not depend on
 //! `acetone-cypher`). `acetone-core` re-exports [`Session`], so a library

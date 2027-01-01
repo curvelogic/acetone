@@ -69,9 +69,8 @@
 //!
 //! - **NaN is rejected in key positions** ([`KeyEncodeError::NanNotPermitted`]).
 //!   NaN breaks the equality/identity semantics merge determinism relies
-//!   on. Values (see [`crate::values`]) may carry NaN. Consequence: the
-//!   index layer must decide how to handle NaN in indexed float properties
-//!   (e.g. exclude such entries or reject them).
+//!   on. Values (see [`crate::values`]) may carry NaN. Consequence: an
+//!   index leaves out a node whose indexed property is NaN.
 //! - **Negative zero is normalised to positive zero** at key-encode time,
 //!   so `-0.0` and `0.0` — equal in openCypher — cannot become two
 //!   distinct keys. Values preserve the sign of zero.
@@ -81,7 +80,7 @@
 //! This key order deliberately differs from openCypher's `ORDER BY` total
 //! order (where integers and floats interleave numerically, NaN sorts
 //! after all other numbers, and null sorts last). Three consequences the
-//! query layer (Phase 2) inherits:
+//! query layer inherits:
 //!
 //! 1. **Numeric range predicates cannot be a single key range.** A
 //!    predicate like `n.x < 10` over a numerically-typed property must
@@ -94,10 +93,9 @@
 //!    index order directly. Single-type columns — the common schema-keyed
 //!    case — do sort correctly straight off the index.
 //! 3. **A NaN float property value cannot produce an index key** (NaN is
-//!    rejected at encode time). The index layer must either skip such
-//!    entries (making the index partial with respect to NaN) or reject
-//!    the write; whichever it picks must be recorded and reflected in
-//!    planner decisions about index-only answers.
+//!    rejected at encode time). An index has no entry for such a node
+//!    (spec §3.3), so it is partial with respect to NaN and cannot by
+//!    itself answer a question about every node.
 //!
 //! The decoder is strict and total: it never panics on untrusted input,
 //! rejects non-canonical padding/markers and encodings the encoder would

@@ -1,12 +1,12 @@
 //! Bridges stored graph records (acetone-graph / acetone-model) to the
-//! executor's [`GraphSource`]. Builds a materialised in-memory snapshot
-//! once — at workbench scale (spec §1) that is cheap, and it decouples
-//! execution from the storage layer's lifetimes. A streaming provider is
-//! a later optimisation.
+//! executor's [`GraphSource`]. [`GraphSnapshot`] holds every record it is
+//! given in memory, which decouples execution from the storage layer's
+//! lifetimes; [`StoreBackedSource`](crate::exec::StoreBackedSource) reads
+//! from the store as the query needs instead.
 //!
-//! `AT <ref>` whole-query time travel is served by the caller choosing
-//! which stored version's records to hand in (the CLI reads at a resolved
-//! ref); clause-group `AT` inside a query stays with acetone-yzc.7.
+//! A snapshot is of one version, the one whose records the caller hands in.
+//! `AT <ref>` inside a query is served by a
+//! [`VersionResolver`](crate::exec::VersionResolver), one source a version.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -379,12 +379,13 @@ fn convert_map(properties: &BTreeMap<String, ModelValue>) -> BTreeMap<String, Va
         .collect()
 }
 
-/// Convert a stored value to a runtime value. The v0.1 read subset
-/// (spec §5.1) defers temporal and byte types: the runtime `Value` has no
+/// Convert a stored value to a runtime value. The query
+/// language has no temporal or byte values: the runtime `Value` has no
 /// native `Bytes`/temporal variant, so those are wrapped in a
 /// [`Value::Stored`] carrier (ADR-0038) rather than made unqueryable.
 ///
-/// The carrier presents as its string rendering ([`render_stored`]) in every
+/// The carrier presents as its string rendering
+/// ([`render_stored`](crate::exec::value::render_stored)) in every
 /// query semantic, so property access, comparison and display are unchanged;
 /// its sole purpose is that the write path ([`persist`](crate::persist)) can
 /// recover the original typed [`ModelValue`], closing the read→write retyping

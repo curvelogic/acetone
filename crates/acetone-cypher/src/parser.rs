@@ -1,6 +1,6 @@
 //! Recursive-descent parser with Pratt-style expression precedence for the
-//! v0.1 read subset (spec §5.1 Level R), the `AT <ref>` extension and
-//! `CALL ... YIELD` (spec §5.2).
+//! supported openCypher clauses, read and write (spec §5.1), the `AT <ref>`
+//! extension and `CALL ... YIELD` (spec §5.2).
 //!
 //! Hard properties, enforced by fuzz tests:
 //! - never panics on any input;
@@ -30,7 +30,7 @@ pub const MAX_QUERY_BYTES: usize = 1 << 20;
 /// operator chains (`a + b + ...`, `NOT NOT ...`, `x.a.b...`) nest the
 /// AST without recursing at parse time, so a parse-time recursion guard
 /// alone cannot bound this. The bound is what makes recursive walks over
-/// the AST (binder, planner) safe; teardown of deeper transients inside
+/// the AST (the binder's) safe; teardown of deeper transients inside
 /// `parse` itself is safe regardless because `Expr::drop` is iterative.
 /// Loose enough for machine-generated queries with a few hundred chained
 /// terms.
@@ -1092,7 +1092,7 @@ impl Parser<'_> {
                 }
             }
             if self.eat(&TokenKind::Star) {
-                var_length = Some(self.var_length()?);
+                var_length = Some(self.var_length());
             }
             properties = self.pattern_properties()?;
             self.expect(&TokenKind::RBracket, "']' to close the relationship detail")?;
@@ -1140,44 +1140,25 @@ impl Parser<'_> {
     }
 
     /// After a consumed `*`: `*`, `*n`, `*n..m`, `*n..`, `*..m`.
-    fn var_length(&mut self) -> Result<VarLength, ParseError> {
-        let mut bounds = VarLength::default();
-        if let TokenKind::Integer(n) = self.peek().kind {
-            let span = self.peek().span;
-            let n = u64::try_from(n).map_err(|_| ParseError::Unexpected {
-                expected: "a non-negative length bound".into(),
-                found: format!("{n}"),
-                span,
-            })?;
-            self.bump();
-            bounds.min = Some(n);
-            if self.eat(&TokenKind::DotDot) {
-                if let TokenKind::Integer(m) = self.peek().kind {
-                    let span = self.peek().span;
-                    let m = u64::try_from(m).map_err(|_| ParseError::Unexpected {
-                        expected: "a non-negative length bound".into(),
-                        found: format!("{m}"),
-                        span,
-                    })?;
-                    self.bump();
-                    bounds.max = Some(m);
-                }
-            } else {
-                bounds.max = bounds.min;
-            }
-        } else if self.eat(&TokenKind::DotDot)
-            && let TokenKind::Integer(m) = self.peek().kind
-        {
-            let span = self.peek().span;
-            let m = u64::try_from(m).map_err(|_| ParseError::Unexpected {
-                expected: "a non-negative length bound".into(),
-                found: format!("{m}"),
-                span,
-            })?;
-            self.bump();
-            bounds.max = Some(m);
-        }
-        Ok(bounds)
+    fn var_length(&mut self) -> VarLength {
+        let min = self.length_bound();
+        let max = if self.eat(&TokenKind::DotDot) {
+            self.length_bound()
+        } else {
+            min
+        };
+        VarLength { min, max }
+    }
+
+    /// One bound of a variable length, if the next token is one. The lexer
+    /// never makes a negative integer: `-` is a token of its own.
+    fn length_bound(&mut self) -> Option<u64> {
+        let TokenKind::Integer(n) = self.peek().kind else {
+            return None;
+        };
+        let bound = u64::try_from(n).ok()?;
+        self.bump();
+        Some(bound)
     }
 
     // --- expressions ---------------------------------------------------------
@@ -1190,7 +1171,7 @@ impl Parser<'_> {
     /// Operator chains folded by loops (`a OR b OR ...`, `NOT NOT ...`,
     /// `x.a.b.c...`) nest the AST without recursing here; the total AST
     /// depth they can build is bounded separately by the post-parse
-    /// [`ast_depth`] check in [`parse`], and teardown of any transient
+    /// [`Query::depth`] check in [`parse`], and teardown of any transient
     /// deep AST is safe because [`Expr`]'s `Drop` is iterative.
     fn expression(&mut self) -> Result<Expr, ParseError> {
         if self.depth >= MAX_DEPTH {
@@ -1365,7 +1346,7 @@ impl Parser<'_> {
 
     /// String/list operators (`IN`, `STARTS WITH`, `ENDS WITH`,
     /// `CONTAINS`, `=~`) bind tighter than comparison, per openCypher
-    /// (TCK Precedence1 [11], Precedence3 [6]: `false = true IN [...]`
+    /// (TCK `Precedence1 [11]`, `Precedence3 [6]`: `false = true IN [...]`
     /// is `false = (true IN [...])`). `IS [NOT] NULL` stands at the same
     /// level (grammar rule `StringListNullPredicateExpression`), so it covers
     /// a whole sum and chains with the others left to right.

@@ -845,7 +845,7 @@ fn query_errors_render_with_line_and_column() {
 }
 
 /// Query output must neutralise repository-controlled terminal-escape
-/// sequences (PR #25's bar; regression guard for PR #35). Labels and
+/// sequences. Labels and
 /// string property values are attacker-writable via a hostile clone.
 #[test]
 fn query_output_sanitises_hostile_strings() {

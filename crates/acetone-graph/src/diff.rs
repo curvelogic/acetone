@@ -1,4 +1,4 @@
-//! Graph-level diff (spec §7; Phase 4, acetone-14c.1).
+//! Graph-level diff (spec §7).
 //!
 //! Classifies the structural change between two graph versions into node
 //! and edge added/removed/modified records. It is built on the prolly map
@@ -10,7 +10,7 @@
 //! A diff is a **derived view**: reproducible from the two versions and
 //! never stored, so it carries no `format_version`. The classification is
 //! deterministic (elements in ascending key order), which the merge and
-//! blame beads (acetone-14c.2/.6) and the `_Added`/`_Removed`/`_Modified`
+//! blame and the `_Added`/`_Removed`/`_Modified`
 //! virtual graph build on.
 
 use acetone_model::graph_keys::{EdgeKey, NodeKey};

@@ -1,8 +1,8 @@
 //! Source spans: byte ranges into the original query text.
 
 /// A half-open byte range `[start, end)` into the query source. Every AST
-/// node and every error carries one, so diagnostics and later phases
-/// (binder, planner) can always point back at the text.
+/// node and every error carries one, so diagnostics and the later
+/// stages (binder, executor) can always point back at the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub start: usize,

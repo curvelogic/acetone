@@ -449,16 +449,6 @@ impl IndexEntry {
     }
 }
 
-/// Byte prefix of every index entry for `(label, properties)` — the "all
-/// entries of this index" scan and the base for a value-tuple seek prefix.
-pub fn index_prefix(label: &str, properties: &[String]) -> Vec<u8> {
-    keys::encode_key(&[
-        Value::String(label.to_owned()),
-        Value::List(properties.iter().cloned().map(Value::String).collect()),
-    ])
-    .expect("string tuples always encode")
-}
-
 /// Byte prefix of every index entry for `(label, property, value)` — an
 /// equality probe; the remaining suffix enumerates matching node keys.
 pub fn index_value_prefix(
@@ -654,12 +644,9 @@ mod tests {
         let bytes = entry.encode().expect("encode");
         assert_eq!(IndexEntry::decode(&bytes).expect("decode"), entry);
         let props = vec!["region".to_string()];
-        let by_prop = index_prefix("Host", &props);
         let by_value =
             index_value_prefix("Host", &props, &[Value::String("eu".into())]).expect("prefix");
-        assert!(bytes.starts_with(&by_prop));
         assert!(bytes.starts_with(&by_value));
-        assert!(by_value.starts_with(&by_prop));
     }
 
     #[test]
@@ -676,7 +663,6 @@ mod tests {
         // Seeking the full value tuple is a byte prefix of the entry.
         let by_value = index_value_prefix("Host", &props, &vals).expect("prefix");
         assert!(bytes.starts_with(&by_value));
-        assert!(by_value.starts_with(&index_prefix("Host", &props)));
         // Arity mismatch is rejected.
         assert!(
             IndexEntry::new("Host", props.clone(), vec![Value::Int(3)], nk("Host", "w")).is_err()
