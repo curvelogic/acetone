@@ -260,18 +260,15 @@ fn a_worktree_that_cannot_be_read_is_named() {
     let rows = found(&check(&here.main));
     assert!(rows.contains(&error(FindingKind::Unverified, WORKSPACE.to_owned())));
     assert!(rows.contains(&error(FindingKind::MissingChunk, here.anchor())));
-    // A symbolic one is followed, and one that leads nowhere is an advisory.
+    // A symbolic one is an error, and is followed where it leads somewhere.
     std::fs::write(&workspace, "ref: refs/acetone/elsewhere\n").expect("write");
-    let nowhere = (
-        Severity::Advisory,
-        FindingKind::Unverified,
-        main_ref.clone(),
-    );
-    assert_eq!(found(&check(&f.linked)), [nowhere]);
+    let symbolic = error(FindingKind::Unverified, main_ref.clone());
+    assert_eq!(found(&check(&f.linked)), std::slice::from_ref(&symbolic));
     git(&f.main, &["update-ref", "refs/acetone/elsewhere", &target]);
+    assert_eq!(found(&check(&f.linked)), std::slice::from_ref(&symbolic));
     f.lose(&lost);
-    let places = errors(&check(&f.linked), FindingKind::MissingChunk);
-    assert_eq!(places, [main_ref.as_str()]);
+    let missing = error(FindingKind::MissingChunk, main_ref.clone());
+    assert_eq!(found(&check(&f.linked))[..2], [symbolic, missing]);
 
     // Its HEAD, or all of it.
     for damage in [Some("garbage"), None] {
@@ -345,6 +342,90 @@ fn each_of_acetones_refs_that_cannot_be_read_is_named_once() {
     let first = found(&check(&f.main)).remove(0);
     let marker = "refs/acetone/graphs/kg".to_owned();
     assert_eq!(first, (Severity::Error, FindingKind::Unverified, marker));
+}
+
+/// The commands read each of these as a direct ref, and stop at a symbolic one
+/// wherever it leads (acetone-smvq.17).
+#[test]
+fn each_of_acetones_refs_that_is_symbolic_is_named_once() {
+    let symbolic = |path: &Path, name: &str, target: &str| {
+        git(path, &["symbolic-ref", name, target]);
+    };
+    let unread = |path: &Path| errors(&check(path), FindingKind::Unverified);
+    for graph in [None, Some("kg")] {
+        let own = |name: &str| match graph {
+            None => format!("refs/acetone/{name}"),
+            Some(graph) => format!("refs/acetone/{graph}/{name}"),
+        };
+        let fixed = fixture(graph);
+        let merge_head = fixed.workspace.replace("workspace", "merge-head");
+        let shared = [
+            own("migrate-backups/1/heads/main"),
+            own("migrate-journal"),
+            "refs/acetone/workspaces/default".to_owned(),
+            fixed.anchor(),
+        ];
+        // Somewhere sound, nowhere, and round in a ring.
+        for target in ["refs/keep/sound", "refs/keep/absent", "refs/keep/ring"] {
+            let make = || {
+                let f = fixture(graph);
+                let sound = open(&f.main).store().read_ref(&f.workspace);
+                let sound = sound.expect("read").expect("workspace").to_hex();
+                git(&f.main, &["update-ref", "refs/keep/sound", &sound]);
+                symbolic(&f.main, "refs/keep/ring", "refs/keep/ring");
+                f
+            };
+            for name in &shared {
+                let f = make();
+                symbolic(&f.main, name, target);
+                assert_eq!(unread(&f.main), [name.as_str()], "{target}");
+                assert_eq!(unread(&f.linked), [name.as_str()], "{target}");
+            }
+            for name in [&merge_head, &fixed.workspace] {
+                let f = make();
+                symbolic(&f.main, name, target);
+                assert_eq!(unread(&f.main), [name.as_str()], "{target}");
+                let there = format!("main-worktree/{name}");
+                assert_eq!(unread(&f.linked), [there.as_str()], "{target}");
+                let f = make();
+                symbolic(&f.linked, name, target);
+                assert_eq!(unread(&f.linked), [name.as_str()], "{target}");
+                let there = format!("worktrees/wt/{name}");
+                assert_eq!(unread(&f.main), [there.as_str()], "{target}");
+            }
+        }
+    }
+
+    // The refs from before each graph had its own, which are read where the
+    // graph has none.
+    for name in [WORKSPACE, "refs/worktree/acetone/merge-head"] {
+        let f = fixture(Some("kg"));
+        symbolic(&f.main, name, "refs/keep/absent");
+        assert_eq!(unread(&f.main), [name]);
+    }
+    // A graph's HEAD is symbolic, and so may a branch or a tag be.
+    let f = fixture(Some("kg"));
+    let head = "refs/acetone/kg/HEAD";
+    git(&f.main, &["symbolic-ref", head]);
+    let main = "refs/heads/acetone/kg/main";
+    symbolic(&f.main, "refs/heads/acetone/kg/alias", main);
+    assert!(check(&f.main).is_clean(), "{:?}", check(&f.main));
+    // So it is where the graph has lost its marker, or is not the one checked.
+    let f = fixture(None);
+    symbolic(&f.main, head, "refs/heads/main");
+    assert!(check(&f.main).is_clean(), "{:?}", check(&f.main));
+    // The anchor of a worktree called `HEAD` is no graph's HEAD.
+    let anchor = "refs/acetone/worktree-anchors/HEAD";
+    symbolic(&f.main, anchor, "refs/keep/absent");
+    assert_eq!(unread(&f.main), [anchor]);
+    // And another graph's refs are left to that graph.
+    let f = fixture(Some("kg"));
+    Repository::init_co_tenant(&f.main, "other", InitOptions::default()).expect("init");
+    let theirs = "refs/worktree/acetone/other/merge-head";
+    symbolic(&f.main, theirs, "refs/keep/absent");
+    let of = |graph| fsck::check_path_graph(&f.main, Some(graph)).expect("fsck");
+    assert!(of("kg").is_clean(), "{:?}", of("kg"));
+    assert_eq!(errors(&of("other"), FindingKind::Unverified), [theirs]);
 }
 
 #[test]

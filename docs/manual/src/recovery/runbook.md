@@ -57,7 +57,7 @@ severities:
 - **`[advisory]`** — a consistency property is violated but the data is
   structurally intact (for example, a node breaching a declared constraint
   or [contradicting its label's key](../working/schema-and-indexes.md#a-node-that-contradicts-its-key),
-  or a symbolic ref that resolves to nothing). `fsck` prints the advisory and exits **zero**.
+  or a symbolic branch that resolves to nothing). `fsck` prints the advisory and exits **zero**.
 
 A check that needs a damaged map does not run, and an advisory names it. Once
 the damage is repaired, run `fsck` again: there may be more to find. A check
@@ -587,7 +587,7 @@ fsck: clean
 
 Refs are the one part of the repository that is *not* content-addressed —
 they are small files naming hashes — so they are where hand edits, sync
-tools and interrupted operations leave marks. Three real cases:
+tools and interrupted operations leave marks. Four real cases:
 
 ### A branch pointing at a commit that does not exist
 
@@ -623,7 +623,7 @@ log` on a healthy clone, or `git reflog` if you have one) and plant the
 branch there instead: delete the damaged ref as above, then
 `acetone branch <name> <commit>`.
 
-### A symbolic ref that resolves to nothing
+### A symbolic branch that resolves to nothing
 
 <!-- verify
 git symbolic-ref refs/heads/spare refs/heads/decommissioned
@@ -667,6 +667,56 @@ fsck: clean
 **Prevention.** Do not hand-write files under `refs/`; when you must do ref
 surgery, use `git update-ref` / `git symbolic-ref`, which validate what they
 can and update atomically.
+
+### A ref of acetone's own that is symbolic
+
+<!-- verify
+git symbolic-ref refs/worktree/acetone/merge-head refs/heads/main
+-->
+
+A branch or a tag may be a symbolic ref. The refs under `refs/acetone/` and
+`refs/worktree/acetone/` may not, but for the `HEAD` of a graph beside code:
+acetone writes them as direct, so something else made a symbolic one, and a
+command that reads the ref stops at it, wherever it leads. Here the record of an
+unfinished merge was made one:
+
+```console
+$ acetone status
+error: ref "refs/worktree/acetone/merge-head" is symbolic, expected a direct ref
+$ acetone fsck
+[error] ref refs/worktree/acetone/merge-head: the ref cannot be read: ref "refs/worktree/acetone/merge-head" is symbolic, expected a direct ref
+fsck: 1 error(s), 0 advisory(ies)
+error: repository has integrity errors
+```
+
+**Recovery.** If there is no merge to finish, delete the ref:
+
+```console
+$ git symbolic-ref --delete refs/worktree/acetone/merge-head
+$ acetone fsck
+fsck: clean
+```
+
+If there is, or if the ref is your workspace, keep what it leads to. This makes
+the ref direct again:
+
+```sh
+git update-ref --no-deref <ref> "$(git rev-parse <ref>)"
+```
+
+If git's last line is `fatal: <ref>: not a valid SHA1`, the ref leads nowhere.
+For the workspace of a linked worktree, acetone keeps a second ref to the same
+uncommitted changes. List those refs, and put back the one with the worktree's
+name, before anything is written in that worktree:
+
+```sh
+git for-each-ref refs/acetone/worktree-anchors refs/acetone/worktree-graph-anchors
+git update-ref --no-deref <ref> <the hash listed>
+```
+
+For any other ref there is nothing to put back: delete it as above. A workspace
+then starts again from the commit that is checked out, without its uncommitted
+changes.
 
 ### HEAD names a branch that does not exist
 
