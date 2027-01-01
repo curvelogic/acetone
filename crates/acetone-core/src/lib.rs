@@ -11,10 +11,11 @@
 //! Everything re-exported flat at this crate root is **frozen** (ADR-0046):
 //! a patch release only adds to it, and a breaking change needs a new minor
 //! version. The root is usable on its own (ADR-0145): every acetone type that a
-//! root item's methods, public fields or variants use is at the root too, so a
-//! consumer never has to reach into a module to name one. `tests/surface.rs`
-//! checks that, and the committed public-API snapshots guard the list and the
-//! signatures. `STABILITY.md` has the list and the policy in full.
+//! root item's methods, public fields or variants use is at the root too, apart
+//! from the two raw storage types named under *Deep access* below.
+//! `tests/surface.rs` checks that, and the committed public-API snapshots guard
+//! the list and the signatures. `STABILITY.md` has the list and the policy in
+//! full.
 //!
 //! ```no_run
 //! use acetone_core::{InitOptions, Repository, Session};

@@ -47,9 +47,9 @@ The **curated headline surface** — the items re-exported flat at the
 with a wildcard arm, and a new variant will not break your build.
 
 **The list is closed** (ADR-0145): every acetone type that an item on it uses, in
-a method signature, a public field or a variant, is on it too. So a consumer
-never needs an unstable path to name one.
-`crates/acetone-core/tests/surface.rs` checks this.
+a method signature, a public field or a variant, is on it too, apart from two raw
+storage types (under *Deep access* below). So a consumer needs an unstable path
+only for those. `crates/acetone-core/tests/surface.rs` checks this.
 
 **Semver policy:** within a **patch series** (0.2.x, 0.3.x, …), changes to
 this surface are **additive only** (new items, new methods) — no removals,

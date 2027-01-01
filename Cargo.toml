@@ -19,9 +19,10 @@ members = [
 ]
 
 [profile.release]
-# Release artefacts (the single static binary): small and self-contained. `strip` removes symbols; `lto` and a single
-# codegen unit trade build time for a smaller, faster binary. Panics keep
-# unwinding so error backtraces and library consumers are unaffected.
+# Release artefacts (the single static binary): small and self-contained.
+# `strip` removes symbols; `lto` and a single codegen unit trade build time for a
+# smaller, faster binary. Panics keep unwinding so error backtraces and library
+# consumers are unaffected.
 strip = true
 lto = true
 codegen-units = 1
@@ -31,7 +32,7 @@ version = "0.7.0"
 edition = "2024"
 # No acetone crate is on crates.io (ADR-0047). The seven under `crates/` set
 # `publish = true`, because they are what would go there; the rest (benches, tck,
-# lab, testkit) are internal and inherit `false`.
+# lab, testkit) are internal and stay `false`.
 publish = false
 license = "MIT OR Apache-2.0"
 rust-version = "1.96"
