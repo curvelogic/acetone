@@ -47,7 +47,7 @@ jobs:
           PROPTEST_CASES: 2048
           # By default a property may throw away 1,024 cases however many it runs.
           PROPTEST_MAX_GLOBAL_REJECTS: 100000
-        run: cargo test --workspace --no-fail-fast 2>&1 | tee found/properties.log
+        run: cargo test --locked --workspace --no-fail-fast 2>&1 | tee found/properties.log
 
       - name: Fuzz the query path
         # A failure above does not stop this from looking.
@@ -56,7 +56,7 @@ jobs:
         shell: bash
         env:
           PROPTEST_CASES: 1000000
-        run: cargo test -p acetone-tck --test fuzz 2>&1 | tee found/fuzz.log
+        run: cargo test --locked -p acetone-tck --test fuzz 2>&1 | tee found/fuzz.log
 
       - name: Say what failed
         id: found
