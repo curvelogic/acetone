@@ -31,10 +31,10 @@
 //!
 //! The two profiles (ADR-0045, acetone-7bn.18):
 //!
-//! - **`ChunkParams::default()`** = `(1024, 12, 16384)` — the Phase-0
-//!   spike/test profile, max 16 KiB. This is NOT what a real repository uses,
-//!   but it is the benchmark regression baseline, and its 16 KiB ceiling forces
-//!   an inner root from a smaller dataset than the shipped profile does.
+//! - **The spike profile** = `(1024, 12, 16384)`, max 16 KiB — from Phase 0
+//!   (`common::spike_params()`). No repository is created with it, but its
+//!   16 KiB ceiling forces an inner root from a smaller dataset than the shipped
+//!   profile does.
 //! - **The shipped repository profile** = `(1024, 12, 65536)`, max 64 KiB —
 //!   what `acetone init` writes via `acetone_graph::repo::default_chunk_params()`.
 //!   Pinned here explicitly (`shipped_chunk_params()`) so the byte-exact goldens
@@ -43,7 +43,7 @@
 //!   same values, so drift in one forces reconciliation with the other.
 //!
 //! Under the shipped profile a sub-ceiling map chunks identically to the
-//! default profile (`max_bytes` only bounds *large* chunks), so the two
+//! spike profile (`max_bytes` only bounds *large* chunks), so the two
 //! profiles diverge exactly where a chunk would cross 16 KiB — which is why the
 //! inner-node goldens use different dataset sizes and produce different trees.
 //!
@@ -58,7 +58,7 @@ mod common;
 
 use acetone_prolly::{BatchOp, ChunkParams, Root, apply_batch, empty};
 use acetone_store::Hash;
-use common::MemStore;
+use common::{MemStore, spike_params};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -68,7 +68,7 @@ fn hex(bytes: &[u8]) -> String {
 /// these values via `acetone_graph::repo::default_chunk_params()` (mirrored
 /// here because `acetone-prolly` sits below `acetone-graph` and cannot depend
 /// on it; a guard test in `acetone-graph`'s `repository.rs` keeps the two in
-/// lock-step). Distinct from `ChunkParams::default()`'s 16 KiB spike profile.
+/// lock-step). Distinct from the 16 KiB [`spike_params`].
 fn shipped_chunk_params() -> ChunkParams {
     ChunkParams::new(1024, 12, 65536).expect("shipped parameters are valid")
 }
@@ -83,9 +83,9 @@ fn build_with(store: &MemStore, entries: &[(Vec<u8>, Vec<u8>)], params: ChunkPar
     apply_batch(store, &root, ops).expect("apply_batch")
 }
 
-/// Build a map under the default (spike/test) chunk parameters.
+/// Build a map under the spike chunk parameters.
 fn build(store: &MemStore, entries: &[(Vec<u8>, Vec<u8>)]) -> Root {
-    build_with(store, entries, ChunkParams::default())
+    build_with(store, entries, spike_params())
 }
 
 /// The bytes of entries in each node at each level, from the root down. Read
@@ -130,10 +130,10 @@ fn assert_leaves_cut_at_the_limit(store: &MemStore, root: &Root, params: ChunkPa
     assert!(cut.iter().all(|size| *size >= limit), "{sizes:?}");
 }
 
-/// The default-profile single-leaf root hash (pinned in
+/// The spike-profile single-leaf root hash (pinned in
 /// `golden_leaf_node_and_root_hash`). A sub-ceiling map chunks the same under
 /// both profiles, so the shipped-profile leaf test asserts against this.
-const DEFAULT_LEAF_ROOT_HASH: &str = "c0df7111303ecded3ed7d1aee17379c3e8eca559";
+const SPIKE_LEAF_ROOT_HASH: &str = "c0df7111303ecded3ed7d1aee17379c3e8eca559";
 
 /// A single-leaf map: two small entries fit comfortably below one chunk
 /// boundary, so the root *is* a leaf. Pins the leaf framing and its address.
@@ -156,19 +156,19 @@ fn golden_leaf_node_and_root_hash() {
     );
     assert_eq!(
         root.hash().to_hex(),
-        DEFAULT_LEAF_ROOT_HASH,
+        SPIKE_LEAF_ROOT_HASH,
         "leaf-map root hash (format_version 1 and 2)"
     );
 }
 
 /// A map tall enough (height ≥ 2) that its root is an **inner** node, under
-/// the default chunk parameters. Pins the inner framing
+/// the spike chunk parameters. Pins the inner framing
 /// (`klen,last_key,hlen,hash`) and the root address, which transitively fixes
 /// the whole tree and the chunker boundaries.
 #[test]
 fn golden_inner_node_and_root_hash() {
     let store = MemStore::new();
-    // Enough fixed entries to cross several default-parameter chunk
+    // Enough fixed entries to cross several spike-parameter chunk
     // boundaries and force an inner root. Deterministic content.
     let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..600u32)
         .map(|i| {
@@ -200,16 +200,16 @@ fn golden_inner_node_and_root_hash() {
         2,
         "inner-map tree height (format_version 1 and 2)"
     );
-    assert_leaves_cut_at_the_limit(&store, &root, ChunkParams::default());
+    assert_leaves_cut_at_the_limit(&store, &root, spike_params());
 }
 
 /// A sub-ceiling map chunks identically under both profiles — `max_bytes`
 /// only forces a cut on chunks that reach it, and two tiny entries never do.
 /// This pins that invariant: the shipped 64 KiB profile produces the *same*
-/// single-leaf root as the default 16 KiB profile for a small map, so the leaf
+/// single-leaf root as the spike's 16 KiB profile for a small map, so the leaf
 /// framing golden above already covers the shipped profile in the small case.
 #[test]
-fn golden_shipped_profile_small_map_matches_default_profile() {
+fn golden_shipped_profile_small_map_matches_spike_profile() {
     let entries = vec![
         (b"key1".to_vec(), b"val1".to_vec()),
         (b"key2".to_vec(), b"val2".to_vec()),
@@ -219,22 +219,22 @@ fn golden_shipped_profile_small_map_matches_default_profile() {
     assert_eq!(shipped.height(), 1, "two small entries form a single leaf");
     assert_eq!(
         shipped.hash().to_hex(),
-        DEFAULT_LEAF_ROOT_HASH,
+        SPIKE_LEAF_ROOT_HASH,
         "sub-ceiling map is profile-independent (format_version 1 and 2)"
     );
 }
 
 /// The **shipped repository profile**'s inner node and root hash — the
 /// on-disk identity a real `acetone init`'d repository produces. The 64 KiB
-/// ceiling holds far more entries per leaf than the default 16 KiB profile, so
+/// ceiling holds far more entries per leaf than the spike's 16 KiB profile, so
 /// forcing a height ≥ 2 tree needs a larger dataset (2000 padded entries here,
-/// vs 600 for the default profile); the resulting tree is genuinely different,
+/// vs 600 for the spike profile); the resulting tree is genuinely different,
 /// which is the whole point of pinning both. Byte-exact under format_version 1 and 2.
 #[test]
 fn golden_shipped_profile_inner_node_and_root_hash() {
     let store = MemStore::new();
     // Enough fixed entries to cross several 64 KiB-profile chunk boundaries and
-    // force an inner root. Deterministic content, same shape as the default-
+    // force an inner root. Deterministic content, same shape as the spike-
     // profile inner golden (only the count differs).
     let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..2000u32)
         .map(|i| {

@@ -15,11 +15,11 @@ use std::ops::Bound;
 use proptest::prelude::*;
 
 use acetone_prolly::{
-    BatchOp, ChunkFaultKind, ChunkParams, Hash, ProllyError, Root, apply_batch, bulk_load, diff,
-    empty, estimate_entries, get, reachable_chunks, scan, scan_rev, verify_reachable,
+    BatchOp, ChunkFaultKind, Hash, ProllyError, Root, apply_batch, bulk_load, diff, empty,
+    estimate_entries, get, reachable_chunks, scan, scan_rev, verify_reachable,
 };
 use acetone_store::ChunkStore;
-use common::{Map, MemStore, bulk_entries};
+use common::{Map, MemStore, bulk_entries, spike_params};
 
 /// Encode a leaf chunk (level 0) from `(key, value)` entries, in the node
 /// format, so tests can hand-build specific — including deliberately
@@ -62,7 +62,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let store = MemStore::new();
     let map: Map = bulk_entries(20_000, 0xc0ffee);
-    let root = bulk_load(&store, ChunkParams::default(), map).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map).expect("bulk_load");
     assert!(root.height() >= 3, "fixture must be a multi-level tree");
     let mut leaves = Vec::new();
     let mut inners = Vec::new();
@@ -95,7 +95,7 @@ fn pristine_tree_is_clean() {
 #[test]
 fn empty_tree_is_clean() {
     let store = MemStore::new();
-    let root = empty(&store, ChunkParams::default()).expect("empty");
+    let root = empty(&store, spike_params()).expect("empty");
     assert!(verify_reachable(&store, &root).is_empty());
 }
 
@@ -104,7 +104,7 @@ fn apply_batch_tree_is_clean() {
     // History independence: apply_batch produces the same tree as a fresh
     // bulk_load, and the verifier must accept it.
     let store = MemStore::new();
-    let base = empty(&store, ChunkParams::default()).expect("empty");
+    let base = empty(&store, spike_params()).expect("empty");
     let ops: Vec<BatchOp> = (0u32..8_000)
         .map(|i| BatchOp::Put(format!("k{i:07}").into_bytes(), vec![9u8; 48]))
         .collect();
@@ -267,7 +267,7 @@ fn oversized_stored_chunk_reads_as_corrupt() {
     // pattern used by corruption.rs.
     let store = MemStore::with_cap(4096);
     let map = bulk_entries(50, 7);
-    let root = bulk_load(&store, ChunkParams::default(), map).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map).expect("bulk_load");
     let victim = root.hash();
     let mut data = store.raw(&victim).expect("raw").to_vec();
     data.resize(8192, 0);
@@ -295,7 +295,7 @@ fn self_referencing_inner_node_cannot_trap_the_walk() {
     node.push(20);
     node.extend_from_slice(target.as_bytes()); // child = itself
     store.corrupt(&target, node);
-    let root = Root::new(target, 2, ChunkParams::default()).expect("root");
+    let root = Root::new(target, 2, spike_params()).expect("root");
     // Terminates (does not hang) and reports the level-mismatched child.
     let faults = verify_reachable(&store, &root);
     assert!(
@@ -333,7 +333,7 @@ fn first_child_spine_bound_is_inherited() {
     let root_hash = store
         .put(&inner(2, &[(b"c", a1), (b"zz", b1)]))
         .expect("put");
-    let root = Root::new(root_hash, 3, ChunkParams::default()).expect("root");
+    let root = Root::new(root_hash, 3, spike_params()).expect("root");
 
     // The read paths reject this tree, so a clean verify would be a genuine
     // false-clean.
@@ -371,7 +371,7 @@ fn every_walk_refuses_a_node_with_keys_below_its_position() {
     let flat = Root::new(
         put(inner(1, &[(b"b", ab), (b"d", misplaced)])),
         2,
-        ChunkParams::default(),
+        spike_params(),
     )
     .expect("root");
     // The same one level up: the inner node's own first key is misplaced.
@@ -382,15 +382,10 @@ fn every_walk_refuses_a_node_with_keys_below_its_position() {
     let tall = Root::new(
         put(inner(2, &[(b"b", left), (b"d", right)])),
         3,
-        ChunkParams::default(),
+        spike_params(),
     )
     .expect("root");
-    let other = bulk_load(
-        &store,
-        ChunkParams::default(),
-        [(b"e".to_vec(), b"1".to_vec())],
-    )
-    .expect("other");
+    let other = bulk_load(&store, spike_params(), [(b"e".to_vec(), b"1".to_vec())]).expect("other");
 
     fn refused<T>(what: &str, result: Result<T, ProllyError>) {
         match result {
@@ -454,7 +449,7 @@ fn shared_subtree_diamond_is_caught_and_terminates() {
     // in, the false claim is caught by the last-key check and the walk
     // terminates rather than looping on the repeated hash.
     let root_hash = store.put(&inner(2, &[(b"m", x), (b"z", x)])).expect("put");
-    let root = Root::new(root_hash, 3, ChunkParams::default()).expect("root");
+    let root = Root::new(root_hash, 3, spike_params()).expect("root");
 
     let faults = verify_reachable(&store, &root);
     assert!(
@@ -476,7 +471,7 @@ proptest! {
         let store = MemStore::new();
         let hash = Hash::from_bytes(&[3u8; 20]).expect("hash");
         store.corrupt(&hash, data);
-        let root = Root::new(hash, height, ChunkParams::default()).expect("root");
+        let root = Root::new(hash, height, spike_params()).expect("root");
         let _ = verify_reachable(&store, &root);
     }
 
@@ -495,7 +490,7 @@ proptest! {
     ) {
         let store = MemStore::new();
         let map = bulk_entries(600, 0xf1ea);
-        let root = bulk_load(&store, ChunkParams::default(), map).expect("bulk_load");
+        let root = bulk_load(&store, spike_params(), map).expect("bulk_load");
         let hashes = store.all_hashes();
         let victim = hashes[chunk_pick.index(hashes.len())];
         let mut data = store.raw(&victim).expect("raw").to_vec();

@@ -18,10 +18,10 @@ use acetone_prolly::{
     BatchOp, ChunkParams, Conflict, MergeOutcome, ProllyError, Root, apply_batch, bulk_load, get,
     merge, scan,
 };
-use common::{Map, MemStore, bulk_entries, fill_bytes, leaf_ends, params_and_size};
+use common::{Map, MemStore, bulk_entries, fill_bytes, leaf_ends, params_and_size, spike_params};
 
 fn build(store: &MemStore, map: &Map) -> Root {
-    build_with(store, ChunkParams::default(), map)
+    build_with(store, spike_params(), map)
 }
 
 fn build_with(store: &MemStore, params: ChunkParams, map: &Map) -> Root {

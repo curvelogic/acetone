@@ -208,19 +208,25 @@ pub fn bulk_entries(n: usize, seed: u64) -> Map {
 
 /// The chunk parameters acetone writes into every new repository
 /// (`acetone_graph::default_chunk_params`, which this crate cannot depend
-/// on). `ChunkParams::default()` is a different profile: same minimum and
-/// mask, a quarter of the maximum.
+/// on).
 pub fn shipped_params() -> ChunkParams {
     ChunkParams::new(1024, 12, 65536).expect("shipped params")
 }
 
-/// Valid parameter profiles: the shipped one, the library default, and
-/// three awkward ones. Tiny chunks give high boundary churn, exercising the
+/// The Phase 0 spike's profile, which no repository is created with: the
+/// shipped minimum and mask, a quarter of the maximum. Its goldens are pinned
+/// (ADR-0045), and its small maximum gives inner nodes from smaller maps.
+pub fn spike_params() -> ChunkParams {
+    ChunkParams::new(1024, 12, 16384).expect("spike params")
+}
+
+/// Valid parameter profiles: the shipped one, the spike's, and three
+/// awkward ones. Tiny chunks give high boundary churn, exercising the
 /// splice constantly, and reach three levels at a few hundred entries.
 pub fn param_profiles() -> Vec<ChunkParams> {
     vec![
         shipped_params(),
-        ChunkParams::default(),
+        spike_params(),
         ChunkParams::new(64, 6, 512).expect("tiny chunks"),
         ChunkParams::new(900, 4, 1024).expect("min-dominated"),
         ChunkParams::new(256, 20, 2048).expect("max-dominated"),
@@ -234,7 +240,7 @@ pub fn any_params() -> impl Strategy<Value = ChunkParams> {
 
 /// A profile with a bulk map size to go with it, weighted so that a useful
 /// share of cases reaches three levels under every profile. The shipped and
-/// default profiles need some 15,000 entries for that, so those cases are
+/// spike profiles need some 15,000 entries for that, so those cases are
 /// kept rare enough to stay cheap.
 pub fn params_and_size() -> impl Strategy<Value = (ChunkParams, usize)> {
     let tiny = ChunkParams::new(64, 6, 512).expect("tiny chunks");
@@ -242,7 +248,7 @@ pub fn params_and_size() -> impl Strategy<Value = (ChunkParams, usize)> {
         3 => (any_params(), 0usize..600),
         5 => (Just(tiny), 100usize..1200),
         1 => (Just(shipped_params()), 14_000usize..18_000),
-        1 => (Just(ChunkParams::default()), 14_000usize..18_000),
+        1 => (Just(spike_params()), 14_000usize..18_000),
     ]
 }
 

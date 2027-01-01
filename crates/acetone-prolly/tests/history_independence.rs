@@ -7,7 +7,7 @@
 //!
 //! Ported from the Phase 0 spike suite (spikes/prolly-git-spike) and
 //! extended: a deterministic deep-tree (height ≥ 3) case, convergence under
-//! non-default chunk parameters (exercising the splice under different
+//! every chunk-parameter profile (exercising the splice under different
 //! boundary behaviour), and cross-store determinism against a second,
 //! differently-populated store.
 //!
@@ -44,15 +44,15 @@ use acetone_prolly::{
 };
 use common::{
     Map, MemStore, Rng, any_params, bulk_entries, fill_bytes, leaf_ends, params_and_size,
-    shipped_params,
+    shipped_params, spike_params,
 };
 
 // ---------------------------------------------------------------------------
 // Strategies: target map contents
 // ---------------------------------------------------------------------------
 
-/// Value lengths spanning the chunk-boundary-relevant sizes for the default
-/// parameters (min 1024, ~4 KiB mean, max 16384): empty, small, around
+/// Value lengths spanning the chunk-boundary-relevant sizes for
+/// [`spike_params`] (min 1024, ~4 KiB mean, max 16384): empty, small, around
 /// `min_bytes`, around the mean, and larger than `max_bytes` (a single entry
 /// bigger than a whole chunk, forcing an over-full cut).
 fn value_len() -> impl Strategy<Value = usize> {
@@ -244,7 +244,7 @@ proptest! {
         seeds in vec(any::<u64>(), 2..4),
     ) {
         let store = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
         let reference = bulk_load(&store, params, target.clone()).expect("bulk_load");
 
         // Semantic sanity: the reference root really holds the target
@@ -284,7 +284,7 @@ proptest! {
         touch_existing in vec((any::<prop::sample::Index>(), option::of(value())), 0..8),
     ) {
         let store = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
         let original = bulk_load(&store, params, base.clone()).expect("bulk_load");
 
         let mut effective: BTreeMap<Vec<u8>, Option<Vec<u8>>> = batch;
@@ -334,7 +334,7 @@ proptest! {
         seed in any::<u64>(),
     ) {
         let store = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
         let fresh_empty = empty(&store, params).expect("empty bulk_load");
 
         let full = bulk_load(&store, params, target.clone()).expect("bulk_load");
@@ -379,48 +379,32 @@ proptest! {
 fn chunk_params_are_format_defining() {
     let store = MemStore::new();
     let content = bulk_entries(3000, 0xace7_0ae5);
-    let default = ChunkParams::default();
+    let base = spike_params();
 
-    let r_default = bulk_load(&store, default, content.clone()).expect("bulk_load default");
+    let r_base = bulk_load(&store, base, content.clone()).expect("bulk_load base");
     assert!(
-        r_default.height() >= 2,
+        r_base.height() >= 2,
         "content must span multiple chunks for this test to mean anything"
     );
 
     // Same params, same content: identical root.
-    let r_again = bulk_load(&store, default, content.clone()).expect("bulk_load default again");
-    assert_eq!(r_default.hash(), r_again.hash());
+    let r_again = bulk_load(&store, base, content.clone()).expect("bulk_load base again");
+    assert_eq!(r_base.hash(), r_again.hash());
 
     // Different params: different root hash for the same content.
     let variants = [
-        ChunkParams::new(
-            default.min_bytes(),
-            default.mask_bits() + 1,
-            default.max_bytes(),
-        ),
-        ChunkParams::new(
-            default.min_bytes(),
-            default.mask_bits() - 1,
-            default.max_bytes(),
-        ),
-        ChunkParams::new(
-            default.min_bytes() / 2,
-            default.mask_bits(),
-            default.max_bytes(),
-        ),
-        ChunkParams::new(
-            default.min_bytes(),
-            default.mask_bits(),
-            default.max_bytes() / 4,
-        ),
+        ChunkParams::new(base.min_bytes(), base.mask_bits() + 1, base.max_bytes()),
+        ChunkParams::new(base.min_bytes(), base.mask_bits() - 1, base.max_bytes()),
+        ChunkParams::new(base.min_bytes() / 2, base.mask_bits(), base.max_bytes()),
+        ChunkParams::new(base.min_bytes(), base.mask_bits(), base.max_bytes() / 4),
     ];
     for params in variants {
         let params = params.expect("variant params are valid");
         let r = bulk_load(&store, params, content.clone()).expect("bulk_load variant");
         assert_ne!(
-            r_default.hash(),
+            r_base.hash(),
             r.hash(),
-            "params {params:?} produced the same root as the defaults — \
+            "params {params:?} produced the same root as the base profile — \
              chunk parameters would silently not be format-defining"
         );
         // And each variant is itself deterministic.
@@ -447,7 +431,7 @@ proptest! {
     ) {
         let store_a = MemStore::new();
         let store_b = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
 
         // Store A also holds unrelated residue first, so the two stores are
         // genuinely in different states when the target is built.
@@ -463,19 +447,19 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
-// Property 6 (new) — convergence under non-default chunk parameters
+// Property 6 (new) — convergence under every chunk-parameter profile
 // ---------------------------------------------------------------------------
 
 proptest! {
     #![proptest_config(acetone_testkit::cases(24))]
 
-    /// History independence is a property of the algorithm, not of the
-    /// default parameters: randomised histories converge on the bulk-load
-    /// root under awkward (but valid) parameter profiles too. Small chunks
+    /// History independence is a property of the algorithm, not of one
+    /// set of parameters: randomised histories converge on the bulk-load
+    /// root under the awkward (but valid) profiles too. Small chunks
     /// force splice boundaries to shift constantly, which is exactly where
     /// a chunker-state or reuse bug would hide.
     #[test]
-    fn histories_converge_under_non_default_params(
+    fn histories_converge_under_every_profile(
         target in small_target_map(),
         seed in any::<u64>(),
         params in any_params(),
@@ -488,7 +472,7 @@ proptest! {
         );
 
         let root = apply_history(&store, params, random_history(&target, seed));
-        prop_assert_eq!(&reference, &root, "non-default params diverged (seed {})", seed);
+        prop_assert_eq!(&reference, &root, "{:?} diverged (seed {})", params, seed);
     }
 }
 
@@ -503,7 +487,7 @@ proptest! {
 #[test]
 fn deep_tree_histories_converge() {
     let store = MemStore::new();
-    let params = ChunkParams::default();
+    let params = spike_params();
     let target = bulk_entries(20_000, 0xdeef);
 
     let reference = bulk_load(&store, params, target.clone()).expect("bulk_load");
@@ -579,7 +563,7 @@ fn deep_tree_histories_converge() {
 /// with keys longer than the boundary window and eligible cut positions
 /// falling inside the (level-invariant) key bytes of inner entries, every
 /// level split identically to the one below and the build never converged
-/// on a root (found by `histories_converge_under_non_default_params`; the
+/// on a root (found by `histories_converge_under_every_profile`; the
 /// shrunk seed is committed in `.proptest-regressions`). This pins the fix
 /// deterministically: long shared-prefix/suffix keys, small chunks.
 #[test]

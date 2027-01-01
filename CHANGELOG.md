@@ -936,6 +936,14 @@ fine.)
   `keys::encode_key`, and merge a record's labels and
   properties with `cell_merge::merge_labels` and `merge_properties`.
 
+- **Breaking (library): `ChunkParams` has no default** (acetone-smvq.18,
+  ADR-0147). `ChunkParams::default()` gave a test profile, with a maximum of
+  16 KiB, and not the one that new graphs get. What to do: take
+  `InitOptions::default().chunk_params`. If you created a graph with the old
+  value and want another that chunks as it does, write
+  `ChunkParams::new(1024, 12, 16384)`. Existing graphs keep the parameters that
+  they record. Format impact: none.
+
 ### Added
 
 - **Discard uncommitted changes.** `acetone discard`, and the daemon's

@@ -8,7 +8,7 @@ use acetone_prolly::{
     BatchOp, ChunkParams, Root, apply_batch, bulk_load, chunk_set_change, empty, reachable_chunks,
 };
 use acetone_store::Hash;
-use common::{Map, MemStore, bulk_entries};
+use common::{Map, MemStore, bulk_entries, spike_params};
 use proptest::prelude::*;
 
 type Pairs = Vec<(Option<Root>, Option<Root>)>;
@@ -106,7 +106,7 @@ fn a_chunk_that_another_map_still_holds_is_not_removed() {
 #[test]
 fn reads_follow_the_change_and_not_the_map() {
     let store = MemStore::new();
-    let params = ChunkParams::default();
+    let params = spike_params();
     let nothing = Some(empty(&store, params).expect("empty"));
     let entries = bulk_entries(50_000, 3);
     let key = entries.keys().nth(20_000).expect("key").clone();

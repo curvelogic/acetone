@@ -105,7 +105,7 @@ Every query runs under **limits** on work, candidates examined, expansion steps,
 
 ## 8. Crate layout
 
-`acetone-store` (ChunkStore trait; git backend; refs/commits) · `acetone-prolly` (trees, diff, merge; property-tested for history independence) · `acetone-model` (keys, records, encodings, schema, manifest) · `acetone-graph` (graph mutations, constraints, validation, merge orchestration) · `acetone-cypher` (front end, heuristic planner, executor) · `acetone-core` (the façade re-exporting the above as the single library API, whose root is a frozen public surface that names every type it uses, raw storage aside — ADR-0026, ADR-0046, ADR-0145) · `acetone-cli` (the CLI and the daemon, over `acetone-core` alone). A crate depends only on crates before it in this list.
+`acetone-store` (ChunkStore trait; git backend; refs/commits) · `acetone-prolly` (trees, diff, merge; property-tested for history independence) · `acetone-model` (keys, records, encodings, schema, manifest) · `acetone-graph` (graph mutations, constraints, validation, merge orchestration) · `acetone-cypher` (front end, pattern matcher, executor) · `acetone-core` (the façade re-exporting the above as the single library API, whose root is a frozen public surface that names every type it uses, raw storage aside — ADR-0026, ADR-0046, ADR-0145) · `acetone-cli` (the CLI and the daemon, over `acetone-core` alone). A crate depends only on crates before it in this list.
 
 ## 9. Reserved for future layers
 

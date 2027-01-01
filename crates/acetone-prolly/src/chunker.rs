@@ -25,8 +25,8 @@
 //! same cut decision at every level. Two inner entries with long keys can
 //! then split identically forever: a deterministic fixed point in which no
 //! level ever has fewer chunks than the one below, and the build never
-//! converges on a root. The history-independence suite's non-default-
-//! parameter property found exactly this (see the committed
+//! converges on a root. The history-independence suite's property
+//! over awkward parameters found exactly this (see the committed
 //! `.proptest-regressions` seed). Evaluating at entry ends removes the
 //! fixed point structurally: an inner entry *ends* with the child hash, so
 //! the decision window always covers bytes that change from level to
@@ -50,12 +50,10 @@ pub const MAX_CHUNK_MAX_BYTES: u32 = 1 << 20;
 /// Construct via [`ChunkParams::new`], which range-checks every field; a
 /// `ChunkParams` value in existence is always valid.
 ///
-/// [`Default`] is the Phase 0 spike/test profile (min 1 KiB, mask 12 bits,
-/// max 16 KiB). NOTE: this is **not** the profile shipped repositories use —
-/// `acetone init` writes the repository default from
-/// `acetone_graph::repo::default_chunk_params()` (max 64 KiB). Code that
-/// creates or migrates a real repository must take its parameters from there
-/// (or the repo's own manifest), never from this `Default`.
+/// There is no `Default` (ADR-0147), because parameters belong to a
+/// repository: a new one takes them from
+/// `acetone_graph::repo::default_chunk_params()`, which is what
+/// `InitOptions::default()` holds, and an existing one from its manifest.
 // `Ord` is derived so parameters can key ordered memo/dedup structures
 // (e.g. fsck's cross-version canonical-tree memo, acetone-7fe); the ordering
 // itself carries no meaning and is not part of any on-disk format.
@@ -71,19 +69,6 @@ pub struct ChunkParams {
     /// overshoot: cuts land on entry boundaries, and never before a
     /// chunk's second entry).
     max_bytes: u32,
-}
-
-impl Default for ChunkParams {
-    fn default() -> Self {
-        // Mean chunk size ~ min + 2^12 ≈ 5 KiB of entry payload, i.e. the
-        // ~4 KiB target of spec §3.2, order-of-magnitude. Identical to the
-        // Phase 0 spike, whose behaviour these values were validated with.
-        ChunkParams {
-            min_bytes: 1024,
-            mask_bits: 12,
-            max_bytes: 16384,
-        }
-    }
 }
 
 impl ChunkParams {
@@ -238,12 +223,10 @@ mod tests {
         assert!(ChunkParams::new(1024, 12, MAX_CHUNK_MAX_BYTES).is_ok());
     }
 
-    #[test]
-    fn default_params_are_valid() {
-        let d = ChunkParams::default();
-        let rebuilt = ChunkParams::new(d.min_bytes(), d.mask_bits(), d.max_bytes())
-            .expect("default params pass validation");
-        assert_eq!(d, rebuilt);
+    /// The Phase 0 spike's profile, whose small maximum makes these tests cut
+    /// at the size limit often.
+    fn spike_params() -> ChunkParams {
+        ChunkParams::new(1024, 12, 16384).expect("spike params")
     }
 
     /// Deterministic pseudo-random entry stream for boundary tests.
@@ -285,7 +268,7 @@ mod tests {
 
     #[test]
     fn chunk_sizes_respect_bounds_and_target() {
-        let params = ChunkParams::default();
+        let params = spike_params();
         let es = entries(50_000);
         let sizes = chunk_sizes(&es, params);
         let total: usize = sizes.iter().sum();
@@ -318,8 +301,8 @@ mod tests {
     #[test]
     fn chunking_is_deterministic() {
         let es = entries(10_000);
-        let a = chunk_sizes(&es, ChunkParams::default());
-        let b = chunk_sizes(&es, ChunkParams::default());
+        let a = chunk_sizes(&es, spike_params());
+        let b = chunk_sizes(&es, spike_params());
         assert_eq!(a, b);
     }
 
@@ -328,7 +311,7 @@ mod tests {
         // Chunking restarted at any chunk boundary must reproduce the
         // remaining boundaries exactly (the splice property).
         let es = entries(20_000);
-        let params = ChunkParams::default();
+        let params = spike_params();
         let sizes = chunk_sizes(&es, params);
         assert!(sizes.len() > 4);
         // Find the entry index at which the second chunk starts.

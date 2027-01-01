@@ -213,8 +213,6 @@ impl core::cmp::PartialEq for acetone_prolly::ChunkParams
 pub fn acetone_prolly::ChunkParams::eq(&self, &acetone_prolly::ChunkParams) -> bool
 impl core::cmp::PartialOrd for acetone_prolly::ChunkParams
 pub fn acetone_prolly::ChunkParams::partial_cmp(&self, &acetone_prolly::ChunkParams) -> core::option::Option<core::cmp::Ordering>
-impl core::default::Default for acetone_prolly::ChunkParams
-pub fn acetone_prolly::ChunkParams::default() -> Self
 impl core::fmt::Debug for acetone_prolly::ChunkParams
 pub fn acetone_prolly::ChunkParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for acetone_prolly::ChunkParams

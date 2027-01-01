@@ -2838,7 +2838,7 @@ mod tests {
             reference: "refs/heads/main".into(),
         };
         let mut report = Findings::default();
-        let params = ChunkParams::default();
+        let params = ChunkParams::new(1024, 12, 16384).expect("params");
         check_canonical(&store, params, &absent, MapId::Nodes, &origin, &mut report);
         let report = report.finish();
         assert_eq!(report.findings.len(), 1);
@@ -2872,7 +2872,7 @@ mod tests {
             height: 2,
         };
         let manifest = Manifest {
-            chunk_params: ChunkParams::default(),
+            chunk_params: ChunkParams::new(1024, 12, 16384).expect("params"),
             schema: absent,
             nodes: absent,
             edges_fwd: absent,
