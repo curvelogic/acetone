@@ -590,7 +590,7 @@ acetone reindex [OPTIONS]
 Rebuild the workspace's derived maps from their sources: every declared index
 and the map of secondary labels from the nodes map, and the reverse edge map
 from the forward one. The list of labels with a node that contradicts a declared
-type is made afresh too. A no-op when they are already right. Repairs any of them
+type or its key is made afresh too. A no-op when they are already right. Repairs any of them
 that `fsck` reports in the workspace; commit the result. It also anchors the
 workspace's chunks afresh, for one that `fsck` reports as not anchored. For any
 of these in a committed version, run [`acetone migrate`](#acetone-migrate).
@@ -966,7 +966,7 @@ runs in; that every record decodes; that each workspace's [record of the commit 
 started from](../recovery/runbook.md#a-lost-workspace-base) can be read;
 that the reverse edge map, every index and the map of secondary labels are
 exactly what the edges and nodes imply; that the list of labels with a node that
-contradicts a declared type is right; and that the node, edge, reverse edge
+contradicts a declared type or its key is right; and that the node, edge, reverse edge
 and index maps are stored in canonical form. All of those are errors.
 Declared-constraint breaches, nodes that contradict their label's key, and
 relationships [without the

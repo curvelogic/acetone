@@ -41,6 +41,10 @@
 //! A node is stored under the key of its primary label. Those that bear the
 //! looked-up label as a secondary one are filed by their values of its key the
 //! first time the label is looked up, and found there (ADR-0140).
+//!
+//! **A node that reads as having another key than the one it is stored under**
+//! would be missed by a lookup of that key, and by one of an index on it. So a
+//! lookup goes by a stored key only where no node contradicts it (ADR-0142).
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -109,13 +113,14 @@ struct IndexInfo {
     /// discriminator for whether a string pin is safe to seek (see the
     /// module docs), per component.
     property_types: Vec<Option<PropertyType>>,
+    /// The labels with one of the properties in their key, worked out when a
+    /// lookup first asks: most queries use few of the indexes.
+    keyed_labels: OnceCell<Vec<String>>,
 }
 
 /// A [`GraphSource`] that reads lazily from a stored [`Snapshot`].
 pub struct StoreBackedSource<'s> {
     snapshot: &'s Snapshot<'s>,
-    /// Whether a merge was unfinished when the query began.
-    merge_in_progress: bool,
     /// label → key property names (to re-expose key values as properties).
     key_names: HashMap<String, Vec<String>>,
     /// Relationship type -> its declared discriminator property name, for
@@ -139,8 +144,8 @@ pub struct StoreBackedSource<'s> {
     /// The declared labels with a node that a key lookup may not see, read
     /// once if a lookup finds nothing.
     unseen: OnceCell<HashSet<String>>,
-    /// The labels that a node contradicts, read once if a lookup of a text value
-    /// asks ([`Self::types_hold`]).
+    /// The labels that a node contradicts, read once if a lookup asks
+    /// ([`Self::types_hold`], [`Self::keys_hold`]).
     mistyped: OnceCell<BTreeSet<String>>,
     /// For each declared label, the nodes that bear it only as a secondary one,
     /// by their values of its key: read when the label is first looked up.
@@ -183,8 +188,7 @@ impl<'s> StoreBackedSource<'s> {
         // and it would still have to answer "what if the merge is resolved
         // mid-query". A conflicted workspace is when a user queries to decide
         // how to RESOLVE, and a short answer there is worse than a slow one.
-        let merge_in_progress = snapshot.merge_in_progress();
-        let trust_declarations = !merge_in_progress;
+        let trust_declarations = !snapshot.merge_in_progress();
         let mut key_names: HashMap<String, Vec<String>> = HashMap::new();
         let mut disc_names: HashMap<String, String> = HashMap::new();
         let mut key_types: HashMap<String, Vec<Option<PropertyType>>> = HashMap::new();
@@ -232,6 +236,7 @@ impl<'s> StoreBackedSource<'s> {
                         label: def.label().to_owned(),
                         properties: def.properties().to_vec(),
                         property_types,
+                        keyed_labels: OnceCell::new(),
                     },
                 );
             }
@@ -241,7 +246,6 @@ impl<'s> StoreBackedSource<'s> {
             .map(|label| (label.clone(), OnceCell::new()));
         StoreBackedSource {
             snapshot,
-            merge_in_progress,
             borne: borne.collect(),
             borne_bytes: Cell::new(0),
             key_names,
@@ -309,6 +313,35 @@ impl<'s> StoreBackedSource<'s> {
         self.mistyped
             .get()
             .is_some_and(|mistyped| !mistyped.contains(label))
+    }
+
+    /// Whether every node that `label` is the primary label of reads as having
+    /// the key it is stored under (ADR-0142). A lookup would miss another, which
+    /// an earlier version may have stored, or one side of an unfinished merge
+    /// (ADR-0096). False if that cannot be told, as for [`Self::types_hold`].
+    ///
+    /// In storage format 1 this passes over every node, so ask it after
+    /// [`Self::types_hold`], whose answer serves for both.
+    fn keys_hold(&self, label: &str) -> bool {
+        let unrecorded = self.snapshot.manifest().secondary_labels == LabelMap::Unrecorded;
+        if unrecorded && self.mistyped.get().is_none() {
+            // Most records need no decoding for this.
+            self.keys_are_as_declared(label)
+        } else {
+            self.types_hold(label)
+        }
+    }
+
+    /// Whether every node reads as having the values that the index files it by.
+    /// The index takes a key property from the key, and a query from the record
+    /// where that has one, so only a property in some label's key is in doubt.
+    fn index_holds(&self, info: &IndexInfo) -> bool {
+        let keyed_labels = info.keyed_labels.get_or_init(|| {
+            let keyed = |key: &[String]| key.iter().any(|p| info.properties.contains(p));
+            let labels = self.key_names.iter().filter(|(_, key)| keyed(key));
+            labels.map(|(label, _)| label.clone()).collect()
+        });
+        keyed_labels.iter().all(|label| self.keys_hold(label))
     }
 
     /// Whether a lookup sees every node that `label` is the primary label of,
@@ -621,6 +654,10 @@ impl GraphSource for StoreBackedSource<'_> {
             }
         }
         out.extend(borne.iter().filter_map(|id| self.node(id)));
+        // The list of mistyped labels says that no node here reads as having
+        // the key, but not of one whose record is damaged. The pass meets one
+        // whose labels cannot be read, and the scan then reports it, where this
+        // would say that there is none.
         (!out.is_empty() || self.keys_are_as_declared(label)).then_some(out)
     }
 
@@ -887,12 +924,6 @@ impl StoreBackedSource<'_> {
             .key_types
             .get(label)
             .filter(|types| types.len() == key_values.len())?;
-        // Until a merge is finished, nodes of the label may be stored under
-        // the key that one side declared, and the lookup would give only those
-        // under the other's.
-        if self.merge_in_progress && !self.keys_are_as_declared(label) {
-            return None;
-        }
         let mut per_component: Vec<Vec<ModelValue>> = Vec::with_capacity(key_values.len());
         for (component, value) in key_values.iter().enumerate() {
             let alternatives = match value {
@@ -927,7 +958,8 @@ impl StoreBackedSource<'_> {
             };
             per_component.push(alternatives);
         }
-        probe_tuples(&per_component)
+        let tuples = probe_tuples(&per_component)?;
+        self.keys_hold(label).then_some(tuples)
     }
 
     /// The candidate keys an equality index seek would materialise —
@@ -962,6 +994,9 @@ impl StoreBackedSource<'_> {
             per_component.push(probes);
         }
         let tuples = probe_tuples(&per_component)?;
+        if !self.index_holds(info) {
+            return None;
+        }
         // The equality/composite path had no budget at all: it fired
         // however unselective the probe was, which is what made declaring
         // an index able to make a query slower (acetone-2ck.2).
@@ -1018,6 +1053,9 @@ impl StoreBackedSource<'_> {
         let families = crate::exec::adapter::range_families(lower, upper)?;
         if families.is_empty() {
             return Some(Vec::new());
+        }
+        if !self.index_holds(info) {
+            return None;
         }
         // An index key is encode_key([label, [property], [value]]) ++ node
         // key. Everything before the value list is constant, and with ONE

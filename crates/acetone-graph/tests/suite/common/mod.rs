@@ -139,7 +139,7 @@ pub fn assert_derived_maps_of(repo: &Repository, manifest: &Manifest) {
 }
 
 /// Assert that `manifest`, which has the workspace's schema, lists the labels
-/// that a node contradicts, and no others (ADR-0141).
+/// that a node contradicts, and no others (ADR-0141, ADR-0142).
 #[track_caller]
 pub fn assert_mistyped_labels(repo: &Repository, manifest: &Manifest) {
     let workspace = repo.workspace_snapshot().expect("workspace");
@@ -160,6 +160,19 @@ pub fn assert_mistyped_labels(repo: &Repository, manifest: &Manifest) {
     });
     let mut mistyped = BTreeSet::new();
     for (key, record) in nodes {
+        // Each key property has one value in the key, and no other beside it.
+        if let Some(names) = label_keys.get(key.label()) {
+            let values: BTreeMap<_, _> = names.iter().zip(key.key()).collect();
+            let sound = names.len() == key.key().len()
+                && !names.is_empty()
+                && record
+                    .properties()
+                    .iter()
+                    .all(|(name, beside)| values.get(name).is_none_or(|value| *value == beside));
+            if !sound {
+                mistyped.insert(key.label().to_owned());
+            }
+        }
         let properties = properties_of(&label_keys, &key, &record);
         let others = record.secondary_labels().iter().map(String::as_str);
         for label in others.chain([key.label()]) {

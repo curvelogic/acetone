@@ -531,7 +531,7 @@ nodes", that "edges_rev disagrees with edges_fwd", that "secondary_labels
 disagrees with nodes", or that "the list of mistyped labels disagrees with nodes
 and schema". Queries that use the index, that follow relationships
 backwards, that match a label nodes bear beside their primary one, or that look up
-a text value, may return wrong rows.
+a text value or a key, may return wrong rows.
 
 **Cause.** acetone writes these maps in the same transaction as the data they
 are derived from, so a mismatch comes from another tool, from damage, or from

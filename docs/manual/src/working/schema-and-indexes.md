@@ -390,12 +390,17 @@ fsck: 0 error(s), 1 advisory(ies)
 Correct the values, or declare the type that they have. Both are ordinary writes,
 and lookups on the label are back when the last one is mended.
 
+The same goes for a label with [a node that contradicts its
+key](#a-node-that-contradicts-its-key). It is scanned for any value of its key, and so is
+a label with an index on one of those key properties.
+
 The words are those of the write-time refusal quoted earlier, but this value is
 already stored.
 
 A graph written by 0.7.0 or earlier does not record which labels these are, so a
 query that looks up a text value there first reads every node: about a quarter of
-a second at 200,000. The first change you make with this version records it, and
+a second at 200,000. One that looks up a number by a key property takes less than a
+tenth. The first change you make with this version records it, and
 lookups cost nothing extra from then on. If you have nothing to change, an empty
 commit does it (`acetone reindex` does not):
 
@@ -522,11 +527,10 @@ again. A query sees what the node holds, not its key: here `h.name` is `db01`.
 A key with fewer values than the label's reads as null for the ones it lacks,
 unless the node holds that property beside its key, so list by a value the key
 does have. One with more reads as if it stopped at the label's last. Another node may
-really have the key this one seems to have, so list first, with the condition
-after a `WITH`:
+really have the key this one seems to have, and a query finds both, so list first:
 
 ```console
-$ acetone query 'MATCH (h:Host) WITH h WHERE h.name = "db01" RETURN h'
+$ acetone query 'MATCH (h:Host) WHERE h.name = "db01" RETURN h'
 ┌───┐
 │ h │
 ├───┤
@@ -536,9 +540,7 @@ $ acetone query 'MATCH (h:Host) WITH h WHERE h.name = "db01" RETURN h'
 
 (In this graph no node is wrong, so the list is empty.)
 
-The `WITH` matters. Without it the query may look the key up and show only the
-sound node, though a `DELETE` with the same condition would take both. If the
-list has more than one node, add a property that only the wrong one has. Then
+If the list has more than one node, add a property that only the wrong one has. Then
 put `DETACH DELETE h` in place of `RETURN h` and change nothing else. If no
 property tells them apart, that deletes them all: create each again. A commit
 that holds such a node keeps it, and `fsck` goes on naming that commit.
@@ -710,7 +712,7 @@ maintained transactionally with every write thereafter, and — by another
 load-bearing invariant — exactly reproducible from their sources.
 `acetone reindex` rebuilds every declared index, and the reverse edge map and
 the map of secondary labels, which are derived in the same way, and the
-[list of labels with a value that contradicts them](#two-places-that-trust-is-qualified). It must produce byte-identical results; it
+[list of labels that a node contradicts](#two-places-that-trust-is-qualified). It must produce byte-identical results; it
 is a no-op on a healthy repository and
 [the repair](../recovery/runbook.md#a-wrong-index-or-reverse-edge-map) when
 `fsck` reports that one is wrong:

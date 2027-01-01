@@ -449,8 +449,8 @@ pub enum Command {
     /// Rebuilds the workspace's derived maps from their sources:
     /// every declared index and the map of secondary labels from the nodes, and
     /// the reverse edge map from the forward one. The list of labels with a node
-    /// that contradicts a declared type is made afresh too. A no-op when they are
-    /// already right. Repairs any of them that `fsck` reports in the workspace; commit
+    /// that contradicts a declared type or its key is made afresh too. A no-op when
+    /// they are already right. Repairs any of them that `fsck` reports in the workspace; commit
     /// the result. Also anchors the workspace's chunks afresh, for one that `fsck`
     /// reports as not anchored. For any of these in a committed version, run
     /// `migrate`, which repairs them throughout history. Refused during a
@@ -656,8 +656,8 @@ pub enum Command {
     /// workspace's record of the commit it started from can be read; that
     /// the reverse edge map, every index and the map of secondary labels are
     /// exactly what the edges and nodes imply, and that the list of labels with
-    /// a node that contradicts a declared type is right (`reindex` repairs the
-    /// workspace, `migrate` the commits); and that the node, edge, reverse
+    /// a node that contradicts a declared type or its key is right (`reindex`
+    /// repairs the workspace, `migrate` the commits); and that the node, edge, reverse
     /// edge and index maps are stored in canonical form. Breaches of a
     /// declared constraint are advisories. Exits 4 when any error-severity
     /// finding exists.
