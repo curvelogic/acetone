@@ -414,6 +414,10 @@ fn each_of_acetones_refs_that_is_symbolic_is_named_once() {
     let f = fixture(None);
     symbolic(&f.main, head, "refs/heads/main");
     assert!(check(&f.main).is_clean(), "{:?}", check(&f.main));
+    // The anchor of a worktree called `HEAD` is no graph's HEAD.
+    let anchor = "refs/acetone/worktree-anchors/HEAD";
+    symbolic(&f.main, anchor, "refs/keep/absent");
+    assert_eq!(unread(&f.main), [anchor]);
     // And another graph's refs are left to that graph.
     let f = fixture(Some("kg"));
     Repository::init_co_tenant(&f.main, "other", InitOptions::default()).expect("init");

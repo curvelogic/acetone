@@ -55,8 +55,8 @@
 //!
 //! # What was not checked
 //!
-//! A ref of acetone's own that is damaged or symbolic is an error, because other
-//! commands cannot read it.
+//! A ref of acetone's own that is damaged or symbolic is an error: the commands
+//! that read it stop there.
 //!
 //! A check that cannot run is a finding too ([`FindingKind::Unverified`]),
 //! never a pass. Findings that share a kind and a map are named up to a limit
@@ -1139,9 +1139,10 @@ fn check_store(
 /// that read them, and another graph's refs to that graph. Those that the graphs
 /// share, such as the worktree anchors, are checked for each.
 ///
-/// A symbolic one cannot be read either, since acetone makes them all direct but
-/// a co-tenant graph's `HEAD`. The workspace is named here too, because the check
-/// that reads it follows it and says nothing of how it got there.
+/// A symbolic one is reported as unreadable too. Acetone writes them all as direct
+/// but a co-tenant graph's `HEAD`, so something else made it. The workspace is
+/// named here too, because the check that reads it follows it and says nothing of
+/// how it got there.
 fn check_own_refs(
     store: &GitStore,
     ns: &GraphRefNamespace,

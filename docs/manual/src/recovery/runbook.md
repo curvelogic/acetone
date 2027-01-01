@@ -676,8 +676,9 @@ git symbolic-ref refs/worktree/acetone/merge-head refs/heads/main
 
 A branch or a tag may be a symbolic ref. The refs under `refs/acetone/` and
 `refs/worktree/acetone/` may not, but for the `HEAD` of a graph beside code:
-acetone reads them as direct, and stops at a symbolic one wherever it leads.
-Here the record of an unfinished merge was made one:
+acetone writes them as direct, so something else made a symbolic one, and a
+command that reads the ref stops at it, wherever it leads. Here the record of an
+unfinished merge was made one:
 
 ```console
 $ acetone status
@@ -702,6 +703,10 @@ the ref direct again:
 ```sh
 git update-ref --no-deref <ref> "$(git rev-parse <ref>)"
 ```
+
+If git answers that the revision is unknown, the ref leads nowhere and there is
+nothing to keep: delete it as above. A workspace then starts again from the
+commit that is checked out, without its uncommitted changes.
 
 ### HEAD names a branch that does not exist
 
