@@ -25,8 +25,8 @@
 //! same cut decision at every level. Two inner entries with long keys can
 //! then split identically forever: a deterministic fixed point in which no
 //! level ever has fewer chunks than the one below, and the build never
-//! converges on a root. The history-independence suite's non-default-
-//! parameter property found exactly this (see the committed
+//! converges on a root. The history-independence suite's property
+//! over awkward parameters found exactly this (see the committed
 //! `.proptest-regressions` seed). Evaluating at entry ends removes the
 //! fixed point structurally: an inner entry *ends* with the child hash, so
 //! the decision window always covers bytes that change from level to

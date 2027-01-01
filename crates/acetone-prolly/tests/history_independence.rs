@@ -7,7 +7,7 @@
 //!
 //! Ported from the Phase 0 spike suite (spikes/prolly-git-spike) and
 //! extended: a deterministic deep-tree (height ≥ 3) case, convergence under
-//! non-default chunk parameters (exercising the splice under different
+//! every chunk-parameter profile (exercising the splice under different
 //! boundary behaviour), and cross-store determinism against a second,
 //! differently-populated store.
 //!
@@ -447,19 +447,19 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
-// Property 6 (new) — convergence under non-default chunk parameters
+// Property 6 (new) — convergence under every chunk-parameter profile
 // ---------------------------------------------------------------------------
 
 proptest! {
     #![proptest_config(acetone_testkit::cases(24))]
 
-    /// History independence is a property of the algorithm, not of the
-    /// default parameters: randomised histories converge on the bulk-load
-    /// root under awkward (but valid) parameter profiles too. Small chunks
+    /// History independence is a property of the algorithm, not of one
+    /// set of parameters: randomised histories converge on the bulk-load
+    /// root under the awkward (but valid) profiles too. Small chunks
     /// force splice boundaries to shift constantly, which is exactly where
     /// a chunker-state or reuse bug would hide.
     #[test]
-    fn histories_converge_under_non_default_params(
+    fn histories_converge_under_every_profile(
         target in small_target_map(),
         seed in any::<u64>(),
         params in any_params(),
@@ -472,7 +472,7 @@ proptest! {
         );
 
         let root = apply_history(&store, params, random_history(&target, seed));
-        prop_assert_eq!(&reference, &root, "non-default params diverged (seed {})", seed);
+        prop_assert_eq!(&reference, &root, "{:?} diverged (seed {})", params, seed);
     }
 }
 
@@ -563,7 +563,7 @@ fn deep_tree_histories_converge() {
 /// with keys longer than the boundary window and eligible cut positions
 /// falling inside the (level-invariant) key bytes of inner entries, every
 /// level split identically to the one below and the build never converged
-/// on a root (found by `histories_converge_under_non_default_params`; the
+/// on a root (found by `histories_converge_under_every_profile`; the
 /// shrunk seed is committed in `.proptest-regressions`). This pins the fix
 /// deterministically: long shared-prefix/suffix keys, small chunks.
 #[test]
