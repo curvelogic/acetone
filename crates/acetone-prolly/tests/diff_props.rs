@@ -19,10 +19,10 @@ use proptest::option;
 use proptest::prelude::*;
 
 use acetone_prolly::{BatchOp, ChunkParams, DiffEntry, Root, apply_batch, bulk_load, diff, empty};
-use common::{Map, MemStore, bulk_entries, fill_bytes, params_and_size};
+use common::{Map, MemStore, bulk_entries, fill_bytes, params_and_size, spike_params};
 
 fn build(store: &MemStore, map: &Map) -> Root {
-    build_with(store, ChunkParams::default(), map)
+    build_with(store, spike_params(), map)
 }
 
 fn build_with(store: &MemStore, params: ChunkParams, map: &Map) -> Root {
@@ -244,7 +244,7 @@ fn diff_handles_height_mismatch() {
         .collect();
     let r_big = build(&store, &big);
     let r_small = build(&store, &small);
-    let r_empty = empty(&store, ChunkParams::default()).expect("empty");
+    let r_empty = empty(&store, spike_params()).expect("empty");
     assert!(r_big.height() >= 3);
     assert_eq!(r_small.height(), 1);
 
@@ -292,7 +292,7 @@ fn diff_streams_lazily() {
     // region rather than the full tree.
     let store = MemStore::new();
     let map = bulk_entries(20_000, 55);
-    let ra = empty(&store, ChunkParams::default()).expect("empty");
+    let ra = empty(&store, spike_params()).expect("empty");
     let rb = build(&store, &map);
     let total = store.len() as u64;
 

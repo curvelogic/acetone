@@ -759,7 +759,10 @@ fn migrate_recovery_refuses_a_journal_naming_the_code_branch() {
 
     // A routine migrate must refuse: recovery runs first and rejects the
     // foreign ref.
-    match rewrite_history(&graph, &Rechunk::new(ChunkParams::default())) {
+    match rewrite_history(
+        &graph,
+        &Rechunk::new(ChunkParams::new(1024, 12, 16384).expect("params")),
+    ) {
         Err(acetone_graph::GraphError::Migrate(msg)) => {
             assert!(
                 msg.contains("refs/heads/main"),
@@ -895,7 +898,10 @@ fn migrate_recovery_refuses_a_journal_naming_worktree_merge_state() {
         .write_ref(graph.namespace().migrate_journal_ref(), None, &blob)
         .expect("journal ref");
 
-    match rewrite_history(&graph, &Rechunk::new(ChunkParams::default())) {
+    match rewrite_history(
+        &graph,
+        &Rechunk::new(ChunkParams::new(1024, 12, 16384).expect("params")),
+    ) {
         Err(acetone_graph::GraphError::Migrate(msg)) => {
             assert!(
                 msg.contains("refs/worktree/acetone/merge-head"),

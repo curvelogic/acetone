@@ -9,10 +9,13 @@
 
 use std::collections::BTreeSet;
 
+mod common;
+
 use acetone_prolly::{
-    BatchOp, ChunkParams, apply_batch, apply_batch_recording, bulk_load, get, reachable_chunks,
+    BatchOp, apply_batch, apply_batch_recording, bulk_load, get, reachable_chunks,
 };
 use acetone_store::{CommitStore, ConsolidateOptions, GitStore, Hash, NewCommit, RefStore};
+use common::spike_params;
 
 fn new_git_store() -> (tempfile::TempDir, GitStore) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -63,7 +66,7 @@ fn recording_produces_the_same_tree_as_apply_batch() {
     // Observer-only: the recorded rebuild and the plain rebuild must yield the
     // identical root over the same store.
     let (_dir, store) = new_git_store();
-    let params = ChunkParams::default();
+    let params = spike_params();
     let (base, ops) = workload(3000, 97);
 
     let root0 = bulk_load(&store, params, base).expect("bulk load");
@@ -82,7 +85,7 @@ fn recording_produces_the_same_tree_as_apply_batch() {
 #[test]
 fn recorded_pairs_link_new_chunks_to_old_chunks() {
     let (_dir, store) = new_git_store();
-    let params = ChunkParams::default();
+    let params = spike_params();
     let (base, ops) = workload(3000, 97);
 
     let root0 = bulk_load(&store, params, base).expect("bulk load");
@@ -114,7 +117,7 @@ fn recorded_pairs_link_new_chunks_to_old_chunks() {
 fn recorded_predecessors_drive_consolidation_deltas() {
     let (dir, store) = new_git_store();
     let repo = dir.path().join("repo.git");
-    let params = ChunkParams::default();
+    let params = spike_params();
     let (base, ops) = workload(4000, 40);
     let churn_keys: Vec<usize> = (0..4000).step_by(40).collect();
 

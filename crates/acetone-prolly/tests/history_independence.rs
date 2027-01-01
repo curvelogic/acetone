@@ -44,7 +44,7 @@ use acetone_prolly::{
 };
 use common::{
     Map, MemStore, Rng, any_params, bulk_entries, fill_bytes, leaf_ends, params_and_size,
-    shipped_params,
+    shipped_params, spike_params,
 };
 
 // ---------------------------------------------------------------------------
@@ -244,7 +244,7 @@ proptest! {
         seeds in vec(any::<u64>(), 2..4),
     ) {
         let store = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
         let reference = bulk_load(&store, params, target.clone()).expect("bulk_load");
 
         // Semantic sanity: the reference root really holds the target
@@ -284,7 +284,7 @@ proptest! {
         touch_existing in vec((any::<prop::sample::Index>(), option::of(value())), 0..8),
     ) {
         let store = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
         let original = bulk_load(&store, params, base.clone()).expect("bulk_load");
 
         let mut effective: BTreeMap<Vec<u8>, Option<Vec<u8>>> = batch;
@@ -334,7 +334,7 @@ proptest! {
         seed in any::<u64>(),
     ) {
         let store = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
         let fresh_empty = empty(&store, params).expect("empty bulk_load");
 
         let full = bulk_load(&store, params, target.clone()).expect("bulk_load");
@@ -379,48 +379,32 @@ proptest! {
 fn chunk_params_are_format_defining() {
     let store = MemStore::new();
     let content = bulk_entries(3000, 0xace7_0ae5);
-    let default = ChunkParams::default();
+    let base = spike_params();
 
-    let r_default = bulk_load(&store, default, content.clone()).expect("bulk_load default");
+    let r_base = bulk_load(&store, base, content.clone()).expect("bulk_load base");
     assert!(
-        r_default.height() >= 2,
+        r_base.height() >= 2,
         "content must span multiple chunks for this test to mean anything"
     );
 
     // Same params, same content: identical root.
-    let r_again = bulk_load(&store, default, content.clone()).expect("bulk_load default again");
-    assert_eq!(r_default.hash(), r_again.hash());
+    let r_again = bulk_load(&store, base, content.clone()).expect("bulk_load base again");
+    assert_eq!(r_base.hash(), r_again.hash());
 
     // Different params: different root hash for the same content.
     let variants = [
-        ChunkParams::new(
-            default.min_bytes(),
-            default.mask_bits() + 1,
-            default.max_bytes(),
-        ),
-        ChunkParams::new(
-            default.min_bytes(),
-            default.mask_bits() - 1,
-            default.max_bytes(),
-        ),
-        ChunkParams::new(
-            default.min_bytes() / 2,
-            default.mask_bits(),
-            default.max_bytes(),
-        ),
-        ChunkParams::new(
-            default.min_bytes(),
-            default.mask_bits(),
-            default.max_bytes() / 4,
-        ),
+        ChunkParams::new(base.min_bytes(), base.mask_bits() + 1, base.max_bytes()),
+        ChunkParams::new(base.min_bytes(), base.mask_bits() - 1, base.max_bytes()),
+        ChunkParams::new(base.min_bytes() / 2, base.mask_bits(), base.max_bytes()),
+        ChunkParams::new(base.min_bytes(), base.mask_bits(), base.max_bytes() / 4),
     ];
     for params in variants {
         let params = params.expect("variant params are valid");
         let r = bulk_load(&store, params, content.clone()).expect("bulk_load variant");
         assert_ne!(
-            r_default.hash(),
+            r_base.hash(),
             r.hash(),
-            "params {params:?} produced the same root as the defaults — \
+            "params {params:?} produced the same root as the base profile — \
              chunk parameters would silently not be format-defining"
         );
         // And each variant is itself deterministic.
@@ -447,7 +431,7 @@ proptest! {
     ) {
         let store_a = MemStore::new();
         let store_b = MemStore::new();
-        let params = ChunkParams::default();
+        let params = spike_params();
 
         // Store A also holds unrelated residue first, so the two stores are
         // genuinely in different states when the target is built.
@@ -503,7 +487,7 @@ proptest! {
 #[test]
 fn deep_tree_histories_converge() {
     let store = MemStore::new();
-    let params = ChunkParams::default();
+    let params = spike_params();
     let target = bulk_entries(20_000, 0xdeef);
 
     let reference = bulk_load(&store, params, target.clone()).expect("bulk_load");

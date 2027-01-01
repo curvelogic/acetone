@@ -5,13 +5,11 @@ mod common;
 
 use std::ops::Bound;
 
-use acetone_prolly::{
-    BatchOp, ChunkParams, Cursor, Root, apply_batch, bulk_load, empty, get, scan, scan_rev,
-};
-use common::{Map, MemStore, bulk_entries, params_and_size};
+use acetone_prolly::{BatchOp, Cursor, Root, apply_batch, bulk_load, empty, get, scan, scan_rev};
+use common::{Map, MemStore, bulk_entries, params_and_size, spike_params};
 
 fn build(store: &MemStore, map: &Map) -> Root {
-    bulk_load(store, ChunkParams::default(), map.clone()).expect("bulk_load")
+    bulk_load(store, spike_params(), map.clone()).expect("bulk_load")
 }
 
 fn scan_all(store: &MemStore, root: &Root) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -25,7 +23,7 @@ fn scan_all(store: &MemStore, root: &Root) -> Vec<(Vec<u8>, Vec<u8>)> {
 #[test]
 fn empty_map_round_trips() {
     let store = MemStore::new();
-    let root = empty(&store, ChunkParams::default()).expect("empty");
+    let root = empty(&store, spike_params()).expect("empty");
     assert_eq!(root.height(), 1);
     assert_eq!(get(&store, &root, b"anything").expect("get"), None);
     assert!(scan_all(&store, &root).is_empty());
@@ -354,7 +352,7 @@ fn everything_deleted_returns_canonical_empty_root() {
     let root = build(&store, &map);
     let emptied =
         apply_batch(&store, &root, map.keys().cloned().map(BatchOp::Delete)).expect("apply_batch");
-    let canonical = empty(&store, ChunkParams::default()).expect("empty");
+    let canonical = empty(&store, spike_params()).expect("empty");
     assert_eq!(emptied, canonical);
 }
 
@@ -366,7 +364,7 @@ fn bulk_load_duplicate_keys_last_wins() {
         (b"other".to_vec(), b"x".to_vec()),
         (b"k".to_vec(), b"last".to_vec()),
     ];
-    let root = bulk_load(&store, ChunkParams::default(), entries).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), entries).expect("bulk_load");
     assert_eq!(
         get(&store, &root, b"k").expect("get").as_deref(),
         Some(b"last".as_slice())
@@ -380,7 +378,7 @@ fn oversized_entry_is_rejected_not_truncated() {
     // must surface as a typed error, not a truncation or a panic.
     let store = MemStore::with_cap(1024 * 1024);
     let huge = vec![0u8; 2 * 1024 * 1024];
-    let err = bulk_load(&store, ChunkParams::default(), vec![(b"k".to_vec(), huge)])
+    let err = bulk_load(&store, spike_params(), vec![(b"k".to_vec(), huge)])
         .expect_err("oversized entry must fail");
     let msg = err.to_string();
     assert!(msg.contains("exceeds"), "expected a size error, got: {msg}");
@@ -480,7 +478,7 @@ proptest! {
     ) {
         let store = MemStore::new();
         let map = bulk_entries(n, seed);
-        let root = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+        let root = bulk_load(&store, spike_params(), map.clone()).expect("bulk_load");
 
         let start = resolve_bound(&start_gen, &map);
         let end = resolve_bound(&end_gen, &map);

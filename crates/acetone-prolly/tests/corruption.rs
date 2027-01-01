@@ -16,10 +16,10 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 
 use acetone_prolly::{
-    BatchOp, ChunkParams, Cursor, Hash, ProllyError, Root, apply_batch, bulk_load, diff, get,
-    reachable_chunks, scan, scan_rev,
+    BatchOp, Cursor, Hash, ProllyError, Root, apply_batch, bulk_load, diff, get, reachable_chunks,
+    scan, scan_rev,
 };
-use common::{Map, MemStore, bulk_entries};
+use common::{Map, MemStore, bulk_entries, spike_params};
 
 /// A store holding one multi-level tree, plus every chunk address grouped
 /// by whether it decodes as a leaf or an inner node.
@@ -34,7 +34,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let store = MemStore::new();
     let map = bulk_entries(20_000, 0xc0ffee);
-    let root = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map.clone()).expect("bulk_load");
     assert!(root.height() >= 3, "fixture must be a multi-level tree");
     let mut leaves = Vec::new();
     let mut inners = Vec::new();
@@ -377,7 +377,7 @@ fn self_referencing_node_cannot_trap_a_walk() {
     node.extend_from_slice(target.as_bytes()); // child = itself
     store.corrupt(&target, node);
 
-    let root = Root::new(target, 2, ChunkParams::default()).expect("root");
+    let root = Root::new(target, 2, spike_params()).expect("root");
     assert!(get(&store, &root, b"key").is_err());
     assert!(
         scan(&store, &root, ..)
@@ -471,7 +471,7 @@ proptest! {
         let store = MemStore::new();
         let hash = Hash::from_bytes(&[3u8; 20]).expect("hash");
         store.corrupt(&hash, data);
-        let root = Root::new(hash, height, ChunkParams::default()).expect("root");
+        let root = Root::new(hash, height, spike_params()).expect("root");
 
         let _ = get(&store, &root, b"probe");
         let _ = scan(&store, &root, ..).and_then(|s| s.collect::<Result<Vec<_>, _>>());
@@ -493,7 +493,7 @@ proptest! {
     ) {
         let store = MemStore::new();
         let map = bulk_entries(600, 0xf1ea);
-        let root = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+        let root = bulk_load(&store, spike_params(), map.clone()).expect("bulk_load");
         let hashes = store.all_hashes();
         let victim = hashes[chunk_pick.index(hashes.len())];
         let mut data = store.raw(&victim).expect("raw").to_vec();
@@ -518,7 +518,7 @@ fn oversized_stored_chunk_is_a_store_error_not_an_allocation() {
     // this layer sees it; verify the error propagates as ProllyError.
     let store = MemStore::with_cap(4096);
     let map = bulk_entries(50, 4);
-    let root = bulk_load(&store, ChunkParams::default(), map).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map).expect("bulk_load");
     // Grow the root chunk beyond the cap in place.
     let mut data = store.raw(&root.hash()).expect("raw").to_vec();
     data.resize(8192, 0);

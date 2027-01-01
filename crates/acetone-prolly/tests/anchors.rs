@@ -8,10 +8,10 @@ mod common;
 use std::collections::{BTreeSet, HashSet};
 
 use acetone_prolly::{
-    BatchOp, ChunkParams, ChunkWalker, Root, apply_batch, bulk_load, collect_reachable_chunks,
-    empty, reachable_chunks,
+    BatchOp, ChunkWalker, Root, apply_batch, bulk_load, collect_reachable_chunks, empty,
+    reachable_chunks,
 };
-use common::{MemStore, bulk_entries};
+use common::{MemStore, bulk_entries, spike_params};
 
 #[test]
 fn reachable_set_is_exactly_the_written_set() {
@@ -19,7 +19,7 @@ fn reachable_set_is_exactly_the_written_set() {
     // chunk the build wrote — no more, no less.
     let store = MemStore::new();
     let map = bulk_entries(20_000, 0xa11);
-    let root = bulk_load(&store, ChunkParams::default(), map).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map).expect("bulk_load");
     assert!(root.height() >= 3);
 
     let walked = reachable_chunks(&store, &root).expect("walk");
@@ -34,7 +34,7 @@ fn reachable_set_is_exactly_the_written_set() {
 fn walk_reads_only_internal_nodes() {
     let store = MemStore::new();
     let map = bulk_entries(20_000, 0xa12);
-    let root = bulk_load(&store, ChunkParams::default(), map).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map).expect("bulk_load");
     let total = store.len() as u64;
 
     store.reset_counters();
@@ -51,7 +51,7 @@ fn walk_reads_only_internal_nodes() {
 #[test]
 fn empty_tree_has_exactly_one_chunk() {
     let store = MemStore::new();
-    let root = empty(&store, ChunkParams::default()).expect("empty");
+    let root = empty(&store, spike_params()).expect("empty");
     let walked = reachable_chunks(&store, &root).expect("walk");
     assert_eq!(walked, vec![root.hash()]);
 }
@@ -60,7 +60,7 @@ fn empty_tree_has_exactly_one_chunk() {
 fn accumulator_reuse_skips_shared_subtrees() {
     let store = MemStore::new();
     let map = bulk_entries(20_000, 0xa13);
-    let v1 = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+    let v1 = bulk_load(&store, spike_params(), map.clone()).expect("bulk_load");
     let key = map.keys().nth(10_000).expect("key").clone();
     let v2 = apply_batch(&store, &v1, vec![BatchOp::Put(key, b"changed".to_vec())])
         .expect("apply_batch");
@@ -96,7 +96,7 @@ fn accumulator_reuse_skips_shared_subtrees() {
 fn a_walker_gives_each_version_its_own_set_and_reads_shared_nodes_once() {
     let store = MemStore::new();
     let map = bulk_entries(20_000, 0xa14);
-    let v1 = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+    let v1 = bulk_load(&store, spike_params(), map.clone()).expect("bulk_load");
     let key = map.keys().nth(10_000).expect("key").clone();
     let v2 = apply_batch(&store, &v1, vec![BatchOp::Put(key, b"changed".to_vec())])
         .expect("apply_batch");

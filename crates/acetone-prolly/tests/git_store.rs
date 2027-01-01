@@ -6,11 +6,10 @@
 mod common;
 
 use acetone_prolly::{
-    BatchOp, ChunkParams, apply_batch, bulk_load, diff, get, merge, reachable_chunks, scan,
-    scan_rev,
+    BatchOp, apply_batch, bulk_load, diff, get, merge, reachable_chunks, scan, scan_rev,
 };
 use acetone_store::{CommitStore, GitStore, NewCommit, RefStore};
-use common::{Map, MemStore, bulk_entries};
+use common::{Map, MemStore, bulk_entries, spike_params};
 
 fn new_git_store() -> (tempfile::TempDir, GitStore) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -39,7 +38,7 @@ fn git(repo: &std::path::Path, args: &[&str]) -> String {
 fn full_lifecycle_over_git() {
     let (_dir, store) = new_git_store();
     let mut map = bulk_entries(3000, 0x917);
-    let root = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map.clone()).expect("bulk_load");
 
     // Reads.
     let probe = map.keys().nth(1500).expect("key").clone();
@@ -91,7 +90,7 @@ fn full_lifecycle_over_git() {
     assert!(outcome.conflicts.is_empty());
     map.insert(k_ours, b"ours".to_vec());
     map.insert(k_theirs, b"theirs".to_vec());
-    let fresh = bulk_load(&store, ChunkParams::default(), map).expect("fresh");
+    let fresh = bulk_load(&store, spike_params(), map).expect("fresh");
     assert_eq!(outcome.root, fresh, "merge over git is history-independent");
 }
 
@@ -104,8 +103,8 @@ fn cross_store_determinism_memstore_vs_gitstore() {
     let mem_store = MemStore::new();
     let map = bulk_entries(2500, 0x5107);
 
-    let git_root = bulk_load(&git_store, ChunkParams::default(), map.clone()).expect("git");
-    let mem_root = bulk_load(&mem_store, ChunkParams::default(), map.clone()).expect("mem");
+    let git_root = bulk_load(&git_store, spike_params(), map.clone()).expect("git");
+    let mem_root = bulk_load(&mem_store, spike_params(), map.clone()).expect("mem");
     assert_eq!(
         git_root.hash(),
         mem_root.hash(),
@@ -129,7 +128,7 @@ fn anchored_commit_is_fsck_connected_and_survives_gc() {
     let (dir, store) = new_git_store();
     let repo = dir.path().join("repo.git");
     let map: Map = bulk_entries(2000, 0x0a9c);
-    let root = bulk_load(&store, ChunkParams::default(), map.clone()).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map.clone()).expect("bulk_load");
 
     // The complete chunk set from the walk is exactly what the commit
     // needs to anchor.
@@ -166,7 +165,7 @@ fn unanchored_chunks_are_pruned_demonstrating_the_contract() {
     let (dir, store) = new_git_store();
     let repo = dir.path().join("repo.git");
     let map: Map = bulk_entries(2000, 0x901e);
-    let root = bulk_load(&store, ChunkParams::default(), map).expect("bulk_load");
+    let root = bulk_load(&store, spike_params(), map).expect("bulk_load");
 
     git(&repo, &["gc", "--prune=now", "--quiet"]);
     assert!(
