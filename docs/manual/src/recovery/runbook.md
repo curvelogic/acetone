@@ -704,9 +704,19 @@ the ref direct again:
 git update-ref --no-deref <ref> "$(git rev-parse <ref>)"
 ```
 
-If git answers that the revision is unknown, the ref leads nowhere and there is
-nothing to keep: delete it as above. A workspace then starts again from the
-commit that is checked out, without its uncommitted changes.
+If git's last line is `fatal: <ref>: not a valid SHA1`, the ref leads nowhere.
+For the workspace of a linked worktree, acetone keeps a second ref to the same
+uncommitted changes. List those refs, and put back the one with the worktree's
+name, before anything is written in that worktree:
+
+```sh
+git for-each-ref refs/acetone/worktree-anchors refs/acetone/worktree-graph-anchors
+git update-ref --no-deref <ref> <the hash listed>
+```
+
+For any other ref there is nothing to put back: delete it as above. A workspace
+then starts again from the commit that is checked out, without its uncommitted
+changes.
 
 ### HEAD names a branch that does not exist
 
