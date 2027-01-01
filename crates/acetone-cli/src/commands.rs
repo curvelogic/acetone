@@ -1162,7 +1162,7 @@ fn resolve(
         (false, true) => acetone_core::graph::repo::ResolveSide::Theirs,
         (false, false) => bail!(
             "choose a side: --all-ours or --all-theirs \
-             (per-key resolution arrives with a later change)"
+             (to settle one conflict, write the value you want instead)"
         ),
         (true, true) => bail!("--all-ours and --all-theirs are mutually exclusive"),
     };

@@ -235,3 +235,16 @@ fn an_unmerged_branch_goes_only_by_force() {
     let out = acetone(repo, &["branch", "new", "--force"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 }
+
+/// acetone-smvq.4: `resolve` has no form for one key, so it names what does.
+#[test]
+fn resolve_without_a_side_says_how_to_settle_one_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    init(&repo);
+    let message = refused(&repo, &["resolve"]);
+    assert!(
+        message.contains("--all-ours or --all-theirs (to settle one conflict, write the value"),
+        "{message}"
+    );
+}
