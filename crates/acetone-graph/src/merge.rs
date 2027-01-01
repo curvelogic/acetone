@@ -1,5 +1,4 @@
-//! Graph-level three-way merge (spec §7, shaping Decision 4; Phase 4,
-//! acetone-14c.2, acetone-14c.3).
+//! Graph-level three-way merge (spec §7, shaping Decision 4).
 //!
 //! [`merge_manifests`] is the pure, deterministic core. It three-way-merges
 //! the `schema`, `nodes` and `edges_fwd` maps of two versions against their
@@ -13,7 +12,7 @@
 //! independently — it is rebuilt from the merged `edges_fwd`, guaranteeing
 //! forward/reverse symmetry no matter how the two sides diverged.
 //!
-//! A map-clean merge is then **graph-validated** (acetone-14c.3, ADR-0016):
+//! A map-clean merge is then **graph-validated** (ADR-0016):
 //! independently merging each map can still produce a referentially- or
 //! constraint-invalid graph — e.g. one side adds an edge while the other
 //! deletes its endpoint (dangling edge), or two sides add nodes that collide
@@ -24,8 +23,9 @@
 //! deterministic.
 //!
 //! The commit-graph wrapper ([`crate::repo::Repository::merge`]) resolves
-//! the merge base and turns a clean result into a two-parent merge commit;
-//! persisting the conflicts map and `resolve` arrive with acetone-14c.4.
+//! the merge base and turns a clean result into a two-parent merge commit. One
+//! with conflicts stays in the workspace, the conflicts map with it, until
+//! each is resolved.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;

@@ -1,16 +1,17 @@
 //! Repository plumbing: workspace refs, write transactions and commits
 //! (spec §3.5, §4; ADR-0010).
 //!
-//! A [`Repository`] wraps the [`GitStore`] of one acetone repository —
-//! a bare git repository acetone owns outright. Its moving parts:
+//! A [`Repository`] wraps the [`GitStore`] of one graph, which has a git
+//! repository to itself or lives inside a code repository under ref names of
+//! its own ([`crate::refns`]). Its moving parts:
 //!
-//! - the **workspace**: a manifest blob referenced from
-//!   `refs/acetone/workspaces/<name>` (default `default`), giving
-//!   Dolt-style WORKING state that survives process exit. The ref is
-//!   advanced by compare-and-swap, so a workspace update is atomic and a
-//!   lost race is a typed error, never a lost write. The namespace is
-//!   local-only — it is never pushed (transferable state lives in
-//!   `refs/heads`/`refs/tags`).
+//! - the **workspace**: a tree of the manifest and the chunks it needs, named
+//!   by a ref of the worktree's own ([`WORKTREE_WORKSPACE_REF`], or one for
+//!   each graph inside a code repository), giving Dolt-style WORKING state
+//!   that survives process exit. The ref is advanced by compare-and-swap, so
+//!   a workspace update is atomic and a lost race is a typed error, never a
+//!   lost write. It is local-only and never pushed (transferable state lives
+//!   in `refs/heads`/`refs/tags`).
 //! - the **single-writer lock** ([`crate::lock::WriteLock`], spec §4):
 //!   all mutation happens inside a [`Transaction`], which holds the lock
 //!   for its lifetime. Readers ([`Snapshot`]) never take it — they are

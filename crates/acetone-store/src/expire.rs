@@ -7,7 +7,7 @@
 //!
 //! An object goes only if all of this holds:
 //!
-//! - it is loose, and it is acetone's ([`GitStore::is_ours`] and the retired
+//! - it is loose, and it is acetone's (`GitStore::recognised` and the retired
 //!   packs say so; in a repository that is wholly the graph's, every object is);
 //! - no ref reaches it, nor any hash in a reflog, an index or another file in
 //!   which git records what it is doing, in any worktree, nor the start of a

@@ -1244,7 +1244,7 @@ pub(crate) fn render_conflict(c: &MergeConflict) -> String {
         }
         // A graph violation renders via its canonical `Display` (shared with
         // `GraphError::MergeViolations`, acetone-jm8), which escapes
-        // attacker-writable labels and keys (the PR #25 bar).
+        // attacker-writable labels and keys.
         MergeConflict::Graph(violation) => violation.to_string(),
     }
 }
@@ -2112,8 +2112,6 @@ pub(crate) fn schema_document(entries: &[acetone_core::model::schema::SchemaEntr
             })
         })
         .collect();
-    // Objects since acetone-7qw.12 (previously bare name strings — the
-    // --json shape is explicitly unstable pre-1.0; CHANGELOG notes it).
     let rel_json: Vec<Json> = rel_types
         .iter()
         .map(|(name, def)| {

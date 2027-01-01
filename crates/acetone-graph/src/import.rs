@@ -393,7 +393,7 @@ fn provenance_trailers(provenance: &Provenance) -> Vec<(String, String)> {
 /// Create `branch` (or check it out if it exists) and switch to it.
 /// Returns whether this call created the branch, so a failed import can
 /// remove a side branch it conjured (streaming interleaves extraction
-/// with staging, so a parse failure no longer precedes branch creation).
+/// with staging, so a parse failure can follow branch creation).
 fn switch_to_branch(repo: &Repository, branch: &str) -> Result<bool, GraphError> {
     let created = match repo.create_branch(branch, None) {
         Ok(_) => true,

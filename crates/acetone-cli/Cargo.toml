@@ -25,7 +25,7 @@ acetone-core.workspace = true
 # errors on the way to a friendly top-level message.
 anyhow = "1"
 # clap (derive): mature, actively maintained, dual MIT/Apache-2.0 argument
-# parser. Justification (CLAUDE.md's dependency rule): this CLI has ten
+# parser. Justification (CLAUDE.md's dependency rule): this CLI has many
 # subcommands, several with repeated flags (--prop, --trailer) and mixed
 # positional/optional arguments; hand-rolling that parsing correctly and
 # safely against adversarial input (missing args, unknown flags, malformed

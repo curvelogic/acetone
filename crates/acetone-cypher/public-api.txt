@@ -2290,7 +2290,6 @@ pub fn acetone_cypher::bind::catalogue::Catalogue::empty() -> Self
 pub fn acetone_cypher::bind::catalogue::Catalogue::from_entries(impl core::iter::traits::collect::IntoIterator<Item = acetone_model::schema::SchemaEntry>) -> Self
 pub fn acetone_cypher::bind::catalogue::Catalogue::index_on(&self, &str, &str) -> core::option::Option<(&str, &acetone_model::schema::IndexDef)>
 pub fn acetone_cypher::bind::catalogue::Catalogue::is_empty(&self) -> bool
-pub fn acetone_cypher::bind::catalogue::Catalogue::is_key_prefix(&self, &str, &str) -> bool
 pub fn acetone_cypher::bind::catalogue::Catalogue::is_key_property(&self, &str, &str) -> bool
 pub fn acetone_cypher::bind::catalogue::Catalogue::label(&self, &str) -> core::option::Option<&acetone_model::schema::LabelDef>
 pub fn acetone_cypher::bind::catalogue::Catalogue::label_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
@@ -3043,7 +3042,6 @@ pub fn acetone_cypher::bind::catalogue::Catalogue::empty() -> Self
 pub fn acetone_cypher::bind::catalogue::Catalogue::from_entries(impl core::iter::traits::collect::IntoIterator<Item = acetone_model::schema::SchemaEntry>) -> Self
 pub fn acetone_cypher::bind::catalogue::Catalogue::index_on(&self, &str, &str) -> core::option::Option<(&str, &acetone_model::schema::IndexDef)>
 pub fn acetone_cypher::bind::catalogue::Catalogue::is_empty(&self) -> bool
-pub fn acetone_cypher::bind::catalogue::Catalogue::is_key_prefix(&self, &str, &str) -> bool
 pub fn acetone_cypher::bind::catalogue::Catalogue::is_key_property(&self, &str, &str) -> bool
 pub fn acetone_cypher::bind::catalogue::Catalogue::label(&self, &str) -> core::option::Option<&acetone_model::schema::LabelDef>
 pub fn acetone_cypher::bind::catalogue::Catalogue::label_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>

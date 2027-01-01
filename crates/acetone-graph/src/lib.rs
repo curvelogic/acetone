@@ -1,26 +1,26 @@
 //! Graph semantics and repository plumbing for acetone (spec §2–§4, §6).
 //!
-//! Phase 1 delivers the repository plumbing (spec §3.5 and §4):
-//!
-//! - [`repo::Repository`] — init/open an acetone repository (a bare git
-//!   repository acetone owns), workspaces as manifest refs under
-//!   `refs/acetone/workspaces/`, branches as ordinary git refs, commits
-//!   as real git commits carrying the manifest and anchoring the
-//!   complete chunk set of the version;
+//! - [`repo::Repository`] — init/open a repository, standalone or inside a
+//!   code repository; a workspace manifest for each worktree, branches as
+//!   ordinary git refs, commits as real git commits carrying the manifest
+//!   and anchoring the complete chunk set of the version; and the
+//!   operations over versions, `merge`, `gc` and `reindex` among them;
 //! - [`repo::Transaction`] — the single-writer transaction (spec §4):
-//!   staged raw-map mutations, atomic workspace advance by
-//!   compare-and-swap, commit creation;
+//!   staged mutations, the schema's constraints enforced at the save
+//!   ([`constraints`], ADR-0129), derived maps kept in step ([`index`]),
+//!   and an atomic workspace advance by compare-and-swap;
 //! - [`repo::Snapshot`] — readers pinned to immutable manifests (MVCC;
 //!   snapshot isolation by construction);
 //! - [`lock::WriteLock`] — the single-writer lock file;
-//! - [`fsck::check`] — the integrity verifier (spec §7): chunk
-//!   reachability and manifest integrity over every workspace and every
-//!   reachable commit, reporting missing and corrupt chunks distinctly.
-//!
-//! Graph *semantics* — constraint enforcement, schema validation, index
-//! maintenance, merge orchestration and the conflicts-as-data model —
-//! arrive in later beads; Phase 1 mutations are deliberately raw
-//! plumbing (ADR-0010).
+//! - [`mod@diff`], [`merge`] and [`conflicts`] — the changes between two
+//!   versions, their three-way merge, and its conflicts as data;
+//! - [`mod@import`] and [`projection`] — loading a declarative source, and the
+//!   graph as rows;
+//! - [`mod@fsck`] — the integrity verifier (spec §7): chunks, manifests,
+//!   derived maps and constraints over every workspace and every reachable
+//!   commit;
+//! - [`migrate`] — rewriting history to another chunk profile or storage
+//!   version.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

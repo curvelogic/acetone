@@ -281,8 +281,8 @@ fn country(i: usize) -> &'static str {
     ["DE", "US", "GB", "FR", "JP", "CN"][i % 6]
 }
 
-/// The registry schema: keyed labels, relationship types, and a secondary
-/// index on `Host.os` (exercises the binder's IndexSeek planning hint).
+/// The registry schema: keyed labels, relationship types, and three secondary
+/// indexes, which the seek-versus-scan cases use.
 pub fn schema() -> Vec<SchemaEntry> {
     schema_with(true)
 }

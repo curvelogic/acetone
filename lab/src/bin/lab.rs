@@ -144,8 +144,6 @@ fn run(repo_path: &std::path::Path, scale: usize) -> Result<(), Box<dyn std::err
         }
     }
 
-    index_vs_scan_demo(&graph, &node_records, &edge_records, &schema, &params)?;
-
     // An identical graph WITHOUT the secondary indexes, so seek-versus-scan
     // can be measured on the shipped read path rather than between two
     // schemas over one in-memory snapshot (acetone-2ck.16).
@@ -185,66 +183,6 @@ fn run(repo_path: &std::path::Path, scale: usize) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// Demonstrate IndexSeek acceleration (acetone-6g5.3.2) against the
-/// **in-memory** `GraphSnapshot`: the same pinned equality on the indexed
-/// `Host.os`, served by an IndexSeek versus a LabelScan+filter. Best of
-/// several runs each.
-///
-/// This measures the in-memory source, where a seek costs a vector lookup
-/// and pays nothing for a point read, so its speed-up is an upper bound
-/// rather than what a user sees. `criterion_3_measurements` is the
-/// shipped-path number (`acetone-2ck.16`).
-fn index_vs_scan_demo(
-    indexed: &GraphSnapshot,
-    node_records: &[(acetone_core::NodeKey, acetone_core::NodeRecord)],
-    edge_records: &[(acetone_core::EdgeKey, acetone_core::EdgeRecord)],
-    schema: &[acetone_core::SchemaEntry],
-    params: &BTreeMap<String, acetone_core::QueryValue>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use acetone_core::SchemaEntry;
-
-    let cypher = "MATCH (h:Host {os: 'debian'}) RETURN count(*) AS n";
-    let parsed = acetone_core::cypher::parse(cypher)?;
-
-    // Indexed: bind against the full schema (emits an IndexSeek hint) and run
-    // over the loaded snapshot (which has the value index).
-    let cat_indexed = catalogue_from_schema(schema.to_vec());
-    let bound_indexed = bind(cypher, &parsed, &cat_indexed, BindMode::Strict)?;
-
-    // Scan: the same graph and query with the index removed from the schema,
-    // so the binder emits no hint and the adapter builds no value index.
-    let schema_no_index: Vec<SchemaEntry> = schema
-        .iter()
-        .filter(|e| !matches!(e, SchemaEntry::Index { .. }))
-        .cloned()
-        .collect();
-    let scan_graph =
-        GraphSnapshot::from_records_with_schema(node_records, edge_records, &schema_no_index);
-    let cat_scan = catalogue_from_schema(schema_no_index);
-    let bound_scan = bind(cypher, &parsed, &cat_scan, BindMode::Strict)?;
-
-    let best = |bound: &_, graph: &GraphSnapshot| -> Result<f64, Box<dyn std::error::Error>> {
-        let mut best = f64::INFINITY;
-        for _ in 0..RUNS {
-            let start = Instant::now();
-            let _ = execute(bound, graph, params)?;
-            best = best.min(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        Ok(best)
-    };
-
-    let seek_ms = best(&bound_indexed, indexed)?;
-    let scan_ms = best(&bound_scan, &scan_graph)?;
-    println!("\nIndex acceleration, IN-MEMORY source ({cypher}):");
-    println!("  IndexSeek (host_os):      {seek_ms:>8.3} ms");
-    println!("  LabelScan + filter:       {scan_ms:>8.3} ms");
-    if seek_ms > 0.0 {
-        println!("  speedup:                  {:>8.1}x", scan_ms / seek_ms);
-    }
-
-    Ok(())
-}
-
 /// One criterion-3 case: what it measures and why its selectivity matters.
 struct SeekCase {
     name: &'static str,
@@ -257,10 +195,8 @@ struct SeekCase {
 /// Phase 9 criterion 3, measured on the **shipped read path**
 /// (`acetone-2ck.16`).
 ///
-/// The previous version of this ran every case against a `GraphSnapshot`
-/// built in memory, where a "seek" is a vector lookup that costs nothing —
-/// so any selectivity looked like a win and the published speed-ups
-/// (13.8x range, 27.6x composite) were artefacts of the harness. On a real
+/// An in-memory `GraphSnapshot` would not do: a "seek" there is a vector
+/// lookup that costs nothing, so any selectivity looks like a win. On a real
 /// store a seek does one **random point read per matching row** against a
 /// **sequential** scan, so it wins only while selective.
 ///
@@ -323,29 +259,28 @@ fn criterion_3_measurements(
         },
         SeekCase {
             name: "WHERE equality on os (20%)",
-            // acetone-7qw.9: this form did not reach an index at all before
-            // PR #224, so indexed and unindexed were identical.
+            // A pin in `WHERE` must reach the index as an inline one does.
             cypher: "MATCH (h:Host) WHERE h.os = 'debian' RETURN count(*) AS n".into(),
             expectation: "unselective: should decline to ~parity",
         },
     ];
 
-    // The planner's own inputs, printed because they are not stable across
-    // rebuilds: the cardinality estimator is sampled, and measurably
-    // bimodal on skewed trees (PR #224 review). A lab timing without the
-    // estimate beside it is not comparable run to run.
+    // The estimate the seek decision rests on, printed because it is not
+    // stable across rebuilds: the cardinality estimator is sampled, and
+    // measurably bimodal on skewed trees. A lab timing without the estimate
+    // beside it is not comparable run to run.
     let snapshot = indexed.workspace_snapshot()?;
     let estimate = snapshot.estimate_nodes();
     let true_nodes = shape.nodes();
     println!("\nPhase 9 criterion 3 — seek vs scan on the SHIPPED path (Session):");
     match estimate {
         Some(rows) => println!(
-            "  planner inputs: nodes estimated {rows} (true {true_nodes}, ratio {:.2}), \
+            "  seek decision: nodes estimated {rows} (true {true_nodes}, ratio {:.2}), \
              candidate budget {}",
             rows as f64 / true_nodes as f64,
             acetone_core::cypher::exec::store_source::candidate_cap(rows)
         ),
-        None => println!("  planner inputs: nodes map could not be sampled"),
+        None => println!("  seek decision: nodes map could not be sampled"),
     }
     println!(
         "  {certificates} certificates, {hosts} hosts; indexed vs an identical \

@@ -61,9 +61,8 @@ queries run at interactive latency in memory:
 `tests/registry.rs` at a small deterministic scale.)
 
 The heaviest query — a full-graph two-hop join over every host — is ~1 s
-(at the edge of interactive; a candidate for the streaming/planner work
-beyond 0.1); the point, scan, expiry and expansion queries are all well
-under 250 ms.
+(at the edge of interactive; a candidate for streaming between clauses); the
+point, scan, expiry and expansion queries are all well under 250 ms.
 
 **This drove a real fix.** The first full-scale run took 30 s, 21 s and
 **147 s** on the three multi-hop queries: the executor's graph adapter
@@ -74,12 +73,9 @@ sub-linear. The lab graph existed to surface exactly this, and did.
 
 ## Phase 9 criterion 3 — seek versus scan (acetone-2ck.10, acetone-2ck.16)
 
-**Which source a measurement uses is the whole story here**, so this
-section says so twice.
-
-The `Index acceleration` line the run prints measures the **in-memory**
-`GraphSnapshot`, where a seek is a vector lookup and a point read costs
-nothing. Its speed-up is an upper bound, not what a user sees. Earlier
+**Which source a measurement uses is the whole story here.** Over the
+**in-memory** `GraphSnapshot` a seek is a vector lookup and a point read
+costs nothing, so a speed-up there says little of what a user sees. Earlier
 releases of this document published *only* in-memory numbers (13.8x for a
 range, 27.6x for a composite) without saying so — those cases are in fact
 scan-shaped on a real store, and the discrepancy is what drove the cost
@@ -136,7 +132,7 @@ this lab used to publish as 13.8x and 27.6x. On a real store they are
 scan-shaped — measured break-even is around 1% — and before ADR-0065 they
 did not merely fail to win, they lost: up to 37x for the range and 3.7x for
 the composite. At this scale they now land within ±1% of the scan — the
-residual is the index probe the planner pays to discover that it should
+residual is the index probe the executor pays to discover that it should
 decline.
 
 **That residual is a constant, not a proportion**, so it is only negligible
@@ -181,7 +177,7 @@ type at all, and until a declaration was a constraint the write path enforces
 (ADR-0066) rather than an unchecked assertion, there was nothing here worth
 trusting.
 
-The run also prints the planner's own inputs — the sampled node-count
+The run also prints what the seek decision rests on — the sampled node-count
 estimate, its ratio to the true count, and the resulting candidate budget —
 because the estimator is sampled and measurably bimodal on skewed trees. A
 timing without the estimate beside it is not comparable across rebuilds,

@@ -229,7 +229,7 @@ pub(crate) fn validate_identity_fields(name: &str, email: &str) -> Result<(), St
 }
 
 /// A commit author or committer *read back* from a commit: identity plus the
-/// git timestamp, so a history rewrite ([`GitStore::rewrite_commit`]) can
+/// git timestamp, so a history rewrite ([`rewrite_commit`](crate::GitStore::rewrite_commit)) can
 /// reproduce it faithfully rather than restamping "now". Times are git-native
 /// (seconds since the Unix epoch, plus a timezone offset east of UTC).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,7 +343,7 @@ pub struct Commit {
 }
 
 /// Everything needed to *rewrite* one commit during a history migration
-/// ([`GitStore::rewrite_commit`]): the same tree inputs as [`NewCommit`], but
+/// ([`rewrite_commit`](crate::GitStore::rewrite_commit)): the same tree inputs as [`NewCommit`], but
 /// with the message taken **verbatim** (no trailer re-assembly) and explicit
 /// author/committer identities and timestamps, so the rewrite preserves
 /// authorship and dates instead of restamping them. Parents are the

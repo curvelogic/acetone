@@ -1,6 +1,6 @@
 //! The binder (spec §5.3): resolves a parsed query's names against the
 //! schema catalogue, validates scoping and aggregation placement, and
-//! lowers the AST to the bound IR the planner consumes.
+//! lowers the AST to the bound IR the executor runs.
 
 pub mod binder;
 pub mod bound;

@@ -1528,7 +1528,7 @@ fn json_param_value(v: &Json) -> std::result::Result<QueryValue, String> {
 /// Serve the `status` verb: a read-only snapshot of the workspace state, as
 /// one terminal `ok` frame (acetone-pz0k.4). Read-only — takes no write lock.
 /// The body is the same document `status --json` prints — both render from
-/// [`commands::StatusFacts`], so CLI parity is structural (acetone-sye1).
+/// [`StatusFacts`](crate::commands::StatusFacts), so CLI parity is structural (acetone-sye1).
 fn run_status(
     stream: &mut dyn Transport,
     served: &Served,

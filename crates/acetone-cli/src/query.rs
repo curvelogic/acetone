@@ -1,6 +1,6 @@
 //! The `query` command and `shell` REPL (spec §5, §7): parse → bind →
-//! execute an openCypher read query against a stored graph version, and
-//! render the result.
+//! execute an openCypher query, read or write, against the workspace, or a
+//! read against a stored version, and render the result.
 
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal};
@@ -487,8 +487,7 @@ fn render_identifier_value_at(value: &Value, depth: usize) -> String {
 /// originates in the graph (property values, labels, relationship types,
 /// property keys) is routed through [`sanitise_line`] — repository data
 /// is attacker-writable (a hostile clone), and ANSI/C1 escape sequences
-/// must never reach the terminal raw (the bar set by PR #25 for log/fsck
-/// output). JSON output escapes separately in `json_string`.
+/// must never reach the terminal raw. JSON output escapes separately in `json_string`.
 fn render_value(value: &Value) -> String {
     render_value_at(value, 0)
 }
@@ -1107,7 +1106,7 @@ fn handle_meta(
             for entry in repo.log(None)? {
                 // Commit subjects are repository-controlled (a hostile
                 // clone); sanitise before the terminal, as the top-level
-                // `log` command does (PR #25 bar).
+                // `log` command does.
                 let subject = entry.message.lines().next().unwrap_or("");
                 outln!("{} {}", entry.id.to_hex(), sanitise_line(subject));
             }

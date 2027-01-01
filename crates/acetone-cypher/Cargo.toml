@@ -1,6 +1,6 @@
 [package]
 name = "acetone-cypher"
-description = "openCypher front end, binder, planner and iterator-model executor"
+description = "openCypher front end, binder and executor"
 version.workspace = true
 # Publishable, but held: no acetone crate is on crates.io (ADR-0047).
 publish = true

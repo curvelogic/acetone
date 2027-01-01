@@ -323,7 +323,6 @@ impl<T> typenum::type_operators::Same for acetone_model::graph_keys::NodeKey
 pub type acetone_model::graph_keys::NodeKey::Output = T
 pub fn acetone_model::graph_keys::edge_endpoint_prefix(&acetone_model::graph_keys::NodeKey) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::graph_keys::GraphKeyError>
 pub fn acetone_model::graph_keys::edge_endpoint_type_prefix(&acetone_model::graph_keys::NodeKey, &str) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::graph_keys::GraphKeyError>
-pub fn acetone_model::graph_keys::index_prefix(&str, &[alloc::string::String]) -> alloc::vec::Vec<u8>
 pub fn acetone_model::graph_keys::index_value_prefix(&str, &[alloc::string::String], &[acetone_model::Value]) -> core::result::Result<alloc::vec::Vec<u8>, acetone_model::graph_keys::GraphKeyError>
 pub fn acetone_model::graph_keys::label_entry_prefix(&str) -> alloc::vec::Vec<u8>
 pub fn acetone_model::graph_keys::node_label_prefix(&str) -> alloc::vec::Vec<u8>

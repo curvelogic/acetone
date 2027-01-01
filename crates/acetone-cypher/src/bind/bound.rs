@@ -1,7 +1,7 @@
 //! The bound IR: the AST with names resolved to variable ids, functions
-//! resolved against the registry, and planner-facing annotations (index
-//! hints, grouping keys). The planner (yzc.5) consumes this; it never
-//! sees raw names.
+//! resolved against the registry, and annotations for the executor (index
+//! hints, grouping keys). The executor runs this; it never resolves a raw
+//! name.
 
 use crate::ast::{BinaryOp, Direction, Literal, UnaryOp, VarLength};
 use crate::span::Span;
@@ -41,7 +41,7 @@ pub struct VarBinding {
     pub name: String,
     pub kind: EntityKind,
     /// Labels known for a node variable from the pattern that bound it
-    /// (planner: scan pruning).
+    /// (lets the executor prune a scan).
     pub labels: Vec<String>,
 }
 
@@ -82,7 +82,7 @@ pub enum BoundClause {
     },
     With(BoundProjection),
     Return(BoundProjection),
-    /// Level W (Phase 3): create the unbound elements of each pattern.
+    /// Level W: create the unbound elements of each pattern.
     /// Already-bound node variables are referenced, not recreated;
     /// relationship variables must be fresh.
     Create {
@@ -184,7 +184,7 @@ pub struct BoundProjection {
     pub limit: Option<BoundExpr>,
     pub where_clause: Option<BoundExpr>,
     /// Item indices that contain no aggregate — the grouping keys when
-    /// any item aggregates (planner: Aggregate operator input).
+    /// any item aggregates.
     pub grouping_items: Vec<usize>,
     /// Whether any item aggregates.
     pub aggregating: bool,
@@ -616,7 +616,7 @@ pub const AGGREGATES: &[AggregateDef] = &[
 ];
 
 /// An acetone procedure (spec §5.2). Yield columns are the procedure's
-/// output row shape; they firm up with the executor (yzc.5/7).
+/// output row shape.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProcedureDef {
     pub name: &'static str,

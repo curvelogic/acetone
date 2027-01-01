@@ -57,11 +57,12 @@ fine.)
   `SET (n).name = 'x'`.
 
 - **The library can be used from the crate root alone** (acetone-smvq.8,
-  ADR-0145). `acetone-core` now exports every type that its frozen methods use:
-  the schema (`SchemaEntry`, `LabelDef`, `PropertyType`, …), `Signature`, diffs,
-  merge outcomes and conflicts, `ChunkParams`, and what errors carry. `fsck` and
-  `fsck_path` are there too. These names are now covered by `STABILITY.md`. The
-  old paths through `acetone_core::model` and the other modules still work.
+  ADR-0145). `acetone-core` now exports every type that its frozen methods use,
+  raw storage aside: the schema (`SchemaEntry`, `LabelDef`, `PropertyType`, …),
+  `Signature`, diffs, merge outcomes and conflicts, `ChunkParams`, and what
+  errors carry. `fsck` and `fsck_path` are there too. These names are now
+  covered by `STABILITY.md`. The old paths through `acetone_core::model` and the
+  other modules still work.
 
 - **A store counts its chunks** (acetone-1qw, ADR-0134). Library:
   `GitStore::chunks_read` and `GitStore::chunks_written` give how many a handle
@@ -926,6 +927,14 @@ fine.)
   them down. More scenarios are run: those with query parameters, those that
   expect an error when the query runs, and those whose lists may come in any
   order. The manual now shows that page instead of an older one of its own.
+
+- **Four library functions that nothing used are gone** (acetone-smvq.9), all
+  outside the stable surface: `Catalogue::is_key_prefix`,
+  `graph_keys::index_prefix`, `cell_merge::merge_node_record` and
+  `cell_merge::merge_edge_record`. What to do: compare with
+  `LabelDef::key().first()`, encode the label and the list of properties with
+  `keys::encode_key`, and merge a record's labels and
+  properties with `cell_merge::merge_labels` and `merge_properties`.
 
 ### Added
 

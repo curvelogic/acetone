@@ -1,15 +1,15 @@
 //! The openCypher query layer (spec §5).
 //!
-//! Parser front end producing a spanned AST, binder against the schema map,
-//! heuristic logical planning, and a Volcano-style iterator executor over
-//! the storage traits. Conformance is measured against the openCypher TCK
-//! and the pass rate is published per release.
+//! The parser produces a spanned AST; the binder resolves it against the
+//! schema catalogue into the bound IR, noting where an index or a key can
+//! serve a pattern; the executor runs the bound clauses as a pipeline over a
+//! provider-pluggable graph source, choosing each pattern's anchor as it
+//! starts to match it (ADR-0100). There is no separate planner. For a write,
+//! [`persist`] then replays the net effect into a graph transaction.
+//! [`session::Session`] ties these together over a repository.
 //!
-//! Current surface: the parser (spec §5.1 Level R read subset plus the
-//! `AT <ref>` extension and `CALL ... YIELD` of §5.2) and the binder
-//! (name resolution, scoping and aggregation validation against a schema
-//! catalogue, lowering to the bound IR). Planner and executor follow
-//! under Phase 2.
+//! Conformance is measured against the openCypher TCK and the pass rate is
+//! published per release.
 
 #![forbid(unsafe_code)]
 

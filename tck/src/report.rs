@@ -38,11 +38,6 @@ impl Counts {
     pub fn unsupported_total(&self) -> usize {
         self.unsupported.values().sum()
     }
-
-    /// How many scenarios are unsupported for one reason.
-    pub fn unsupported_as(&self, reason: UnsupportedReason) -> usize {
-        self.unsupported.get(&reason).copied().unwrap_or(0)
-    }
 }
 
 /// One scenario, named by its feature and its own name, on one line. The name

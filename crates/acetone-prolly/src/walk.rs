@@ -42,7 +42,7 @@ use crate::node::{Located, Node};
 /// property, and since the caller spends a *fraction* of the estimate, an
 /// over-estimate scales the seek it authorises linearly: that one ran 12.5x
 /// slower than the scan it replaced (PR #224 review blocker 1). Sampling
-/// [`LEVEL_SAMPLES`] nodes spread across each level instead brings the worst
+/// `LEVEL_SAMPLES` nodes spread across each level instead brings the worst
 /// observed error to well under 2x, in both directions.
 ///
 /// Costs `LEVEL_SAMPLES * height` chunk reads at most: two dozen or so on a
@@ -50,8 +50,8 @@ use crate::node::{Located, Node};
 /// `LEVEL_SAMPLES * MAX_HEIGHT` on any tree the format admits. Callers
 /// should still sample once per query rather than once per row.
 ///
-/// It is a planner input, never a correctness input: a wrong estimate can
-/// only make the planner choose a slower plan, never a wrong answer.
+/// It informs the choice between a seek and a scan, never correctness: a
+/// wrong estimate can only make a query slower, never its answer wrong.
 pub fn estimate_entries<S: ChunkStore>(store: &S, root: &Root) -> Result<usize, ProllyError> {
     /// Nodes to read per level. More reads buy a better mean; the whole
     /// walk is a fixed cost per query, so a dozen or two is cheap.
