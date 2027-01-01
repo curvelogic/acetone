@@ -1,0 +1,41 @@
+# Dependabot's security updates are on for the repository and need no entry
+# here. This file adds the updates it does not make by itself, and keeps it out
+# of two directories (ADR-0146).
+
+version: 2
+
+updates:
+  # Every workflow pins its actions to a full commit SHA, so without this they
+  # stay where they are. Minor and patch releases come in one pull request, and
+  # a major release in one of its own, as REVIEW.md treats them differently.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Time for a bad release to be found out: some of these run with write and
+    # signing rights.
+    cooldown:
+      default-days: 5
+    ignore:
+      # rig-review-status.yml names one curve-rig commit twice, in `uses` and
+      # in `rig-ref`. Dependabot would change only the first. Bump both by hand.
+      - dependency-name: 'curvelogic/curve-rig*'
+    groups:
+      actions:
+        patterns: ['*']
+        # Pinned to a commit of its `stable` branch, not to a release.
+        exclude-patterns: [dtolnay/rust-toolchain]
+        update-types: [minor, patch]
+
+  # The Phase 0 and Phase 2 spikes are evidence for decisions already made.
+  # Nothing builds them, so a bump there proves nothing. The limit of 0 stops
+  # version updates, and the `ignore` stops security updates as well.
+  - package-ecosystem: cargo
+    directories:
+      - /spikes/cypher-parser-spike
+      - /spikes/prolly-git-spike
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: '*'

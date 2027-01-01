@@ -15,7 +15,8 @@
 #     manual's load-bearing runnable artefacts (asset-registry.sh, the
 #     importing chapter's committed data files, the library-api example)
 #     against a freshly built acetone binary, asserting outcomes — counts,
-#     exit codes, key strings — never verbatim transcripts. It runs
+#     exit codes, key strings — and replays the console transcripts of the
+#     task chapters and the runbook against what the pages show. It runs
 #     unconditionally rather than path-filtered: the CLI's behaviour can
 #     change through any workspace crate, so an honest filter would match
 #     nearly everything anyway.
@@ -104,8 +105,8 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Build the CLI and the library-api example
         run: |
-          cargo build -p acetone-cli --bin acetone
-          cargo build -p acetone-core --example manual_library_api
+          cargo build --locked -p acetone-cli --bin acetone
+          cargo build --locked -p acetone-core --example manual_library_api
       - name: Verify the manual's examples
         run: docs/manual/verify.sh
         env:

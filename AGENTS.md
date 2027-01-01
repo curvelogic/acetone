@@ -1,5 +1,11 @@
 # Agent Instructions
 
+**Read [`CLAUDE.md`](CLAUDE.md) first, whichever agent you are.** It is the one
+file of instructions for this repository: the load-bearing invariants, the
+working protocol, the review gate ([`REVIEW.md`](REVIEW.md)), and what only the
+owner may do. This page adds only the basics of the issue tracker and
+of running commands. Where the two differ, `CLAUDE.md` wins.
+
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 
 > **Architecture in one line:** Issues live in a local Dolt database
