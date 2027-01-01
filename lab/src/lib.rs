@@ -10,11 +10,10 @@
 
 use std::collections::BTreeMap;
 
-use acetone_graph::Repository;
-use acetone_model::Value;
-use acetone_model::graph_keys::{EdgeKey, NodeKey};
-use acetone_model::records::{EdgeRecord, NodeRecord};
-use acetone_model::schema::{IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry};
+use acetone_core::{
+    EdgeKey, EdgeRecord, IndexDef, LabelDef, NodeKey, NodeRecord, PropertyType, RelTypeDef,
+    Repository, SchemaEntry, Value,
+};
 
 /// A deterministic linear-congruential generator (no `Math.random` /
 /// wall-clock, which the workspace forbids). Reproducible across runs.
@@ -116,8 +115,8 @@ pub fn build(
 /// refactored into something vacuous (exactly the defect this comparison
 /// replaced).
 pub fn twins_match(
-    indexed: &acetone_model::manifest::Manifest,
-    plain: &acetone_model::manifest::Manifest,
+    indexed: &acetone_core::Manifest,
+    plain: &acetone_core::Manifest,
 ) -> Result<(), String> {
     let mismatches: Vec<&str> = [
         ("nodes", indexed.nodes != plain.nodes),
@@ -270,7 +269,7 @@ pub fn build_with(
     Ok((shape.nodes(), edges))
 }
 
-fn software_key(i: usize) -> Result<NodeKey, acetone_model::graph_keys::GraphKeyError> {
+fn software_key(i: usize) -> Result<NodeKey, acetone_core::GraphKeyError> {
     NodeKey::new("Software", vec![Value::String(format!("pkg-{i}"))])
 }
 

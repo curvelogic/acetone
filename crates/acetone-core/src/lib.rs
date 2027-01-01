@@ -6,16 +6,15 @@
 //! is the **real product surface** — the single dependency a library consumer
 //! adds. The `acetone` CLI is a thin client over the same crates.
 //!
-//! ## Stability (0.2)
+//! ## Stability
 //!
-//! The **curated headline surface** — the types and functions re-exported flat
-//! at this crate root (below) — is **frozen at 0.2** (ADR-0046): it follows
-//! semver, additive-only within the 0.2.x series, and a breaking change to it
-//! requires 0.3. A committed public-API snapshot
-//! (`crates/acetone-core/public-api.txt`) guards this list against silent
-//! drift, and `crates/acetone-cypher/public-api.txt` guards the full signatures
-//! of the query surface (`Session`, `QueryLimits`, `QueryResult`, `QueryValue`)
-//! — the API analogue of the format goldens.
+//! Everything re-exported flat at this crate root is **frozen** (ADR-0046):
+//! a patch release only adds to it, and a breaking change needs a new minor
+//! version. The root is usable on its own (ADR-0145): every acetone type that a
+//! root item's methods, public fields or variants use is at the root too, so a
+//! consumer never has to reach into a module to name one. `tests/surface.rs`
+//! checks that, and the committed public-API snapshots guard the list and the
+//! signatures. `STABILITY.md` has the list and the policy in full.
 //!
 //! ```no_run
 //! use acetone_core::{InitOptions, Repository, Session};
@@ -30,36 +29,46 @@
 //!
 //! The constituent crates are also re-exported as modules — [`graph`],
 //! [`model`], [`cypher`], [`store`] — for full access to everything they
-//! expose. This **deep-access surface is not part of the 0.2 stability
-//! guarantee**: items reachable only through these modules may change in any
-//! 0.2.x release. Depend on the flat crate-root re-exports for a stable API;
-//! reach into the modules only when you knowingly accept the churn. (The
-//! library crates — `cypher`, `graph`, `model`, `store`, and `acetone-prolly`,
-//! whose `ChunkParams`/`Root` surface through `InitOptions` and the deep
-//! modules — are signature-tracked by committed snapshots since Phase 10,
-//! `acetone-7qw.20`, so deep-surface changes are *visible* in CI; visibility
-//! is not a promise: the snapshots widen what is seen, not what is frozen.
-//! `STABILITY.md` lists the frozen surface and the policy in full.)
+//! expose. What can be reached **only** through these modules is not frozen and
+//! may change in any release. Raw storage is there on purpose: the
+//! [`GitStore`](store::GitStore) that [`Repository::store`] returns and that a
+//! [`FormatTransform`] is given, and the prolly-tree root behind a [`MapRoot`].
 
 #![forbid(unsafe_code)]
 
 // ─── Deep access (unstable — see the crate docs) ────────────────────────────
-// The whole constituent-crate surface, for consumers who accept 0.2.x churn.
+// The whole constituent-crate surface, for consumers who accept churn.
 pub use acetone_cypher as cypher;
 pub use acetone_graph as graph;
 pub use acetone_model as model;
 pub use acetone_store as store;
 
-// ─── The curated headline surface — frozen at 0.2 (ADR-0046) ─────────────────
-// Changes here are semver-significant: additive within 0.2.x, breaking → 0.3.
+// ─── The frozen surface (ADR-0046, ADR-0145) ─────────────────────────────────
+// Changes here are semver-significant: additive in a patch release, breaking in
+// a minor one. A type that an item here uses must be here too; a test checks it.
 
-// Repository, transactions, history, and the migrate escape hatch.
-pub use acetone_graph::repo::{DEFAULT_BRANCH, DEFAULT_WORKSPACE, InitOptions, LogEntry};
-pub use acetone_graph::{
-    FormatTransform, MigrateReport, Rechunk, Repository, Snapshot, Transaction, rewrite_history,
+// Repository, transactions and history.
+pub use acetone_graph::ConflictBase;
+pub use acetone_graph::GraphRefNamespace;
+pub use acetone_graph::repo::{
+    AttachOutcome, DEFAULT_BRANCH, DEFAULT_WORKSPACE, InitOptions, LogEntry, RenamePolicy,
+    Repository, ResolveSide, Snapshot, Transaction,
 };
-// What `Transaction::resolve_node` and `resolve_edge` take (ADR-0088).
-pub use acetone_graph::conflicts::NamedProperties;
+// The migrate escape hatch.
+pub use acetone_graph::{FormatTransform, MigrateJournal, MigrateReport, Rechunk, rewrite_history};
+// Merges, and the conflicts they leave. `NamedProperties` is what
+// `Transaction::resolve_node` and `resolve_edge` take (ADR-0088).
+pub use acetone_graph::conflicts::{NamedProperties, WorkspaceConflict};
+pub use acetone_graph::merge::{
+    CellConflict, ConflictMap, Endpoint, GraphViolation, MergeConflict, MergeOutcome,
+};
+// Diffs.
+pub use acetone_graph::diff::{ChangeKind, EdgeChange, GraphDiff, NodeChange};
+// The integrity check: of an open repository, or of a path that may not open.
+pub use acetone_graph::fsck::{
+    Finding, FindingKind, FsckReport, MapId, Origin, Severity, check as fsck,
+    check_path_graph as fsck_path,
+};
 
 /// `GraphError` is `#[non_exhaustive]` from 0.4 (`acetone-fht`): match it with
 /// a wildcard arm and the variants added by each release — `NothingToCommit`
@@ -84,10 +93,19 @@ pub use acetone_graph::conflicts::NamedProperties;
 /// still records only the re-export by name; the signature coverage lives in
 /// the per-crate snapshots (see STABILITY.md, "How it is enforced").
 pub use acetone_graph::GraphError;
+// What its variants carry.
+pub use acetone_graph::constraints::{ConstraintViolation, ConstraintViolations};
+pub use acetone_graph::projection::ProjectionError;
+pub use acetone_graph::{DirectoryContents, ImportError, LargeEntry, TooLarge, UntypedColumn};
 
 // The governed query entry point (ADR-0039) and its caps/result (ADR-0036/0043).
-pub use acetone_cypher::exec::{QueryLimits, QueryResult, ResourceLimit};
+pub use acetone_cypher::exec::{QueryLimits, QueryResult, ResourceLimit, WriteSummary};
 pub use acetone_cypher::session::{Outcome, QueryError, Session};
+// What the variants of `QueryError` carry.
+pub use acetone_cypher::bind::error::{BindError, Suggestion};
+pub use acetone_cypher::exec::ExecError;
+pub use acetone_cypher::persist::{PersistError, SaveError};
+pub use acetone_cypher::{ParseError, Span};
 // The runtime value type of the query interface — the element type of
 // `QueryResult` rows and of the `run_with` parameter map (ADR-0038). Distinct
 // from the stored-domain `Value` below: this is what queries *return and take*.
@@ -95,11 +113,27 @@ pub use acetone_cypher::session::{Outcome, QueryError, Session};
 // the query API is nameable end-to-end without reaching into the unstable
 // `cypher` module.
 pub use acetone_cypher::exec::Value as QueryValue;
+pub use acetone_cypher::exec::value::{EntityId, NodeValue, PathValue, RelValue, Ternary};
 
 // The stored value domain, keys and records — what you put and get.
-pub use acetone_model::Value;
-pub use acetone_model::graph_keys::{EdgeKey, NodeKey};
-pub use acetone_model::records::{EdgeRecord, NodeRecord};
+pub use acetone_model::coerce::CoercionError;
+pub use acetone_model::graph_keys::{EdgeKey, GraphKeyError, IndexEntry, NodeKey};
+pub use acetone_model::keys::{KeyDecodeError, KeyEncodeError};
+pub use acetone_model::records::{EdgeRecord, NodeRecord, RecordDecodeError, RecordEncodeError};
+pub use acetone_model::values::{ValueDecodeError, ValueEncodeError};
+pub use acetone_model::{Date, DateTime, Duration, Time, Value};
 
-// Store identity and object format.
-pub use acetone_store::{Hash, ObjectFormat};
+// The schema — what `Transaction::put_schema` takes.
+pub use acetone_model::schema::{
+    IndexDef, LabelDef, PropertyType, RelTypeDef, SchemaEntry, SchemaError,
+};
+
+// The manifest a save returns, and the chunk sizes a repository is made with.
+pub use acetone_model::manifest::{LabelMap, Manifest, ManifestDecodeError, MapRoot};
+pub use acetone_prolly::{ChunkParams, ProllyError};
+
+// The store: identity, object format, signatures and `gc`.
+pub use acetone_store::{
+    Bytes, ConsolidateOptions, ConsolidateStats, Hash, ObjectFormat, RefSwing, Signature,
+    StoreError,
+};

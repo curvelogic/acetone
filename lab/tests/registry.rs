@@ -4,10 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use acetone_cypher::bind::{BindMode, Catalogue, bind};
-use acetone_cypher::exec::value::Value;
-use acetone_cypher::exec::{GraphSnapshot, catalogue_from_schema, execute};
-use acetone_graph::{InitOptions, Repository};
+use acetone_core::cypher::bind::{BindMode, Catalogue, bind};
+use acetone_core::cypher::exec::{GraphSnapshot, catalogue_from_schema, execute};
+use acetone_core::{InitOptions, QueryValue as Value, Repository};
 
 fn build_lab(scale: usize) -> (tempfile::TempDir, GraphSnapshot, Catalogue, (usize, usize)) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -23,7 +22,7 @@ fn build_lab(scale: usize) -> (tempfile::TempDir, GraphSnapshot, Catalogue, (usi
 }
 
 fn run(graph: &GraphSnapshot, catalogue: &Catalogue, cypher: &str) -> Vec<Vec<Value>> {
-    let parsed = acetone_cypher::parse(cypher).expect("parse");
+    let parsed = acetone_core::cypher::parse(cypher).expect("parse");
     let bound = bind(cypher, &parsed, catalogue, BindMode::Strict).expect("bind (strict)");
     execute(&bound, graph, &BTreeMap::new())
         .expect("execute")
@@ -41,7 +40,7 @@ fn lab_graph_builds_deterministically_and_queries_bind_strict() {
 
     // Every registry query binds Strict and executes.
     for (name, cypher) in acetone_lab::registry_queries() {
-        let parsed = acetone_cypher::parse(cypher).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let parsed = acetone_core::cypher::parse(cypher).unwrap_or_else(|e| panic!("{name}: {e}"));
         let bound = bind(cypher, &parsed, &catalogue, BindMode::Strict)
             .unwrap_or_else(|e| panic!("{name} must bind strict: {e}"));
         execute(&bound, &graph, &BTreeMap::new())
@@ -153,7 +152,7 @@ fn strict_binding_rejects_an_undeclared_label() {
     let (_dir, graph, catalogue, _) = build_lab(50);
     let _ = &graph;
     let cypher = "MATCH (x:Undeclared) RETURN x";
-    let parsed = acetone_cypher::parse(cypher).unwrap();
+    let parsed = acetone_core::cypher::parse(cypher).unwrap();
     // The schema is declared, so Strict binding must reject an unknown
     // label — evidence that the lab graph exercises Strict mode.
     assert!(bind(cypher, &parsed, &catalogue, BindMode::Strict).is_err());
@@ -215,7 +214,7 @@ fn the_unindexed_twin_holds_an_identical_graph() {
     );
 
     // And the twin genuinely has no indexes to seek with.
-    use acetone_model::schema::SchemaEntry;
+    use acetone_core::SchemaEntry;
     assert!(
         !b.schema_entries()
             .expect("schema")

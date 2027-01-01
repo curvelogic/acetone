@@ -3,6 +3,7 @@
 - Status: accepted (Greg's 0.2 boundary decision, 2026-07-18)
 - Date: 2026-07-19
 - Deciders: Greg (directed the freeze and the automated-enforcement mechanism at the Phase 7 / 0.2 boundary); agent under the Phase 7 mandate
+- Amended by: ADR-0145 (the root also names every type its items use)
 - Related: spec §7 (the library API "stabilises at 0.2, gated on the query-engine resource governor"); ADR-0026 (`acetone-core` façade + packaging); ADR-0024 (the Gate D *format* freeze, whose golden pins this mirrors for the API); ADR-0036/0038/0039/0043 (the frozen query surface — governor, value carrier, `Session`, advisories); bead `acetone-2p9`
 
 ## Context

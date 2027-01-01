@@ -1,6 +1,4 @@
-use acetone_core::{InitOptions, Repository, Session};
-// Deep access (unstable): schema DDL has no stable-surface entry point yet.
-use acetone_core::model::schema::{LabelDef, PropertyType, SchemaEntry};
+use acetone_core::{InitOptions, LabelDef, PropertyType, Repository, SchemaEntry, Session};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A fresh repository in a temporary directory (use `Repository::open`
