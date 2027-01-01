@@ -1,6 +1,6 @@
 # ADR-0058: Graph violations are re-derived live and named at completion
 
-- Status: accepted (agent decision, flagged for phase-boundary review)
+- Status: accepted — agent decision; reported at the 0.3.1 boundary, which the owner closed on 2026-07-24
 - Date: 2026-07-23
 - Bead: acetone-jm8
 - Supersedes the "known boundary: persisted graph-violation entries are not

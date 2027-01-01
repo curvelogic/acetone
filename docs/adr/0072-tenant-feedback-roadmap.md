@@ -2,8 +2,8 @@
 
 *Status: accepted (agent decision on Greg's instruction to review the
 tenant's requests "and update our roadmap to incorporate what makes
-sense"; the specific incorporations are flagged for Phase 10 boundary
-review as a governing-doc change) · Date: 2026-08-05 · Bead: acetone-tznd*
+sense"); ratified by the owner at the
+Phase 10 boundary (2026-08-06) · Date: 2026-08-05 · Bead: acetone-tznd*
 
 > **Superseded in part by ADR-0073** (2026-08-05, same day): the daemon
 > (decision 1), rel-type rename/merge (decision 2) and multi-graph

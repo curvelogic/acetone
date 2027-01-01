@@ -1,7 +1,7 @@
 # ADR-0071: Aliasing for surrogate-keyed entities — assert with an edge, collapse with an explicit identify
 
-*Status: accepted (agent decision per the mid-phase decision rule; flagged
-for Phase 10 boundary review) · Date: 2026-08-05 · Bead: acetone-yx1o.3*
+*Status: accepted — agent decision per the mid-phase decision rule;
+ratified by the owner at the Phase 10 boundary (2026-08-06) · Date: 2026-08-05 · Bead: acetone-yx1o.3*
 
 ## Context
 

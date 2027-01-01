@@ -1,6 +1,6 @@
 # ADR-0015: Anchor workspace chunk sets against foreign gc
 
-*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-06 · Bead: acetone-huo · Amends: ADR-0010, ADR-0014*
+*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11); originally an agent decision flagged for phase-boundary review · Date: 2026-07-06 · Bead: acetone-huo · Amends: ADR-0010, ADR-0014 · Amended by: ADR-0044 (linked worktrees), ADR-0099 (a save changes the anchors it starts from)*
 
 ## Context
 
@@ -71,10 +71,10 @@ latency optimization over a correct base, flagged for the phase report.
   worktree. ADR-0044 closes this: `cas_workspace` mirrors a linked worktree's
   workspace tree into a *common*-store anchor ref
   `refs/acetone/worktree-anchors/<id>`, which git enumerates globally as a gc
-  root; acetone's own `gc` prunes stale anchors (it runs only when no linked
-  worktree exists, so every anchor is then stale). The reproduction in
-  `repository.rs` is now a passing test. (Acetone's own gc was never exposed — it
-  refuses while linked worktrees exist, ADR-0014.)
+  root; acetone's own `gc` prunes the anchors of worktrees that are gone. The
+  reproduction in `repository.rs` is now a passing test. (Acetone's own gc was
+  never exposed: it refused while linked worktrees existed, and since
+  `acetone-6g5.10` it reads the refs of every worktree.)
 - fsck resolves the workspace ref (tree or blob) to its manifest and checks
   it; anchor-completeness of the workspace tree itself (that every anchored
   chunk exists) is a natural extension (acetone-5a8).

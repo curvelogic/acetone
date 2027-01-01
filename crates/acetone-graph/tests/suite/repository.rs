@@ -705,9 +705,8 @@ fn a_linked_worktrees_uncommitted_workspace_survives_git_gc() {
 fn acetone_gc_prunes_a_removed_worktrees_stale_anchor() {
     // acetone-7tf (ADR-0044): the common anchor ref keeps a linked worktree's
     // uncommitted chunks alive. Once that worktree is removed it must NOT keep
-    // pinning them — acetone's own gc runs only when no linked worktree exists
-    // (ADR-0014), so every surviving anchor is stale and gc deletes them all,
-    // letting consolidation reclaim their chunks.
+    // pinning them: gc deletes each anchor whose worktree is gone, letting
+    // consolidation reclaim its chunks.
     let dir = tempfile::tempdir().expect("tempdir");
     let main_git = dir.path().join("graph.git");
     let repo = Repository::init(&main_git, InitOptions::default()).expect("init");
@@ -743,8 +742,8 @@ fn acetone_gc_prunes_a_removed_worktrees_stale_anchor() {
     let anchors_dir = main_git.join("refs/acetone/worktree-anchors");
     assert!(anchors_dir.exists(), "an anchor was created");
 
-    // Remove the worktree and prune git's record of it, so no linked worktree
-    // remains and acetone gc will run.
+    // Remove the worktree and prune git's record of it, so that its anchor is
+    // stale.
     std::fs::remove_dir_all(&wt).expect("remove worktree dir");
     let status = std::process::Command::new("git")
         .arg("-C")
@@ -754,8 +753,8 @@ fn acetone_gc_prunes_a_removed_worktrees_stale_anchor() {
         .expect("run git worktree prune");
     assert!(status.success(), "git worktree prune failed");
 
-    // acetone gc now runs (no linked worktrees) and must delete the stale anchor.
-    repo.gc().expect("gc runs with no linked worktrees");
+    // acetone gc must delete the stale anchor.
+    repo.gc().expect("gc");
     let remaining: Vec<_> = std::fs::read_dir(&anchors_dir)
         .map(|it| it.map(|e| e.expect("entry").file_name()).collect())
         .unwrap_or_default();

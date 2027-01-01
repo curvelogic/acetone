@@ -1,6 +1,6 @@
 # ADR-0080: Refer to the owner by role; a phase opens on the owner's instruction
 
-*Status: proposed — a governing-document change for the owner to merge ·
+*Status: accepted — merged by the owner in #299 ·
 Date: 2026-10-25*
 
 ## Context

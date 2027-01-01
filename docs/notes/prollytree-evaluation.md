@@ -125,4 +125,6 @@ mistakes to test against — order-dependent roots, unframed hashing, unreachabl
 entry-based chunk targets — and (c) mild validation that gix-based blob I/O is workable.
 Nothing here undermines Decision 1 Option A itself: the failures are implementation
 choices (sidecar mapping, dangling blobs), not evidence against git-as-chunk-store. The
-Phase 0 benchmark gate on the git ODB still needs to be run with our own spike.
+Phase 0 benchmark gate on the git ODB still needs to be run with our own spike. (It
+since was: the spike is `spikes/prolly-git-spike`, its results are in
+`phase0-benchmarks.md`, and ADR-0002 records the gate.)

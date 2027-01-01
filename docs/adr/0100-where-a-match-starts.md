@@ -1,6 +1,6 @@
 # ADR-0100: Where a match starts, and what a lookup can use
 
-*Status: accepted (Phase 14, `acetone-yljb.5`, `.3`, `acetone-7qw.19`) · Date: 2026-12-29 · Amends: ADR-0065 · Amended by: ADR-0140 (a lookup by key sees secondary labels)*
+*Status: accepted (Phase 14, `acetone-yljb.5`, `.3`, `acetone-7qw.19`) · Date: 2026-12-29 · Amends: ADR-0065 · Amended by: ADR-0104 (point 5: each pattern is matched inside the one before), ADR-0120 (a lookup that finds nothing), ADR-0140 (a lookup by key sees secondary labels)*
 
 ## Context
 

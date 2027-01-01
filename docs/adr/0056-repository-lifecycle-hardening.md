@@ -1,6 +1,6 @@
 # ADR-0056: Repository lifecycle hardening — recoverable checkout, read-only open, no-change commit guard
 
-*Status: accepted — taken mid-phase per the working protocol, for retrospective review at the next boundary · Date: 2026-07-23 · Beads: acetone-tqd, acetone-ayq, acetone-k78*
+*Status: accepted — taken mid-phase per the working protocol; reported at the 0.3.1 boundary, which the owner closed on 2026-07-24 · Date: 2026-07-23 · Beads: acetone-tqd, acetone-ayq, acetone-k78*
 
 ## Context
 

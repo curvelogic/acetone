@@ -5,6 +5,10 @@ PR #4), against the roadmap's representative asset-registry envelope. The
 harness is `spikes/prolly-git-spike/src/bin/bench.rs`; scenarios, scales and
 seeds are deterministic, so runs are exactly reproducible.
 
+The spike is still in the repository, at `spikes/prolly-git-spike`. It is not in
+the Cargo workspace and CI does not build it. `benches/` holds the same scenarios
+against the real crates, as regression benchmarks.
+
 ## Machine and environment
 
 | | |
@@ -15,7 +19,7 @@ seeds are deterministic, so runs are exactly reproducible.
 | Storage | Apple internal NVMe (APFS) |
 | Rust | stable 1.96, `--release` (with debug info) |
 | git CLI | 2.48.1 (used for `gc`, `count-objects`, `du` sizing) |
-| Harness commit | `6ef3993` on branch `acetone-28x.4/phase0-benchmarks` |
+| Harness commit | `6ef3993` on branch `acetone-28x.4/phase0-benchmarks`, merged in PR #6 as `769ab1e` |
 
 Repos live on local APFS under a temp directory. All numbers are single-run
 (this is feasibility evidence, not a statistically rigorous benchmark);

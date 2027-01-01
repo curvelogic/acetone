@@ -1,6 +1,6 @@
 # ADR-0023: Namespace machine-readable tree entries under `.acetone/`
 
-*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11) · Date: 2026-07-09 · Bead: acetone-gbd · Amended by: ADR-0099 (what the README says)*
+*Status: accepted — ratified by Greg at the pre-0.1 boundary review (2026-07-11) · Date: 2026-07-09 · Bead: acetone-gbd · Amended by: ADR-0089 (a workspace's tree has `.acetone/base`), ADR-0099 (what the README says)*
 
 ## Context
 

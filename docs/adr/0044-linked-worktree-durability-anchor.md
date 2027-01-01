@@ -17,8 +17,9 @@ worktree does **not** enumerate another worktree's `refs/worktree/*` refs as
 reachability roots — a tree *or* commit reachable only through such a ref is
 pruned. So a user running stock `git gc --prune=now` from the main worktree,
 with saved-but-uncommitted work in a linked worktree, could lose that work's
-chunks. (Acetone's *own* gc was never exposed: it refuses while any linked
-worktree exists, ADR-0014.)
+chunks. (Acetone's *own* gc was never exposed: it refused while any linked
+worktree existed. Since `acetone-6g5.10` it runs beside them, and reads the refs
+of every worktree.)
 
 ## Decision
 
@@ -52,12 +53,12 @@ the existing inherent `set_head`, which also uses `PreviousValue::Any` — and i
 used only for this anchor.
 
 **Stale anchors are pruned by acetone's own `gc`.** An anchor keyed by `<id>`
-outlives its worktree if the worktree is removed. But acetone `gc` runs *only*
-when no linked worktree exists (ADR-0014), so at that moment **every** anchor is
-by definition stale. `gc` therefore deletes all `refs/acetone/worktree-anchors/*`
-before consolidating, so their now-unreferenced chunks are reclaimed. Live-
-worktree anchors are never pruned, because gc refuses to run while a worktree
-is live. This is the efficiency tail; correctness is the anchor write.
+outlives its worktree if the worktree is removed. Before consolidating, `gc`
+deletes each anchor whose `worktrees/<id>` directory no longer exists, so that its
+now-unreferenced chunks are reclaimed, and keeps every other. (As first decided,
+`gc` ran only when no linked worktree existed and deleted them all;
+`acetone-6g5.10` lifted that.) This is the efficiency tail; correctness is the
+anchor write.
 
 **Local-only, no format change.** `refs/acetone/*` is never transferred
 (operational-constraints: only `refs/heads|tags` carry transferable state), and
