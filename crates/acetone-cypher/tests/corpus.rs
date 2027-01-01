@@ -1,7 +1,7 @@
 //! Corpus test: the Gate B representative query set (ADR-0013), Level R
 //! plus extensions and procedures, must parse; the invalid inputs must be
-//! rejected with in-bounds spans. Level W entries from the spike set are
-//! deliberately absent — write clauses arrive with Phase 3.
+//! rejected with in-bounds spans. The write clauses are not in this set;
+//! the parser's own tests and the suites that run them cover those.
 
 use acetone_cypher::parse;
 

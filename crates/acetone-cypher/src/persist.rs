@@ -17,12 +17,20 @@
 //!
 //! The transaction stages every put/delete and advances the workspace
 //! atomically on `save`/`commit`, maintaining `edges_rev` by construction
-//! (spec §3.3). What is checked here is what only the query can tell: that a
-//! node has one keyed label and its key's values, that a key has not changed,
-//! and that `CREATE` makes an element that is not there yet. Records the
-//! statement deletes are left out of that check, so the delete-plus-create
-//! rekey path is not falsely rejected. Every other constraint, `REQUIRE` and
-//! `UNIQUE` among them, is the save's to enforce (ADR-0129).
+//! (spec §3.3). What is checked here is what the save cannot tell, or could
+//! not place in the query:
+//!
+//! - a node has one keyed label and its key's values, and its key has not
+//!   changed;
+//! - `CREATE` makes an element that is not there yet. Records the statement
+//!   deletes are left out of this, so the delete-plus-create rekey path is
+//!   not falsely rejected;
+//! - a new relationship has its type's discriminator, and a stored one keeps
+//!   the one it had;
+//! - a declared `float` can hold the integer written to it exactly.
+//!
+//! Every other constraint, `REQUIRE` and `UNIQUE` among them, is the save's
+//! to enforce (ADR-0129).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -377,9 +385,8 @@ pub(crate) fn persist_changes_within(
     for (node, (key, record)) in changes.upserted_nodes.iter().zip(node_records) {
         stage(node, key, record).map_err(|e| e.placed(|about| places.node(&node.id, about)))?;
     }
-    // A CREATE cannot make a duplicate/parallel edge: acetone v0.1 has no
-    // query-reachable discriminator, so two edges with the same (src, type, dst)
-    // share one key. Reject a created edge whose key already exists in the base
+    // Two edges with the same (src, type, dst) share one key, unless their type
+    // declares a discriminator and they differ in it. Reject a created edge whose key already exists in the base
     // graph (and is not being deleted this statement) or duplicates another
     // created edge (ADR-0030). MERGE that matched an existing edge never reaches
     // here as a create, and SET on a matched edge is a modification, put below.

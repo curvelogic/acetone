@@ -1,4 +1,4 @@
-//! Costed anchor choice (acetone-7qw.10): with several planner hints on one
+//! Costed anchor choice (acetone-7qw.10): with several index hints on one
 //! pattern, the executor sizes every alternative via
 //! `GraphSource::seek_count` and materialises only the smallest, instead of
 //! taking the first hint that serves. The measured failure: in the band

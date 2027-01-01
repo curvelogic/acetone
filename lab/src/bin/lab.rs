@@ -265,22 +265,22 @@ fn criterion_3_measurements(
         },
     ];
 
-    // The estimate the seek decision rests on, printed because they are not stable across
-    // rebuilds: the cardinality estimator is sampled, and measurably
-    // bimodal on skewed trees. A lab timing without the
-    // estimate beside it is not comparable run to run.
+    // The estimate the seek decision rests on, printed because it is not
+    // stable across rebuilds: the cardinality estimator is sampled, and
+    // measurably bimodal on skewed trees. A lab timing without the estimate
+    // beside it is not comparable run to run.
     let snapshot = indexed.workspace_snapshot()?;
     let estimate = snapshot.estimate_nodes();
     let true_nodes = shape.nodes();
     println!("\nPhase 9 criterion 3 — seek vs scan on the SHIPPED path (Session):");
     match estimate {
         Some(rows) => println!(
-            "  planner inputs: nodes estimated {rows} (true {true_nodes}, ratio {:.2}), \
+            "  seek decision: nodes estimated {rows} (true {true_nodes}, ratio {:.2}), \
              candidate budget {}",
             rows as f64 / true_nodes as f64,
             acetone_core::cypher::exec::store_source::candidate_cap(rows)
         ),
-        None => println!("  planner inputs: nodes map could not be sampled"),
+        None => println!("  seek decision: nodes map could not be sampled"),
     }
     println!(
         "  {certificates} certificates, {hosts} hosts; indexed vs an identical \

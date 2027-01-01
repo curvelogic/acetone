@@ -51,7 +51,7 @@
 //! The result is structured data, not a boolean: a healthy repository
 //! yields an empty [`FsckReport`], and every finding names the ref/commit,
 //! the map and (for chunk faults) the offending chunk. The library API is
-//! deliberately CLI-free; bead acetone-63m.6 wires `acetone fsck` on top.
+//! deliberately CLI-free; `acetone fsck` renders it.
 //!
 //! # What was not checked
 //!

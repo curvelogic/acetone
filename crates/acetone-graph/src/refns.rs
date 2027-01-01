@@ -5,18 +5,17 @@
 //! paths that hold them. A [`Repository`](crate::Repository) constructs one
 //! at `init`/`open` and every `Repository`-borne ref-path site goes through
 //! it, so a graph's layout is described in one value rather than scattered
-//! across `format!("{prefix}{name}")` concatenations. (The one exception is
-//! the store-level `fsck` scan, which runs repo-less — on a bare store with no
-//! `Repository`, so it can check a repository whose workspace is damaged — and
-//! so reads the standalone prefix constants directly.)
+//! across `format!("{prefix}{name}")` concatenations. `fsck` builds one from
+//! the store itself, so that it can check a repository whose workspace is
+//! too damaged to open.
 //!
-//! Today the only layout is [`GraphRefNamespace::standalone`]: branches under
-//! `refs/heads/*`, tags under `refs/tags/*`, exactly as acetone has always
-//! stored them, so a fresh `git clone` still shows the graph on `main`. The
-//! co-tenant layout — a graph namespaced under `refs/heads/acetone/<graph>/*`
-//! alongside code in one repository — is added by `acetone-5w6`, which
-//! constructs a different `GraphRefNamespace` at `open`. The ref-handling code
-//! does not branch on mode; only this value differs (ADR-0049).
+//! There are two layouts. [`GraphRefNamespace::standalone`] is a repository
+//! that is wholly the graph's: branches under `refs/heads/*`, tags under
+//! `refs/tags/*`, so a fresh `git clone` shows the graph on `main`.
+//! [`GraphRefNamespace::co_tenant`] is a graph alongside code in one
+//! repository, its branches under `refs/heads/acetone/<graph>/*` (ADR-0050).
+//! The ref-handling code does not branch on mode; only this value differs
+//! (ADR-0049).
 
 use crate::repo::{
     BRANCH_REF_PREFIX, GRAPHS_REF_PREFIX, TAG_REF_PREFIX, WORKTREE_ANCHOR_PREFIX,
@@ -93,8 +92,8 @@ impl GraphRefNamespace {
     /// The standalone layout: the repository *is* the graph. Branches under
     /// `refs/heads/*`, tags under `refs/tags/*` — the git-native namespaces,
     /// so the graph is visible to plain `git` out of the box — and the graph's
-    /// current-branch pointer is git `HEAD`. The default for every repository
-    /// today (ADR-0049).
+    /// current-branch pointer is git `HEAD`. What `init` makes unless a
+    /// graph is put inside a code repository (ADR-0049).
     pub fn standalone() -> Self {
         GraphRefNamespace {
             branch_prefix: BRANCH_REF_PREFIX.to_owned(),
