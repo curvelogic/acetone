@@ -277,6 +277,43 @@ struct Parser<'a> {
     chain_expansion: usize,
 }
 
+/// `lhs op rhs`, spanning both.
+///
+/// The parser's recursive functions leave work like this to functions that
+/// return before the next level starts: a debug build gives every temporary a
+/// place in the frame, and up to [`MAX_DEPTH`] levels of frames must fit a
+/// thread's default stack (`tests/bounded_stack.rs`).
+fn binary(op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
+    let span = lhs.span().to(rhs.span());
+    Expr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        span,
+    }
+}
+
+fn is_null(operand: Expr, negated: bool, span: Span) -> Expr {
+    Expr::IsNull {
+        operand: Box::new(operand),
+        negated,
+        span,
+    }
+}
+
+/// `expr` under `prefixes`, the last of which is the innermost.
+fn prefixed(prefixes: Vec<(UnaryOp, Span)>, mut expr: Expr) -> Expr {
+    for (op, start) in prefixes.into_iter().rev() {
+        let span = start.to(expr.span());
+        expr = Expr::Unary {
+            op,
+            operand: Box::new(expr),
+            span,
+        };
+    }
+    expr
+}
+
 impl Parser<'_> {
     // --- token plumbing ----------------------------------------------------
 
@@ -1005,16 +1042,16 @@ impl Parser<'_> {
         Ok(patterns)
     }
 
-    fn path_pattern(&mut self) -> Result<PathPattern, ParseError> {
-        let variable = if matches!(self.peek().kind, TokenKind::Ident { .. })
-            && self.peek_at(1).kind == TokenKind::Eq
-        {
-            let (name, _) = self.binding_name("a path variable", "a path variable")?;
-            self.bump(); // =
-            Some(name)
-        } else {
-            None
-        };
+    /// A path pattern of at least one relationship.
+    fn relationship_pattern(&mut self) -> Result<Box<PathPattern>, ParseError> {
+        let pattern = Box::new(self.path_pattern()?);
+        if pattern.steps.is_empty() {
+            return Err(self.unexpected("a relationship pattern"));
+        }
+        Ok(pattern)
+    }
+
+    fn refuse_shortest_path(&self) -> Result<(), ParseError> {
         for (function, construct, instead) in [
             ("shortestPath", "shortestPath()", SHORTEST_PATH_INSTEAD),
             (
@@ -1027,23 +1064,46 @@ impl Parser<'_> {
                 return self.unsupported(construct, instead);
             }
         }
-        let start_span = self.peek().span;
-        let start = self.node_pattern()?;
-        let mut steps = Vec::new();
+        Ok(())
+    }
+
+    fn path_pattern(&mut self) -> Result<PathPattern, ParseError> {
+        let variable = self.path_variable()?;
+        self.refuse_shortest_path()?;
+        let span = self.peek().span;
+        let mut pattern = PathPattern {
+            variable,
+            start: self.node_pattern()?,
+            steps: Vec::new(),
+            span,
+        };
+        self.path_steps(&mut pattern.steps)?;
+        pattern.span = span.to(self.prev_span());
+        Ok(pattern)
+    }
+
+    /// The `p =` that names a path, if there is one.
+    fn path_variable(&mut self) -> Result<Option<String>, ParseError> {
+        if !matches!(self.peek().kind, TokenKind::Ident { .. })
+            || self.peek_at(1).kind != TokenKind::Eq
+        {
+            return Ok(None);
+        }
+        let (name, _) = self.binding_name("a path variable", "a path variable")?;
+        self.bump(); // =
+        Ok(Some(name))
+    }
+
+    /// The relationships of a path, each with the node it leads to.
+    fn path_steps(&mut self, steps: &mut Vec<(RelPattern, NodePattern)>) -> Result<(), ParseError> {
         while self.at(&TokenKind::Minus)
             || self.at(&TokenKind::LArrow)
             || self.at(&TokenKind::Arrow)
         {
             let rel = self.rel_pattern()?;
-            let node = self.node_pattern()?;
-            steps.push((rel, node));
+            steps.push((rel, self.node_pattern()?));
         }
-        Ok(PathPattern {
-            variable,
-            start,
-            steps,
-            span: start_span.to(self.prev_span()),
-        })
+        Ok(())
     }
 
     fn node_pattern(&mut self) -> Result<NodePattern, ParseError> {
@@ -1073,28 +1133,17 @@ impl Parser<'_> {
         if !incoming {
             self.expect(&TokenKind::Minus, "'-' to open a relationship pattern")?;
         }
-
-        let mut variable = None;
-        let mut types = Vec::new();
-        let mut var_length = None;
-        let mut properties = None;
-
+        let mut pattern = RelPattern {
+            variable: None,
+            types: Vec::new(),
+            direction: Direction::Undirected,
+            var_length: None,
+            properties: None,
+            span: start,
+        };
         if self.eat(&TokenKind::LBracket) {
-            if matches!(self.peek().kind, TokenKind::Ident { .. }) {
-                variable = Some(self.binding_name("a variable", "a variable")?.0);
-            }
-            if self.eat(&TokenKind::Colon) {
-                types.push(self.any_name("a relationship type")?.0);
-                while self.eat(&TokenKind::Pipe) {
-                    // Tolerate the legacy `|:TYPE` alternative form.
-                    self.eat(&TokenKind::Colon);
-                    types.push(self.any_name("a relationship type")?.0);
-                }
-            }
-            if self.eat(&TokenKind::Star) {
-                var_length = Some(self.var_length());
-            }
-            properties = self.pattern_properties()?;
+            self.rel_name_types_and_length(&mut pattern)?;
+            pattern.properties = self.pattern_properties()?;
             self.expect(&TokenKind::RBracket, "']' to close the relationship detail")?;
         }
 
@@ -1107,8 +1156,7 @@ impl Parser<'_> {
             )?;
             false
         };
-
-        let direction = match (incoming, outgoing) {
+        pattern.direction = match (incoming, outgoing) {
             (true, false) => Direction::In,
             (false, true) => Direction::Out,
             // openCypher permits arrows on both ends (`<-[..]->`); the
@@ -1116,14 +1164,27 @@ impl Parser<'_> {
             // undirected form does (TCK Match3/Match5/Match6).
             (false, false) | (true, true) => Direction::Undirected,
         };
-        Ok(RelPattern {
-            variable,
-            types,
-            direction,
-            var_length,
-            properties,
-            span: start.to(self.prev_span()),
-        })
+        pattern.span = start.to(self.prev_span());
+        Ok(pattern)
+    }
+
+    /// What stands before the properties in a relationship's brackets.
+    fn rel_name_types_and_length(&mut self, pattern: &mut RelPattern) -> Result<(), ParseError> {
+        if matches!(self.peek().kind, TokenKind::Ident { .. }) {
+            pattern.variable = Some(self.binding_name("a variable", "a variable")?.0);
+        }
+        if self.eat(&TokenKind::Colon) {
+            pattern.types.push(self.any_name("a relationship type")?.0);
+            while self.eat(&TokenKind::Pipe) {
+                // Tolerate the legacy `|:TYPE` alternative form.
+                self.eat(&TokenKind::Colon);
+                pattern.types.push(self.any_name("a relationship type")?.0);
+            }
+        }
+        if self.eat(&TokenKind::Star) {
+            pattern.var_length = Some(self.var_length());
+        }
+        Ok(())
     }
 
     /// Property map on a node or relationship pattern: a map literal or a
@@ -1190,13 +1251,7 @@ impl Parser<'_> {
         let mut lhs = self.expr_xor()?;
         while self.eat_kw("OR") {
             let rhs = self.expr_xor()?;
-            let span = lhs.span().to(rhs.span());
-            lhs = Expr::Binary {
-                op: BinaryOp::Or,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            };
+            lhs = binary(BinaryOp::Or, lhs, rhs);
         }
         Ok(lhs)
     }
@@ -1205,13 +1260,7 @@ impl Parser<'_> {
         let mut lhs = self.expr_and()?;
         while self.eat_kw("XOR") {
             let rhs = self.expr_and()?;
-            let span = lhs.span().to(rhs.span());
-            lhs = Expr::Binary {
-                op: BinaryOp::Xor,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            };
+            lhs = binary(BinaryOp::Xor, lhs, rhs);
         }
         Ok(lhs)
     }
@@ -1220,13 +1269,7 @@ impl Parser<'_> {
         let mut lhs = self.expr_not()?;
         while self.eat_kw("AND") {
             let rhs = self.expr_not()?;
-            let span = lhs.span().to(rhs.span());
-            lhs = Expr::Binary {
-                op: BinaryOp::And,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            };
+            lhs = binary(BinaryOp::And, lhs, rhs);
         }
         Ok(lhs)
     }
@@ -1234,20 +1277,12 @@ impl Parser<'_> {
     /// `NOT` chains are folded iteratively so adversarial `NOT NOT NOT ...`
     /// input cannot recurse.
     fn expr_not(&mut self) -> Result<Expr, ParseError> {
-        let mut nots: Vec<Span> = Vec::new();
+        let mut nots: Vec<(UnaryOp, Span)> = Vec::new();
         while self.at_kw("NOT") {
-            nots.push(self.bump().span);
+            nots.push((UnaryOp::Not, self.bump().span));
         }
-        let mut expr = self.expr_comparison()?;
-        for span in nots.into_iter().rev() {
-            let full = span.to(expr.span());
-            expr = Expr::Unary {
-                op: UnaryOp::Not,
-                operand: Box::new(expr),
-                span: full,
-            };
-        }
-        Ok(expr)
+        let expr = self.expr_comparison()?;
+        Ok(prefixed(nots, expr))
     }
 
     /// Comparisons chain (openCypher; TCK Comparison3/4): `a < b <= c`
@@ -1283,17 +1318,21 @@ impl Parser<'_> {
         if ops.is_empty() {
             return Ok(operands.pop().expect("one operand parsed"));
         }
+        self.comparison_chain(operands, ops)
+    }
+
+    /// The expression for `operands` joined by `ops`, of which there is at
+    /// least one.
+    fn comparison_chain(
+        &mut self,
+        mut operands: Vec<Expr>,
+        ops: Vec<BinaryOp>,
+    ) -> Result<Expr, ParseError> {
         if ops.len() == 1 {
             // A plain comparison duplicates nothing: consume the operands.
             let rhs = operands.pop().expect("two operands parsed");
             let lhs = operands.pop().expect("two operands parsed");
-            let span = lhs.span().to(rhs.span());
-            return Ok(Expr::Binary {
-                op: ops[0],
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            });
+            return Ok(binary(ops[0], lhs, rhs));
         }
         // A genuine chain duplicates every interior operand, so the AST it
         // builds is bounded by the size of those operands — and nesting
@@ -1324,24 +1363,10 @@ impl Parser<'_> {
         let mut conjuncts = ops.into_iter().enumerate().map(|(i, op)| {
             let lhs = operands[i].clone();
             let rhs = operands[i + 1].clone();
-            let span = lhs.span().to(rhs.span());
-            Expr::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            }
+            binary(op, lhs, rhs)
         });
         let first = conjuncts.next().expect("at least one comparison");
-        Ok(conjuncts.fold(first, |acc, next| {
-            let span = acc.span().to(next.span());
-            Expr::Binary {
-                op: BinaryOp::And,
-                lhs: Box::new(acc),
-                rhs: Box::new(next),
-                span,
-            }
-        }))
+        Ok(conjuncts.fold(first, |acc, next| binary(BinaryOp::And, acc, next)))
     }
 
     /// String/list operators (`IN`, `STARTS WITH`, `ENDS WITH`,
@@ -1360,11 +1385,7 @@ impl Parser<'_> {
                     self.bump();
                 }
                 let span = lhs.span().to(self.bump().span);
-                lhs = Expr::IsNull {
-                    operand: Box::new(lhs),
-                    negated,
-                    span,
-                };
+                lhs = is_null(lhs, negated, span);
                 continue;
             }
             let op = if self.eat(&TokenKind::RegexEq) {
@@ -1387,13 +1408,7 @@ impl Parser<'_> {
                 break;
             };
             let rhs = self.expr_additive()?;
-            let span = lhs.span().to(rhs.span());
-            lhs = Expr::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            };
+            lhs = binary(op, lhs, rhs);
         }
         Ok(lhs)
     }
@@ -1409,13 +1424,7 @@ impl Parser<'_> {
                 break;
             };
             let rhs = self.expr_multiplicative()?;
-            let span = lhs.span().to(rhs.span());
-            lhs = Expr::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            };
+            lhs = binary(op, lhs, rhs);
         }
         Ok(lhs)
     }
@@ -1433,13 +1442,7 @@ impl Parser<'_> {
                 break;
             };
             let rhs = self.expr_power()?;
-            let span = lhs.span().to(rhs.span());
-            lhs = Expr::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                span,
-            };
+            lhs = binary(op, lhs, rhs);
         }
         Ok(lhs)
     }
@@ -1450,13 +1453,7 @@ impl Parser<'_> {
         let mut expr = self.expr_unary()?;
         while self.eat(&TokenKind::Caret) {
             let rhs = self.expr_unary()?;
-            let span = expr.span().to(rhs.span());
-            expr = Expr::Binary {
-                op: BinaryOp::Pow,
-                lhs: Box::new(expr),
-                rhs: Box::new(rhs),
-                span,
-            };
+            expr = binary(BinaryOp::Pow, expr, rhs);
         }
         Ok(expr)
     }
@@ -1480,30 +1477,21 @@ impl Parser<'_> {
         // Folding is token-level, so `- 9223372036854775808` folds too;
         // any other route to an `IntegerTooLarge` token — bare, a larger
         // magnitude, or a *binary* minus — errors in `expr_atom`.
-        let mut expr = match self.peek().kind {
-            TokenKind::IntegerTooLarge(magnitude)
-                if magnitude == i64::MIN.unsigned_abs()
-                    && matches!(prefixes.last(), Some((UnaryOp::Minus, _))) =>
-            {
-                let token_span = self.bump().span;
-                let (_, minus_span) = prefixes.pop().expect("last prefix checked above");
-                let literal = Expr::Literal {
-                    value: Literal::Integer(i64::MIN),
-                    span: minus_span.to(token_span),
-                };
-                self.expr_postfix_from(literal)?
-            }
-            _ => self.expr_postfix()?,
-        };
-        for (op, span) in prefixes.into_iter().rev() {
-            let full = span.to(expr.span());
-            expr = Expr::Unary {
-                op,
-                operand: Box::new(expr),
-                span: full,
-            };
-        }
-        Ok(expr)
+        let smallest = matches!(
+            self.peek().kind,
+            TokenKind::IntegerTooLarge(magnitude) if magnitude == i64::MIN.unsigned_abs()
+        ) && matches!(prefixes.last(), Some((UnaryOp::Minus, _)));
+        let expr = if smallest {
+            let token_span = self.bump().span;
+            let (_, minus_span) = prefixes.pop().expect("last prefix checked above");
+            self.expr_postfix_from(Expr::Literal {
+                value: Literal::Integer(i64::MIN),
+                span: minus_span.to(token_span),
+            })
+        } else {
+            self.expr_postfix()
+        }?;
+        Ok(prefixed(prefixes, expr))
     }
 
     fn expr_postfix(&mut self) -> Result<Expr, ParseError> {
@@ -1611,96 +1599,91 @@ impl Parser<'_> {
     }
 
     fn expr_atom(&mut self) -> Result<Expr, ParseError> {
-        let token = self.peek().clone();
-        match token.kind {
-            TokenKind::Integer(n) => {
-                self.bump();
-                Ok(Expr::Literal {
-                    value: Literal::Integer(n),
-                    span: token.span,
-                })
-            }
-            // Not directly preceded by a foldable unary minus (see
-            // `expr_unary`), so this magnitude cannot fit an i64.
-            TokenKind::IntegerTooLarge(magnitude) => Err(ParseError::Lex {
-                message: format!(
-                    "integer literal {magnitude} is out of range \
-                     (integers span -9223372036854775808 to 9223372036854775807)"
-                ),
-                span: token.span,
-            }),
-            TokenKind::Float(x) => {
-                self.bump();
-                Ok(Expr::Literal {
-                    value: Literal::Float(x),
-                    span: token.span,
-                })
-            }
-            TokenKind::Str(s) => {
-                self.bump();
-                Ok(Expr::Literal {
-                    value: Literal::String(s),
-                    span: token.span,
-                })
-            }
-            TokenKind::Parameter(name) => {
-                self.bump();
-                Ok(Expr::Parameter {
-                    name,
-                    span: token.span,
-                })
-            }
+        match self.peek().kind {
             TokenKind::LBracket => self.list_literal_or_comprehension(),
             TokenKind::LBrace => self.map_literal(),
             TokenKind::LParen => self.paren_expr_or_pattern_predicate(),
-            TokenKind::Ident {
-                ref name,
-                backquoted,
-            } => {
-                if !backquoted {
-                    if name.eq_ignore_ascii_case("null") {
-                        self.bump();
-                        return Ok(Expr::Literal {
-                            value: Literal::Null,
-                            span: token.span,
-                        });
-                    }
-                    if name.eq_ignore_ascii_case("true") {
-                        self.bump();
-                        return Ok(Expr::Literal {
-                            value: Literal::Boolean(true),
-                            span: token.span,
-                        });
-                    }
-                    if name.eq_ignore_ascii_case("false") {
-                        self.bump();
-                        return Ok(Expr::Literal {
-                            value: Literal::Boolean(false),
-                            span: token.span,
-                        });
-                    }
-                    self.refuse_subquery_expression()?;
-                    if name.eq_ignore_ascii_case("case") {
-                        return self.case_expression();
-                    }
-                    // List-predicate quantifiers and reduce have their own
-                    // argument grammar (`x IN list WHERE p`, `acc = init,
-                    // x IN list | e`), distinguished from a same-named
-                    // function only when the parenthesised body opens with
-                    // that shape.
-                    if let Some(kind) = quantifier_kind(name)
-                        && self.at_quantifier_body()
-                    {
-                        return self.quantifier(kind);
-                    }
-                    if name.eq_ignore_ascii_case("reduce") && self.at_reduce_body() {
-                        return self.reduce_expression();
-                    }
-                }
-                self.variable_or_function_call()
-            }
-            _ => Err(self.unexpected("an expression")),
+            TokenKind::Ident { .. } => self.word_atom(),
+            _ => self.literal_or_parameter(),
         }
+    }
+
+    /// An atom that is one token: a number, a string or a parameter.
+    fn literal_or_parameter(&mut self) -> Result<Expr, ParseError> {
+        let token = self.peek().clone();
+        let value = match token.kind {
+            TokenKind::Integer(n) => Literal::Integer(n),
+            // Not directly preceded by a foldable unary minus (see
+            // `expr_unary`), so this magnitude cannot fit an i64.
+            TokenKind::IntegerTooLarge(magnitude) => {
+                return Err(ParseError::Lex {
+                    message: format!(
+                        "integer literal {magnitude} is out of range \
+                         (integers span -9223372036854775808 to 9223372036854775807)"
+                    ),
+                    span: token.span,
+                });
+            }
+            TokenKind::Float(x) => Literal::Float(x),
+            TokenKind::Str(s) => Literal::String(s),
+            TokenKind::Parameter(name) => {
+                self.bump();
+                return Ok(Expr::Parameter {
+                    name,
+                    span: token.span,
+                });
+            }
+            _ => return Err(self.unexpected("an expression")),
+        };
+        self.bump();
+        Ok(Expr::Literal {
+            value,
+            span: token.span,
+        })
+    }
+
+    /// An atom that starts with a word: a keyword's literal or construct, a
+    /// function call or a variable.
+    fn word_atom(&mut self) -> Result<Expr, ParseError> {
+        if let Some(literal) = self.word_literal() {
+            return Ok(literal);
+        }
+        if let TokenKind::Ident {
+            backquoted: false, ..
+        } = self.peek().kind
+        {
+            self.refuse_subquery_expression()?;
+            if self.at_kw("CASE") {
+                return self.case_expression();
+            }
+            // List-predicate quantifiers and reduce have their own
+            // argument grammar (`x IN list WHERE p`, `acc = init,
+            // x IN list | e`), distinguished from a same-named
+            // function only when the parenthesised body opens with
+            // that shape.
+            if let Some(kind) = self.at_quantifier() {
+                return self.quantifier(kind);
+            }
+            if self.at_kw("reduce") && self.at_reduce_body() {
+                return self.reduce_expression();
+            }
+        }
+        self.variable_or_function_call()
+    }
+
+    /// `null`, `true` or `false`, if the cursor is on one.
+    fn word_literal(&mut self) -> Option<Expr> {
+        let value = if self.at_kw("null") {
+            Literal::Null
+        } else if self.at_kw("true") {
+            Literal::Boolean(true)
+        } else if self.at_kw("false") {
+            Literal::Boolean(false)
+        } else {
+            return None;
+        };
+        let span = self.bump().span;
+        Some(Expr::Literal { value, span })
     }
 
     /// `name(...)`, `ns.name(...)`, `count(*)`, `collect(DISTINCT x)` or a
@@ -1789,12 +1772,17 @@ impl Parser<'_> {
         })
     }
 
-    /// With the cursor on a quantifier keyword: do the next tokens open a
-    /// quantifier body `( name IN ...`?
-    fn at_quantifier_body(&self) -> bool {
-        self.peek_at(1).kind == TokenKind::LParen
+    /// The quantifier, if the cursor is on its keyword and the next tokens
+    /// open a quantifier body `( name IN ...`.
+    fn at_quantifier(&self) -> Option<QuantifierKind> {
+        let TokenKind::Ident { name, .. } = &self.peek().kind else {
+            return None;
+        };
+        let kind = quantifier_kind(name)?;
+        (self.peek_at(1).kind == TokenKind::LParen
             && matches!(self.peek_at(2).kind, TokenKind::Ident { .. })
-            && self.at_kw_at(3, "IN")
+            && self.at_kw_at(3, "IN"))
+        .then_some(kind)
     }
 
     /// With the cursor on `reduce`: do the next tokens open `( name = `?
@@ -1851,61 +1839,70 @@ impl Parser<'_> {
     /// comprehension when the next tokens are `name IN`.
     fn list_literal_or_comprehension(&mut self) -> Result<Expr, ParseError> {
         let open = self.expect(&TokenKind::LBracket, "'['")?;
-        let is_comprehension =
-            matches!(self.peek().kind, TokenKind::Ident { .. }) && self.at_kw_at(1, "IN");
-        if is_comprehension {
-            let (variable, _) =
-                self.binding_name("a comprehension variable", "a comprehension variable")?;
-            self.expect_kw("IN")?;
-            let list = Box::new(self.expression()?);
-            let where_clause = if self.eat_kw("WHERE") {
-                Some(Box::new(self.expression()?))
-            } else {
-                None
-            };
-            let map = if self.eat(&TokenKind::Pipe) {
-                Some(Box::new(self.expression()?))
-            } else {
-                None
-            };
-            let close = self.expect(&TokenKind::RBracket, "']' to close the comprehension")?;
-            return Ok(Expr::ListComprehension {
-                variable,
-                list,
-                where_clause,
-                map,
-                span: open.span.to(close.span),
-            });
+        if matches!(self.peek().kind, TokenKind::Ident { .. }) && self.at_kw_at(1, "IN") {
+            self.list_comprehension(open.span)
+        } else if self.bracket_starts_pattern_comprehension() {
+            self.pattern_comprehension(open.span)
+        } else {
+            self.list_literal(open.span)
         }
-        if self.bracket_starts_pattern_comprehension() {
-            // `[ p = (a)-[r:T]->(b) WHERE pred | expr ]` — the same
-            // node-shape + connector commitment as pattern predicates:
-            // a committed head that then fails to parse is a hard error.
-            let pattern = self.path_pattern()?;
-            if pattern.steps.is_empty() {
-                return Err(self.unexpected("a relationship pattern"));
-            }
-            let where_clause = if self.eat_kw("WHERE") {
-                Some(Box::new(self.expression()?))
-            } else {
-                None
-            };
-            self.expect(
-                &TokenKind::Pipe,
-                "'|' before the pattern comprehension's map expression",
-            )?;
-            let map = Box::new(self.expression()?);
-            let close = self.expect(
-                &TokenKind::RBracket,
-                "']' to close the pattern comprehension",
-            )?;
-            return Ok(Expr::PatternComprehension {
-                pattern: Box::new(pattern),
-                where_clause,
-                map,
-                span: open.span.to(close.span),
-            });
-        }
+    }
+
+    /// `[ variable IN list WHERE predicate | expr ]`, past the `[` at `open`.
+    fn list_comprehension(&mut self, open: Span) -> Result<Expr, ParseError> {
+        let (variable, _) =
+            self.binding_name("a comprehension variable", "a comprehension variable")?;
+        self.expect_kw("IN")?;
+        let list = Box::new(self.expression()?);
+        let where_clause = if self.eat_kw("WHERE") {
+            Some(Box::new(self.expression()?))
+        } else {
+            None
+        };
+        let map = if self.eat(&TokenKind::Pipe) {
+            Some(Box::new(self.expression()?))
+        } else {
+            None
+        };
+        let close = self.expect(&TokenKind::RBracket, "']' to close the comprehension")?;
+        Ok(Expr::ListComprehension {
+            variable,
+            list,
+            where_clause,
+            map,
+            span: open.to(close.span),
+        })
+    }
+
+    /// `[ p = (a)-[r:T]->(b) WHERE pred | expr ]`, past the `[` at `open` —
+    /// the same node-shape + connector commitment as pattern predicates:
+    /// a committed head that then fails to parse is a hard error.
+    fn pattern_comprehension(&mut self, open: Span) -> Result<Expr, ParseError> {
+        let pattern = self.relationship_pattern()?;
+        let where_clause = if self.eat_kw("WHERE") {
+            Some(Box::new(self.expression()?))
+        } else {
+            None
+        };
+        self.expect(
+            &TokenKind::Pipe,
+            "'|' before the pattern comprehension's map expression",
+        )?;
+        let map = Box::new(self.expression()?);
+        let close = self.expect(
+            &TokenKind::RBracket,
+            "']' to close the pattern comprehension",
+        )?;
+        Ok(Expr::PatternComprehension {
+            pattern,
+            where_clause,
+            map,
+            span: open.to(close.span),
+        })
+    }
+
+    /// `[ item, … ]`, past the `[` at `open`.
+    fn list_literal(&mut self, open: Span) -> Result<Expr, ParseError> {
         let mut items = Vec::new();
         if !self.at(&TokenKind::RBracket) {
             loop {
@@ -1918,7 +1915,7 @@ impl Parser<'_> {
         let close = self.expect(&TokenKind::RBracket, "']' to close the list")?;
         Ok(Expr::ListLiteral {
             items,
-            span: open.span.to(close.span),
+            span: open.to(close.span),
         })
     }
 
@@ -1980,15 +1977,9 @@ impl Parser<'_> {
     /// as arithmetic because the shape checks disambiguate it.
     fn paren_expr_or_pattern_predicate(&mut self) -> Result<Expr, ParseError> {
         if self.paren_group_starts_pattern() {
-            let pattern = self.path_pattern()?;
-            if pattern.steps.is_empty() {
-                return Err(self.unexpected("a relationship pattern"));
-            }
+            let pattern = self.relationship_pattern()?;
             let span = pattern.span;
-            return Ok(Expr::PatternPredicate {
-                pattern: Box::new(pattern),
-                span,
-            });
+            return Ok(Expr::PatternPredicate { pattern, span });
         }
         let open = self.expect(&TokenKind::LParen, "'('")?;
         let mut inner = self.expression()?;
