@@ -4,10 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use acetone_cypher::error::ParseError;
 use acetone_cypher::exec::run_query;
 use acetone_cypher::exec::source::MemoryGraph;
 use acetone_cypher::exec::value::Value;
-use acetone_cypher::parser::{MAX_AST_DEPTH, MAX_DEPTH};
+use acetone_cypher::parser::{MAX_AST_DEPTH, MAX_DEPTH, parse};
 
 /// `n` nodes, each related to the next. The first is an `F`.
 fn chain(n: usize) -> MemoryGraph {
@@ -105,9 +106,43 @@ fn a_long_pattern_takes_no_more_stack() {
     }
 }
 
+/// Comprehensions and predicates nested through the property maps of their
+/// patterns cost the parser more stack than any other nesting. They parse
+/// within a thread's default stack up to the depth at which they are refused.
+#[test]
+fn the_deepest_patterns_parse_within_the_default_stack() {
+    for (before, after) in [
+        ("[(:F {a: ", "})-->() | 1]"),
+        ("[(:F)-[:R {a: ", "}]->() | 1]"),
+        ("[(:F)-->({a: ", "}) | 1]"),
+        ("[p = (:F)-[r:R|S*1..2 {a: ", "}]->(n:N) WHERE true | 1]"),
+        ("({a: ", "})-->()"),
+        ("()-[{a: ", "}]->()"),
+        ("()-->({a: ", "})"),
+    ] {
+        let nested = |n: usize| format!("RETURN {}1{} AS x", before.repeat(n), after.repeat(n));
+        let parsed = |query: String| {
+            std::thread::Builder::new()
+                .stack_size(DEFAULT)
+                .spawn(move || parse(&query).map(drop))
+                .expect("spawns")
+                .join()
+                .expect("parses")
+        };
+        // The innermost `1` is an expression too.
+        parsed(nested(MAX_DEPTH - 1)).unwrap_or_else(|e| panic!("{before}: {e:?}"));
+        assert!(
+            matches!(
+                parsed(nested(MAX_DEPTH)),
+                Err(ParseError::RecursionLimit { .. })
+            ),
+            "{before}"
+        );
+    }
+}
+
 /// Each operator that chains and each kind of nesting listed here, as deep as
-/// the parser allows. Not covered: a pattern's own property maps, which cost
-/// the parser more.
+/// the parser allows.
 #[test]
 fn deep_expressions_fit_the_default_stack() {
     let chained = MAX_AST_DEPTH - 1;
@@ -136,6 +171,10 @@ fn deep_expressions_fit_the_default_stack() {
         chain("any(x IN [1] WHERE ", "true", ")", nested),
         chain("reduce(a = 0, x IN [1] | ", "1", ")", nested),
         chain("[(:F)-->() | ", "1", "]", nested),
+        // Through the property maps of a pattern's nodes and relationships.
+        chain("[(:F {a: ", "1", "})-->() | 1]", nested),
+        chain("[(:F)-[:R {a: ", "1", "}]->() | 1]", nested),
+        chain("[(:F)-->({a: ", "1", "}) | 1]", nested),
     ];
     // Both limits at once, with each kind of operator.
     for (before, middle, after) in [
